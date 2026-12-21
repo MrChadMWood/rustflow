@@ -130,6 +130,11 @@ def _verify(raw):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid static request")
+    # The plan declares module-level code, which only the execution engine
+    # admits: check the source with the same open module grammar.
+    open_scope = message.pop("open_scope", False)
+    if type(open_scope) is not bool:
+        raise ValueError("invalid static request")
     static_fields = {"version", "original", "tasks"}
     if message.keys() in (
         static_fields,
@@ -150,6 +155,7 @@ def _verify(raw):
             message["original"], subset_parameter=subset_parameter,
             allow_deferral=parameter == "codec_origins",
             allow_semantic_yield=semantic_yield,
+            open_scope_out=[] if open_scope else None,
         )
         if semantic_yield:
             _semantic_yield_producer(_task_entries(tasks))
@@ -184,7 +190,7 @@ def _verify(raw):
             if not modules or _placed_codec_origins(modules) != message[parameter]:
                 raise ValueError("exact installed custom codec origins required")
         return
-    if message.keys() != {
+    if open_scope or message.keys() != {
         "version",
         "original",
         "repaired",

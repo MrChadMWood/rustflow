@@ -2112,6 +2112,22 @@ pub static RULES: &[Rule] = &[
         check: |i| at(!i.read.engine && i.plan.has_structure(), "/assets"),
     },
     Rule {
+        code: "MODULE_CODE_UNSUPPORTED_HERE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Stage(9),
+        message: "only plans that run on the execution engine support module-level code other than standard-library imports and function definitions, or an installed module",
+        hint: "run the plan on the execution engine (pass `--slots` or `--run-id`, and remove the features it does not run yet), or keep only standard-library imports and function definitions at module scope",
+        check: |i| {
+            let named = i.plan.code.as_ref();
+            at(
+                !i.read.engine
+                    && named.is_some_and(|code| code.open_scope || code.installed.is_some()),
+                "/code",
+            )
+        },
+    },
+    Rule {
         code: "ENGINE_RUN_REQUIRED",
         phase: Phase::Request,
         kind: Kind::Usage,

@@ -851,7 +851,7 @@ fn worker(mut options: Options) -> Result<u8> {
         capability: Some(capability.clone()),
         ..ExecOptions::default()
     };
-    let programs = PythonPrograms { python };
+    let programs = PythonPrograms::new(python);
     let replace = options.replace.take();
     let result = with_profile!(profile, |engine| {
         serve_profile(engine, &programs, base, replace.as_deref(), &profile)

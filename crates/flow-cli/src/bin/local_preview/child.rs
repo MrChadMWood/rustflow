@@ -526,6 +526,11 @@ pub fn verify_declarations(python: &Path, plan: &Plan) -> Result<()> {
     if let Some(asset) = &plan.empty_asset {
         request["empty_asset"] = serde_json::Value::String(asset.clone());
     }
+    // Module-level code the SDK declared (only the execution engine admits
+    // it): the source is checked with the same open module grammar.
+    if plan.code.as_ref().is_some_and(|code| code.open_scope) {
+        request["open_scope"] = serde_json::Value::Bool(true);
+    }
     verify_static(python, request).map_err(|_| Error::Contract)
 }
 

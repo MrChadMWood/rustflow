@@ -737,17 +737,21 @@ producers:
         )
         self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
         # A handcrafted frame without the deferral facet is an ordinary plan:
-        # the engine runs it, and the worker refuses the deferral-authored
-        # source at dispatch, so nothing is accepted (a withdrawn pre-submit
-        # cross-check, recorded in the stage 2 differences).
+        # the engine runs it as declared. An attempt imports the module and
+        # calls the task without a checkpoint, so the deferral task fails as
+        # a task and nothing of it is accepted; a task the frame declares
+        # as the source does runs (the worker no longer re-reads the plan
+        # per attempt, recorded in the stage 3 differences).
         fabricated = local._decode(self.plan())
         next(task for task in fabricated["tasks"] if task["name"] == "poll").pop("deferral")
         refused = self.cli("run", 1, frame=local._encode(fabricated))
-        self.assertTrue(all(
-            row["state"] in {"failed", "upstream_failed"} and "value" not in row
-            for row in refused.values()
-        ), refused)
-        self.assertEqual(refused["poll"]["failure_class"], "child_protocol")
+        self.assertEqual(refused["poll"]["state"], "failed", refused)
+        self.assertEqual(refused["poll"]["failure_class"], "task")
+        self.assertIn("checkpoint", refused["poll"]["failure_message"])
+        self.assertEqual(refused["dependent"]["state"], "upstream_failed")
+        self.assertNotIn("value", refused["poll"])
+        self.assertNotIn("value", refused["dependent"])
+        self.assertEqual(refused["z_independent"]["state"], "succeeded")
         self.db.unlink()
         for sidecar in ("-wal", "-shm"):
             self.db.with_name(self.db.name + sidecar).unlink(missing_ok=True)

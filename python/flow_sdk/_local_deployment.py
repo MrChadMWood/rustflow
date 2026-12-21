@@ -129,7 +129,7 @@ def _submit(argv):
     options = parser.parse_args(argv)
     try:
         plan = local._execution_plan(
-            options.source, yaml=options.yaml, eligibility=options.yaml is None,
+            options.source, yaml=options.yaml, eligibility=options.yaml is None, code=True,
         )
     except (OSError, ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)

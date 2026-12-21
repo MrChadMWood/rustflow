@@ -242,9 +242,12 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
     assert_eq!(j.after[1], EdgeSpec::control("b"));
     assert_ne!(a.definition, b.definition);
     assert_eq!(lowered.request.run.as_deref(), Some("nightly"));
+    // A hand-written frame names no module: the source is a one-file bundle
+    // of the default module.
     let code: Value = serde_json::from_str(&lowered.code).unwrap();
-    assert_eq!(code["kind"], "python-source/1");
-    assert_eq!(code["source"], SOURCE);
+    assert_eq!(code["kind"], "python-bundle/1");
+    assert_eq!(code["module"], DEFAULT_MODULE);
+    assert_eq!(code["files"]["flow_plan.py"], SOURCE);
 
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     let submitted = engine.submit(&lowered.plan, &lowered.request).unwrap();
@@ -995,7 +998,8 @@ const CUSTOMER: &str = r#"{"dw:customer":{"roles":{"key":["customer_id"],"valid_
 
 /// SC03: a plan without structure lowers exactly as before structural
 /// columns: no `structure` member in the stored document and the inputs
-/// digest of the earlier formula, so its revision is unchanged.
+/// digest of the earlier formula, so its revision is the one it had before
+/// structural columns (pinned with the `python-task/v2` definitions).
 #[test]
 fn a_plan_without_structure_keeps_its_document_and_revision() {
     let plan = parse(&frame(&CHAIN));
@@ -1013,7 +1017,7 @@ fn a_plan_without_structure_keeps_its_document_and_revision() {
     }
     assert_eq!(
         lowered.plan.revision(),
-        "sha256:1b108ccafe33b09241eb9c43d647dbac053ee38060879f42557972de5dd8bc81",
+        "sha256:2a253c4d02ccc4f70d57a2a91c976ed6fc34a11c2eb8b39941e7acb3c808f3d0",
         "the revision of a plan without structure changed"
     );
 }
@@ -1109,4 +1113,167 @@ fn structure_refusals_name_the_task_role_and_asset() {
         assert!(refusal.message.contains(part), "{}", refusal.message);
     }
     assert!(structure_refusals(&structured(CUSTOMER, &[r#"{"name":"a","inputs":{}}"#])).is_empty());
+}
+
+/// The code reference a plan lowers to, and what the task definitions commit to.
+#[test]
+fn lowering_names_the_module_and_definitions_commit_to_the_code() {
+    let named = |code: &str| {
+        let raw = frame(&[r#"{"name":"a","inputs":{}}"#]);
+        parse(&format!("{},\"code\":{code}}}", &raw[..raw.len() - 1]))
+    };
+    let bundle = lower(&named(r#"{"module":"orders"}"#), None).unwrap();
+    let code = CodeRef::parse(&bundle.code).unwrap();
+    assert_eq!(code, CodeRef::single_file("orders", SOURCE));
+    // Module-level code is a property of the source, not of the reference.
+    let open = lower(&named(r#"{"module":"orders","open_scope":true}"#), None).unwrap();
+    assert_eq!(open.plan.revision(), bundle.plan.revision());
+    // Another module name or another source is another definition.
+    let other = lower(&named(r#"{"module":"billing"}"#), None).unwrap();
+    assert_ne!(
+        other.plan.tasks[0].definition,
+        bundle.plan.tasks[0].definition
+    );
+    let mut edited = named(r#"{"module":"orders"}"#);
+    edited.source.push_str("LIMIT = 1\n");
+    assert_ne!(
+        lower(&edited, None).unwrap().plan.tasks[0].definition,
+        bundle.plan.tasks[0].definition
+    );
+    // An installed module commits to its source digest and distribution.
+    let digest = "ab".repeat(32);
+    let installed = |distribution: &str| {
+        lower(
+            &named(&format!(
+                r#"{{"module":"pkg.flows","installed":{{"sha256":"{digest}"{distribution}}}}}"#
+            )),
+            None,
+        )
+        .unwrap()
+    };
+    let bare = installed("");
+    assert_eq!(
+        CodeRef::parse(&bare.code).unwrap(),
+        CodeRef::Installed {
+            module: "pkg.flows".into(),
+            sha256: digest.clone(),
+            distribution: None,
+        }
+    );
+    // The installed plan carries no source.
+    assert!(!bare.code.contains("def a"));
+    let versioned = installed(r#","distribution":{"name":"pkg","version":"1.2"}"#);
+    assert_ne!(
+        versioned.plan.tasks[0].definition,
+        bare.plan.tasks[0].definition
+    );
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&bundle.plan, &bundle.request).unwrap();
+    engine.submit(&bare.plan, &bare.request).unwrap();
+}
+
+/// Only the engine imports a module: old routes refuse module-level code
+/// and installed modules, which they cannot run.
+#[test]
+fn module_level_code_and_installed_modules_are_refused_on_old_routes() {
+    let with = |code: &str| {
+        let raw = frame(&[r#"{"name":"a","inputs":{}}"#]);
+        format!("{},\"code\":{code}}}", &raw[..raw.len() - 1])
+    };
+    let plain = with(r#"{"module":"orders"}"#);
+    assert!(routed(&plain, true).is_ok());
+    assert!(routed(&plain, false).is_ok());
+    for refused in [
+        with(r#"{"module":"orders","open_scope":true}"#),
+        with(&format!(
+            r#"{{"module":"orders","installed":{{"sha256":"{}"}}}}"#,
+            "0".repeat(64)
+        )),
+    ] {
+        assert!(routed(&refused, true).is_ok());
+        assert_eq!(
+            routed(&refused, false).err().unwrap(),
+            ["MODULE_CODE_UNSUPPORTED_HERE"]
+        );
+    }
+    // An unknown field of the naming is malformed on every route.
+    assert!(Plan::parse(with(r#"{"module":"orders","path":"x"}"#).as_bytes()).is_err());
+}
+
+/// A linked run's task that keeps its parent's definition keeps the
+/// parent's code with it, and the same source resumes the linked run with
+/// exactly its stored revision. Without the static comparison (no Python)
+/// an edited source keeps nothing.
+#[test]
+fn kept_definitions_keep_their_code_and_resume_reproduces_the_revision() {
+    let lowered = |source: &str| {
+        let mut plan = parse(&frame(&CHAIN));
+        plan.source = source.to_owned();
+        lower(&plan, None).unwrap()
+    };
+    let grandparent = lowered(SOURCE);
+    let edited = format!("{SOURCE}# edited\n");
+    let parent = lowered(&edited);
+    // Same code: every same-named task keeps its stored definition, and the
+    // plan's code stays the plain reference.
+    let mut same = lowered(&edited);
+    keep_definitions(&mut same, &parent.plan, None);
+    assert_eq!(same.plan.revision(), parent.plan.revision());
+    assert_eq!(same.code, parent.code);
+    // Edited code and no comparison: nothing is kept.
+    let mut fresh = lowered(&edited);
+    keep_definitions(&mut fresh, &grandparent.plan, None);
+    assert_eq!(fresh.plan.revision(), parent.plan.revision());
+    // A stored linked plan whose `a` and `c` kept the grandparent's code
+    // (as the comparison would decide for an unchanged function).
+    let kept = |tasks: &[&str]| -> PlanSpec {
+        let mut plan = parent.plan.clone();
+        for task in &mut plan.tasks {
+            if tasks.contains(&task.task.as_str()) {
+                task.definition = grandparent
+                    .plan
+                    .tasks
+                    .iter()
+                    .find(|t| t.task == task.task)
+                    .unwrap()
+                    .definition
+                    .clone();
+            }
+        }
+        plan.code = Some(
+            PlanCode {
+                code: CodeRef::parse(&parent.code).unwrap(),
+                kept: vec![KeptCode {
+                    code: CodeRef::parse(&grandparent.code).unwrap(),
+                    tasks: tasks.iter().map(|task| (*task).to_owned()).collect(),
+                }],
+            }
+            .to_code(),
+        );
+        plan
+    };
+    let stored = kept(&["a", "c"]);
+    let mut resumed = lowered(&edited);
+    keep_definitions(&mut resumed, &stored, None);
+    assert_eq!(resumed.plan.revision(), stored.revision());
+    assert_eq!(resumed.plan.code, stored.code);
+    assert_eq!(resumed.code, stored.code.clone().unwrap());
+    let code = PlanCode::parse(&resumed.code).unwrap();
+    assert_eq!(
+        code.for_task("a"),
+        &CodeRef::parse(&grandparent.code).unwrap()
+    );
+    assert_eq!(code.for_task("b"), &CodeRef::parse(&parent.code).unwrap());
+    // A rerun of the grandparent's own source from that linked run: the
+    // kept tasks are on the plan's own code again, and without a comparison
+    // the other one takes the new definition.
+    let mut back = lowered(SOURCE);
+    keep_definitions(&mut back, &stored, None);
+    let code = PlanCode::parse(&back.code).unwrap();
+    assert_eq!(code.code, CodeRef::parse(&grandparent.code).unwrap());
+    assert!(code.kept.is_empty(), "{code:?}");
+    assert_eq!(back.plan.revision(), grandparent.plan.revision());
+    // The engine admits a plan with kept code.
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&resumed.plan, &resumed.request).unwrap();
 }

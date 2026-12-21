@@ -1133,7 +1133,7 @@ def _report_line(data, started_ms, before, exc, response):
     return b""
 
 
-def main(*, private_decoder=None):
+def main(*, private_decoder=None, report=False):
     # The native runner opts in; task code never sees the request.
     report_requested = os.environ.pop("FLOW_LOCAL_WORKER_REPORT", None) == "1"
     stages = _Stages()
@@ -1186,10 +1186,11 @@ def main(*, private_decoder=None):
         stages.close()
         os._exit(2)
 
-    # Only the plain worker module splits a report line from its reply.
-    reporting = (
-        report_requested and private_decoder is None and not admitted_fixture and not deferral_fixture
-    )
+    # The plain worker module and the engine worker (`report`) split a report
+    # line from their reply.
+    reporting = report_requested and (report if private_decoder is not None else (
+        not admitted_fixture and not deferral_fixture
+    ))
     started_ms = time.time_ns() // 1_000_000
     before = _usage()
     failure = None

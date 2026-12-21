@@ -167,9 +167,12 @@ a bound asset is a change to that task: a [rerun](rerun.md) runs it and its
 dependants again. Changing the roles of an asset a task does not bind leaves
 that task's results reusable.
 
-Roles declared in the Python module are part of the module's source, and every
-task of that source changes with it. Keep roles in an assets file when you
-want a role change to rerun only the tasks that bind the asset.
+Roles declared in the Python module work the same way when the declaration
+(`name = asset(...)`, or a `Uses` alias) has its own lines. Only a task whose
+code names the declaration, or that binds the asset, runs again. A task that
+binds the asset by key and whose code did not change runs its earlier code with
+the new roles. If any other module-level code names the declaration, every task
+of the module runs again.
 
 ## Refusals
 

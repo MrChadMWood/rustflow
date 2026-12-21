@@ -8,7 +8,7 @@ mod exec_cases;
 use exec_cases::{TickingMemory, plan, submit, task};
 use flow_engine::{EdgeSpec, Engine, PlanSpec, RetryPolicy};
 use flow_runtime::exec::child::{ChildCommand, Exchange, exchange};
-use flow_runtime::exec::python::{PythonPrograms, source_code};
+use flow_runtime::exec::python::{CodeRef, KeptCode, PlanCode, PythonPrograms, bundle_code};
 use flow_runtime::exec::{
     Attempt, ExecOptions, Outcome, Program, Programs, RETURN_SLOT, RunState, Stop, StopReason,
     class, execute,
@@ -206,14 +206,12 @@ fn a_python_body_defers_and_re_enters_with_its_checkpoint() {
     use flow_artifacts::{MemoryArtifacts, Stores};
     let dir = std::env::temp_dir().join(format!("flow-exec-defer-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let python = PythonPrograms {
-        python: python(&dir),
-    };
+    let python = PythonPrograms::new(python(&dir));
     let mut poll = task("poll");
     poll.checkpoint = Some(flow_model::identity::blob_digest(b"checkpoint_v1"));
     poll.retry = Some(RetryPolicy::fixed(1, 10));
     let plan = PlanSpec {
-        code: Some(source_code(CHECKPOINT_SOURCE)),
+        code: Some(bundle_code("poll_plan", CHECKPOINT_SOURCE)),
         ..plan(vec![poll])
     };
     let memory = TickingMemory::initialize();
@@ -274,9 +272,7 @@ fn a_python_body_defers_and_re_enters_with_its_checkpoint() {
 fn python_tasks_run_through_the_same_child_path() {
     let dir = std::env::temp_dir().join(format!("flow-exec-python-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let python = PythonPrograms {
-        python: python(&dir),
-    };
+    let python = PythonPrograms::new(python(&dir));
     let data = |predecessor: &str, parameter: &str, optional| EdgeSpec {
         predecessor: predecessor.into(),
         kind: EdgeKind::Data,
@@ -292,7 +288,7 @@ fn python_tasks_run_through_the_same_child_path() {
     join.trigger_rule = TriggerRule::AllDone;
     join.after = vec![data("boom", "lost", true), data("one", "x", true)];
     let plan = PlanSpec {
-        code: Some(source_code(SOURCE)),
+        code: Some(bundle_code("plan", SOURCE)),
         ..plan(vec![task("one"), two, flaky, task("boom"), join])
     };
     let memory = TickingMemory::initialize();
@@ -365,5 +361,436 @@ fn python_tasks_run_through_the_same_child_path() {
         ref other => panic!("boom: {other:?}"),
     }
     drop(outcomes);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `plan` as run `run` with `programs`, recording each attempt's outcome.
+fn run_recorded(
+    engine: &mut Engine<flow_store_api::memory::MemoryStore>,
+    programs: &PythonPrograms,
+    plan: &PlanSpec,
+    run: &str,
+    slots: usize,
+) -> (flow_runtime::exec::RunReport, Vec<(String, Outcome)>) {
+    let run = submit(engine, plan, run);
+    let outcomes: Arc<Mutex<Vec<(String, Outcome)>>> = Arc::default();
+    let seen = outcomes.clone();
+    let python = programs.clone();
+    let recording = move |plan: &PlanSpec| -> Result<Arc<dyn Program>, String> {
+        let (inner, seen) = (python.load(plan)?, seen.clone());
+        Ok(Arc::new(move |attempt: &Attempt, stop: &Stop| {
+            let outcome = inner.run(attempt, stop);
+            seen.lock()
+                .unwrap()
+                .push((attempt.task().to_owned(), outcome.clone()));
+            outcome
+        }))
+    };
+    let options = ExecOptions {
+        slots,
+        ..ExecOptions::default()
+    };
+    let report = execute(engine, &recording, &run.run, &options).unwrap();
+    let outcomes = outcomes.lock().unwrap().clone();
+    (report, outcomes)
+}
+
+fn value_of(outcomes: &[(String, Outcome)], task: &str) -> String {
+    match outcomes
+        .iter()
+        .filter(|(name, _)| name == task)
+        .map(|(_, outcome)| outcome)
+        .collect::<Vec<_>>()[..]
+    {
+        [Outcome::Succeeded { outputs, .. }] => String::from_utf8(outputs[0].1.clone()).unwrap(),
+        ref other => panic!("{task}: {other:?}"),
+    }
+}
+
+const MODULE_SCOPE: &str = r#"
+import math as _math
+from dataclasses import dataclass
+
+from flow_sdk.local import task
+
+SCALE = 7
+OFFSETS = {"a": 1}
+_STARTS = []
+
+
+@dataclass
+class Box:
+    value: int
+
+
+def helper(x):
+    return Box(x * SCALE + OFFSETS["a"]).value
+
+
+@task
+def one():
+    return helper(6)
+
+
+@task(inputs={"x": "one"})
+def two(x):
+    return x + int(_math.sqrt(16))
+
+
+@task
+def fresh_a():
+    _STARTS.append("a")
+    return len(_STARTS)
+
+
+@task(after=["fresh_a"])
+def fresh_b():
+    _STARTS.append("b")
+    return len(_STARTS)
+"#;
+
+#[test]
+fn a_bundle_is_imported_with_its_module_scope_once_per_worker_and_each_attempt_is_fresh() {
+    let dir = std::env::temp_dir().join(format!("flow-exec-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let python = PythonPrograms::new(python(&dir));
+    let data = |predecessor: &str, parameter: &str| EdgeSpec {
+        predecessor: predecessor.into(),
+        kind: EdgeKind::Data,
+        slot: Some(RETURN_SLOT.into()),
+        parameter: Some(parameter.into()),
+        optional: false,
+    };
+    let mut two = task("two");
+    two.after = vec![data("one", "x")];
+    let mut fresh_b = task("fresh_b");
+    fresh_b.after = vec![EdgeSpec::control("fresh_a")];
+    let code = CodeRef::single_file("scope_plan", MODULE_SCOPE);
+    let plan = PlanSpec {
+        code: Some(code.to_code()),
+        ..plan(vec![task("one"), two, task("fresh_a"), fresh_b])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let (report, outcomes) = run_recorded(&mut engine, &python, &plan, "scope", 1);
+    assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+    // Module-level constants, a dataclass, a helper and an aliased import.
+    assert_eq!(value_of(&outcomes, "one"), "43");
+    assert_eq!(value_of(&outcomes, "two"), "47");
+    // One slot ran both in turn, yet neither saw the other's module state:
+    // every attempt is a fresh interpreter.
+    assert_eq!(value_of(&outcomes, "fresh_a"), "1");
+    assert_eq!(value_of(&outcomes, "fresh_b"), "1");
+    // The bundle was written once, under its digest, and Python cached its
+    // bytecode beside it for the later attempts.
+    let CodeRef::Bundle { digest, .. } = &code else {
+        unreachable!()
+    };
+    let cache = python.cache_dir().expect("a bundle was written");
+    let entries: Vec<String> = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(entries, [digest.replace(':', "-")]);
+    let bundle = cache.join(&entries[0]);
+    assert_eq!(
+        std::fs::read_to_string(bundle.join("scope_plan.py")).unwrap(),
+        MODULE_SCOPE
+    );
+    let compiled = std::fs::read_dir(bundle.join("__pycache__"))
+        .unwrap()
+        .count();
+    assert_eq!(compiled, 1);
+    // A second run of the same revision reuses the bundle.
+    let (again, _) = run_recorded(&mut engine, &python, &plan, "scope-again", 2);
+    assert_eq!(again.status.state, RunState::Succeeded);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    // The directory is private to this worker and goes with it.
+    drop(python);
+    assert!(!cache.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bundle_whose_files_do_not_match_its_digest_does_not_load() {
+    let CodeRef::Bundle { module, digest, .. } = CodeRef::single_file("plan", SOURCE) else {
+        unreachable!()
+    };
+    let tampered = CodeRef::Bundle {
+        module,
+        digest,
+        files: [("plan.py".to_owned(), "import os\n".to_owned())].into(),
+    };
+    let plan = PlanSpec {
+        code: Some(tampered.to_code()),
+        ..plan(vec![task("one")])
+    };
+    let programs = PythonPrograms::new("/nonexistent/python");
+    let refused = programs.load(&plan).err().unwrap();
+    assert!(refused.contains("digest"), "{refused}");
+    // Paths stay inside the bundle, and the bundle holds its module.
+    for files in [
+        [("../plan.py".to_owned(), String::new())],
+        [("/plan.py".to_owned(), String::new())],
+        [("other.py".to_owned(), String::new())],
+    ] {
+        let files: std::collections::BTreeMap<_, _> = files.into();
+        let code = CodeRef::Bundle {
+            module: "plan".into(),
+            digest: flow_runtime::exec::python::bundle_digest(&files),
+            files,
+        };
+        assert!(CodeRef::parse(&code.to_code()).is_err(), "{code:?}");
+    }
+    assert!(programs.cache_dir().is_none());
+}
+
+const KEPT_BEFORE: &str = r#"
+from flow_sdk.local import task
+
+VERSION = 1
+
+
+@task
+def same():
+    return VERSION
+
+
+@task
+def edited():
+    return VERSION * 10
+"#;
+
+/// A linked run's task that keeps its parent's definition runs its
+/// parent's code; every other task runs the plan's own code.
+#[test]
+fn a_task_that_keeps_earlier_code_runs_that_code() {
+    let dir = std::env::temp_dir().join(format!("flow-exec-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let python = PythonPrograms::new(python(&dir));
+    let after = KEPT_BEFORE.replace("VERSION = 1", "VERSION = 2");
+    let code = PlanCode {
+        code: CodeRef::single_file("kept_plan", &after),
+        kept: vec![KeptCode {
+            code: CodeRef::single_file("kept_plan", KEPT_BEFORE),
+            tasks: vec!["same".into()],
+        }],
+    };
+    let text = code.to_code();
+    assert_eq!(PlanCode::parse(&text).unwrap(), code);
+    assert_eq!(code.for_task("same"), &code.kept[0].code);
+    assert_eq!(code.for_task("edited"), &code.code);
+    let plan = PlanSpec {
+        code: Some(text),
+        ..plan(vec![task("edited"), task("same")])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let (report, outcomes) = run_recorded(&mut engine, &python, &plan, "kept", 2);
+    assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+    assert_eq!(value_of(&outcomes, "same"), "1");
+    assert_eq!(value_of(&outcomes, "edited"), "20");
+    // Both bundles were written, once each.
+    let cache = python.cache_dir().expect("bundles were written");
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+    // Without kept code the stored text is the plain reference.
+    assert_eq!(
+        PlanCode::single(code.code.clone()).to_code(),
+        code.code.to_code()
+    );
+    // Malformed kept code does not load: a task in two groups, the plan's
+    // own reference kept, unsorted tasks, or an empty group.
+    let other = CodeRef::single_file("kept_plan", "x = 1\n");
+    for kept in [
+        vec![
+            KeptCode {
+                code: code.kept[0].code.clone(),
+                tasks: vec!["same".into()],
+            },
+            KeptCode {
+                code: other.clone(),
+                tasks: vec!["same".into()],
+            },
+        ],
+        vec![KeptCode {
+            code: code.code.clone(),
+            tasks: vec!["same".into()],
+        }],
+        vec![KeptCode {
+            code: other.clone(),
+            tasks: vec!["z".into(), "a".into()],
+        }],
+        vec![KeptCode {
+            code: other.clone(),
+            tasks: Vec::new(),
+        }],
+    ] {
+        let text = serde_json::json!({
+            "kind": "python-plan/1", "code": code.code, "kept": kept,
+        })
+        .to_string();
+        assert!(PlanCode::parse(&text).is_err(), "{text}");
+    }
+    let empty = serde_json::json!({"kind": "python-plan/1", "code": code.code, "kept": []});
+    assert!(PlanCode::parse(&empty.to_string()).is_err());
+    drop(python);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const INSTALLED: &str = r#"
+from flow_sdk.local import task
+
+BASE = 40
+
+
+@task
+def answer():
+    return BASE + 2
+"#;
+
+#[test]
+fn an_installed_module_runs_only_while_it_is_the_submitted_code() {
+    use flow_model::identity::{hex, sha256_bytes};
+    let dir = std::env::temp_dir().join(format!("flow-exec-installed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let interpreter = python(&dir);
+    let lib = std::fs::read_dir(dir.join("lib"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let module = lib.join("site-packages/installed_flows.py");
+    std::fs::write(&module, INSTALLED).unwrap();
+    let python = PythonPrograms::new(interpreter);
+    let plan = PlanSpec {
+        code: Some(
+            CodeRef::Installed {
+                module: "installed_flows".into(),
+                sha256: hex(&sha256_bytes(INSTALLED.as_bytes())),
+                distribution: None,
+            }
+            .to_code(),
+        ),
+        ..plan(vec![task("answer")])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let (report, outcomes) = run_recorded(&mut engine, &python, &plan, "installed", 1);
+    assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+    assert_eq!(value_of(&outcomes, "answer"), "42");
+    // Nothing was written: the worker imports the installed module.
+    assert!(python.cache_dir().is_none());
+    // Another module under the same name is not the submitted definition:
+    // the body does not start.
+    std::fs::write(&module, INSTALLED.replace("40", "41")).unwrap();
+    let (report, outcomes) = run_recorded(&mut engine, &python, &plan, "changed", 1);
+    assert_eq!(report.status.state, RunState::Failed);
+    assert!(
+        matches!(
+            &outcomes[..],
+            [(_, Outcome::Failed { class: found, body_started: flow_engine::BodyStarted::No, .. })]
+                if found == class::PROGRAM_UNAVAILABLE
+        ),
+        "{outcomes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SLOW: &str = r#"
+import time
+
+from flow_sdk.local import task
+
+PAUSE = 0.3
+
+
+def _pause(value):
+    time.sleep(PAUSE)
+    return value
+
+
+@task
+def t0():
+    return _pause(0)
+
+
+@task
+def t1():
+    return _pause(1)
+
+
+@task
+def t2():
+    return _pause(2)
+
+
+@task
+def t3():
+    return _pause(3)
+
+
+@task
+def t4():
+    return _pause(4)
+
+
+@task
+def t5():
+    return _pause(5)
+"#;
+
+#[test]
+fn two_workers_with_separate_code_caches_share_one_run() {
+    // The plan document is all the workers share: each writes the bundle
+    // into its own private directory from the stored plan.
+    let dir = std::env::temp_dir().join(format!("flow-exec-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let interpreter = python(&dir);
+    let workers = [
+        PythonPrograms::new(&interpreter),
+        PythonPrograms::new(&interpreter),
+    ];
+    let names: Vec<String> = (0..6).map(|n| format!("t{n}")).collect();
+    let plan = PlanSpec {
+        code: Some(bundle_code("slow_plan", SLOW)),
+        ..plan(names.iter().map(|name| task(name)).collect())
+    };
+    let memory = TickingMemory::initialize();
+    let run = submit(
+        &mut Engine::open(memory.store.clone()).unwrap(),
+        &plan,
+        "two",
+    );
+    let barrier = std::sync::Barrier::new(2);
+    let reports = std::thread::scope(|scope| {
+        let handles = workers.each_ref().map(|programs| {
+            let (store, barrier, run) = (memory.store.clone(), &barrier, &run.run);
+            scope.spawn(move || {
+                let mut engine = Engine::open(store).unwrap();
+                barrier.wait();
+                let options = ExecOptions {
+                    slots: 2,
+                    ..ExecOptions::default()
+                };
+                execute(&mut engine, programs, run, &options).unwrap()
+            })
+        });
+        handles.map(|handle| handle.join().unwrap())
+    });
+    for report in &reports {
+        assert_eq!(report.status.state, RunState::Succeeded, "{reports:?}");
+        assert!(
+            report.worker.succeeded > 0,
+            "both workers ran tasks: {reports:?}"
+        );
+    }
+    assert_eq!(reports[0].worker.succeeded + reports[1].worker.succeeded, 6);
+    let [a, b] = workers
+        .each_ref()
+        .map(|programs| programs.cache_dir().unwrap());
+    assert_ne!(a, b);
+    assert!(!a.starts_with(&b) && !b.starts_with(&a));
+    drop(workers);
     let _ = std::fs::remove_dir_all(&dir);
 }

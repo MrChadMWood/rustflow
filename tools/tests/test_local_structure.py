@@ -285,6 +285,38 @@ class WorkerDelivery(Folder):
             self.run_task("load", {"rows": 3}, None)
 
 
+class EngineWorkerDelivery(Folder):
+    """SC04 on the execution engine's worker: views come from the request."""
+
+    def run_task(self, task, inputs, bound):
+        from flow_sdk import _engine_worker
+
+        bundle = self.directory / "bundle"
+        bundle.mkdir(exist_ok=True)
+        (bundle / "structure_bundle.py").write_text(_DAG, encoding="utf-8")
+        request = {
+            "version": 1, "task": task, "inputs": inputs, "retry": False,
+            "code": {"kind": "bundle", "path": str(bundle), "module": "structure_bundle"},
+        }
+        if bound is not None:
+            request["bound"] = bound
+        self.addCleanup(sys.modules.pop, "structure_bundle", None)
+        self.addCleanup(lambda: str(bundle) in sys.path and sys.path.remove(str(bundle)))
+        return _engine_worker._decode_request(local._encode(request))()
+
+    def test_bodies_receive_views_from_the_request(self):
+        bound = {"target": {"key": "dw:dim_customer", "roles": _ROLES}}
+        self.assertEqual(self.run_task("load", {"rows": 3}, bound),
+                         {"version": 1, "status": "succeeded", "value": 3 + 1 + 100})
+        self.assertEqual(
+            self.run_task("audit", {}, {"other": {"key": "dw:dim_customer", "roles": {"key": "id"}}}),
+            {"version": 1, "status": "succeeded", "value": 1},
+        )
+        for bad in ({}, {"rows": {"key": "dw:x", "roles": {}}}, {"target": {"key": "x", "roles": {}}},
+                    {"target": {"key": "dw:x"}}, {"target": {"key": "dw:x", "roles": {"key": 3}}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.run_task("load", {"rows": 3}, bad)
+
 @unittest.skipUnless(_native(), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class Native(Folder):
     """The native YAML parser, plan check, submit, run, inspect and catalog."""
@@ -470,6 +502,44 @@ class Native(Folder):
                            "changed")
         self.assertEqual((changed["load"], changed["audit"]), ("run", "run"))
 
+
+    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
+    def test_python_role_change_recomputes_only_tasks_that_use_it(self):
+        # SC05 with Python declarations: a role change of one asset does not
+        # change every task of the module. A task that names the declaration
+        # runs its new code; a task bound by key keeps its definition, and so
+        # its parent's code, and runs again because its roles changed; the
+        # others reuse the parent's results.
+        source = _DAG + (
+            "\n\n@task\ndef side():\n    return 0\n"
+            '\n\n@task(bind={"probe": "dw:dim_customer"})\n'
+            "def which(probe):\n    return len(open(__file__, encoding='utf-8').read())\n"
+        )
+        self.source.write_text(source, encoding="utf-8")
+        local.run(self.source, self.db, run_id="parent")
+        from flow_sdk import _local_engine_rerun
+
+        def rerun(text, **options):
+            self.source.write_text(text, encoding="utf-8")
+            return _local_engine_rerun.rerun(self.source, "parent", ["side"], db=self.db, **options)
+
+        def decision(text):
+            report = rerun(text, dry_run=True)
+            actions = {row["task"]: row["action"] for row in report["decision"]["tasks"]}
+            return tuple(actions[name] for name in ("extract", "load", "audit", "which"))
+
+        other = source.replace('"order_id"', '"order_key"')
+        self.assertEqual(decision(other), ("bind", "bind", "bind", "bind"))
+        roles = source.replace('"valid_from": ["valid_from"]', '"valid_from": ["loaded_at"]')
+        self.assertEqual(decision(roles), ("bind", "run", "run", "run"))
+        # Any other module byte is shared by every task.
+        shared = source.replace("\n\n@task\ndef extract", "\nLIMIT = 1\n\n@task\ndef extract")
+        self.assertEqual(decision(shared), ("run", "run", "run", "run"))
+        report = rerun(roles, run_id="child")
+        values = {name: task.get("value") for name, task in report["report"]["tasks"].items()}
+        # `load` ran the new module; `which` ran the parent's module text.
+        self.assertEqual((values["load"], values["audit"], values["which"]),
+                         (3 + 1 + 90, 2, len(source)))
 
 if __name__ == "__main__":
     unittest.main()

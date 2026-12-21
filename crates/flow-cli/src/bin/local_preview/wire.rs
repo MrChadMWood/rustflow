@@ -28,8 +28,9 @@ pub(super) const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
 /// Source bound of the specialized single-source routes (typed configuration,
 /// capture workspaces and YAML materialization).
 pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
-/// Source bound of one ordinary plan. Each attempt's task process receives
-/// and loads the whole source, so attempt cost grows with it.
+/// Source bound of one ordinary plan. On the execution engine an attempt
+/// imports the plan's module from its worker's bundle cache (compiled once
+/// per worker process); the module's top level still runs per attempt.
 pub(super) const MAX_PLAN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// One bounded wire message other than a whole plan (repair proposals,
 /// placement files, worker replies).
@@ -526,6 +527,50 @@ pub struct Plan {
     /// Structural columns: asset key to its declared roles.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, flow_engine::structure::AssetStructure>,
+    /// How the execution engine names the plan's code: the module the SDK
+    /// read `source` from, or an installed module. Old routes ignore it and
+    /// re-execute `source`; it is not part of their graph digest.
+    #[serde(default, skip_serializing, deserialize_with = "present_code")]
+    pub code: Option<CodeName>,
+}
+
+/// The SDK's code naming of a plan (`Plan::code`).
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CodeName {
+    /// The module the tasks are functions of.
+    pub module: String,
+    /// The source has module-level statements besides imports, functions
+    /// and the literal `infer_inputs`/`budgets` settings. Only the execution
+    /// engine imports a module; old routes refuse it.
+    #[serde(default)]
+    pub open_scope: bool,
+    /// The module is installed in the workers' environment rather than
+    /// carried by the plan as a source bundle.
+    #[serde(default, deserialize_with = "present_installed")]
+    pub installed: Option<InstalledModule>,
+}
+
+/// An installed module: the lowercase hex SHA-256 of its source file at
+/// submission, and its distribution when known.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledModule {
+    pub sha256: String,
+    #[serde(default)]
+    pub distribution: Option<flow_runtime::exec::python::Distribution>,
+}
+
+fn present_code<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<CodeName>, D::Error> {
+    Object::<CodeName>::deserialize(d).map(|Object(code)| Some(code))
+}
+
+fn present_installed<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<InstalledModule>, D::Error> {
+    Object::<InstalledModule>::deserialize(d).map(|Object(installed)| Some(installed))
 }
 
 fn present_keyed_child<'de, D: Deserializer<'de>>(

@@ -87,6 +87,39 @@ class TaskChanges(unittest.TestCase):
             ["a", "b", "c", "d"],
         )
 
+    def test_role_declarations_change_only_tasks_that_name_them(self):
+        declared = PARENT.replace("LIMIT = 3\n", (
+            'LIMIT = 3\n'
+            'customer = asset("dw:customer", roles={"key": "id"})\n'
+            'orders = asset("dw:orders", roles={"key": "id"})\n'
+            'Key = Annotated[AssetView, Uses(match="key")]\n'
+        )).replace("def c(y):\n    return y * 2", "def c(y, t: Key = customer):\n    return y * 2")
+
+        def changed(source):
+            return names(unchanged(declared, source, ["a", "b", "c", "d"]))
+
+        self.assertEqual(changed(declared), [])
+        # Only c names customer (and Key); no task names orders.
+        self.assertEqual(changed(declared.replace('roles={"key": "id"})\nord', 'roles={"key": "cid"})\nord')), ["c"])
+        self.assertEqual(changed(declared.replace('"dw:orders", roles={"key": "id"}', '"dw:orders", roles={"key": "oid"}')), [])
+        self.assertEqual(changed(declared.replace('match="key"', 'filter="key"')), ["c"])
+        # A shared statement that reads a declaration shares its changes.
+        reads = declared.replace("LIMIT = 3\n", "LIMIT = 3\nALL = [orders]\n", 1)
+        self.assertEqual(
+            names(unchanged(reads, reads.replace('roles={"key": "id"})\nKey', 'roles={"key": "oid"})\nKey'),
+                            ["a", "b", "c", "d"])),
+            ["a", "b", "c", "d"],
+        )
+        # A name declared twice is ordinary shared module code.
+        twice = declared + 'orders = asset("dw:orders", roles={"key": "id"})\n'
+        self.assertEqual(
+            names(unchanged(twice, twice.replace('"dw:orders", roles={"key": "id"}', '"dw:orders", roles={"key": "x"}', 1),
+                            ["a", "b", "c", "d"])),
+            ["a", "b", "c", "d"],
+        )
+        # Adding or removing a declaration changes the module layout.
+        self.assertEqual(changed(PARENT), ["a", "b", "c", "d"])
+
     def test_child_protocol(self):
         def call(request):
             return subprocess.run(

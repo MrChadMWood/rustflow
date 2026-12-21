@@ -118,6 +118,7 @@ class LocalPlanning(unittest.TestCase):
                     {"name": "flag", "inputs": {}},
                     {"name": "absent", "inputs": {}},
                 ],
+                "code": {"module": "pipeline"},
             },
         )
 
@@ -155,17 +156,17 @@ class LocalPlanning(unittest.TestCase):
             db = Path(folder) / "db"
             effect = f"open({str(marker)!r}, 'w').close()"
             invalid = {
-                "module effect": effect + "\n",
                 "unsupported option": "@task(retries=2)\ndef bad(): pass\n",
                 "aliased RetryTask": "from flow_sdk.local import RetryTask as retry\n",
                 "unsupported local import": "from flow_sdk.local import resume\n",
-                "unsupported decorator": f"@({effect})\ndef bad(): pass\n",
                 "default": f"def helper(arg={effect}): pass\n",
                 "annotation": f"def helper(arg: {effect}): pass\n",
                 "nested decorator": "def helper():\n    @task\n    def bad(): pass\n",
-                "non-stdlib import": "import nonexistent_nonstdlib\n",
-                "wildcard": "from math import *\n",
                 "relative import": "from . import something\n",
+                "nested task": "if True:\n    @task\n    def bad(): pass\n",
+                "task in a class": "class Box:\n    @task\n    def bad(self): pass\n",
+                "rebound task": "source = 1\n",
+                "rebound task name": "from flow_sdk.local import resume as task\n",
                 "rebind": "import math as task\n",
                 "duplicate": "def source(): pass\n",
                 "async": "@task\nasync def bad(): pass\n",
@@ -225,6 +226,41 @@ class LocalPlanning(unittest.TestCase):
                 native.assert_not_called()
             self.assertFalse(db.exists())
             self.assertFalse(marker.exists())
+
+    def test_module_level_code_is_planned_without_running_it(self):
+        # Constants, other imports and decorated helpers are ordinary Python
+        # on the execution engine, which imports the module in each attempt.
+        # Planning reads the source only: nothing at module scope runs.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pipeline.py"
+            marker = Path(folder) / "marker"
+            effect = f"open({str(marker)!r}, 'w').close()"
+            for reason, suffix in {
+                "module effect": effect + "\n",
+                "constant": "LIMIT = {'rows': 10}\n",
+                "class": "class Box:\n    size = 1\n",
+                "other decorator": f"@({effect})\ndef helper(): pass\n",
+                "non-stdlib import": "import nonexistent_nonstdlib\n",
+                "wildcard": "from math import *\n",
+            }.items():
+                with self.subTest(reason=reason):
+                    path.write_text(_VALID + suffix, encoding="utf-8")
+                    _, frame = local._run_request(path, Path(folder) / "db", 1)
+                    plan = json.loads(frame)
+                    self.assertEqual(plan["code"], {"module": "pipeline", "open_scope": True})
+                    self.assertEqual([task["name"] for task in plan["tasks"]], ["source"])
+                    self.assertEqual(local.plan(path), {"version": 1, "tasks": plan["tasks"]})
+            self.assertFalse(marker.exists())
+            path.write_text(_VALID, encoding="utf-8")
+            _, frame = local._run_request(path, Path(folder) / "db", 1)
+            self.assertEqual(json.loads(frame)["code"], {"module": "pipeline"})
+            # A file name that is not a usable module name keeps the default.
+            for name in ("my-plan.py", "json.py", "class.py", "flow_sdk.py"):
+                with self.subTest(name=name):
+                    other = Path(folder) / name
+                    other.write_text(_VALID, encoding="utf-8")
+                    _, frame = local._run_request(other, Path(folder) / "db", 1)
+                    self.assertEqual(json.loads(frame)["code"], {"module": "flow_plan"})
 
     def test_limits_and_inspect_never_reads_source(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -631,6 +667,7 @@ class LocalCommands(unittest.TestCase):
                     "inputs": {"flag": "source"},
                 },
             ],
+            "code": {"module": "dag"},
         }
         report = {
             "version": 1,
@@ -1098,7 +1135,7 @@ class LocalArtifacts(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index("--artifact-root") + 1], str(self.root))
                 plan = json.loads(sdk.kwargs["input"])
                 self.assertIs(plan.pop("artifacts"), True)
-                self.assertEqual(set(plan), {"version", "source", "tasks"})
+                self.assertEqual(set(plan), {"version", "source", "tasks", "code"})
 
         cmd, _ = local._run_request(self.source, "db", 1, artifact_root="cas")
         self.assertEqual(cmd[cmd.index("--artifact-root") + 1], str(Path.cwd() / "cas"))

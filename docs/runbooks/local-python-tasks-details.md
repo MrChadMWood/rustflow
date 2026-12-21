@@ -9,7 +9,9 @@ A source file declares synchronous tasks with `@task` or
 `@task(inputs={"parameter": "upstream_task"})`. In the mapping, each key is a
 function parameter and each value names the task that supplies its input.
 Module scope admits imports, function definitions, an optional docstring, and
-the optional literal `infer_inputs` setting.
+the optional literal `infer_inputs` setting. On the execution engine it may
+also hold constants, classes and helpers: each attempt imports the file as a
+module in a fresh interpreter, so that code runs once per attempt.
 Inputs and successful returns are `None`, `bool`, or signed 64-bit integers.
 Run only trusted Python source and imports; the preview is not a sandbox.
 

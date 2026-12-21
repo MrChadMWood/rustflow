@@ -91,9 +91,13 @@ in place of `--db run.sqlite`.
 ## Change the code
 
 `flow rerun` reads the source file you give it, which may differ from the
-original. Any change to the file, even in one task's body, counts as a change
-to every task: each task then runs again with `"reason": "changed"`, and
-nothing is reused. Preview with `--dry-run` to see what will run.
+original. A task runs again with `"reason": "changed"` when its own function
+changed, or a task function it names. A change anywhere else in the file, such
+as an import, a helper, a constant or a comment between tasks, changes every
+task. Tasks after a changed task run again because their inputs may change. A
+task whose code did not change keeps the original definition. If it has to
+run again, it runs the original code, so its result never comes from a mix of
+old and new code. Preview with `--dry-run` to see what will run.
 
 ## Continue a rerun after the runner stops
 

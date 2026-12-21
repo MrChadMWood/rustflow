@@ -29,6 +29,7 @@ use flow_model::native_task::{
     Cancellation, InvocationId, MAX_DISCOVERY_PAGE, RunCancellationOutcome, valid_key,
 };
 use flow_model::ordinary_retry::RetryBackoff;
+use flow_runtime::exec::python::{CodeRef, KeptCode, PlanCode};
 use flow_store_api::{
     AttemptRow, EdgeKind, InvocationRow, InvocationState, RunRow, Store, StoreError,
 };
@@ -150,8 +151,8 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Face
 pub struct Lowered {
     pub plan: PlanSpec,
     pub request: RunRequest,
-    /// The program description the worker loop runs, also stored as
-    /// `PlanSpec.code`: `{"kind":"python-source/1","source":...}`.
+    /// The code reference the worker loop imports, also stored as
+    /// `PlanSpec.code` (`flow_runtime::exec::python::CodeRef`).
     #[cfg_attr(not(test), allow(dead_code))]
     pub code: String,
 }
@@ -163,7 +164,8 @@ fn digest(domain: &str, value: &Value) -> String {
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
 /// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
 pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
-    let source = blob_digest(plan.source.as_bytes());
+    let code = code_ref(plan);
+    let identity = code.identity();
     let mut tasks = Vec::with_capacity(plan.tasks.len());
     for task in &plan.tasks {
         let trigger_rule = match task.trigger_rule {
@@ -192,8 +194,8 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         tasks.push(TaskSpec {
             task: task.name.clone(),
             definition: digest(
-                "rustflow/python-task/v1",
-                &json!({"source": source, "task": task.name}),
+                "rustflow/python-task/v2",
+                &json!({"code": identity, "module": code.module(), "task": task.name}),
             ),
             inputs: digest("rustflow/python-inputs/v1", &task_inputs(plan, task)),
             outputs: vec![SlotContract {
@@ -224,7 +226,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
-    let code = flow_runtime::exec::python::source_code(&plan.source);
+    let code = code.to_code();
     Ok(Lowered {
         plan: PlanSpec {
             tasks,
@@ -242,53 +244,112 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     })
 }
 
-/// The Python source a stored plan document runs, if it is one.
-fn stored_source(plan: &PlanSpec) -> Option<String> {
-    let code: Value = serde_json::from_str(plan.code.as_deref()?).ok()?;
-    Some(code.get("source")?.as_str()?.to_owned())
+/// The text of a bundle's module file; an installed module has none here.
+fn module_text(code: &CodeRef) -> Option<&str> {
+    let CodeRef::Bundle { module, files, .. } = code else {
+        return None;
+    };
+    let path = module.replace('.', "/");
+    files
+        .get(&format!("{path}.py"))
+        .or_else(|| files.get(&format!("{path}/__init__.py")))
+        .map(String::as_str)
 }
 
 /// Give each task of `lowered` whose code is unchanged from the stored plan
 /// `earlier` that plan's definition, so a run of an edited source can reuse
-/// its accepted outcomes task by task. With the same source every
-/// same-named task keeps its stored definition; with an edited one only
-/// the tasks the static `_task_changes` child (under `python`) finds
-/// unchanged. A task's code is its decorated top-level function, and every
-/// other module byte is shared by all tasks.
+/// its accepted outcomes task by task. A task's code is its decorated
+/// top-level function, and every other module byte is shared by all tasks:
+/// the static `_task_changes` child (under `python`) compares the module
+/// text a task ran in `earlier` with the new module text. With the same
+/// code every same-named task keeps its stored definition.
+///
+/// A definition commits to its code identity, so a task that keeps an
+/// earlier definition also keeps the earlier code it ran
+/// (`PlanCode::kept`): it never runs new code under the earlier definition,
+/// and an earlier run's results are reused only for the code that made
+/// them. An installed module is compared by identity only.
 pub(super) fn keep_definitions(lowered: &mut Lowered, earlier: &PlanSpec, python: Option<&Path>) {
-    let Some(before) = stored_source(earlier) else {
+    let Some(before) = earlier
+        .code
+        .as_deref()
+        .and_then(|code| PlanCode::parse(code).ok())
+    else {
         return;
     };
-    let after = stored_source(&lowered.plan).unwrap_or_default();
+    let Some(after) = lowered
+        .plan
+        .code
+        .as_deref()
+        .and_then(|code| PlanCode::parse(code).ok())
+    else {
+        return;
+    };
+    // A resume, or a rerun of the parent's own code, keeps every task's
+    // stored definition and code as they were.
+    let same = before.code == after.code;
     let stored: BTreeMap<&str, &str> = earlier
         .tasks
         .iter()
         .map(|task| (task.task.as_str(), task.definition.as_str()))
         .collect();
-    let names: Vec<&str> = lowered
-        .plan
-        .tasks
-        .iter()
-        .map(|task| task.task.as_str())
-        .filter(|task| stored.contains_key(task))
-        .collect();
-    let unchanged: Vec<bool> = if before == after {
-        vec![true; names.len()]
-    } else if let Some(python) = python {
-        super::child::unchanged_tasks(python, &before, &after, &names)
-    } else {
-        return;
-    };
-    let keep: BTreeMap<String, String> = names
-        .iter()
-        .zip(unchanged)
-        .filter(|(_, same)| *same)
-        .map(|(task, _)| ((*task).to_owned(), stored[task].to_owned()))
-        .collect();
+    // The tasks both plans have, by the earlier code each ran.
+    let mut ran: Vec<(&CodeRef, Vec<&str>)> = Vec::new();
+    for task in &lowered.plan.tasks {
+        let name = task.task.as_str();
+        if !stored.contains_key(name) {
+            continue;
+        }
+        let code = before.for_task(name);
+        match ran.iter_mut().find(|(group, _)| *group == code) {
+            Some((_, names)) => names.push(name),
+            None => ran.push((code, vec![name])),
+        }
+    }
+    let mut keep: BTreeMap<String, String> = BTreeMap::new();
+    let mut kept = Vec::new();
+    for (code, names) in ran {
+        let unchanged: Vec<bool> = if same || *code == after.code {
+            vec![true; names.len()]
+        } else if let (Some(python), Some(earlier_text), Some(text)) =
+            (python, module_text(code), module_text(&after.code))
+        {
+            super::child::unchanged_tasks(python, earlier_text, text, &names)
+        } else {
+            vec![false; names.len()]
+        };
+        let names: Vec<&str> = names
+            .into_iter()
+            .zip(unchanged)
+            .filter_map(|(name, same)| same.then_some(name))
+            .collect();
+        for name in &names {
+            keep.insert((*name).to_owned(), stored[name].to_owned());
+        }
+        if *code != after.code && !names.is_empty() {
+            let mut tasks: Vec<String> = names.into_iter().map(str::to_owned).collect();
+            tasks.sort_unstable();
+            kept.push(KeptCode {
+                code: code.clone(),
+                tasks,
+            });
+        }
+    }
     for task in &mut lowered.plan.tasks {
         if let Some(definition) = keep.get(&task.task) {
             task.definition.clone_from(definition);
         }
+    }
+    if !kept.is_empty() {
+        // One order for one set of groups, so a resume reproduces the revision.
+        kept.sort_unstable_by(|a, b| a.tasks[0].cmp(&b.tasks[0]));
+        let code = PlanCode {
+            code: after.code,
+            kept,
+        }
+        .to_code();
+        lowered.plan.code = Some(code.clone());
+        lowered.code = code;
     }
 }
 
@@ -427,6 +488,30 @@ pub fn structure_json(structure: &flow_engine::plan::Structure) -> Option<Value>
         assets.insert(key.clone(), json!({"roles": asset.roles, "bound": bound}));
     }
     Some(Value::Object(assets))
+}
+
+/// The module a plan names when the SDK did not name one (a hand-written
+/// plan frame).
+pub const DEFAULT_MODULE: &str = "flow_plan";
+
+/// The plan's code reference: its installed module, or its source as a
+/// one-file bundle of the module the SDK named. A task's definition digest
+/// commits to the reference's identity, so a changed source or module is a
+/// new definition.
+pub fn code_ref(plan: &Plan) -> CodeRef {
+    match &plan.code {
+        Some(wire::CodeName {
+            module,
+            installed: Some(installed),
+            ..
+        }) => CodeRef::Installed {
+            module: module.clone(),
+            sha256: installed.sha256.clone(),
+            distribution: installed.distribution.clone(),
+        },
+        Some(name) => CodeRef::single_file(&name.module, &plan.source),
+        None => CodeRef::single_file(DEFAULT_MODULE, &plan.source),
+    }
 }
 
 /// Where an engine deployment lives.
@@ -600,7 +685,7 @@ pub struct Job<'a> {
 
 /// The boundary to the stage-2 worker loop. An implementation opens its own
 /// engine on `job.target` (`with_engine!`), and calls
-/// `flow_runtime::exec::{execute, resume}` with `PythonPrograms { python }`
+/// `flow_runtime::exec::{execute, resume}` with `PythonPrograms::new(python)`
 /// and `ExecOptions { slots, .. }`. It returns when the run settled or
 /// stopped; this module reads the outcome from the store afterwards.
 pub trait Executor: Sync {
@@ -614,9 +699,7 @@ impl Executor for WorkerLoop {
     fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
         use flow_runtime::exec::{ExecOptions, StallHook, python::PythonPrograms};
         use std::sync::Arc;
-        let programs = PythonPrograms {
-            python: job.python.to_owned(),
-        };
+        let programs = PythonPrograms::new(job.python);
         let options = ExecOptions {
             slots: job.slots,
             max_attempts: job.stop_after_attempts.map(u64::from),

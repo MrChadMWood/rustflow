@@ -10,7 +10,12 @@ retained source with the new one without importing or executing either:
   between tasks) is shared by all tasks, so any change there changes them
   all;
 - a task whose code names another task's function, or a module statement
-  that names a task function, depends on that task's code too.
+  that names a task function, depends on that task's code too;
+- a module-level asset role declaration (``Name = asset(...)``) or ``Uses``
+  alias (``Name = Annotated[..., Uses(...)]``) on its own lines is not
+  shared: only a task whose code names it, or every task when a shared
+  statement names it, depends on it. A task that binds the asset by key
+  has the roles in its inputs instead, which the engine compares itself.
 
 The request is ``{"version": 1, "parent": SOURCE, "source": SOURCE,
 "tasks": [NAME, ...]}``. The reply is one byte per requested task in
@@ -24,6 +29,8 @@ import ast
 import json
 import sys
 import warnings
+
+from . import _structure
 
 # Two plan sources (`plan_source_bytes` each) and their JSON escaping.
 _REQUEST_LIMIT = 4 * 8 * 1024 * 1024 + 4096
@@ -43,16 +50,55 @@ def _referenced(nodes):
     }
 
 
+def _declared(node):
+    """The name a structural declaration statement binds, else ``None``."""
+    if not (
+        isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        return None
+    try:
+        if (
+            _structure.asset_declaration(node.value) is None
+            and _structure.alias_declaration(node.value) is None
+        ):
+            return None
+    except ValueError:
+        return None
+    return node.targets[0].id
+
+
+def _own_lines(node, lines):
+    """Whether ``node`` starts its first line and ends its last one."""
+    tail = lines[node.end_lineno - 1][node.end_col_offset:].strip(b" \t\r\n\x0c")
+    return node.col_offset == 0 and (not tail or tail.startswith(b"#"))
+
+
 def _split(source, names):
-    """`(shared, code, refs)`: the module bytes outside the named task
-    definitions with one placeholder per task, each task's definition bytes,
-    and the names each task's code and the shared statements reference."""
+    """`(shared, code, refs, shared_refs, declarations)`: the module bytes
+    outside the named task definitions and structural declarations with one
+    placeholder per task, each task's definition bytes, the names each
+    task's code and the shared statements reference, and each structural
+    declaration's bytes by the name it binds."""
     tree = ast.parse(source, filename="<plan source>")
     # The tokenizer ends a line at CRLF, CR or LF; AST columns count UTF-8 bytes.
     lines = source.encode("utf-8").splitlines(keepends=True)
     spans = {}
+    declarations = {}
+    rebound = set()
     shared_nodes = []
     for node in tree.body:
+        declared = _declared(node)
+        if declared in declarations:
+            # A name bound twice stays shared: both statements are module bytes.
+            shared_nodes.append(declarations.pop(declared))
+            rebound.add(declared)
+        elif (
+            declared is not None and declared not in names | rebound
+            and _own_lines(node, lines)
+        ):
+            declarations[declared] = node
+            continue
         if not (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name in names
@@ -70,7 +116,10 @@ def _split(source, names):
         spans[node.name] = (first, node.end_lineno, node)
     if spans.keys() != names:
         raise _Unsplittable("a task has no top-level definition")
+    for name, node in declarations.items():
+        spans[name] = (node.lineno, node.end_lineno, node)
     ordered = sorted(spans.items(), key=lambda item: item[1][0])
+    known = names | declarations.keys()
     shared, code, refs = [], {}, {}
     cursor = 1
     for name, (first, last, node) in ordered:
@@ -79,10 +128,10 @@ def _split(source, names):
         shared.extend(lines[cursor - 1:first - 1])
         shared.append(b"\0" + name.encode("utf-8") + b"\0\n")
         code[name] = b"".join(lines[first - 1:last])
-        refs[name] = _referenced([node]) & names - {name}
+        refs[name] = _referenced([node]) & known - {name}
         cursor = last + 1
     shared.extend(lines[cursor - 1:])
-    return b"".join(shared), code, refs, _referenced(shared_nodes) & names
+    return b"".join(shared), code, refs, _referenced(shared_nodes) & known
 
 
 def unchanged(parent, source, names):
@@ -94,17 +143,21 @@ def unchanged(parent, source, names):
         after = _split(source, wanted)
     except (_Unsplittable, SyntaxError, ValueError):
         return [False] * len(names)
+    # The same placeholders in the same places: the same tasks and
+    # declarations, and every other byte equal.
     if before[0] != after[0]:
         return [False] * len(names)
-    changed = {name for name in wanted if before[1][name] != after[1][name]}
-    # Shared statements that call a task function see its new code.
-    if after[3] & changed:
+    changed = {name for name in before[1] if before[1][name] != after[1][name]}
+    # Shared statements that call a task function, or read a declaration,
+    # see its new code.
+    if (after[3] | before[3]) & changed:
         return [False] * len(names)
-    # A task that names a changed task's function changes with it.
+    # A task that names a changed task's function, or a changed declaration,
+    # changes with it.
     grew = True
     while grew:
         grew = False
-        for name in wanted - changed:
+        for name in before[1].keys() - changed:
             if after[2][name] & changed or before[2][name] & changed:
                 changed.add(name)
                 grew = True

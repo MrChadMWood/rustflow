@@ -114,9 +114,11 @@ without ready work, and start the next sweep from the first key only after a
 sweep ends. Idle polls read route rows and ready pages, not the whole plan, so
 one poll holds at most one page of candidates. Submission, resume
 verification and source-free inspection read the whole plan in one
-transaction and are linear in tasks plus edges. Each attempt still starts a
-fresh interpreter that receives the whole source, so attempt cost grows with
-source size.
+transaction and are linear in tasks plus edges. Each attempt starts a fresh
+interpreter that imports the plan's module. A worker writes the module once
+and Python compiles it once per worker, so later attempts load the compiled
+module and run its top level. Keep slow work out of module scope: it runs in
+every attempt.
 
 A plan may declare its budgets once at module scope:
 
