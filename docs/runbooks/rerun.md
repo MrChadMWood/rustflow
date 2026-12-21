@@ -20,8 +20,8 @@ flow rerun dag.py --from-db original.sqlite --task B --task C --dry-run
 ```
 
 The dry run reads the original database and checks the source file. It does
-not import your code, start a task or create anything. Its JSON report
-includes:
+not import your code, start a task or create anything. Its JSON report holds
+a `rerun` object with these fields:
 
 | Field | Meaning |
 | --- | --- |
