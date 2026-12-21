@@ -57,6 +57,14 @@ anchors across all rendered pages and the search index. External reference
 links are not crawled. The build does not rewrite sources, start a service,
 install the SDK, or require Basic Memory, Node, or an LLM.
 
+The site is built for a sub-path: `site_url` in `tools/docs_site/zensical.toml`
+(`https://mrchadmwood.github.io/rustflow/`) gives the 404 page, the canonical
+links and the sitemap the `/rustflow/` prefix, and `repo_url` adds the
+repository link to the header. The link check refuses a root-absolute link
+outside that prefix. Pages link to each other relatively, so the local server
+above works at its root; only the 404 page expects the prefix. Change
+`site_url` if the site is published elsewhere.
+
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
 and includes only the explicitly listed tutorial, guide, roadmap, contributor and
 ADR pages, plus the generated reference pages below. Pages are staged

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from html.parser import HTMLParser
 from tempfile import mkdtemp
 from urllib.parse import unquote, urlsplit
@@ -1226,8 +1227,15 @@ def check_public_source_references(sources):
                     )
 
 
-def check_site(site):
-    """Check every rendered page, including links in raw HTML and deep pages."""
+def check_site(site, site_url=""):
+    """Check every rendered page, including links in raw HTML and deep pages.
+
+    The site is served under the path of `site_url`, so a root-absolute link
+    must start with that path; a link to `site_url` itself is a link into the
+    site, not an external reference.
+    """
+    base = urlsplit(site_url)
+    prefix = base.path.rstrip("/") + "/"
     files = set()
     pages = {}
     for path in site.rglob("*"):
@@ -1249,6 +1257,14 @@ def check_site(site):
     ]:
         for tag, attr, link in links:
             url = urlsplit(link)
+            if site_url and (url.scheme, url.netloc) == (base.scheme, base.netloc):
+                if not url.path.startswith(prefix):
+                    problems.add(
+                        f"{path.relative_to(site)}: outside generated site or missing "
+                        f"target: {link}"
+                    )
+                    continue
+                url = url._replace(scheme="", netloc="")
             if (
                 tag == "a"
                 and attr == "href"
@@ -1265,7 +1281,11 @@ def check_site(site):
             elif not dest:
                 target = path
             elif dest.startswith("/"):
-                target = (site / dest.lstrip("/")).resolve()
+                target = (
+                    (site / dest.removeprefix(prefix)).resolve()
+                    if dest.startswith(prefix)
+                    else None
+                )
             else:
                 target = (path.parent / dest).resolve()
             if target not in files and target is not None:
@@ -1386,7 +1406,7 @@ def build_site(root, run):
         encoding="utf-8",
     )
     external("zensical", ["build", "--strict", "--clean"], cwd=run, stdout=sys.stderr)
-    check_site(run / "site")
+    check_site(run / "site", tomllib.loads(config)["project"].get("site_url", ""))
     (run / "site").rename(run / "public-site")
     return run / "public-site"
 
