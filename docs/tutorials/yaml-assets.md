@@ -124,8 +124,8 @@ Validation prints the parsed manifest with `"status":"ASSET_MANIFEST_VALIDATED"`
 Materialize and inspect print the same report: status `succeeded`, a
 materialization ID and a 106-byte artifact. This route materializes one task
 with no inputs and up to 2 KiB of output. The
-[YAML guide](../runbooks/yaml-dag.md#materialize-one-required-asset-from-yaml-on-sqlite)
-describes its limits.
+[`flow materialize` reference](../reference/cli/materialize.md) lists its
+options.
 
 ## Browse the catalog
 
@@ -145,8 +145,9 @@ python -m http.server --bind 127.0.0.1 --directory catalog 8000
 ```
 
 Press Ctrl+C to stop the server. The catalog needs no RustFlow process, no
-database and none of your code; the
-[screenshots](../screenshots/README.md) show what its pages look like.
+database and none of your code.
+
+![The static catalog showing a run beside its attempts](../screenshots/catalog-run-detail.png)
 
 ## Next steps
 

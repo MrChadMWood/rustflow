@@ -42,7 +42,7 @@ trusted pickle v1 handoff, or a packaged custom codec with a pinned installed
 origin. On dedicated PostgreSQL, the same placed object graph can also use
 [owned domains](postgres-preview.md#own-fixed-scheduling-domains).
 Local SQLite and dedicated Unix-socket PostgreSQL also support placement on a fresh
-[stock named-output graph](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite)
+[stock named-output graph](local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 with two required JSON v1 slots and one or two scalar consumers. If two
 consumers are present, they select distinct slots. Use a private local artifact
 root; mixed named codecs, shared workers, and versioned S3 are outside this route.
@@ -433,7 +433,7 @@ change. This offline-only named policy update is not supported on PostgreSQL.
 To start the pending consumer, resume again using the new `expected_revision`
 and a compatible online profile. Preference cannot override a hard route or
 capability requirement. If its selected object is
-missing, [restore just that slot from an exact backup](rerun.md#restore-one-named-output-slot)
+missing, [restore just that slot from an exact backup](rerun-details.md#restore-one-named-output-slot)
 before replacement. Repair works with the source and placement file offline
 and leaves the consumer pending. At admission it resolves only its pinned slot
 from the original producer receipt. A missing or corrupt selected slot produces
@@ -445,7 +445,7 @@ after all tasks succeed, or when one fanout consumer was cancelled before
 dispatch and the producer and independent sibling succeeded.
 Linked rerun remains outside this route.
 To abandon the pending consumer, use
-[source-free pre-dispatch cancellation](cancel.md#configured-stock-named-json-consumers).
+[source-free pre-dispatch cancellation](cancel-details.md#configured-stock-named-json-consumers).
 
 ### Explain a proposed placement before launch
 
@@ -633,7 +633,7 @@ or task list is needed. The new revision's workers claim queued work in those
 groups at once, while the original runner finishes its admitted task on its
 original fence and then exits incomplete (`1`), because its incarnations are
 no longer accepted. An unconfigured run adds workers with plain
-[`flow resume`](resume.md#add-workers-to-a-running-dag).
+[`flow resume`](resume-details.md#add-workers-to-a-running-dag).
 
 ### Move an ordered task group (WP08)
 
@@ -670,7 +670,7 @@ placement revision, and the replacement waits for its receipt instead of
 claiming it again.
 
 A policy edit never removes execution authority from an admitted task. To do
-that, cancel it explicitly with [`flow cancel`](cancel.md). An
+that, cancel it explicitly with [`flow cancel`](cancel-details.md). An
 admitted task becomes `held`; its original fence refuses the late result, so
 the original runner exits `2` (on PostgreSQL its bounded report shows the hold),
 and tasks that require it are `blocked`. Later policy revisions neither clear
@@ -696,7 +696,7 @@ registered workers; neither reports process liveness. Placement never falls
 back to an ineligible worker.
 
 Configured scalar Python on SQLite supports
-[one checkpoint-deferring root](resume.md#resume-an-authored-checkpoint).
+[one checkpoint-deferring root](resume-details.md#resume-an-authored-checkpoint).
 Replacement keeps the writer's placement revision, the exact checkpoint and
 its wake. A due continuation claims under the current policy.
 
@@ -714,13 +714,13 @@ Settled SQLite JSON and trusted pickle placement support
 a validated copy whose remaining tasks were never dispatched can be
 [activated under a fresh incarnation](recovery.md#activate-a-restored-cut)
 and resumed with a replacement placement.
-[Source-free per-task cancellation](cancel.md#configured-built-in-json-tasks)
+[Source-free per-task cancellation](cancel-details.md#configured-built-in-json-tasks)
 also applies to configured JSON on SQLite and dedicated local PostgreSQL;
 replacement preserves the cancellation.
 Other artifact modes, linked execution, activation of a copied configured
 scalar run, and cross-host workers are outside configured placement.
 A configured run cannot be resumed without a placement configuration.
-[Unconfigured execution](resume.md)
+[Unconfigured execution](resume-details.md)
 retains its existing behavior.
 
 Installed verification: `python3 -B tests/installed/ordinary_placement.py

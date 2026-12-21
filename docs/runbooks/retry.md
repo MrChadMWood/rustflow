@@ -1,19 +1,18 @@
-# Resume a classified retry
+# Retry failed tasks
 
-Use the composed Linux CPython preview wheel containing retry support.
-This walkthrough uses SQLite. The same commands work with a dedicated local
-PostgreSQL database over a Unix socket: follow the [connection setup](postgres-preview.md#install-run-and-inspect)
-and use `--postgres` instead of `--db run.sqlite` on **every** command.
+A task can ask RustFlow to try it again later by raising `RetryTask`, when it
+hits a condition that is safe to retry, such as a source that is not ready yet.
+The retry waits in the database, so no process has to stay running while it
+waits.
 
-## Opt in and classify a failure
+## Opt in on the task
 
-Create `dag.py` in a fresh working directory after installing the wheel:
+Create `dag.py` in a fresh working directory:
 
 ```python
 from pathlib import Path
 
-from flow_sdk.local import RetryTask
-from flow_sdk.local import task
+from flow_sdk.local import RetryTask, task
 
 
 @task
@@ -26,36 +25,33 @@ def finish(flag):
     if not Path("ready").exists():
         raise RetryTask()
     if flag is not False:
-        raise AssertionError("wrong retained input")
+        raise AssertionError("wrong input")
     return 42
 ```
 
-The policy allows **one retry** after an explicit `RetryTask` failure. Raise
-the exception only when repeating the task is safe; retry does not
-undo effects. In this example the deliberate transient condition is a missing
-file, detected before any task effect. Other exceptions are not classified as
-retryable. If a worker exits abruptly without a usable result, the task remains
-held even with a retry policy. A hold is not permission to try the task again.
+`retry={"delay_ms": 250}` allows one retry, at least 250 ms after a failure
+that raised `RetryTask`. Other exceptions are final failures. Raise
+`RetryTask` only when running the task again is safe: a retry does not undo
+anything the failed attempt already did.
 
-## Run, inspect, and resume
+A retry is not a recovery from a lost runner. If the worker disappears while
+the task runs, the task is [held](held-task.md), even with a retry policy.
 
-From the same working directory, with `ready` absent and `run.sqlite` not yet
-created:
+## Run, inspect and resume
+
+With no `ready` file and no `run.sqlite`:
 
 ```sh
 flow run dag.py --db run.sqlite --workers 2
 flow inspect --db run.sqlite
 ```
 
-The first command exits `1`, leaving no runner waiting for the delay. The
-`finish` row reports `retry_waiting` with `eligible_at_ms` (Unix epoch
-milliseconds). The `flag` row has succeeded with value `false`. `flow inspect`
-does not take a source path or dispatch tasks; it reads the retained report and
-returns `0` on a successful read.
+The run exits `1` and does not wait for the delay. `finish` reports
+`retry_waiting` with `eligible_at_ms`, the time the retry becomes eligible in
+milliseconds since the Unix epoch. `flag` has succeeded with value `false`.
 
-When `eligible_at_ms` has arrived, make the condition ready and run a separate
-command. Keep the original source bytes and the same store; a changed source
-is refused before dispatch, even if the graph looks the same.
+Once that time has passed, make the condition ready and resume with the same
+source and database:
 
 ```sh
 touch ready
@@ -63,62 +59,39 @@ flow resume dag.py --db run.sqlite --workers 1
 flow inspect --db run.sqlite
 ```
 
-`flow resume` accepts one or two local workers. Before eligibility it returns
-`1` without consuming the retry or changing its deadline. At or after eligibility
-the retry receives the already accepted `False`, without rerunning `flag`. This
-example then succeeds with `42` and exit `0`. If it raises `RetryTask` again,
-the task fails with exit `1` and no further retry is scheduled. Use `resume`,
-not a new `run`, for the existing store.
+The retry receives the stored `False` without running `flag` again, returns
+`42`, and the command exits `0`. A resume before the eligible time exits `1`
+and does not use up the retry. If the retry raises `RetryTask` again, the task
+fails and nothing more is scheduled.
 
-The equivalent SDK call is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
-or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
-report on success, raises `LocalRunIncomplete` with `.report` when work is still
-waiting or ends in reported failure, and raises `LocalCommandError` on native
-refusal.
+From Python, use `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`.
+It raises `LocalRunIncomplete`, with the report in `.report`, while the retry
+is still waiting or after a final failure.
 
-For an [scalar YAML DAG](yaml-dag.md#opt-in-to-retry),
-put the same literal policy under its producer instead of decorating the
-function. Pass `--yaml` on run and resume (or `yaml=` in the SDK); the original
-manifest bytes must match as well as the Python bytes. The policy is not
-supported on YAML selected rerun or linked resume.
-For YAML JSON, see [retry after replacing a placed cohort](yaml-dag.md#replace-the-cohort-of-a-placed-json-dag).
+In YAML, put the same `retry:` mapping under the task's entry in the manifest
+and pass `--yaml dag.yaml` on run and resume.
 
-### Use a bounded retry budget on SQLite
+## Allow more than one retry
 
-For an unconfigured SQLite scalar run or a SQLite managed-object run
-(including placed JSON), opt into more retries with
-`retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}`.
-`max_retries` counts retries **after** the initial attempt (one through three;
-default one). `backoff` is `"fixed"` (default) or `"exponential"`. The latter
-doubles the base delay for each successive retry, capped at 60 seconds. The
-store records each classified failure and its chosen eligibility time. Reopening
-or resuming early does not consume a retry or recalculate that time. Once the
-budget is exhausted, another `RetryTask` is a definitive failure.
+On SQLite, a task can allow up to three retries, with a fixed or doubling
+delay:
 
-Managed-object plans use the same scheduler. A retry can take already accepted
-objects as arguments or accept a new managed return using the retained codec.
-A failed input read, decode, encode, size check, or output write is a stage
-failure even if codec code raised `RetryTask`. A
-[linked object rerun](rerun.md#retry-tasks-inside-a-linked-object-rerun)
-keeps each selected task's exact policy and pins the accepted epoch of each
-retained producer. In an unconfigured object plan, retries
-also share the plan with `all_done` joins and `deadline_at_ms` cutoffs; the
-retried attempt that commits its object is the one a join or consumer reads.
+```python
+@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})
+def load():
+    ...
+```
 
-Dedicated PostgreSQL applies the same bounded budget to unconfigured scalar
-runs and to unconfigured object runs with a local artifact root or a
-versioned S3 `--object-store`; there each attempt uploads its own object
-version and only the accepted attempt's exact version is pinned. Placed
-PostgreSQL objects keep one fixed retry.
-Non-default policies are refused on raw bytes-artifact, configured scalar
-placement, materialization, and linked scalar rerun routes; a linked object
-rerun keeps its source's bounded budget. There is no
-jitter. Uncertain loss still does not authorize repetition.
+`max_retries` counts the retries after the first attempt (1 to 3, default 1).
+`backoff` is `"fixed"` (the default) or `"exponential"`, which doubles the
+delay for each retry, up to 60 seconds. The database records each failure and
+its next eligible time; resuming early does not use up a retry or move that
+time. Once the retries are used up, another `RetryTask` is a final failure.
 
-### Set an absolute cutoff on a task
+## Set a deadline on a task
 
-On an unconfigured scalar or managed-object SQLite or dedicated
-PostgreSQL DAG, add `deadline_at_ms` to `@task`:
+`deadline_at_ms` sets an absolute cutoff, in milliseconds since the Unix
+epoch, after which the task may not start or be accepted:
 
 ```python
 @task(deadline_at_ms=1_800_000_000_000)
@@ -126,59 +99,12 @@ def finish():
     return 42
 ```
 
-Replace the example integer with your cutoff in Unix epoch milliseconds. Use
-a positive signed 64-bit integer literal. The
-[scalar YAML equivalent](yaml-dag.md#set-an-absolute-task-deadline)
-puts the same `deadline_at_ms` field under a producer. On SQLite, the same task
-can declare `retry`, and the cutoff applies to the initial attempt and every
-retry. PostgreSQL does not combine the cutoff with classified retry on the
-same task. Use exact source on resume; restarting does not renew the cutoff
-or move a stored retry eligibility time. The cutoff uses the local store's
-wall clock, not elapsed time since a worker started.
+After the cutoff, `flow inspect` reports `deadline_expired` for a task that had
+not started, including one waiting for a retry, and tasks that need it stay
+blocked. A task that had already started but has no accepted result is
+[held](held-task.md): the cutoff does not prove that its effects did not
+happen. Resuming does not move the cutoff. On SQLite the same task can also
+declare `retry`; the cutoff then applies to every attempt.
 
-At or after the cutoff no new attempt may claim the task, and a late result
-cannot be accepted. `flow inspect` reports `deadline_expired` with the original
-`deadline_at_ms` for unclaimed work, including a waiting retry. This is not a
-failure receipt, and required-success descendants stay blocked. A task that
-was already dispatched but has no accepted result stays held; the cutoff does
-not prove the absence of external effects. A result accepted before the cutoff
-remains accepted. The Linux worker exchange may stop earlier to leave time
-for acceptance, and its existing process-group limits still apply.
-
-An exact resume of a deadline-bearing plan with no ready tasks and no
-dispatches to finish or recover reports without registering workers,
-even if multiple workers were requested. Ready work and outstanding dispatches
-still use normal coordination and recovery; a native error remains exit 2.
-
-Deadline-bearing plans cannot use configured placement, artifact mode,
-declared assets, materialization, linked rerun or linked resume. A scalar
-plan cannot also declare `all_done`; an unconfigured managed-object plan with
-`--artifact-root` can combine cutoffs with
-[`all_done` joins](local-python-tasks.md#run-a-control-join-after-a-known-failure)
-and retries, and its cutoffs apply to managed object acceptance as well. This does not add a run-wide deadline, remote cancellation, or a
-relative task timeout.
-
-## Verify the exact wheel
-
-From the matching checkout, pass the composed wheel from outside the checkout
-to the same test for each backend:
-
-```sh
-python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_postgres_deadline.py /absolute/path/to/preview.whl
-```
-
-Each invocation installs the wheel offline in a fresh venv and runs the public
-commands outside the checkout. The PostgreSQL path uses the existing disposable
-socket-only PostgreSQL 16 helper with a cached `postgres:16.4` Docker image;
-it does not use your database. The fixture uses a longer delay for early checks
-and the reported deadline for bounded waits. It verifies read-only inspection,
-unchanged early resume, eligible changed-source refusal, exact retained `False`,
-`None`, and integer inputs, exhaustion, and an opted-in abrupt worker exit.
-The SQLite deadline journey checks Python and YAML run/resume, source-free
-inspection, rejection of independent source changes, and unchanged accepted
-receipts, attempt epochs and retry eligibility after expiry.
+Some feature combinations are refused with a deadline; the
+[diagnostics reference](../reference/diagnostics.md) lists them.

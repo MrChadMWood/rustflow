@@ -107,7 +107,7 @@ Many runs share one deployment. `slots` bounds concurrent task bodies
 trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
 hooks keep their `after`-only shape. A data input of a join whose rule
 tolerates a failed predecessor must be declared `x: T | None = None` (or,
-with a [dependency default](../runbooks/local-python-tasks.md#declare-an-input-with-a-parameter-default),
+with a [dependency default](../runbooks/local-python-tasks-details.md#declare-an-input-with-a-parameter-default),
 `x: T | None = producer.output`) and then receives None. `submit(source, db,
 run_id=None)` submits without executing. `runs(db)` (`flow runs list`),
 `inspect_run(run_id, db)` (`flow inspect --run-id`), `explain_run(run_id,
@@ -248,7 +248,7 @@ work can continue. Cancellation does not physically stop a task body or its
 subprocesses, undo effects, release a hold, or authorize repeat.
 `flow cancel --run` (SDK `cancel_run`) records one durable run-wide intent and
 applies the same per-task decision to every task; see
-[the runbook](../runbooks/cancel.md#cancel-the-whole-run). If the command fails or its
+[the runbook](../runbooks/cancel-details.md#cancel-the-whole-run). If the command fails or its
 acknowledgement is unusable, inspect the stored report rather than assuming
 the request did not commit. The SDK raises `LocalCommandError` in that case
 and does not automatically retry.
@@ -297,7 +297,7 @@ the original database, exact source and CAS. The SDK accepts the same root as
 retries, cutoffs, `--max-attempts 1` and linked rerun (including retries
 inside the linked target) are described in the
 [PostgreSQL preview](../runbooks/postgres-preview.md) and
-[rerun](../runbooks/rerun.md) runbooks. Missing or corrupt retained bytes needed by pending consumers
+[rerun](../runbooks/rerun-details.md) runbooks. Missing or corrupt retained bytes needed by pending consumers
 prevent continuation. `flow inspect --postgres` still reads the retained
 report without source or CAS access.
 
@@ -352,7 +352,7 @@ details are not returned. An interrupted worker or missing result is not an
 ordinary failure and does not establish that external effects stopped. Do not
 place secrets in source or returned values.
 
-SQLite supports an explicit [same-source selected rerun](../runbooks/rerun.md)
+SQLite supports an explicit [same-source selected rerun](../runbooks/rerun-details.md)
 into a fresh database. The native runner checks the complete original plan in
 one read snapshot, then atomically records the selected graph and its link in
 the new database. The linked revision and task input pins bind the exact parent

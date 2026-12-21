@@ -49,7 +49,7 @@ use `inspect` to read it, not `run` to reopen it.
 
 | Page | What it covers |
 | --- | --- |
-| [Write and inspect Python tasks](local-python-tasks.md) | Declare tasks with `@task`, pass values and Python objects between them, and read attempt history. |
+| [Write and inspect Python tasks](local-python-tasks-details.md) | Declare tasks with `@task`, pass values and Python objects between them, and read attempt history. |
 | [Place tasks on local workers](local-placement.md) | Route tasks to local worker profiles with a placement file. |
 | [Materialize assets](local-materialize.md) | Store bounded bytes and materialize declared assets with `flow materialize`. |
 | [Record, restore and select assets](local-asset-records.md) | Record declared assets during a run, restore missing bytes and select declared keys. |

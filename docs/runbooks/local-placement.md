@@ -46,7 +46,7 @@ The SDK equivalents are `run(..., placement=config)` and
 `resume(..., placement=replacement)`, where both configurations are Python
 dicts with the same fields as the JSON. Leave `workers` at its default.
 Configured execution and inspection reports include `placement_revision`.
-For [required-success YAML DAGs](yaml-dag.md#explain-and-configure-placement),
+For [required-success YAML DAGs](yaml-dag-details.md#explain-and-configure-placement),
 add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
 `yaml=...`). Resume pins both original authoring files.
 
@@ -85,7 +85,7 @@ accepted object references and current policy revision without loading source
 or opening the artifact root.
 
 If an accepted JSON object or a trusted SQLite pickle object is missing, use
-[`artifact-restore`](rerun.md#restore-missing-bytes-from-an-exact-backup)
+[`artifact-restore`](rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 with an independent copy of the exact bytes, then retry the placed resume. The
 restore command needs no source, placement file, or Python class definitions,
 cannot overwrite a corrupt occupied slot, and does not rerun the producer or
@@ -101,7 +101,7 @@ Configured PostgreSQL JSON accepts `retry={"delay_ms": 1000}` for one
 fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 
 Configured JSON supports required-success graphs, including
-[task YAML declarations](yaml-dag.md#replace-the-cohort-of-a-placed-json-dag).
+[task YAML declarations](yaml-dag-details.md#replace-the-cohort-of-a-placed-json-dag).
 On local SQLite, the same placement and replacement commands support explicit
 `output_codec="pickle"` for trusted protocol-5 handoff and custom codecs from
 trusted installed wheels. To let a producer
@@ -157,6 +157,6 @@ If a continuation's worker is lost, the consumer is held by default. With
 `deferral="checkpoint_v1", loss_policy="retry_safe"` on the consumer, a
 resume with a newer replacement policy waits out the lost lease, fences that
 attempt and
-[re-enters the same checkpoint](resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+[re-enters the same checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 with the input decoded from the original receipt on a new fence. The
 producer is not rerun and the consumer is accepted at most once.

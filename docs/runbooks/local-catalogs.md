@@ -186,7 +186,7 @@ inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
 placement only. An epoch-zero cancelled consumer has no attempt to select;
 its accepted sibling can still be selected.
 
-For the exact stock JSON [selected rerun](rerun.md#recover-one-failed-named-slot-consumer),
+For the exact stock JSON [selected rerun](rerun-details.md#recover-one-failed-named-slot-consumer),
 point the profile at the **active target** database and pin its incarnation,
 revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
 the linked-target SELECT permissions listed in `web/catalog/README.md`.

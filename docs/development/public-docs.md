@@ -66,7 +66,16 @@ A clean site build does not qualify a runtime example.
 `PUBLIC_PAGES` in `tools/public_docs.py` gives each published page its title,
 and `NAV_SECTIONS` places every one of them under exactly one navigation tab
 (Home, Get started, Guides, Reference, Project); the build refuses a page that
-is listed in one but not the other. The theme, palette toggle and Markdown
+is listed in one but not the other. A page's title is also its first heading, and the
+landing page links to it with the same words. These navigation checks need no
+docs environment:
+
+```sh
+python3.14 -B -m unittest tools.tests.test_docs_navigation \
+  tools.tests.test_docs_terms tools.tests.test_generated_docs
+```
+
+`python3 tools/project.py test-tools` runs the same tests. The theme, palette toggle and Markdown
 extensions, including content tabs (`=== "Python"`), are in
 `tools/docs_site/zensical.toml`. Zensical renders content tabs, navigation
 tabs, light and dark schemes and code copy buttons, and the Python API page is

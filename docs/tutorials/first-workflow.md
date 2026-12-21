@@ -1,4 +1,4 @@
-# Run and resume your first RustFlow workflow
+# Run and resume your first workflow
 
 Read a small orders export, stop after RustFlow saves the rows, and finish the
 report in a new runner after the CSV is gone. This tutorial uses the installed
@@ -114,6 +114,6 @@ resume work; keep the original workflow source for exact resume.
   distinction between pending work and an uncertain attempt.
 - [Pass other Python objects between tasks](../runbooks/local-python-tasks.md#pass-a-python-object-between-tasks).
 - [Declare the workflow in YAML](../runbooks/yaml-dag.md).
-- [Try the local PostgreSQL preview](../runbooks/postgres-preview.md).
+- [Run workers on a shared PostgreSQL deployment](../runbooks/shared-deployments.md).
 - Look up a function in the [Python SDK reference](../reference/python-sdk.md)
   or a command in the [command-line reference](../reference/cli/index.md).

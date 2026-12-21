@@ -446,6 +446,327 @@ costs, not measures of server startup. The old output did not separately time
 venv/pip, PostgreSQL or MinIO readiness, or restore setup. These measurements
 are not results for the maintained runner, and do not justify raising its caps.
 
+## Verify the guides against a built wheel
+
+Each user guide has an installed journey that runs its commands against a
+wheel built from the same source. Run them from the matching checkout and
+pass the wheel from outside it. These blocks were moved here from the guides,
+so the guides stay about what a user does.
+
+### Control task order
+
+For the [control task order guide](../runbooks/control-dag.md):
+
+Run these from the matching checkout with a wheel built outside it:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl --postgres
+```
+
+Set `TMPDIR` to an existing short path outside the checkout. Each invocation
+installs the wheel offline in a fresh virtual environment. PostgreSQL uses the
+existing disposable socket-only PG16 fixture with a cached `postgres:16.4`
+Docker image, not an existing user database. The journey checks CLI/SDK plan
+parity with import and native-execution probes, effect-free preflight refusal,
+mixed and overlapping edges, and unchanged retained state after changed-source
+refusal. It tests both outcomes of the original resume and verifies that a
+failed control branch blocks the join and its downstream task after reopen.
+
+### Resume a run
+
+For the [resume a run guide](../runbooks/resume.md):
+
+To check that extra workers can join a running DAG
+([add workers](../runbooks/resume.md#add-workers-to-a-running-dag)), run
+`python3 -B tests/installed/ordinary_shared_join.py WHEEL`, and again with
+`--postgres` for a disposable PostgreSQL 16 socket.
+
+From the matching checkout, pass the composed wheel from outside the checkout:
+
+```sh
+python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --placed
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --yaml --placed
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --reentry
+python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl --placed-custom-checkpoint-worker-loss
+python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl --placed-custom-checkpoint-worker-loss --postgres
+```
+
+Both invocations install offline in fresh venvs and run outside the checkout.
+The PostgreSQL variant starts its own socket-only PG16 server from the cached
+`postgres:16.4` Docker image. The test requires Linux procfs and PID file descriptor
+support. Its one-worker fixture gates a running body, requests a hold through
+public `flow cancel`, and kills only the installed native coordinator before
+releasing the gate. The body's late marker demonstrates that cancellation and
+coordinator exit did **not** physically stop it. This is controlled test setup,
+not a production recovery procedure.
+
+The test checks Python CLI, YAML CLI, and YAML SDK continuation in separate
+runs. It checks the complete task report after exit, read-only source-free
+inspection, independent Python and manifest byte changes refused without store
+or task mutations, exact predecessor inputs, and once-only markers. Both the
+never-started consumer and an unrelated queued root succeed on resume; the
+held and failed branches stay blocked where they require success. The test
+does not inject any graph, claim, hold, or completion records into the database.
+
+To check [crash durability](../runbooks/resume.md#what-a-runner-crash-cannot-lose) on both backends:
+
+```sh
+python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl --postgres
+```
+
+A one-worker run accepts a root, gates a second body and leaves two
+independent ready tasks queued behind it. On SQLite every body first reads its
+own committed attempt through an independent read-only connection; on
+PostgreSQL the test observes the committed attempt while the gated body waits.
+The test then suspends the native coordinator, lets the gated body return into
+it and kills it. Before restart, the store and report are unchanged: the root's
+receipt is retained, the returned result is not accepted, and the queued tasks
+have no attempt. On resume, each queued task is admitted and accepted once.
+The gated attempt is held at its original epoch and its consumer is blocked.
+
+### Retry failed tasks
+
+For the [retry failed tasks guide](../runbooks/retry.md):
+
+From the matching checkout, pass the composed wheel from outside the checkout
+to the same test for each backend:
+
+```sh
+python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_deadline.py /absolute/path/to/preview.whl
+```
+
+Each invocation installs the wheel offline in a fresh venv and runs the public
+commands outside the checkout. The PostgreSQL path uses the existing disposable
+socket-only PostgreSQL 16 helper with a cached `postgres:16.4` Docker image;
+it does not use your database. The fixture uses a longer delay for early checks
+and the reported deadline for bounded waits. It verifies read-only inspection,
+unchanged early resume, eligible changed-source refusal, exact retained `False`,
+`None`, and integer inputs, exhaustion, and an opted-in abrupt worker exit.
+The SQLite deadline journey checks Python and YAML run/resume, source-free
+inspection, rejection of independent source changes, and unchanged accepted
+receipts, attempt epochs and retry eligibility after expiry.
+
+### Rerun selected tasks
+
+For the [rerun selected tasks guide](../runbooks/rerun.md):
+
+From the matching checkout, pass the composed wheel from outside it:
+
+```sh
+python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
+```
+
+The journey installs offline in a fresh private venv and runs outside the
+checkout. It checks CLI and SDK dry-run and execution, exact retained scalar
+inputs and receipt identities, explicit and expanded selection, source-free
+inspection, and unchanged parent database bytes. Once-only task markers and a
+passive import probe check that unselected tasks do not run, and that planning
+and refusals do not import the DAG. The SQLite fixture also refuses mixed
+backend selectors without connecting to PostgreSQL.
+
+The dedicated PostgreSQL fixture uses the cached image and a private Unix
+socket. It verifies Python and YAML linked JSON, including a Python case
+where original B fails and a body-only fix creates a new B receipt. It
+stops after B accepts, takes the parent offline, and proves C uses the
+new B without repeating it. Changed input mappings, codec declarations,
+or pinned repair source, unavailable required bytes, and a missing
+retained object-plan row all refuse before execution. After removing the
+sources and CAS, the fixture checks C's DATA ancestry through the target B
+and original A receipts and refuses missing or crossed sealed pins.
+
+For a focused offline source check of the managed JSON journey without a wheel:
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/flow-linked-json.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo build --offline --locked -p flow-cli --bin flow-local
+python3 -B tests/installed/ordinary_linked_json.py --source-native "$CARGO_TARGET_DIR/debug/flow-local"
+```
+
+The check stages the matching SDK and binary in a private venv. It reopens the
+original history and verifies `A` while repaired `B` is running, resumes `C`
+without the parent database, and checks that neither `A` nor `D` runs again.
+Missing and corrupt retained bytes and changed codec declarations refuse before
+task entry. The trusted pickle fixture also checks unavailable decoder classes.
+This source check does not qualify wheel packaging or shared execution.
+
+#### Overlap two live retained-JSON consumers
+
+The linked JSON check also runs two sibling selections from the same completed
+parent. The CLI selects `b` alone. Inside `b`, after decoding and
+checking the complete `a` value (including 300,000 padding characters), the
+fixture writes an entry marker and waits for a release marker. Only after that
+signal does the driver use `local.rerun` to select `b` and its descendant `c`
+into another fresh target. The second target finishes before the driver
+releases the first. Read-only native probes check that the first `b` is still
+in dispatch with no success receipt at that point; a passive inspection or a
+sleep alone does not establish overlap.
+
+Both native links bind the exact original `a` receipt and JSON reference.
+Changing the producer's external fixture input makes unintended recomputation
+observable. Both `b` attempts accept the expected result from the original
+JSON, and `c` receives the second target's deliberately distinguishable fresh
+`b` result. The checks compare the original native receipt and bundle digest,
+original CAS bytes and durable database bytes, and distinct target revisions,
+deployment incarnations, attempts and `b` commits in the same logical run.
+The markers live only in the private fixture working directory; this is not a
+user task coordination API.
+
+**Installed evidence (2026-12-04):** the full `ordinary_linked_json.py` journey,
+including this overlap, passed with Linux x86-64 CPython 3.14.7 in a fresh
+offline venv, using the prebuilt
+`rustflow_local_preview-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
+The wheel SHA-256 is
+`aeb65f71ec41a68f6931a8f9861c3b89bab6b05c3a52b0350fb2f21a0fc9e706`.
+Both the wheel and source archive matched the supplied `SHA256SUMS` before
+and after execution. Use the verified wheel outside the checkout with:
+
+```sh
+TMPDIR=/tmp/opencode python3.14 -B tests/installed/ordinary_linked_json.py /absolute/path/to/verified-cp314.whl
+```
+
+The installed SDK and native binary are from `2e7c1480984ca4fd1da5db9a60d8159b8f5d1891`.
+The test-only overlay is based on `f878c2d41b6453c4381f5bdac7403668f1d037bb`;
+it does not qualify that newer production tree. This case covers a completed
+original parent, two distinct linked SQLite targets, and one private local CAS
+with built-in JSON. It does not exercise shared storage, cross-host access,
+other codecs, or other wheel/interpreter variants. The next check covers a rerun
+sourced from a still-running original that recomputes the producer, on SQLite
+and PostgreSQL.
+
+#### Recompute a producer while the original still consumes it
+
+`ordinary_linked_json.py` also starts a JSON run of `a → b → c` plus
+`a → e` with `--workers 2`. Consumer `b` receives the decoded original `a`,
+writes an entry marker inside its body and waits for a release marker. The
+driver waits until `a` and `e` have accepted success receipts and reads the
+native attempt row to establish that `b` is still live (`dispatch` on SQLite,
+`active` on PostgreSQL) and `c` is unclaimed. It then changes the external input
+that `a` reads, so reuse of the old object would be observable.
+
+While `b` stays live, the check:
+
+- refuses `--task a --include-downstream` in both preview and launch, naming
+  the live `b`, without creating or changing the refused target;
+- previews and launches `--task a --task e` into a fresh target. The preview
+  equals the launch lineage, `reused` is empty, and `recomputed.a` is the
+  original receipt and JSON reference;
+- confirms after the target finishes that the original process is still
+  running, `b` has the same live attempt, and the original `a` receipt,
+  native bundle and CAS bytes are unchanged.
+
+After release, the original `b` asserts in its body that it consumed the
+exact original value. It accepts, then `c` accepts. The new revision has a distinct
+incarnation and revision in the same logical run. Its `a` has a new commit and
+new bytes, and `e` returns the length of the new key. Its native link binds no
+parent receipt and pins the old `a` only under `recomputed`. Its DATA ancestry
+for `e` reaches only the target `a`. The original ancestry for `c` reaches the
+original `b` and the original `a` attempt. Task effects show `a` and `e` ran
+twice and `b` and `c` once.
+
+The SQLite lane uses the private CAS and database files. The PostgreSQL lane
+uses separate parent, target and refusal databases on the dedicated Unix-socket
+server:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
+```
+
+The markers are private fixture files, not a coordination API. This covers one
+same-host original run with two local workers, one built-in JSON producer and
+private local storage. It does not cover shared storage, cross-host workers,
+other codecs, or a rerun sourced from a linked target.
+
+### Cancel work
+
+For the [cancel work guide](../runbooks/cancel.md):
+
+Run the installed journey from the matching checkout with Linux CPython
+compatible with the composed wheel:
+
+```sh
+python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl --postgres
+```
+
+Each invocation installs the wheel offline in a fresh virtual environment
+outside the checkout. The PostgreSQL path requires a cached `postgres:16.4`
+Docker image and uses a disposable socket-only PostgreSQL 16 server, not your
+database. Bounded file barriers order cancellation before dispatch and before
+a running body returns. The test checks independent acceptance, immutable
+accepted outcomes, late-result fencing despite a real effect, and exact resume
+after a cancelled retry's original deadline. It also discards one cancellation
+acknowledgement by making its output unwritable and checks the durable hold
+with source-free inspection rather than repeating the command.
+
+For configured JSON, also run:
+
+```sh
+python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl --postgres
+```
+
+This fixture removes access through the original source, placement and CAS
+paths during cancellation. It checks that ready and retry-waiting targets
+cannot dispatch after replacement, that missing or changed required bytes refuse
+replacement, and that the new cohort accepts independent work from the exact
+original predecessor while the cancelled body is still running. The installed
+fixture was verified on stock SQLite format 83 and cached PostgreSQL 16.4.
+
+To race cancellation against the return and acceptance of a running body,
+run:
+
+```sh
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --cancel-race
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --cancel-race --postgres
+```
+
+Each iteration uses a fresh store. It starts `flow cancel` at a different offset
+from the body's release, and both winners occur. Each acknowledgement matches
+the retained state. With `already_accepted`, the result and its dependent
+succeed. With `held`, the result has no receipt and the dependent is blocked.
+The original run exits nonzero, and any report it prints shows the hold. A dispatched task is never
+acknowledged or reported as `cancelled`. A repeated `cancel` returns the same
+disposition and changes nothing.
+
+To race a run-wide intent against a running body's acceptance, while an
+accepted root, a never-started dependent and a queued independent task exist,
+run:
+
+```sh
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --run-cancel-race
+python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --run-cancel-race --postgres
+```
+
+Both winners for the dispatched task occur. Every task's disposition agrees
+with the retained receipts, attempts and body effects, and the acknowledged
+and inspected run outcome is the only truthful one for those winners. It is
+never `cancelled` because a completion already won. Repeat CLI, SDK and
+per-task cancellation return the same winners without changing the store.
+
+The named cancellation cases use both Python and YAML:
+
+```sh
+python3 -B tests/installed/ordinary_named_fanout.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/preview.whl --image postgres:16.4
+```
+
 ## Documentation and state checks
 
 Catalog validation, generated-handoff checks and the bounded public source/link

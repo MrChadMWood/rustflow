@@ -113,8 +113,9 @@ OpenLineage events.
 A catalog is a static, read-only export of runs, tasks, assets,
 materializations and lineage. `flow catalog export-workspace` writes it to a
 directory that any static web server can serve. Reading a catalog needs no
-running RustFlow process and no access to your workflow code; the
-[screenshots](../screenshots/README.md) show what it looks like.
+running RustFlow process and no access to your workflow code.
+
+![The static catalog listing runs, with one run selected](../screenshots/catalog-run-discovery.png)
 
 ## Store backends
 

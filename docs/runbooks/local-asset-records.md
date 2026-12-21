@@ -76,7 +76,7 @@ dedicated-socket PostgreSQL with a local artifact root. Recording tasks take no
 `outputs` or `once`, and the plan has no placement, object store, `all_done`
 join, deadline, named outputs, deferral or once-only scope. Linked reruns,
 `flow materialize` and partitioned keys keep their own routes. An
-[YAML DAG](yaml-dag.md#record-declared-assets) declares the same
+[YAML DAG](yaml-dag-details.md#record-declared-assets) declares the same
 tasks with `record_assets`, `subsettable` and `checks`.
 
 ## Restore missing bytes for one materialization
@@ -129,7 +129,7 @@ prove the object was not installed; the SDK does not retry automatically.
 
 This is not database recovery or activation. It does not support other graph
 shapes, unrequested or completed-empty slots, or distributed storage. Use
-[`artifact-restore`](rerun.md#restore-missing-bytes-from-an-exact-backup)
+[`artifact-restore`](rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 instead for a task's own accepted artifact result, not a materialized asset.
 
 ## Select one declared key

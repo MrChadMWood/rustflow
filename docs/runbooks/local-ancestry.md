@@ -26,7 +26,7 @@ revision. The output gives each task's attempt, commit and outcome digest.
 the query does not traverse their ancestry. Separate named inputs can point
 to the same upstream task.
 
-For the [stock named-output graph](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite)
+For the [stock named-output graph](local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 authored in Python or YAML, select the **consumer's exact successful attempt**
 on the original deployment. This covers SQLite pair/fanout and the dedicated
 PostgreSQL JSON pair. The graph contains the original consumer and
@@ -62,7 +62,7 @@ loss-recovery epochs are outside this reader. Supplied DATA ancestry confers
 no retry authority and establishes no external finality.
 
 The command also supports
-[selected SQLite linked reruns and dedicated PostgreSQL linked JSON with sealed input proof](rerun.md#trace-a-linked-targets-supplied-inputs).
+[selected SQLite linked reruns and dedicated PostgreSQL linked JSON with sealed input proof](rerun-details.md#trace-a-linked-targets-supplied-inputs).
 The PostgreSQL preview marker must include the
 input-pin columns and immutability guard. It refuses
 crossed attempt IDs, missing or contradictory evidence and out-of-scope
@@ -153,7 +153,7 @@ changing the serving head. Select one consumer per export; asset, archive,
 observation and other exact selectors cannot be combined with this selection.
 This selector covers the stock named-output pair and fanout on the original
 active SQLite deployment, and the exact stock JSON named-consumer
-[selected rerun](rerun.md#recover-one-failed-named-slot-consumer). For the rerun,
+[selected rerun](rerun-details.md#recover-one-failed-named-slot-consumer). For the rerun,
 use the **target** database and the **target** revision, task and accepted
 attempt from `ordinary-upstream`. The retained link authenticates the original
 producer and the original `input_read` failure with the parent offline.

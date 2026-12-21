@@ -151,7 +151,7 @@ reads, retained link and retry proofs, and native claims also check that the
 marker and attachment agree in their own transactions, so an already-open store
 cannot fall back to the ordinary route when either witness is lost. The
 ordinary preview format is unchanged. The
-[installed keyed route](../../runbooks/local-python-tasks.md#run-keyed-children-from-one-json-result)
+[installed keyed route](../../runbooks/local-python-tasks-details.md#run-keyed-children-from-one-json-result)
 does not include selected rerun, inactive restore, configured placement, or
 PostgreSQL.
 

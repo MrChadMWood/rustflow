@@ -54,7 +54,7 @@ required dependents are blocked, but independent tasks can still succeed.
 Effects already made by a failing task are not rolled back.
 
 An unconfigured scalar Python task can use
-[`@task(after=[...], trigger_rule="all_done")`](local-python-tasks.md#run-a-control-join-after-a-known-failure)
+[`@task(after=[...], trigger_rule="all_done")`](local-python-tasks-details.md#run-a-control-join-after-a-known-failure)
 to run once every named parent has committed a scalar success or a definitive
 failure. The join takes no inputs. An unfinished retry, a hold, a
 cancellation, or a blocked parent cannot satisfy it. Use `flow resume
@@ -93,7 +93,7 @@ TMPDIR=/tmp/opencode python3 -B tests/installed/control_all_done.py "$wheel" --p
 TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_object_schedule.py "$wheel" --postgres --image postgres:16.4
 ```
 
-[Authored checkpoint deferral](resume.md#resume-an-authored-checkpoint)
+[Authored checkpoint deferral](resume-details.md#resume-an-authored-checkpoint)
 is available for one scalar Python root on this socket route, with or without
 configured placement. For configured resume, supply the complete replacement
 profile and its current expected revision.
@@ -106,7 +106,7 @@ For a fresh, unconfigured object graph, use an empty dedicated database, an
 existing private local CAS directory, and one worker. As on SQLite, the
 codecs are built-in JSON v1, explicitly trusted pickle v1, or a packaged
 custom codec whose installed wheel origin the SDK pins. Object tasks can
-declare the bounded [classified retry](retry.md) of the unconfigured
+declare the bounded [classified retry](retry-details.md) of the unconfigured
 scalar route (up to three retries with fixed or exponential backoff); a
 retried attempt that commits its object is accepted in one transaction. A
 run that keeps its objects in a [versioned S3 bucket](#share-managed-objects-through-a-versioned-s3-bucket)
@@ -478,13 +478,13 @@ policy transaction before registering workers. A previously admitted worker
 can still accept its result with its original fence after policy replacement.
 With configured JSON placement, `@task(retry={"delay_ms": 1000})` opts a task
 into one fixed-delay retry on an explicit `RetryTask` failure. A
-[placed YAML declaration](yaml-dag.md#replace-the-cohort-of-a-placed-json-dag)
+[placed YAML declaration](yaml-dag-details.md#replace-the-cohort-of-a-placed-json-dag)
 uses `retry: {delay_ms: 1000}`. The original
 fence can record the failure after replacement; early resume preserves the
 original eligibility time and accepted inputs. The next attempt uses current
 placement. Unknown loss stays held. Placed objects keep this one fixed retry;
-unconfigured PostgreSQL objects take the [bounded budget](retry.md#use-a-bounded-retry-budget-on-sqlite),
-including [inside a linked JSON rerun](rerun.md#retry-tasks-inside-a-linked-object-rerun).
+unconfigured PostgreSQL objects take the [bounded budget](retry-details.md#use-a-bounded-retry-budget-on-sqlite),
+including [inside a linked JSON rerun](rerun-details.md#retry-tasks-inside-a-linked-object-rerun).
 Configured JSON uses the bounded renewal, acceptance, and readback owners
 described above. Replacement controls future claims; an admitted attempt keeps
 its original fence and can renew through replacement. The worker verifies
@@ -492,7 +492,7 @@ staged object bytes outside SQL before fenced acceptance. Readback compares
 the original receipt and canonical bundle, so a lost reply can be confirmed
 without reading the CAS. An absent receipt still does not authorize repeat.
 If a required object is missing, use
-[`artifact-restore`](rerun.md#restore-missing-bytes-from-an-exact-backup)
+[`artifact-restore`](rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 with `--postgres`, the original CAS root, and an independent exact backup.
 Restore reads the accepted JSON reference and codec without the source or
 placement file. It does not change SQL history or overwrite occupied corrupt
@@ -554,7 +554,7 @@ the source or codec packages.
 Supported scope: fresh `run` and exact `resume` of a Python or YAML
 required-success graph with built-in JSON, trusted pickle v1 and a packaged
 custom codec. Without `--placement` the graph takes the same bounded
-[classified retries](retry.md), `all_done` control joins,
+[classified retries](retry-details.md), `all_done` control joins,
 `deadline_at_ms` cutoffs and `--max-attempts 1` commands as a local artifact
 root: each attempt uploads its own version, and only the attempt that is
 accepted under its current fence (and cutoff) has its exact version pinned. An
@@ -592,7 +592,7 @@ MinIO and PostgreSQL 16.
 ## Pass named JSON outputs to a task
 
 An unconfigured Python or YAML DAG can use [two required JSON v1 slots and
-one or two scalar consumers](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+one or two scalar consumers](local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 Each consumer binds one argument to an exact producer slot.
 Use a fresh dedicated database and an existing private local artifact root.
 To stop after the producer accepts both slots, run with `--max-attempts 1`
@@ -612,7 +612,7 @@ Once all tasks succeed, or one fanout consumer is cancelled before dispatch
 and the producer and independent sibling succeed, use
 [passive validation of the configured offline load](recovery.md#passive-recovery-of-configured-named-json).
 Use the same slot repair command below for configured named JSON, with the
-[read-only role and CAS owner requirements](rerun.md#restore-one-named-output-slot).
+[read-only role and CAS owner requirements](rerun-details.md#restore-one-named-output-slot).
 Linked rerun and named-only rekey remain for unconfigured runs.
 
 `inspect` needs only PostgreSQL and reports the retained references and codecs.
@@ -622,7 +622,7 @@ receipt. Each successful consumer can be inspected separately with the source
 and CAS offline.
 
 If a local CAS entry is missing, use
-[`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](rerun.md#restore-one-named-output-slot)
+[`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](rerun-details.md#restore-one-named-output-slot)
 to reinstall the exact accepted bytes with the source offline. An occupied
 corrupt entry is refused. Repair before resuming to let a pending consumer use
 the repaired slot without repeating the producer. Once the producer and all
@@ -690,24 +690,24 @@ otherwise uncertain work cannot be selected. Only repeat trusted
 tasks whose external effects you can safely repeat.
 
 PostgreSQL scalar reruns support the same [selection expansion and bounded
-body repair](rerun.md) as SQLite. If the runner exits, point the DSN
+body repair](rerun-details.md) as SQLite. If the runner exits, point the DSN
 at the linked **target** and use `flow resume-linked dag.py --postgres`, adding
 `--repair-source fixed.py` if the revision pins a repair. The parent database
 is not needed. Exact sources and retained pins are checked before workers
 register. Accepted results and holds are not reset. Keep one authoritative
 target; restarting a runner does not establish that a previous task stopped.
 
-For an [scalar YAML DAG](yaml-dag.md), add `--yaml dag.yaml`
+For an [scalar YAML DAG](yaml-dag-details.md), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to both forms of `rerun` and to `resume-linked`.
 
-A settled, unconfigured [linked JSON target](rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
+A settled, unconfigured [linked JSON target](rerun-details.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
 also supports [passive recovery validation](recovery.md#passive-validation-of-linked-postgresql-json)
 after deactivation and offline dump/load. The copy retains the original
 incarnation and cannot be activated.
 Keep both original files byte-for-byte; YAML linked execution does not
 support repair, asset seeds or artifacts. The same source and target DSN
 rules apply. For unconfigured `run` and `resume`, see
-[task YAML JSON results](yaml-dag.md#pass-a-json-result-by-name).
+[task YAML JSON results](yaml-dag-details.md#pass-a-json-result-by-name).
 
 ## Use bounded local byte artifacts
 
@@ -718,7 +718,7 @@ for the source and linked target. The SDK takes `artifact_root=`. Task returns
 may be `bytes` up to 2 KiB; PostgreSQL stores the accepted reference, not the
 bytes. A worker reads and verifies exact bytes before calling a consumer.
 
-The [SQLite artifact walkthrough](rerun.md#restore-missing-bytes-from-an-exact-backup)
+The [SQLite artifact walkthrough](rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 also describes the PostgreSQL behavior: missing or corrupt required inputs
 block reuse without repeating the producer. For exact missing-object restoration,
 point the DSN at the database holding the accepted receipt and use:
@@ -1608,7 +1608,7 @@ schema initialization and reopen, claim and acceptance, replay, and restore.
 Investigate differences in index definition output rather than bypassing
 schema integrity checks.
 
-For [one opt-in retry and exact resume](retry.md), reuse the
+For [one opt-in retry and exact resume](retry-details.md), reuse the
 original task source. This preview does not support TCP or TLS database
 addresses, general continuation, or protected operations. Nodes on other hosts
 can join a run only through a host-local Unix-socket relay to the shared

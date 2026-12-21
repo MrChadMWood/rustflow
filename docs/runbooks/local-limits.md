@@ -5,8 +5,8 @@ What the local preview supports, which versions were tested, process and resourc
 
 ## Limits and verification
 
-This SQLite path supports [one opt-in retry](retry.md) and
-[selected rerun of the same source into a linked revision](rerun.md).
+This SQLite path supports [one opt-in retry](retry-details.md) and
+[selected rerun of the same source into a linked revision](rerun-details.md).
 It does not provide protected execution, general selection or reprocessing,
 general continuation, remote workers, general asset publication, partitions,
 automation, or catalog support. For the same task subset on a local

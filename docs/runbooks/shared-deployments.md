@@ -1,16 +1,14 @@
-# Shared deployments and workers
+# Run workers on a shared deployment
 
-A *shared deployment* is one execution-engine deployment that several nodes
-join. You describe it once in a **backend profile**, create it with
+A shared deployment is one PostgreSQL database that several machines use to
+run the same workflows, each through a `flow worker` process. You submit runs
+to the deployment, and any eligible worker takes the next ready task.
+
+You describe the deployment once in a **backend profile**, create it with
 `flow deploy init`, submit runs to it, and start a `flow worker` on every node
-that should execute tasks. Workers register with what they measured about
-themselves, take ready tasks under leases measured on the database's clock, and
-can be drained and replaced while runs continue.
-
-This page covers profiles, workers, drain and replacement, and worker
-eligibility, task groups and owned domains
-([below](#which-worker-runs-which-task)). The older placement
-routes (`--placement`, configured workers) are unchanged and separate.
+that should run tasks. Workers can be drained and replaced while runs
+continue. This page also covers which worker runs which task
+([below](#which-worker-runs-which-task)).
 
 ## Backend profiles
 
@@ -44,8 +42,7 @@ Rules:
   the password in `password_file` (owner-private, at most 1 KiB, one trailing
   newline is ignored).
 - `schema` is required for PostgreSQL: **one deployment per schema**, and
-  several deployments may share one database (decision D14, option A; a
-  coordinator default pending user confirmation). It is a lower-case
+  several deployments may share one database. It is a lower-case
   identifier of at most 63 bytes that does not start with `pg_`.
 - `namespace` (default `deployment`) labels the deployment that `deploy init`
   creates.
@@ -95,8 +92,9 @@ $ flow deploy inspect --run-id nightly-2026-12-20 --backend team
 
 `deploy submit` compiles the Python (or `--yaml`) DAG locally and submits it
 without executing anything; the deployment's workers run it. Repeating the
-same submission is idempotent. Only plans the execution engine runs are
-accepted (others exit `DEPLOY_ROUTE_UNAVAILABLE` naming the facet). A task
+same submission is idempotent. Only plans that workers can run are
+accepted; a plan that uses a feature workers cannot run yet exits with
+`DEPLOY_ROUTE_UNAVAILABLE` and names that feature. A task
 declared with `loss_policy="retry_safe"` is run again by another worker when
 its worker is lost; otherwise a lost attempt is held for an operator.
 
@@ -140,7 +138,7 @@ working directory with the worker's Python.
 - **`flow workers drain INCARNATION --backend team`** drains a worker from
   any node. The drain is recorded in the deployment, so it applies even if the
   worker restarts its session; a draining incarnation is refused new claims by
-  the engine itself.
+  RustFlow itself.
 - **`flow worker … --replace OLD`** starts the replacement, then drains `OLD`:
   there is no window in which neither admits work.
 - **`flow workers list --backend team`** lists incarnations with their
@@ -163,8 +161,8 @@ guessing. If the outage outlasts the lease, the attempt is fenced as above.
 
 ## Which worker runs which task
 
-A worker claims a task only if it is **eligible** for it (claim guard 5) and,
-for a task of an owned domain, it is the domain's **current owner** (guard 6).
+A worker claims a task only if it is **eligible** for it and, for a task of
+an owned domain, it is the domain's **current owner**.
 A refusal writes nothing: the task stays `ready` for an eligible worker, and
 no attempt, epoch or once admission is consumed. There is no worker-to-asset
 ownership: eligibility and groups govern tasks.
@@ -252,12 +250,12 @@ $ flow workers inspect INCARNATION --run-id nightly --backend team
 `admitting` (not draining), the stable reason codes that exclude it
 (`missing_capability`, `outside_allow_list`, `explicitly_excluded`,
 `worker_not_routed`, `pool_not_routed`, `queue_not_served`,
-`unsupported_definition`, `policy`, `capability`) and every claim guard's
-verdict; `admitting_workers: 0` explains a task that waits, for example when
+`unsupported_definition`, `policy`, `capability`) and the result of every claim
+check; `admitting_workers: 0` explains a task that waits, for example when
 its only eligible worker is draining. `workers inspect` shows the worker's
 accepted capability, the policy generation it is judged by, the domains it
 owns and, with `--run-id`, which of the run's tasks it can claim. Both are
-computed by the same guard functions as the claim.
+computed by the same checks as a claim.
 
 A capability is stored by revision; a worker that declares something else is
 a new incarnation with a new revision, and attempts keep the revision that
@@ -312,6 +310,6 @@ authority over the whole deployment.
   change a running worker's capability (restart it with new flags instead).
 - `flow run` on a profile: submit with `flow deploy submit` and execute with
   workers.
-- Older v2 deployments created before worker capabilities were recorded are
-  refused as an incomplete execution schema; create a new deployment (no
-  migration, D7).
+- Deployments created by earlier preview builds, before worker capabilities
+  were recorded, are refused; create a new deployment. Preview builds do not
+  upgrade existing deployments.

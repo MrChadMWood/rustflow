@@ -67,11 +67,12 @@ after the API request and finish from the saved response.
 
 - [Concepts](docs/get-started/concepts.md): tasks, DAGs, runs, assets, lineage,
   catalogs and store backends.
-- [YAML guide](docs/runbooks/yaml-dag.md) for declarative authoring.
-- [Local workflow guide](docs/runbooks/local-preview.md) for task and artifact
-  options.
-- [Local PostgreSQL guide](docs/runbooks/postgres-preview.md) for a dedicated
-  database over a Unix socket.
+- Guides: [write Python tasks](docs/runbooks/local-python-tasks.md),
+  [author a DAG in YAML](docs/runbooks/yaml-dag.md),
+  [resume a run](docs/runbooks/resume.md) and
+  [resolve a held task](docs/runbooks/held-task.md).
+- [Shared deployments](docs/runbooks/shared-deployments.md) for several
+  workers on one PostgreSQL database.
 - [Glossary](docs/reference/glossary.md) and
   [command-line reference](docs/reference/cli/index.md).
 - [Roadmap](docs/roadmap.md) for what the first beta adds, and

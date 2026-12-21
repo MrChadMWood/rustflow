@@ -5,7 +5,7 @@ Native task SQLite format 44 (`application_id` `0x52465431`, `user_version`
 failure. Format 43 and older files are refused by both native open paths;
 there is no in-place migration and no inference of a policy or classified
 failure from old receipts, held attempts, or lease-loss recovery history.
-The [shared retry contract](retry.md) defines the caller obligations.
+The [shared retry contract](retry-details.md) defines the caller obligations.
 
 ## Submission and classification
 

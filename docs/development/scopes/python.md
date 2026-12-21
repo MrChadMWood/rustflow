@@ -99,7 +99,7 @@ input and removed authoring source, keeps the first receipt and allocation
 unchanged, and runs only the remaining children before collecting the results.
 The test checks the exact bindings and receipts, one attempt per task, and
 passive replay without a worker. This fixture exercises a separate native
-Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-python-tasks.md#run-keyed-children-from-one-json-result)
+Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-python-tasks-details.md#run-keyed-children-from-one-json-result)
 uses the stock JSON return path and supports one producer and one plain leaf.
 The worker receives one sealed read-only descriptor for the original row and
 binds the exact declared keywords to that callable. For the focused installed
@@ -181,8 +181,8 @@ TMPDIR=/absolute/private/btrfs/scratch CARGO_BUILD_JOBS=2 \
   --module test_prepared_yaml_fragments.py
 ```
 
-The stock wheel's [`validate-asset-yaml`](../../runbooks/yaml-dag.md#validate-generated-asset-declarations)
-remains passive. [`flow materialize --yaml`](../../runbooks/yaml-dag.md#materialize-one-required-asset-from-yaml-on-sqlite)
+The stock wheel's [`validate-asset-yaml`](../../runbooks/yaml-dag-details.md#validate-generated-asset-declarations)
+remains passive. [`flow materialize --yaml`](../../runbooks/yaml-dag-details.md#materialize-one-required-asset-from-yaml-on-sqlite)
 joins AssetWorkflow authoring to the stock SQLite materializer for one required
 unpartitioned bytes output. Before opening a writer, the native materializer
 reparses the exact YAML frame, checks the Definition and verifies its port and
@@ -272,7 +272,7 @@ transaction. The new worker registrations apply to future admissions; existing
 attempts retain their fences, and replacement preserves retry eligibility and
 budget. Configured PostgreSQL JSON supports the existing fixed one-retry policy;
 unconfigured PostgreSQL JSON and shared object execution still refuse it.
-[Artifact restore](../../runbooks/rerun.md#restore-missing-bytes-from-an-exact-backup)
+[Artifact restore](../../runbooks/rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 can reinstall exact bytes for an accepted placed JSON object from an independent
 copy, using read-only SQL and without source or a placement file.
 
@@ -606,7 +606,7 @@ requires a different review. An asset output with the same owner and name
 is not the reviewed named port.
 
 The reviewed Definition constructor is separate from installed dispatch. The
-[stock YAML named-pair route](../../runbooks/yaml-dag.md#pass-one-slot-from-two-required-outputs)
+[stock YAML named-pair route](../../runbooks/yaml-dag-details.md#pass-one-slot-from-two-required-outputs)
 uses `tasks.NAME` for undecorated functions in one source file. Its passive
 ordinary projection carries normalized codec descriptors and exact slot
 bindings. The SDK lowers them into the same static declarations and stock
@@ -614,7 +614,7 @@ SQLite plan used for Python-authored pairs with independent JSON and trusted
 pickle v1 slots. It pins the exact manifest
 digest in the lowered source alongside the original Python bytes.
 The ordinary single `result`
-can opt into a [managed codec](../../runbooks/yaml-dag.md#pass-a-json-result-by-name)
+can opt into a [managed codec](../../runbooks/yaml-dag-details.md#pass-a-json-result-by-name)
 with `output_codec`. YAML lowers the normalized codec descriptor to the
 existing Python declaration and shares the ordinary object plan, dispatch,
 artifact verification and decoding. Ordinary local SQLite run/resume supports

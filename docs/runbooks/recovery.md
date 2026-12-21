@@ -67,11 +67,11 @@ authorize selected reexecution, replay of a prepared acceptance, or recovery
 of an uncertain protected destination apply. Plans using assets, managed
 output codecs, artifacts, `all_done`, or deferral are outside this option,
 except that on a checkpoint root the same declaration permits
-[re-entry from its committed checkpoint](resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+[re-entry from its committed checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 after a lost continuation.
 Supply the replacement placement file to resume a configured run. A prepared
 completion with no confirmed receipt remains held even under `retry_safe`.
-For an [YAML DAG](yaml-dag.md#opt-in-to-recovery-after-losing-a-running-task),
+For an [YAML DAG](yaml-dag-details.md#opt-in-to-recovery-after-losing-a-running-task),
 declare `loss_policy: retry_safe` and resume with both original files.
 The opt-in covers resuming the original database after runner loss; copy and
 restore with the opt-in are outside this journey. PostgreSQL recovery
@@ -100,7 +100,7 @@ def load_next_day():
 Omit `partition` to cover the whole asset, which overlaps all of its
 partitions. Keys use 1–128 letters, digits, `_`, `-`, `.` or `:`; a task
 lists at most eight scopes, and scopes in one DAG must not overlap. In an
-[YAML DAG](yaml-dag.md#require-manual-recovery-for-a-once-only-scope)
+[YAML DAG](yaml-dag-details.md#require-manual-recovery-for-a-once-only-scope)
 use the same mapping, or list of mappings, under `once:`.
 
 RustFlow records the admission before the body can start and keeps it after
@@ -440,8 +440,8 @@ original CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
 
-An [named-output graph](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite),
-authored in Python or [YAML](yaml-dag.md#pass-one-slot-from-two-required-outputs),
+An [named-output graph](local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite),
+authored in Python or [YAML](yaml-dag-details.md#pass-one-slot-from-two-required-outputs),
 can be retained after the producer has succeeded and each of its one or two
 scalar consumers has succeeded or is still queued and never dispatched.
 Stop the runner, then use the same `recovery-status`, `recovery-deactivate`,
@@ -457,7 +457,7 @@ prevents a copy from being published. Dispatched-but-unsettled, held,
 cancelled, or failed named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
-[`artifact-restore --slot`](rerun.md#restore-one-named-output-slot)
+[`artifact-restore --slot`](rerun-details.md#restore-one-named-output-slot)
 before retrying an unconfigured copy.
 
 Recovery does not import the source or decode the objects. `flow inspect`
@@ -472,7 +472,7 @@ On stock SQLite and dedicated Unix-socket PostgreSQL, one configured stock
 producer with two required JSON slots and one or two scalar consumers is
 eligible after the producer succeeds and each consumer has succeeded or is
 still queued and never dispatched. A fanout is also eligible if exactly one
-consumer was [cancelled before dispatch](cancel.md#configured-stock-named-json-consumers)
+consumer was [cancelled before dispatch](cancel-details.md#configured-stock-named-json-consumers)
 at epoch zero with no attempt or receipt, and the producer and independent
 sibling both succeeded. This includes a sibling that completed under an exact
 replacement policy. Status, deactivation and validation match each original
@@ -497,7 +497,7 @@ to continue it.
 
 ### Passive copy of a settled SQLite linked named consumer
 
-For a [selected named-slot rerun](rerun.md#recover-one-failed-named-slot-consumer),
+For a [selected named-slot rerun](rerun-details.md#recover-one-failed-named-slot-consumer),
 fence and copy the **linked target**, after its one consumer has accepted a
 first-attempt terminal receipt. Use the SQLite status, deactivation, copy and
 validation commands above with the linked target's original incarnation.
@@ -787,7 +787,7 @@ Python or YAML, with or without configured placement. Its first attempt must
 have ended in one retained checkpoint. The cut is either **settled**, with
 the second attempt accepted, or **waiting**: the continuation has not been
 dispatched yet, whether or not it is already due. A root that declared
-[`loss_policy="retry_safe"`](resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+[`loss_policy="retry_safe"`](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 may also have re-entered: each lost continuation stays in the cut as
 `expired`. Such a cut is settled once a re-entry was accepted, and waiting
 while the next re-entry, due after the lost lease, has not been dispatched.

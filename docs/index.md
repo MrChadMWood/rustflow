@@ -66,18 +66,15 @@ machine with SQLite, without running a separate orchestration service.
 
 | I want to… | Guide |
 | --- | --- |
-| Pass structured data from one Python task to another | [Pass Python objects between tasks](runbooks/local-python-tasks.md#pass-a-python-object-between-tasks) |
-| Define the workflow in YAML | [Author a DAG in YAML](runbooks/yaml-dag.md) |
-| See and control the order of tasks | [Plan a DAG and declare control-only dependencies](runbooks/control-dag.md) |
-| Resume pending work after the runner exits | [Resume a DAG](runbooks/resume.md) |
-| Handle a classified failure or rerun selected work | [Retry a task](runbooks/retry.md) · [Rerun selected tasks](runbooks/rerun.md) |
-| Cancel work or recover the local database | [Cancel one task](runbooks/cancel.md) · [Recover a local database](runbooks/recovery.md) |
-| Run against a local PostgreSQL database or select eligible workers | [PostgreSQL over a Unix socket](runbooks/postgres-preview.md) · [Configure placement](runbooks/task-placement.md) |
-| Run workers on several nodes against one PostgreSQL deployment over TLS | [Shared deployments and workers](runbooks/shared-deployments.md) |
-| See how the read-only catalog displays runs and capture evidence | [Static catalog screenshots](screenshots/README.md) |
-
-The [local workflow guide](runbooks/local-preview.md) covers the supported
-options and operational limits in more detail.
+| Connect tasks and pass Python objects between them | [Write Python tasks](runbooks/local-python-tasks.md) |
+| Declare the workflow in YAML | [Author a DAG in YAML](runbooks/yaml-dag.md) |
+| Make a task wait for another, or run after a failure | [Control task order](runbooks/control-dag.md) |
+| Finish a run that stopped partway | [Resume a run](runbooks/resume.md) |
+| Try a task again after a temporary failure | [Retry failed tasks](runbooks/retry.md) |
+| Decide what to do with a task whose outcome is unknown | [Resolve a held task](runbooks/held-task.md) |
+| Run some tasks again after fixing a problem | [Rerun selected tasks](runbooks/rerun.md) |
+| Stop a task or a whole run | [Cancel work](runbooks/cancel.md) |
+| Run tasks on several machines with PostgreSQL | [Run workers on a shared deployment](runbooks/shared-deployments.md) |
 
 ## Reference
 
@@ -92,7 +89,7 @@ options and operational limits in more detail.
 - [Build and test from source](development/build-and-test.md)
 - [Native engine boundaries](architecture/engine.md)
 - Architecture decisions: [SDK and integrations](adr/sdk-first.md),
-  [native acceptance and task success](adr/native-acceptance.md),
-  [local and shared deployment profiles](adr/operational-profiles.md),
-  [lifecycle and authority](adr/lifecycle-authority.md),
-  [identity and format policy](adr/identity-and-compatibility.md)
+  [Native acceptance and task success](adr/native-acceptance.md),
+  [Local and shared deployment profiles](adr/operational-profiles.md),
+  [Lifecycle and authority](adr/lifecycle-authority.md),
+  [Identity and initial-release format policy](adr/identity-and-compatibility.md)

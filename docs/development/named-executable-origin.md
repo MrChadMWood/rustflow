@@ -800,7 +800,7 @@ raw approval constructor or decoder. No CLI or packaging feature enables this
 opt-in; do not ship fixture-enabled or workspace `--all-features` artifacts.
 The private plain named-plan constructors and admitted named worker exchange
 keep their original JSON-only profile, even when building the example with the
-opt-in. The separate [stock SQLite named-output route](../runbooks/local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite)
+opt-in. The separate [stock SQLite named-output route](../runbooks/local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 uses its own immutable plan and explicitly trusted ordinary codecs.
 
 The exact captured Definition and its raising construction witnesses are

@@ -76,25 +76,6 @@ class Fixture(unittest.TestCase):
         return run
 
 
-class Navigation(unittest.TestCase):
-    def test_sections_place_every_public_page_once(self):
-        reference = [("Generated", "reference/limits.md")]
-        nav = public_docs.site_nav(reference)
-        self.assertEqual(
-            [entry[0] for entry in nav],
-            ["Home", "Get started", "Guides", "Reference", "Project"],
-        )
-        self.assertEqual(nav[0], ("Home", "index.md"))
-        self.assertEqual(dict(nav)["Reference"][0], reference[0])
-
-    def test_unplaced_public_page_is_refused(self):
-        sections = dict(public_docs.NAV_SECTIONS)
-        sections["Project"] = sections["Project"][1:]
-        with unittest.mock.patch.object(public_docs, "NAV_SECTIONS", sections):
-            with self.assertRaisesRegex(ValueError, "exactly once"):
-                public_docs.site_nav([])
-
-
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass

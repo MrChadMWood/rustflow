@@ -1,4 +1,4 @@
-# Compare RustFlow with Dagster, Prefect and Airflow
+# Compare with other tools
 
 This page shows the same small pipeline in four tools, so you can compare how
 each is written and run. It makes no performance claims; measured comparisons
