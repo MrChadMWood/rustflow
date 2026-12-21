@@ -1490,7 +1490,7 @@ def main(argv=None):
         if options.command == "plan":
             report = local.plan(options.source, yaml=options.yaml)
             if options.yaml is not None and not options.json:
-                _print_task_summary(report, "DAG plan")
+                _print_task_summary(report, "DAG")
             else:
                 print(json.dumps(report, separators=(",", ":")))
             return 0
@@ -1499,7 +1499,7 @@ def main(argv=None):
             if options.json:
                 print(json.dumps(report, separators=(",", ":")))
             else:
-                _print_task_summary(report, "DAG task list")
+                _print_task_summary(report, "DAG")
             return 0
         if options.command == "explain" and options.run_id is not None:
             if (

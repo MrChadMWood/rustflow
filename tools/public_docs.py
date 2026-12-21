@@ -854,8 +854,12 @@ def diagnostics_reference(root):
         "RustFlow checks each plan and command against one native table "
         "of refusals. A refused `flow` command exits with status 2 and "
         "prints each diagnostic on one line as "
-        "`WHERE: CODE: message (task T); hint`. From Python, the "
-        "`PlanRefused` exception lists them in `codes` and `diagnostics`.\n",
+        "`WHERE: CODE: message (task T); hint`. With `--check`, `flow run`, "
+        "`flow resume`, `flow resume-linked` and `flow rerun` only check the "
+        "request and run nothing: they print one JSON object, "
+        "`{\"version\":1,\"ok\":...,\"diagnostics\":[...]}`, and exit with "
+        "status 0 if the request is accepted or 1 if it is refused. From Python, "
+        "the `PlanRefused` exception lists them in `codes` and `diagnostics`.\n",
         "Most rows are combinations of features that the current release "
         "does not run together yet. Rows marked *By design* stay refused, for the reason given. "
         "Each section names the step that refuses.\n",

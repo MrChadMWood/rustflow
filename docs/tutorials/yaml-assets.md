@@ -59,7 +59,7 @@ flow plan tasks.py --yaml pipeline.yaml
 Both print the two tasks and the binding between them:
 
 ```text
-DAG plan: 2 tasks
+DAG: 2 tasks
   publish_totals: sales <- read_sales.result
   read_sales
 ```
@@ -70,8 +70,9 @@ Ask the runner whether it would accept the request, still without running it:
 flow run tasks.py --yaml pipeline.yaml --db sales.sqlite --artifact-root "$PWD/artifacts" --check
 ```
 
-It prints `{"version":1,"ok":true,"diagnostics":[]}`. A request the runner
-cannot honour is refused here with a diagnostic code. For example, adding
+It prints `{"version":1,"ok":true,"diagnostics":[]}` and exits with status 0.
+A request the runner cannot honour is refused here with a diagnostic code, and
+`--check` exits with status 1. For example, adding
 `--max-attempts 1` reports `RECORD_ASSETS_REQUEST_SCOPE`: a task that records
 assets cannot yet be combined with an attempt limit. The
 [diagnostics reference](../reference/diagnostics.md) explains each code.

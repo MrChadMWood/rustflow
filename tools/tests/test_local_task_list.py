@@ -99,7 +99,7 @@ class LocalTaskList(unittest.TestCase):
         result = self.cli("list")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(result.stdout.splitlines(), [
-            "DAG task list: 4 tasks",
+            "DAG: 4 tasks",
             "  consume: a <- source_a.result; z <- source_b.result; after source_a",
             "  finish: after source_a, source_b; trigger all_done",
             "  source_a",
