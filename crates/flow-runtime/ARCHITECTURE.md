@@ -47,7 +47,8 @@ pub struct ExecOptions {
     pub idle_exit: Option<Duration>,     // serve only: return after this long with no work
     pub stop: Option<Arc<AtomicBool>>,   // set to interrupt (SIGINT handler, tests)
     pub queues: Vec<String>,             // empty serves every queue
-    pub worker: String, pub host: String // registration labels
+    pub worker: String, pub host: String, // registration labels
+    pub on_stall: Option<StallHook>,     // called when the coordinator is stuck past a held lease
 }
 pub struct RunReport { pub status: RunStatus, pub exit: Exit, pub worker: WorkerReport }
 pub struct RunStatus { pub run: String, pub revision: String, pub state: RunState,
@@ -199,6 +200,12 @@ That child exchanges checkpoints of at most 1 MiB and writes no report line.
   lease. A renewal answered `Stale` sets the attempt's stop reason to `LeaseLost`; so does
   a lease the worker could not renew in time (it stops before the lease ends by its own
   clock). A long task keeps its lease for as long as the worker lives.
+- The body's `Stop` also carries the lease end on the worker's clock, moved by each
+  renewal, so a body stops when its lease ends even while the coordinator is blocked (a
+  store call that does not return). `ExecOptions::on_stall` names a hook a guard thread
+  calls once the coordinator has stayed inside one step for a whole lease and a lease it
+  held ended `STALL_GRACE` (5 s) ago; the CLI ends the command there (`ENGINE_EXECUTION`,
+  exit 2, no report) and the run stays resumable.
 - `flow cancel` is `Engine::cancel`/`cancel_run` from any process. The worker observes it
   at the next renewal, kills the body and does not complete. Never-dispatched tasks become
   `cancelled`; dispatched ones are `held` with the cancel flag (the engine's rule).
