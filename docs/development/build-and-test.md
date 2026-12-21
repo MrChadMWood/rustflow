@@ -364,7 +364,14 @@ No installed journey consumes another's output. Each journey:
 The former serial prerequisite group was ordering for fail-fast and
 conservative load, not a data dependency.
 
-`--cargo-jobs` (`RUSTFLOW_QUALIFY_CARGO_JOBS`, default 16) sets
+The gate pins itself, before it starts any thread, to the first `--cpus`
+(`RUSTFLOW_QUALIFY_CPUS`) CPUs it may use. The default is half of them: 16 on
+the 32-CPU development host. Every gate thread, build, test and journey process
+inherits that set, so concurrent builds and journeys share the gate's half and
+leave the other half to other work. Containers started through the Docker
+daemon are not pinned. The console header records the CPU set.
+
+`--cargo-jobs` (`RUSTFLOW_QUALIFY_CARGO_JOBS`, default `--cpus`) sets
 `CARGO_BUILD_JOBS` for every gate build. `--test-threads`
 (`RUSTFLOW_QUALIFY_TEST_THREADS`, default 4) sets libtest's default thread
 count. Tests that need one thread keep an explicit `--test-threads=1`:

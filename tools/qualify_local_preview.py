@@ -41,7 +41,6 @@ LINT = frozenset((
     "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
     "shared-worker-feature",
 ))
-DEFAULT_CARGO_JOBS = 16
 DEFAULT_TEST_THREADS = 4
 MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
@@ -745,6 +744,30 @@ JOURNEYS = (("installed", tuple(spec for _, specs in _JOURNEY_GROUPS for spec in
 JOURNEY_DURATIONS = Path(__file__).with_name("qualify_journey_durations.tsv")
 MAX_INSTALLED_JOBS = 8
 _PRINT = threading.Lock()
+
+
+def gate_cpus(count):
+    """The first ``count`` CPUs this process may use. The gate runs on them.
+
+    Pinning the gate process before it starts any thread confines every
+    gate thread and child to about half the host by default, so the rest of
+    the machine stays available to other work while timing-sensitive
+    journeys keep a fixed share. Docker daemons' containers are not pinned.
+    """
+    allowed = sorted(os.sched_getaffinity(0))
+    require(1 <= count <= len(allowed), f"--cpus must be 1 to {len(allowed)}")
+    return allowed[:count]
+
+
+def cpu_ranges(cpus):
+    ranges, start = [], None
+    for index, cpu in enumerate(cpus):
+        if start is None:
+            start = cpu
+        if index + 1 == len(cpus) or cpus[index + 1] != cpu + 1:
+            ranges.append(str(start) if start == cpu else f"{start}-{cpu}")
+            start = None
+    return ",".join(ranges)
 
 
 def emit(line, stream=None):
@@ -2205,9 +2228,15 @@ def main(argv=None):
         help=f"journey workers per lane, 1 to {MAX_INSTALLED_JOBS} (default: 2)",
     )
     parser.add_argument(
+        "--cpus", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_CPUS", max(1, len(os.sched_getaffinity(0)) // 2))),
+        help="pin the gate and its children to this many CPUs (default: half of those available)",
+    )
+    parser.add_argument(
         "--cargo-jobs", type=int,
-        default=int(os.environ.get("RUSTFLOW_QUALIFY_CARGO_JOBS", DEFAULT_CARGO_JOBS)),
-        help=f"Cargo build jobs for every gate build (default: {DEFAULT_CARGO_JOBS})",
+        default=int(os.environ["RUSTFLOW_QUALIFY_CARGO_JOBS"]) if "RUSTFLOW_QUALIFY_CARGO_JOBS" in os.environ
+        else None,
+        help="Cargo build jobs for every gate build (default: --cpus)",
     )
     parser.add_argument(
         "--test-threads", type=int,
@@ -2278,6 +2307,11 @@ def main(argv=None):
         args.installed_jobs = 0
     if not 1 <= args.installed_jobs <= MAX_INSTALLED_JOBS:
         parser.error(f"--installed-jobs must be 1 to {MAX_INSTALLED_JOBS}")
+    available = len(os.sched_getaffinity(0))
+    if not 1 <= args.cpus <= available:
+        parser.error(f"--cpus must be 1 to {available}")
+    if args.cargo_jobs is None:
+        args.cargo_jobs = args.cpus
     if args.cargo_jobs < 1 or args.test_threads < 1:
         parser.error("--cargo-jobs and --test-threads must be positive")
     if args.pg_major < POSTGRES_MAJOR:
@@ -2324,6 +2358,9 @@ def main(argv=None):
         if args.rehearse:
             rehearse(args, env, selectors[args.rehearse])
             return 0
+        # Before any gate thread starts: threads and children inherit it.
+        cpus = gate_cpus(args.cpus)
+        os.sched_setaffinity(0, cpus)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         out = Path(
             tempfile.mkdtemp(
@@ -2334,6 +2371,7 @@ def main(argv=None):
             f"Exact cut: {args.commit}\nEvidence: {out}\n"
             f"Native build cache: {target}\n"
             f"Python lane limit: {args.python_jobs}\nJourney workers per lane: {args.installed_jobs}\n"
+            f"Gate CPUs: {len(cpus)} ({cpu_ranges(cpus)}); "
             f"Cargo jobs: {args.cargo_jobs}; default test threads: {args.test_threads}; "
             f"reduced priority: {'on' if args.reduced_priority else 'off'}",
             flush=True,

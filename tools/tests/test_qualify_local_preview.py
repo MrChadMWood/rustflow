@@ -487,7 +487,12 @@ class QualificationTests(unittest.TestCase):
         for extra, jobs, threads in (([], "16", "4"),
                                      (["--cargo-jobs", "24", "--test-threads", "8"], "24", "8")):
             with self.subTest(extra=extra), \
+                    patch.dict(qualify.os.environ, {}, clear=False), \
+                    patch.object(qualify.os, "sched_getaffinity", return_value=set(range(32))), \
+                    patch.object(qualify.os, "sched_setaffinity"), \
                     patch.object(qualify, "preflight") as preflight, patch.object(qualify, "Gate"):
+                qualify.os.environ.pop("RUSTFLOW_QUALIFY_CARGO_JOBS", None)
+                qualify.os.environ.pop("RUSTFLOW_QUALIFY_CPUS", None)
                 self.assertEqual(qualify.main([*args, *extra]), 0)
                 parsed, env = preflight.call_args.args
                 self.assertFalse(parsed.reduced_priority)
@@ -501,6 +506,32 @@ class QualificationTests(unittest.TestCase):
                      qualify.INSTALLED_MAPPED_SENSOR, qualify.WORKSPACE):
             self.assertNotIn("-j", spec.args)
             self.assertNotIn("--test-threads=2", spec.args)
+
+    def test_gate_is_pinned_to_half_the_cpus_before_any_thread_starts(self):
+        args = [self.cut, "--out-dir", str(self.root), "--cargo-target-dir", str(self.root)]
+        for extra, cpus, jobs in (([], list(range(16)), "16"),
+                                  (["--cpus", "8"], list(range(8)), "8"),
+                                  (["--cpus", "8", "--cargo-jobs", "12"], list(range(8)), "12")):
+            events = []
+            with self.subTest(extra=extra), \
+                    patch.dict(qualify.os.environ, {}, clear=False), \
+                    patch.object(qualify.os, "sched_getaffinity", return_value=set(range(32))), \
+                    patch.object(qualify.os, "sched_setaffinity",
+                                 side_effect=lambda pid, mask: events.append(("pin", pid, list(mask)))), \
+                    patch.object(qualify, "preflight") as preflight, \
+                    patch.object(qualify, "Gate") as gate:
+                qualify.os.environ.pop("RUSTFLOW_QUALIFY_CARGO_JOBS", None)
+                qualify.os.environ.pop("RUSTFLOW_QUALIFY_CPUS", None)
+                gate.return_value.run.side_effect = lambda _: events.append(("run",))
+                self.assertEqual(qualify.main([*args, *extra]), 0)
+                self.assertEqual(events, [("pin", 0, cpus), ("run",)])
+                self.assertEqual(preflight.call_args.args[1]["CARGO_BUILD_JOBS"], jobs)
+        with patch.object(qualify.os, "sched_getaffinity", return_value=set(range(32))), \
+                patch.object(qualify.os, "sched_setaffinity") as pin, \
+                self.assertRaises(SystemExit):
+            qualify.main([*args, "--cpus", "33"])
+        pin.assert_not_called()
+        self.assertEqual(qualify.cpu_ranges([0, 1, 2, 5, 7, 8]), "0-2,5,7-8")
 
     def test_dirty_or_wrong_source_rejected(self):
         with patch.object(subprocess, "check_output", return_value="b" * 40) as git:
