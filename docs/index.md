@@ -14,7 +14,7 @@ machine with SQLite, without running a separate orchestration service.
 
 === "Python"
 
-    ```python
+    ```python title="tasks.py"
     from flow_sdk.local import task
 
     @task
@@ -33,7 +33,19 @@ machine with SQLite, without running a separate orchestration service.
 
 === "YAML"
 
-    ```yaml
+    In YAML the DAG lives in `dag.yaml`, and `tasks.py` holds plain functions
+    without `@task`. Use a new directory, so that this `tasks.py` does not
+    replace the Python tab's file.
+
+    ```python title="tasks.py"
+    def extract():
+        return 21
+
+    def double(value):
+        return value * 2
+    ```
+
+    ```yaml title="dag.yaml"
     schema_version: 1
     dag_id: example
     producers:
@@ -46,8 +58,8 @@ machine with SQLite, without running a separate orchestration service.
     ```
 
     ```sh
-    flow run tasks.py --yaml dag.yaml --db run.sqlite
-    flow inspect --db run.sqlite
+    flow run tasks.py --yaml dag.yaml --db yaml-run.sqlite
+    flow inspect --db yaml-run.sqlite
     ```
 
 ## Start here
