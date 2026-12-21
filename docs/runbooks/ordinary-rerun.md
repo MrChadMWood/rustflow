@@ -1,6 +1,6 @@
 # Rerun selected tasks in a fresh SQLite revision
 
-Use the composed Linux CPython preview wheel with ordinary selected-rerun
+Use the composed Linux CPython preview wheel with selected-rerun
 support. Keep the original SQLite database and the **exact original source
 bytes**. This operation creates a linked revision of the same logical run in
 a separate, fresh SQLite file; it does not repair or resume the original run.
@@ -58,7 +58,7 @@ Select tasks that have an accepted success or failure, or are still queued
 and proven permanently blocked by an accepted failure (possibly through
 other queued tasks). A displayed `blocked` status alone is not enough: a hold
 or cancellation can also block a task. Held or uncertain selected work is
-refused. Do not use rerun to resolve uncertainty or assume a failed ordinary
+refused. Do not use rerun to resolve uncertainty or assume a failed
 task had no external effects. Only repeat work whose effects you can safely
 repeat.
 
@@ -108,7 +108,7 @@ flow inspect --db rerun.sqlite
 ```
 
 Use `--dry-run` **or** `--db`, not both. `--workers` is `1` (the default) or
-`2`. Execution and target inspection return the ordinary task report with
+`2`. Execution and target inspection return the task report with
 the `rerun` lineage attached. Here only `B` and `C` execute in the new
 incarnation. The original remains readable, including the original `B` failure
 and the accepted `A` and `D` results. Neither inspection command needs the source
@@ -127,13 +127,13 @@ expanded = local.rerun("dag.py", "original.sqlite", ["C"],
 ```
 
 Use either CLI or SDK execution for a given fresh target. Source drift, an
-existing target, and mixed backend selectors are refused. As with ordinary `run`, an
+existing target, and mixed backend selectors are refused. As with `run`, an
 incomplete execution can still have accepted results. The SDK raises
 `LocalRunIncomplete` with `.report` when it receives an incomplete report.
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
-For an [ordinary YAML DAG](ordinary-yaml.md#select-tasks-in-a-separate-run), add `--yaml dag.yaml`
+For an [YAML DAG](ordinary-yaml.md#select-tasks-in-a-separate-run), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to dry-run, execution and linked continuation.
 Pass the exact original manifest and Python implementation; editing either
 file is refused before the target is created or tasks are dispatched. Task
@@ -287,7 +287,7 @@ does not support body repair, database restore, or PostgreSQL.
 
 ## Select declared asset producers
 
-Declare the exact asset keys associated with an ordinary task:
+Declare the exact asset keys associated with a task:
 
 ```python
 @task(assets=["sales:daily/totals", "sales:daily/audit"])
@@ -313,7 +313,7 @@ The dry-run and linked report distinguish `asset_selection.requested` from
 its producer. Selecting only `sales:daily/totals` still runs `aggregate` once
 and includes `sales:daily/audit` in the affected scope. That scope describes
 what the selected tasks may affect, **not** proof that any asset materialized.
-Ordinary returns and exact retained task inputs keep their existing meaning.
+Returns and exact retained task inputs keep their existing meaning.
 Unknown keys and source drift refuse the rerun. Partition selection, mappings,
 multiple candidate producers and executing only part of one producer are not
 supported here.
@@ -450,7 +450,7 @@ decodes the trusted pickle for the consumer.
 
 #### Restore one named output slot
 
-For an [ordinary Python or YAML named pair](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
+For an [Python or YAML named pair](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 name the accepted producer and pass its exact slot:
 
 ```sh
@@ -463,7 +463,7 @@ The SDK equivalent is `local.restore_artifact("producer",
 artifact_root="/absolute/private/cas", slot="values")`. A named producer
 requires the selector. The acknowledgement includes `slot` and `object`
 with that slot's retained artifact and JSON or pickle v1 codec on SQLite.
-For [stock named JSON outputs on dedicated PostgreSQL](postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task),
+For [stock named JSON outputs on dedicated PostgreSQL](postgres-preview.md#pass-named-json-outputs-to-a-task),
 use `--postgres` instead of `--db`, or `postgres=True` instead of the database
 argument in the SDK. Point `RUSTFLOW_POSTGRES_DSN` at the original database over
 its trusted local Unix socket. Private named graphs and shared storage are
@@ -529,8 +529,8 @@ instead of mixing PostgreSQL and SQLite selectors.
 
 This path does not support general code changes, forcing all upstream tasks to
 rerun, chaining from a linked rerun, asset materializations, protected tasks,
-or cross-host execution. For continuing an original ordinary run, see
-[ordinary resume](ordinary-resume.md).
+or cross-host execution. For continuing an original run, see
+[resume](ordinary-resume.md).
 
 ## Verify the exact wheel
 
@@ -580,10 +580,10 @@ Missing and corrupt retained bytes and changed codec declarations refuse before
 task entry. The trusted pickle fixture also checks unavailable decoder classes.
 This source check does not qualify wheel packaging or shared execution.
 
-### R32-P14: overlap two live retained-JSON consumers
+### Overlap two live retained-JSON consumers
 
 The linked JSON check also runs two sibling selections from the same completed
-ordinary parent. The CLI selects `b` alone. Inside `b`, after decoding and
+parent. The CLI selects `b` alone. Inside `b`, after decoding and
 checking the complete `a` value (including 300,000 padding characters), the
 fixture writes an entry marker and waits for a release marker. Only after that
 signal does the driver use `local.rerun` to select `b` and its descendant `c`
@@ -624,9 +624,9 @@ other codecs, or other wheel/interpreter variants. The next check covers a rerun
 sourced from a still-running original that recomputes the producer, on SQLite
 and PostgreSQL.
 
-### R32-P14: recompute a producer while the original still consumes it
+### Recompute a producer while the original still consumes it
 
-`ordinary_linked_json.py` also starts an ordinary JSON run of `a → b → c` plus
+`ordinary_linked_json.py` also starts a JSON run of `a → b → c` plus
 `a → e` with `--workers 2`. Consumer `b` receives the decoded original `a`,
 writes an entry marker inside its body and waits for a release marker. The
 driver waits until `a` and `e` have accepted success receipts and reads the

@@ -1,6 +1,6 @@
-# Cancel one ordinary preview task
+# Cancel one preview task
 
-Use the installed Linux CPython preview wheel with ordinary cancellation support.
+Use the installed Linux CPython preview wheel with cancellation support.
 Select the **existing** store for the run and the **exact** task name shown by
 `flow inspect`. Neither command needs the DAG source or a running RustFlow
 process. For SQLite, use the path to the existing database:
@@ -90,7 +90,7 @@ restore, or cross-host cancellation workflows.
 
 ## Cancel the whole run
 
-To stop the rest of an ordinary scalar preview run, record a run-wide intent
+To stop the rest of a scalar preview run, record a run-wide intent
 on the same store:
 
 ```sh

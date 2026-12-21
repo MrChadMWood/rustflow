@@ -7,7 +7,7 @@ always-running orchestration service. If an extract step has already accepted
 its result, you can stop the runner and come back later to finish the downstream
 work without fetching that result again.
 
-- **Write ordinary Python functions.** Declare which task supplies a function
+- **Write plain Python functions.** Declare which task supplies a function
   argument. Your code returns values; RustFlow handles the handoff.
 - **Start with SQLite.** The local runner uses a persistent database and, for
   managed objects, a local artifact directory. You don't need a server to try it.
@@ -43,7 +43,7 @@ after the API request and finish from the saved response.
 ## What you can use today
 
 RustFlow is an **Alpha Preview for evaluation**. The quickstart builds or
-installs a matching preview wheel on x86-64 Linux with glibc and ordinary
+installs a matching preview wheel on x86-64 Linux with glibc and
 CPython 3.13 or 3.14. Use the [local workflow guide](docs/runbooks/local-preview.md)
 for supported task and artifact options, the
 [YAML guide](docs/runbooks/ordinary-yaml.md) for declarative authoring, or the

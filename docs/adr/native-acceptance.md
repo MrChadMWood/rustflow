@@ -3,8 +3,8 @@
 **Current decision, adopted r3.2.** See [scope](../architecture/initial-release.md)
 and [protocols](../architecture/r3.2/PROTOCOLS.md).
 
-Ordinary function return means execution success unless a different completion
-contract is declared. `False`/`None` are ordinary results. An exception fails the
+Function return means execution success unless a different completion
+contract is declared. `False`/`None` are results. An exception fails the
 attempt. Routine result acceptance commits automatically through the native
 boundary; users do not create low-level proof records or explicitly publish every
 task. An explicitly declared Boolean check may interpret its Boolean as a verdict.

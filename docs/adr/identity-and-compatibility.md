@@ -10,7 +10,7 @@ the same logical key with the same material request is idempotent; reusing it
 with changed content is a conflict.
 
 The initial release has no backward-API/format compatibility or migration-guide
-requirement. Current development may replace legacy formats and candidate paths.
+requirement. Current development may replace superseded formats and candidate paths.
 Keep version tags and fail clearly on unsupported or corrupt input; do not
 reinterpret it silently. Exact old-reader binaries are historical diagnostics,
 not a gate for implementing the adopted scope.

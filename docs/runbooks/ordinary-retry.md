@@ -1,6 +1,6 @@
-# Resume a classified ordinary retry
+# Resume a classified retry
 
-Use the composed Linux CPython preview wheel containing ordinary retry support.
+Use the composed Linux CPython preview wheel containing retry support.
 This walkthrough uses SQLite. The same commands work with a dedicated local
 PostgreSQL database over a Unix socket: follow the [connection setup](postgres-preview.md#install-run-and-inspect)
 and use `--postgres` instead of `--db run.sqlite` on **every** command.
@@ -31,7 +31,7 @@ def finish(flag):
 ```
 
 The policy allows **one retry** after an explicit `RetryTask` failure. Raise
-the exception only when repeating the task is safe; ordinary retry does not
+the exception only when repeating the task is safe; retry does not
 undo effects. In this example the deliberate transient condition is a missing
 file, detected before any task effect. Other exceptions are not classified as
 retryable. If a worker exits abruptly without a usable result, the task remains
@@ -76,16 +76,16 @@ report on success, raises `LocalRunIncomplete` with `.report` when work is still
 waiting or ends in reported failure, and raises `LocalCommandError` on native
 refusal.
 
-For an [ordinary scalar YAML DAG](ordinary-yaml.md#opt-in-to-ordinary-retry),
+For an [scalar YAML DAG](ordinary-yaml.md#opt-in-to-retry),
 put the same literal policy under its producer instead of decorating the
 function. Pass `--yaml` on run and resume (or `yaml=` in the SDK); the original
 manifest bytes must match as well as the Python bytes. The policy is not
 supported on YAML selected rerun or linked resume.
 For YAML JSON, see [retry after replacing a placed cohort](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
 
-### Use a bounded retry budget on ordinary SQLite
+### Use a bounded retry budget on SQLite
 
-For an unconfigured SQLite scalar run or an ordinary SQLite managed-object run
+For an unconfigured SQLite scalar run or a SQLite managed-object run
 (including placed JSON), opt into more retries with
 `retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}`.
 `max_retries` counts retries **after** the initial attempt (one through three;
@@ -110,14 +110,14 @@ runs and to unconfigured object runs with a local artifact root or a
 versioned S3 `--object-store`; there each attempt uploads its own object
 version and only the accepted attempt's exact version is pinned. Placed
 PostgreSQL objects keep one fixed retry.
-Non-default policies are refused on legacy bytes-artifact, configured scalar
+Non-default policies are refused on raw bytes-artifact, configured scalar
 placement, materialization, and linked scalar rerun routes; a linked object
 rerun keeps its source's bounded budget. There is no
 jitter. Uncertain loss still does not authorize repetition.
 
 ### Set an absolute cutoff on a task
 
-On an ordinary, unconfigured scalar or managed-object SQLite or dedicated
+On an unconfigured scalar or managed-object SQLite or dedicated
 PostgreSQL DAG, add `deadline_at_ms` to `@task`:
 
 ```python

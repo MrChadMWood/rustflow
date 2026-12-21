@@ -692,7 +692,7 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   poll_observation::ordinary_binding::admitted_ordinary_attempt_accepts_exact_observation -- --exact
 ```
 
-The [installed owner-issued orders poll](../../runbooks/local-preview.md#run-an-owner-issued-ordinary-orders-poll)
+The [installed owner-issued orders poll](../../runbooks/local-preview.md#run-an-owner-issued-orders-poll)
 retains the original plan under a stable invocation identity for this
 workspace and source predecessor. Only the trusted stock reader runs under
 that ordinary claim. Native completion requires the exact issued observation
@@ -722,7 +722,7 @@ source and refuses declaration replacement or a version-1 downgrade.
 python3 -B tests/installed/ordinary_capture_declaration.py "$wheel"
 ```
 
-On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-preview.md#supply-an-accepted-landing-to-an-ordinary-dag)
+On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-preview.md#supply-an-accepted-landing-to-a-dag)
 using the owner plan and exact materialization. It seals the native capture
 bundle and original receipt in the existing linked DATA record, stages the
 verified bytes under the target CAS namespace, and runs only the downstream

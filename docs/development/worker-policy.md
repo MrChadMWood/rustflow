@@ -51,7 +51,7 @@ binds a standalone all-required producer once and enforces it at native claim
 worker produced their inputs. Routing recovery work never authorizes repeating
 the protected business operation. Non-execution control commands and task
 readiness/recovery remain separate from these predicates. See the
-[installed task and control defaults](../runbooks/ordinary-placement.md#run-ordinary-tasks-and-control-operations-without-asset-ownership)
+[installed task and control defaults](../runbooks/ordinary-placement.md#run-tasks-and-control-operations-without-asset-ownership)
 for the supported local commands and their separate authority requirements.
 
 ### Read-only coverage for one proposed owned domain (WP07)

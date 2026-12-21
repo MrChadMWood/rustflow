@@ -1,6 +1,6 @@
-# Evaluate one ordinary local sensor
+# Evaluate one local sensor
 
-This explicit Linux SQLite route runs one ordinary Python evaluator. There is no
+This explicit Linux SQLite route runs one Python evaluator. There is no
 timer, background discovery, or delivery in the evaluator command. With no
 explicit evaluator or dispatcher running, trigger progress is inert. Use a
 deployment-owned directory, the stock wheel's `flow-local`, and the same
@@ -35,16 +35,16 @@ local filesystem. The version 1 evaluation profile contains:
 - `evaluator_plan`, `evaluator_task`, and `source`; and
 - `target_plan`, `target_task`, and `target_inputs`.
 
-File paths are absolute. Both plan files use the ordinary version 1 lowered
+File paths are absolute. Both plan files use the version 1 lowered
 Python plan (`version`, `source`, `tasks`). The evaluator plan selects one
 `@task(inputs={"poll": "poll_input"})` whose single input binding names a
 declared `poll_input` task. The input task is not run: the engine supplies
 one JSON byte packet to `poll`, with integer `revision`, a byte array
 `cursor`, the exact UTF-8 `source` file contents, and the permitted
-`catalog_cut` digest. The prepared target uses the existing ordinary scalar
+`catalog_cut` digest. The prepared target uses the existing scalar
 root contract with a canonical JSON map of retained inputs (`{}` for a root
 without inputs). The installed evaluator's input packet and output are each
-limited to 2 KiB by the ordinary local worker wire.
+limited to 2 KiB by the local worker wire.
 
 The evaluator returns JSON **bytes**, such as:
 
@@ -119,7 +119,7 @@ baseline, and the profile accepts neither a report nor a proposed catalog cut.
 
 The evaluator receives `mapped_request`: either `null` or the one allowed
 `{"key": ..., "catalog_cut": ...}` object for a newly accepted, idle update
-on that input. To accept it when offered, use the ordinary evaluator response
+on that input. To accept it when offered, use the evaluator response
 format with:
 
 ```python
@@ -141,7 +141,7 @@ intent. A fresh occurrence at the new cursor can rediscover the exact update.
 The same key and target cut link the original intent while pending or after
 delivery; a different target cut for that key conflicts. Browse and dispatch
 through the same `sensor requests` and `sensor dispatch` commands, with the
-original ordinary scalar target.
+original scalar target.
 
 Keep the original profile selectors, plan files, source input and target inputs
 to replay an accepted occurrence. Exact replay returns the original condition,
@@ -162,7 +162,7 @@ and `target_slice: {"asset":"load-output","partition":"day-1"}`. Supply one
 canonical, deployment-owned native asset key and an explicit partition key.
 Use the same keys for every participating trigger targeting that slice in this
 database. The evaluator cannot supply or change that scope. The target remains
-the same ordinary scalar task; the declaration does not publish a materialization
+the same scalar task; the declaration does not publish a materialization
 or verify that an external effect occurred.
 
 The mapped source decision still uses the original workspace cut. False and
@@ -179,7 +179,7 @@ Requests for other slices can still progress.
 Dispatch with the same version 1 dispatch profile, using the retained request
 key and exact plan and inputs. Dispatch creates the original logical run and
 projects its scope to the normal native write declaration atomically, then uses
-the ordinary claim and acknowledgment. Success releases the native reservation;
+the claim and acknowledgment. Success releases the native reservation;
 an expired uncertain claim remains held. Exact rediscovery can still link the
 original intent, and occurrence replay still returns the original report and
 receipt. A changed scope for the original request or a crossed target at
@@ -215,7 +215,7 @@ Add `--rounds` to repeat the competing evaluation on new and established
 cursor heads. Add `--exact-cut` to check that dispatch waits for acceptance and
 plans only the accepted request's exact catalog cut, even after a later
 evaluation publishes another cut for the same task.
-The installed oracle uses a deterministic barrier in two ordinary evaluator
+The installed oracle uses a deterministic barrier in two evaluator
 bodies and verifies the stopped SQLite evidence. A separate native dispatcher
 process exits after committing creation of the run, before planning its root
 or acknowledging the intent. On reopen the pending intent and original run
@@ -271,7 +271,7 @@ accepted for that request. An unknown key or crossed target is refused before
 creating a run. The dispatcher creates or finds the original run, admits its
 root, and acknowledges delivery using the native trigger ledger.
 
-An ordinary scalar return settles under the existing claim and is reported
+A scalar return settles under the existing claim and is reported
 with its receipt. Exact replay returns that receipt and value without running
 the task again. Concurrent dispatchers use the same native claim; a live
 unsettled attempt reports `waiting`, and an expired uncertain attempt is held.

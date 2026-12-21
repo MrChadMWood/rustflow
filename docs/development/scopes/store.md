@@ -151,7 +151,7 @@ reads, retained link and retry proofs, and native claims also check that the
 marker and attachment agree in their own transactions, so an already-open store
 cannot fall back to the ordinary route when either witness is lost. The
 ordinary preview format is unchanged. The
-[installed keyed route](../../runbooks/local-preview.md#run-keyed-children-from-one-ordinary-json-result)
+[installed keyed route](../../runbooks/local-preview.md#run-keyed-children-from-one-json-result)
 does not include selected rerun, inactive restore, configured placement, or
 PostgreSQL.
 
@@ -482,7 +482,7 @@ python3 -B tests/installed/dependent_materialization.py "$PREVIEW_WHEEL" --postg
 ```
 
 For ordinary tasks, the stock
-[ancestry command](../../runbooks/local-preview.md#trace-supplied-inputs-of-an-accepted-ordinary-task)
+[ancestry command](../../runbooks/local-preview.md#trace-supplied-inputs-of-an-accepted-task)
 uses the existing read-only ordinary snapshot and reconstructs the native
 admission predecessor from the unique acceptance for the original
 `(run, revision, task)` key. Stock SQLite seals one canonical map for the

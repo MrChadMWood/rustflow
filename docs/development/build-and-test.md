@@ -17,7 +17,7 @@ cargo fmt --all -- --check
 
 Add `--offline` when locked inputs are already present. Report a missing toolchain
 or dependency as a validation limit rather than changing the source pin to make
-a local check pass. Ordinary installation is an M2 product deliverable, not a
+a local check pass. Installation is an M2 product deliverable, not a
 claim established by this build procedure.
 
 ## Web app
@@ -99,8 +99,8 @@ Choose the narrowest harness that owns the changed behavior:
 
 | Changed boundary | Start with | What it does not establish |
 | --- | --- | --- |
-| Ordinary native coordination | `cargo test --locked -p flow-store --lib native_task::` | PostgreSQL or installed behavior |
-| Ordinary preview CLI and worker | `cargo test --locked -p flow-cli --bin flow-local --test local_preview_native` | Installation from a wheel |
+| Native coordination | `cargo test --locked -p flow-store --lib native_task::` | PostgreSQL or installed behavior |
+| Preview CLI and worker | `cargo test --locked -p flow-cli --bin flow-local --test local_preview_native` | Installation from a wheel |
 | Python planning or command validation | `python3 -B tools/project.py test-tools --module test_local_preview_python.py` or the owning module | Native commit, fencing or recovery |
 | PostgreSQL transaction or isolation | An exact real-server test in the owning crate; see the local PostgreSQL preview fixture documentation | Other backends or shared-host deployment |
 | Installed product behavior | The exact-wheel command in the relevant preview runbook | Unselected fixture campaigns or unsupported platforms |
@@ -119,13 +119,13 @@ cargo test --workspace --all-targets --locked
 
 Run affected tests first and broader suites at an actual integration boundary.
 For M1, exercise real SQLite and PostgreSQL admission/completion races; SQLite
-logical tests do not establish PostgreSQL behavior. For M2, demonstrate ordinary
+logical tests do not establish PostgreSQL behavior. For M2, demonstrate
 installation/task success and durable retries. For later work, bind real tests to
 the acceptance catalogs rather than declaring a source-string or mock-only check
 to cover the whole journey. Missing/skipped cases remain unverified.
 
 For injected read-phase expiry controls, move the test operation's clock sample
-to its deadline and let the ordinary check detect and latch expiry. Keep real
+to its deadline and let the check detect and latch expiry. Keep real
 elapsed-time tests where the behavior under test is clock advancement or a
 handoff across a real delay. Do not substitute virtual time for process-kill or
 commit/rollback boundaries, where the actual durable cut is the evidence.
@@ -171,7 +171,7 @@ same operation's clock sample to the reader deadline without reopening.
 controls can still reproduce old behavior, but an exact interpreter/build/profile
 condition in a fixture is not automatically a release requirement. Replace these
 fixtures when the new runtime contract needs different inputs; preserve useful
-failure and independent-oracle evidence. Do not spend ordinary development on a
+failure and independent-oracle evidence. Do not spend development on a
 retired profile solely to reproduce an old exit condition.
 
 ## Exact-cut local preview qualification
@@ -182,7 +182,7 @@ the full cut containing this tool and all installed journeys in its inventory.
 A missing journey is rejected before running native checks. Do not edit or
 reuse an already registered checkout to run the maintained gate.
 
-Both wheel lanes exercise the ordinary daily queue, exact sparse backfill,
+Both wheel lanes exercise the daily queue, exact sparse backfill,
 and scheduled batch-then-empty capture through the existing installed
 schedule operator fixtures. The fixture binary is built from the same
 checkout; task and operator commands run from a fresh wheel installation.
@@ -207,11 +207,11 @@ keep test binaries and intermediate build output from other cuts out of the
 run.
 
 Each installed lane also checks one-shot timer restart, original wake recovery
-after a lost reply, ordinary catch-up, skip and coalesce across the DST fold,
+after a lost reply, catch-up, skip and coalesce across the DST fold,
 UTC and civil hourly, weekly and monthly cadence, and scheduled empty capture. These
 journeys use the wheel's timer SDK and native queue with a fixture-supplied
 clock sample. Each lane also checks atomic sensor delivery under a competing
-evaluation and restart, and ordinary All-upstream mapping across concurrent
+evaluation and restart, and All-upstream mapping across concurrent
 membership changes, exact reopen and fresh admission.
 
 The PostgreSQL pre-provisioning journey uses the pinned stock 16.4 fixture
@@ -242,7 +242,7 @@ checks after the maintained matrix and after local H/I/J if that is enabled:
 - On both Python lanes, run the installed OpenLineage observation and indexed
   producer modules with the source-matched native test executable for the
   producer-offline recovery check. Only the staged-native snapshot test is
-  skipped. Each lane also runs the full ordinary deferral lifecycle in a
+  skipped. Each lane also runs the full deferral lifecycle in a
   fresh offline venv.
 - On CPython 3.14, run the paired `--json-objects --json-width 4 --smoke
   --exact-resume` check on SQLite (expected native format 94) and dedicated
@@ -264,7 +264,7 @@ checkout, see `docs/development/openlineage-observation.md`,
 
 Omit `--tmp-dir` to use the system temporary directory (normally honoring
 `TMPDIR`); use an existing short external path when socket path limits require it. Use a
-trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython
+trusted Linux x86-64 host, a Python 3.11+ runner, GIL-enabled CPython
 3.13 and 3.14 with venv/pip and pidfds, cached offline Cargo inputs, and local
 Docker with preloaded `postgres:16.4` and
 `minio/minio:RELEASE.2024-08-17T01-24-54Z` images. No image pulls, prebuilt wheel,
@@ -332,7 +332,7 @@ serialize the lanes on a resource-constrained host.
 
 Within a lane, only the 17 independent SQLite journeys can use a pool. The
 `--installed-jobs` default is 1 per parallel lane (2 in serial mode); the
-maximum is 2 per lane. Build jobs and ordinary native test threads remain
+maximum is 2 per lane. Build jobs and native test threads remain
 capped at 2. A failed prerequisite stops its lane; pool and serial-tail failures
 are collected as before. The workspace suite runs once after both lanes pass.
 In parallel mode, a failed lane still lets the other finish and clean up; in

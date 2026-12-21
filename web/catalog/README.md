@@ -1070,7 +1070,7 @@ cargo test --offline --locked -p flow-store-postgres --lib \
 
 ### Export exact SQLite capture-linked ancestry (Linux)
 
-Follow the [capture-linked runbook](../../docs/runbooks/local-preview.md#publish-exact-ancestry-from-an-ordinary-sqlite-capture-linked-dag)
+Follow the [capture-linked runbook](../../docs/runbooks/local-preview.md#publish-exact-ancestry-from-a-sqlite-capture-linked-dag)
 to select one accepted downstream attempt using `--ordinary-ancestry`.
 The sealed `ordinary_ancestry` detail uses `target` edges for accepted task
 results in the selected graph and `retained-parent` edges for its capture
@@ -1316,7 +1316,7 @@ reads, asset-to-asset lineage, or any archive or observation join.
 
 #### Include one exact ordinary ancestry root
 
-Use the [owner profile](../../docs/runbooks/local-preview.md#publish-one-exact-postgresql-ordinary-data-ancestry-root)
+Use the [owner profile](../../docs/runbooks/local-preview.md#publish-one-exact-postgresql-data-ancestry-root)
 with one `ordinary_ancestry` object naming the exact run, revision, task and
 attempt. The accepted run and the shared ordinary DATA verifier run in the
 same read-only repeatable-read transaction. Each DATA receipt must match

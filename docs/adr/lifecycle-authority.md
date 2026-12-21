@@ -20,6 +20,6 @@ neither repeat permission nor proof that an old process stopped. Unrelated safe
 work continues. Native accepted-outcome guarantees do not imply external exactly-once.
 
 Task placement is separate from admitted task authority. Current group/capability
-policy controls new claims; ordinary handoff preserves existing valid completion.
+policy controls new claims; handoff preserves existing valid completion.
 Explicit task revocation uses the task recovery transition. Restore starts inactive
 under a new deployment incarnation, preserving admission/fencing history.

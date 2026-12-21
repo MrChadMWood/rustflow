@@ -99,7 +99,7 @@ input and removed authoring source, keeps the first receipt and allocation
 unchanged, and runs only the remaining children before collecting the results.
 The test checks the exact bindings and receipts, one attempt per task, and
 passive replay without a worker. This fixture exercises a separate native
-Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-preview.md#run-keyed-children-from-one-ordinary-json-result)
+Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-preview.md#run-keyed-children-from-one-json-result)
 uses the stock JSON return path and supports one producer and one plain leaf.
 The worker receives one sealed read-only descriptor for the original row and
 binds the exact declared keywords to that callable. For the focused installed
@@ -261,7 +261,7 @@ For unconfigured local JSON `run` and `resume`, `--workers 1 --max-attempts 1`
 uses the existing per-command attempt budget. After the attempt completes, the
 runner reports the retained frontier without claiming another task. It does not
 change the retained plan, receipt protocol, or recovery rules. See the
-[operator commands](../../runbooks/postgres-preview.md#stop-and-resume-an-ordinary-json-graph).
+[operator commands](../../runbooks/postgres-preview.md#stop-and-resume-a-json-graph).
 
 [Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
 uses the same tagged JSON plan and CAS with a complete placement file in place
@@ -614,7 +614,7 @@ SQLite plan used for Python-authored pairs with independent JSON and trusted
 pickle v1 slots. It pins the exact manifest
 digest in the lowered source alongside the original Python bytes.
 The ordinary single `result`
-can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
+can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-a-json-result-by-name)
 with `output_codec`. YAML lowers the normalized codec descriptor to the
 existing Python declaration and shares the ordinary object plan, dispatch,
 artifact verification and decoding. Ordinary local SQLite run/resume supports

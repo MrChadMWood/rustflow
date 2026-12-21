@@ -1,4 +1,4 @@
-# Recover an ordinary local database
+# Recover a local database
 
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
@@ -27,7 +27,7 @@ and isolate any old workers. Deactivation fences database writes; it does not
 prove that a task process stopped or that an external effect did not happen.
 Do not activate multiple copies or run two recovery operators concurrently.
 
-## Resume after ordinary runner loss
+## Resume after runner loss
 
 Use `flow inspect --db run.sqlite` to read the retained run. Resume with the
 original source and database: `flow resume dag.py --db run.sqlite`. For
@@ -71,7 +71,7 @@ except that on a checkpoint root the same declaration permits
 after a lost continuation.
 Supply the replacement placement file to resume a configured run. A prepared
 completion with no confirmed receipt remains held even under `retry_safe`.
-For an [ordinary YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),
+For an [YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),
 declare `loss_policy: retry_safe` and resume with both original files.
 The opt-in covers resuming the original database after runner loss; copy and
 restore with the opt-in are outside this journey. PostgreSQL recovery
@@ -100,7 +100,7 @@ def load_next_day():
 Omit `partition` to cover the whole asset, which overlaps all of its
 partitions. Keys use 1–128 letters, digits, `_`, `-`, `.` or `:`; a task
 lists at most eight scopes, and scopes in one DAG must not overlap. In an
-[ordinary YAML DAG](ordinary-yaml.md#require-manual-recovery-for-a-once-only-scope)
+[YAML DAG](ordinary-yaml.md#require-manual-recovery-for-a-once-only-scope)
 use the same mapping, or list of mappings, under `once:`.
 
 RustFlow records the admission before the body can start and keeps it after
@@ -186,10 +186,10 @@ named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.
 
-### Once scopes on a scheduled ordinary root
+### Once scopes on a scheduled root
 
 The same declaration is accepted on the scalar root of a
-[scheduled ordinary task](local-preview.md#run-an-ordinary-daily-task)
+[scheduled task](local-preview.md#run-a-daily-task)
 (daily, weekly, monthly or hourly cadence). There, a partition key may
 contain the literal token `occurrence.period`. Each occurrence replaces it with
 its period on the schedule clock: the epoch day, or the epoch hour on an hourly
@@ -368,7 +368,7 @@ The record is stored separately from any release: the full original hold and
 scopes, deployment, named replacement, actor, reason and the risk label.
 Recording does not release exclusion, reserve the replacement or start
 anything, and a queued repeat stays blocked. The decision is spent by one
-explicit replacement run. On the [ordinary once route](#require-manual-recovery-for-a-once-only-scope)
+explicit replacement run. On the [once route](#require-manual-recovery-for-a-once-only-scope)
 `flow resume` runs it; for other gated once originals only the trusted native
 replacement worker runs it. After that run,
 or after a different decision, further repeat decisions on the hold are
@@ -406,7 +406,7 @@ flow recovery-status --db recovered.sqlite
 
 ### Passive copy of configured SQLite objects
 
-For an ordinary Python or YAML graph, configured or not, with built-in
+For a Python or YAML graph, configured or not, with built-in
 JSON v1, explicitly trusted pickle v1 or a packaged custom codec, or a
 configured graph of scalar tasks without managed objects,
 each invocation must have a terminal accepted receipt, a native
@@ -440,7 +440,7 @@ original CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
 
-An [ordinary named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
+An [named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 authored in Python or [YAML](ordinary-yaml.md#pass-one-slot-from-two-required-outputs),
 can be retained after the producer has succeeded and each of its one or two
 scalar consumers has succeeded or is still queued and never dispatched.
@@ -491,7 +491,7 @@ After verification, `flow inspect` can read either backend's inactive copy
 with source, placement file and CAS offline. The copy retains the original
 inactive incarnation, producer bundle, successful consumer receipts, and the
 policy and admission history. A cancelled consumer remains cancelled with no
-attempt or receipt. Ordinary and linked resume of the inactive copy are
+attempt or receipt. Plain and linked resume of the inactive copy are
 refused; [activation](#activate-a-restored-cut) is the only way
 to continue it.
 
@@ -782,7 +782,7 @@ are outside this route.
 
 ## Copy and activate a scalar checkpoint cut
 
-This route supports one ordinary scalar `checkpoint_v1` root authored in
+This route supports one scalar `checkpoint_v1` root authored in
 Python or YAML, with or without configured placement. Its first attempt must
 have ended in one retained checkpoint. The cut is either **settled**, with
 the second attempt accepted, or **waiting**: the continuation has not been
@@ -904,7 +904,7 @@ Accepted producers do not run again, and the source database stays fenced.
 
 ### Restore an activated copy again
 
-An activated copy is an ordinary source. Fence it with `recovery-deactivate`
+An activated copy is a source. Fence it with `recovery-deactivate`
 under its current incarnation, then copy (SQLite) or dump and load
 (PostgreSQL) it as above. The new copy is inactive under that same
 incarnation. Validate and activate it with that incarnation; do not stage a

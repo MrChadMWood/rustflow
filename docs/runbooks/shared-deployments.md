@@ -7,9 +7,9 @@ that should execute tasks. Workers register with what they measured about
 themselves, take ready tasks under leases measured on the database's clock, and
 can be drained and replaced while runs continue.
 
-This is migration stage 4 of the execution design: profiles, workers, drain
-and replacement (part a), and worker eligibility, task groups and owned
-domains (part b, [below](#which-worker-runs-which-task)). The older placement
+This page covers profiles, workers, drain and replacement, and worker
+eligibility, task groups and owned domains
+([below](#which-worker-runs-which-task)). The older placement
 routes (`--placement`, configured workers) are unchanged and separate.
 
 ## Backend profiles

@@ -4,7 +4,7 @@ Revision 3.2 of the 29 November 2026 architecture review is the adopted target
 for the initial beta. Exact-source Alpha Preview validation is complete for its
 tested artifact boundary. Initial-beta qualification remains `NOT_RUN`.
 
-The [installed preview](docs/runbooks/local-preview.md) runs ordinary Python DAGs
+The [installed preview](docs/runbooks/local-preview.md) runs Python DAGs
 with native SQLite claims, retained results and bounded retry, selection and
 materialization. [Local PostgreSQL](docs/runbooks/postgres-preview.md) uses a
 dedicated database and Unix socket, including a managed JSON/local-artifact

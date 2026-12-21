@@ -6,7 +6,7 @@ Alpha Preview, SQLite, and local artifact files. It needs no server.
 
 ## Install the preview
 
-Use x86-64 Linux with glibc and ordinary, GIL-enabled CPython 3.13 or 3.14 with
+Use x86-64 Linux with glibc and a standard, GIL-enabled CPython 3.13 or 3.14 with
 `venv` and `pip`. Use the same Python minor version for the wheel and the
 installation. The commands below use `python3.13`; use `python3.14` throughout
 if that's your interpreter.

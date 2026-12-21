@@ -1,9 +1,9 @@
 # Run the local Python DAG preview on PostgreSQL
 
-This Linux preview runs the same static ordinary Python DAG as the
+This Linux preview runs the same static Python DAG as the
 [SQLite preview](local-preview.md), with two local workers connected to
 native PostgreSQL over one Unix socket. Use a composed wheel that matches your
-Linux platform and ordinary CPython interpreter. This is not the full
+Linux platform and CPython interpreter. This is not the full
 [r3.2 release](../architecture/initial-release.md).
 
 ## Install, run, and inspect
@@ -56,7 +56,7 @@ Effects already made by a failing task are not rolled back.
 An unconfigured scalar Python task can use
 [`@task(after=[...], trigger_rule="all_done")`](local-preview.md#run-a-control-join-after-a-known-failure)
 to run once every named parent has committed a scalar success or a definitive
-ordinary failure. The join takes no inputs. An unfinished retry, a hold, a
+failure. The join takes no inputs. An unfinished retry, a hold, a
 cancellation, or a blocked parent cannot satisfy it. Use `flow resume
 dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
 original source and database. Success-only consumers stay blocked by failed
@@ -72,7 +72,7 @@ installation transaction. Exact `flow resume`, including after bounded
 
 The native store pins `all_done` during the schema owner's fresh local
 installation transaction. The `preview_all_done` relation is empty for other
-graphs; a worker with ordinary write grants cannot use that empty table to
+graphs; a worker with write grants cannot use that empty table to
 add a rule. Give inspection, ancestry, repair and recovery readers only the
 required `SELECT` grants, including `SELECT` on `preview_all_done` even when
 it is empty. Worker roles do not need write grants on this relation. The
@@ -100,7 +100,7 @@ profile and its current expected revision.
 The continuation needs the original database and source; a future wake returns
 incomplete and can be resumed after the reported eligibility time.
 
-## Stop and resume an ordinary JSON graph
+## Stop and resume a JSON graph
 
 For a fresh, unconfigured object graph, use an empty dedicated database, an
 existing private local CAS directory, and one worker. As on SQLite, the
@@ -129,7 +129,7 @@ under the normal recovery hold. The bound applies to this command only; it
 does not cancel a dispatch or permit it to be repeated. Configured placement
 and pre-provisioned first launch do not accept this option.
 
-## Pre-provision one ordinary JSON first run
+## Pre-provision one JSON first run
 
 To move native schema creation ahead of a latency-sensitive launch, provision
 an empty dedicated PostgreSQL 16+ database through a private local Unix socket.
@@ -152,9 +152,9 @@ expected_incarnation=incarnation)`. Provisioning initializes the durable
 native schema and active deployment but submits no tasks and registers no
 workers. The version-1 report gives the deployment `namespace`, `incarnation`
 and `active` state. The launch pin applies only to the first unconfigured
-ordinary built-in JSON v1 graph; inline scalar tasks can participate in
+built-in JSON v1 graph; inline scalar tasks can participate in
 that graph, and tasks can declare the bounded classified retry of the
-unconfigured route. The ordinary local worker, graph and result restrictions
+unconfigured route. The local worker, graph and result restrictions
 still apply. Before any state, the launch refuses configured placement,
 `all_done` joins, cutoffs and a shared artifact provider or object store;
 run such a graph with a normal fresh `flow run`.
@@ -178,17 +178,17 @@ the DDL earlier.
 
 On the `da8c477c` wheel (CPython 3.14.7, Linux x86-64, stock PostgreSQL 16.4),
 three alternating pairs ran the same six-task JSON DAG with one worker.
-Median time from `flow run` to the first task body was 898 ms with ordinary
+Median time from `flow run` to the first task body was 898 ms with
 fresh initialization and 202 ms with explicit pre-provisioning. Provisioning
 itself took a median of 824 ms. Counting both commands, the pre-provisioned
 median was 1,016 ms to the first body and 1,456 ms to the report, versus
-898 ms and 1,365 ms on the ordinary route. Both used durable commits; database
+898 ms and 1,365 ms on the task route. Both used durable commits; database
 creation was outside both timings. These local samples measure moving work
 off the launch path, with no total throughput gain demonstrated.
 
 ## Renewal and lost replies
 
-Unconfigured and placed scalar returns, legacy byte returns, unconfigured and placed built-in JSON,
+Unconfigured and placed scalar returns, raw byte returns, unconfigured and placed built-in JSON,
 linked execution, stock named returns, configured checkpoints and one-shot
 materialization use a renewable 35-second lease, refreshed about every 10
 seconds while the same attempt prepares and executes. The child exchange,
@@ -250,7 +250,7 @@ pending while the original lease is still live. Inspection leaves that state
 unchanged. `flow resume dag.py --postgres` with the exact original source can
 settle the expired attempt into a hold. Its dependents remain blocked, and
 independent work that was still queued can run. A scalar task can explicitly
-opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss),
+opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-runner-loss),
 which admits a fresh attempt of the same invocation after expiry. A selected
 `rerun` cannot bypass a hold.
 
@@ -298,7 +298,7 @@ execution limits.
 
 ## Run several approved runs in one database
 
-One deployment operator can keep several ordinary scalar runs in one
+One deployment operator can keep several scalar runs in one
 dedicated database and serve them with one worker cohort. Each run is an
 exact plan; workers claim its tasks only while its approval is current.
 
@@ -326,7 +326,7 @@ and `work_approved_runs`.
 ## Own fixed scheduling domains
 
 On dedicated socket-only PostgreSQL, add `domains` to a placement file for
-an ordinary scalar graph, or for a managed-object graph run with
+a scalar graph, or for a managed-object graph run with
 `--artifact-root` (see [placed objects](#place-managed-objects-on-the-same-host)),
 to opt in. Assign each task to exactly one domain using tasks or existing
 group selectors. Every domain must have a configured profile compatible with
@@ -371,7 +371,7 @@ flow placement-domain handoff pipeline --postgres --token "$token" \
 incarnation ID from `eligible_registered_workers`. Drain keeps the token
 valid for handoff, stops fresh admission, and lets admitted attempts renew
 and complete on their original fences. After those attempts complete or
-ordinary recovery settles them, handoff advances the generation once. If the
+recovery settles them, handoff advances the generation once. If the
 operator reply is uncertain, inspect again. A task held for recovery stays
 held. Run `flow resume` again to use the replacement grant.
 
@@ -389,7 +389,7 @@ the original runner verifies its encoded bytes in the artifact root before the
 one acceptance on that fence. The original
 runner admits nothing further, because its grant is now stale. The
 replacement cannot claim a task while it is active. If such a task's lease
-expires, ordinary recovery settles it; a hold stays held. Drain is still
+expires, recovery settles it; a hold stays held. Drain is still
 required first. The option does not stop user code or external requests.
 
 A compatible initial profile declared offline queues its domain without
@@ -404,7 +404,7 @@ flow placement-domain handoff pipeline --postgres --token "$token" \
 Use the same command with the incumbent's slot to replace a lost worker
 after drain and settlement. If that incarnation also owns another domain,
 hand off the other domain first. An expired attempt must settle through
-ordinary recovery before handoff; `flow resume` can sweep expired attempts
+recovery before handoff; `flow resume` can sweep expired attempts
 while the domain is draining. Recovery retains any original receipt or hold.
 
 `--worker-slot` commits the new registration and handoff together. It advances
@@ -461,7 +461,7 @@ Resume, claims, domain mutations and activation are refused.
 
 ## Place managed objects on the same host
 
-An ordinary required-success Python or YAML DAG can combine `--postgres`,
+A required-success Python or YAML DAG can combine `--postgres`,
 `--artifact-root /absolute/private/cas` and `--placement FILE` for built-in
 JSON v1, explicitly trusted pickle v1, or a packaged custom codec with
 `output_codec={"id": "custom", "module": "project.codec", "version": 1}`.
@@ -483,7 +483,7 @@ uses `retry: {delay_ms: 1000}`. The original
 fence can record the failure after replacement; early resume preserves the
 original eligibility time and accepted inputs. The next attempt uses current
 placement. Unknown loss stays held. Placed objects keep this one fixed retry;
-unconfigured PostgreSQL objects take the [bounded budget](ordinary-retry.md#use-a-bounded-retry-budget-on-ordinary-sqlite),
+unconfigured PostgreSQL objects take the [bounded budget](ordinary-retry.md#use-a-bounded-retry-budget-on-sqlite),
 including [inside a linked JSON rerun](ordinary-rerun.md#retry-tasks-inside-a-linked-object-rerun).
 Configured JSON uses the bounded renewal, acceptance, and readback owners
 described above. Replacement controls future claims; an admitted attempt keeps
@@ -508,7 +508,7 @@ execution and shared storage other than the versioned S3 store below.
 ## Share managed objects through a versioned S3 bucket
 
 Separately provisioned runners that reach the same dedicated PostgreSQL
-database can exchange ordinary managed objects through one S3-compatible
+database can exchange managed objects through one S3-compatible
 bucket with versioning enabled, instead of a same-host `--artifact-root`.
 Write an owner-private configuration file (regular file owned by the runner
 user, mode `0600`, at most 16 KiB, no unknown fields):
@@ -551,7 +551,7 @@ neither the store configuration nor the bucket: they report the retained S3
 references (all objects of one run use the same storage) without importing
 the source or codec packages.
 
-Supported scope: fresh `run` and exact `resume` of an ordinary Python or YAML
+Supported scope: fresh `run` and exact `resume` of a Python or YAML
 required-success graph with built-in JSON, trusted pickle v1 and a packaged
 custom codec. Without `--placement` the graph takes the same bounded
 [classified retries](ordinary-retry.md), `all_done` control joins,
@@ -589,7 +589,7 @@ unreferenced version. Validated by
 `tests/installed/ordinary_postgres_s3_objects.py WHEEL` against disposable
 MinIO and PostgreSQL 16.
 
-## Pass named JSON outputs to an ordinary task
+## Pass named JSON outputs to a task
 
 An unconfigured Python or YAML DAG can use [two required JSON v1 slots and
 one or two scalar consumers](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
@@ -657,7 +657,7 @@ the target option for a plan preview. The linked report retains the selected
 slot and original failed receipt under `rerun.named_input`, and the original
 producer receipt under `rerun.reused`. Only the selected slot's bytes are
 needed; the complete producer bundle authenticates the slot. Resume needs
-no connection to the original database. Inspection and exact ordinary
+no connection to the original database. Inspection and exact
 ancestry need neither the original database nor the CAS.
 
 An original hold, an unsettled sibling, a changed binding or codec, and
@@ -686,7 +686,7 @@ read its report and lineage with `flow inspect --postgres`.
 The SDK equivalent is `local.rerun("dag.py", tasks=["B", "C"], postgres=True,
 target_database="flow_repair")`. Use `dry_run=True` instead of a target for
 planning. An omitted prerequisite needs an accepted success. Held or
-otherwise uncertain work cannot be selected. Only repeat trusted ordinary
+otherwise uncertain work cannot be selected. Only repeat trusted
 tasks whose external effects you can safely repeat.
 
 PostgreSQL scalar reruns support the same [selection expansion and bounded
@@ -697,7 +697,7 @@ is not needed. Exact sources and retained pins are checked before workers
 register. Accepted results and holds are not reset. Keep one authoritative
 target; restarting a runner does not establish that a previous task stopped.
 
-For an [ordinary scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
+For an [scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to both forms of `rerun` and to `resume-linked`.
 
 A settled, unconfigured [linked JSON target](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
@@ -707,7 +707,7 @@ incarnation and cannot be activated.
 Keep both original files byte-for-byte; YAML linked execution does not
 support repair, asset seeds or artifacts. The same source and target DSN
 rules apply. For unconfigured `run` and `resume`, see
-[ordinary YAML JSON results](ordinary-yaml.md#pass-an-ordinary-json-result-by-name).
+[task YAML JSON results](ordinary-yaml.md#pass-a-json-result-by-name).
 
 ## Use bounded local byte artifacts
 
@@ -744,7 +744,7 @@ materialized output of a mixed pair, or the sole required output of the
 closed dependent scalar chain, use
 [`artifact-restore-materialization`](local-preview.md#restore-missing-bytes-for-one-materialization)
 with `--postgres` on the same trusted local socket. This is a separate command
-from the ordinary task artifact restore above. For a one-of-two subset or a
+from the task artifact restore above. For a one-of-two subset or a
 selected pair from three or four declared outputs, it verifies the complete
 selected receipt and repairs only the specified selected output.
 
@@ -753,7 +753,7 @@ selected receipt and repairs only the specified selected output.
 Use a fresh dedicated PostgreSQL database over the trusted local Unix socket.
 The stock capture command provisions its native store and a private
 same-host artifact directory. Use the returned deployment identity in the
-[owner plan](local-preview.md#run-an-owner-issued-ordinary-orders-poll).
+[owner plan](local-preview.md#run-an-owner-issued-orders-poll).
 
 ```sh
 flow capture init ./orders-capture --postgres
@@ -764,7 +764,7 @@ flow capture ordinary-receipt ./orders-capture --postgres --plan poll.json
 
 The owner pins the exact sealed snapshot, source predecessor revision and
 cursor, schema, and either `batch` or `empty` coverage. The stock task reads
-the source only after the ordinary native claim. A
+the source only after the native claim. A
 [version-2 plan](local-preview.md#declare-the-owner-issued-poll-in-python)
 also pins the stock Python declaration supplied with `--declaration`. The
 declaration selects the reader and cannot attest a source read.
@@ -1111,7 +1111,7 @@ input without publishing a target materialization.
 
 Before a new effect, the immediate SQLite transaction verifies the fixed
 receipt-table definitions and refuses persistent triggers or added indexes
-on the four tables it writes. Ordinary SQLite constraints remain in force.
+on the four tables it writes. SQLite constraints remain in force.
 
 The merge has its own consumer, target incarnation and write resource.
 An initialized file stays bound to one destination scope; a different
@@ -1145,7 +1145,7 @@ and back at the exact same path. Its wheel source is
 `ee4f8fe2f4b09abd7414f8ef47563bac3033a931` (CPython 3.14 Linux x86-64 wheel,
 SHA-256 `2e58de284c30e591a7cdab6b31b53c393b751ca5bdbc3997a65691067950d92e`);
 the distinct fixture file is pinned by Git blob
-`360e91270c38d91309de8ee6482686412bee9b39`. This is a local R32-F subset,
+`360e91270c38d91309de8ee6482686412bee9b39`. This is a local subset,
 not independent-host qualification. For remote submission and reattachment
 see *Deliver to a stock PostgreSQL destination*.
 `--once-cases` runs the same journey with additional checks. Completed,
@@ -1256,7 +1256,7 @@ own scope and can progress while the merge is held.
 
 Placement for this workspace selects which worker may deliver to each stock
 ordered destination. Take every capture first: a stock poll is unplaced
-ordinary work and, as for all unplaced work on PostgreSQL, is refused once a
+work and, as for all unplaced work on PostgreSQL, is refused once a
 placement revision is active. Then activate one complete revision from a
 private file with any issued plan of the workspace:
 
@@ -1297,7 +1297,7 @@ unapproved).
 
 `--worker-incarnation` makes the delivery's native declaration carry the fixed
 placement of its kind. Its reservation checks the current revision in the claim
-transaction, as for ordinary placed tasks. An incompatible or unapproved worker
+transaction, as for placed tasks. An incompatible or unapproved worker
 gets `not_admitted` with `placement_denial` (`incompatible` with every hard
 reason, or `worker_not_accepted`, which includes a delivery without
 `--worker-incarnation` because its fresh worker is in no revision) and
@@ -1312,7 +1312,7 @@ not placed and are refused under an active revision. The installed regression
 is `tests/installed/ordinary_postgres_placed_orders_merge.py WHEEL`
 (`postgres-ordered-placed-hold`).
 
-Moving the merge group to another pool or worker set is an ordinary complete
+Moving the merge group to another pool or worker set is a complete
 revision (regroup the task, change its route, replace the roster). It keeps
 the ordered scope. `ordered-init` bound the scope's initial boundary to the
 first accepted landing, and no revision changes it. A delivery admitted
@@ -1396,7 +1396,7 @@ protected operation in this mode.
 
 Use `flow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
 with a fresh dedicated database. The [bounded materialization graphs](local-preview.md#materialize-declared-assets-from-one-task)
-include a single producer that binds two named inputs to two distinct ordinary
+include a single producer that binds two named inputs to two distinct
 roots. Both roots must commit scalar results (`None`, booleans, or signed
 64-bit integers) before the producer can be claimed or reserve its assets.
 Only the one-input graph accepts bytes from a prerequisite. The two-input graph
@@ -1421,7 +1421,7 @@ flow inspect-materialization warehouse:daily --postgres
 
 In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., asset=key)`
 and `local.inspect_materialization(key, postgres=True)`. Preview needs no backend
-or artifact store. An ordinary producer still previews all sibling keys and
+or artifact store. A producer still previews all sibling keys and
 executes only without `--asset`, when every declared output is required.
 
 Selected execution is limited to one standalone `subsettable=True` task with
@@ -1535,7 +1535,7 @@ python3 -B tests/installed/backend_parity.py "$wheel"
 python3 -B tests/installed/backend_parity.py "$wheel" --concurrent-kill
 ```
 
-The first command runs the same ordinary scenarios through the public CLI on a
+The first command runs the same scenarios through the public CLI on a
 fresh SQLite database and on a fresh database of one disposable PostgreSQL 16
 server. The server runs as the invoking user behind an owner-private (0700)
 socket directory, as `flow recovery --postgres-socket` owner commands
@@ -1600,7 +1600,7 @@ The PostgreSQL target minimum is **16**. The qualified installed combination
 uses **PostgreSQL 16.4** through a local Unix socket, with GIL-enabled CPython
 3.13.15 or 3.14.7 on Linux x86-64/glibc. The cached Docker image is a fixture
 pin, not a deployment requirement. The `flow_native_v1` schema and version-1
-ordinary protocol are RustFlow contracts, not PostgreSQL version numbers.
+protocol are RustFlow contracts, not PostgreSQL version numbers.
 Use `--pg-image` and `--pg-major` together on the maintained qualification
 runner to test another server major. It verifies the running server version;
 a smoke run alone does not qualify that major. Full evidence must include
@@ -1608,15 +1608,15 @@ schema initialization and reopen, claim and acceptance, replay, and restore.
 Investigate differences in index definition output rather than bypassing
 schema integrity checks.
 
-For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
+For [one opt-in retry and exact resume](ordinary-retry.md), reuse the
 original task source. This preview does not support TCP or TLS database
 addresses, general continuation, or protected operations. Nodes on other hosts
 can join a run only through a host-local Unix-socket relay to the shared
-server. That route is verified in isolated-host emulation
-(R32-B), not on separate machines. For bounded scalar/control
+server. That route is verified in isolated-host emulation,
+not on separate machines. For bounded scalar/control
 profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
-other operating systems. It covers only a slice of R32-M2-02.
+other operating systems.
 
 ## Publish every run of several databases as one catalog
 

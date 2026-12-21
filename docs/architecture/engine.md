@@ -20,7 +20,7 @@ uploads run outside database transactions. Completion checks the current task
 claim and relevant resource generation, then atomically accepts the result bundle,
 semantic records and durable events. Routine acceptance is automatic. Explicit
 business checks and managed-current-pointer policies apply where declared; they
-are not prerequisites for every ordinary function.
+are not prerequisites for every function.
 
 Task execution success, materialization, completed-empty coverage, logical data
 change and consumption have different records. `False` is data unless explicitly
@@ -36,7 +36,7 @@ independent work continues. See [protocols](r3.2/PROTOCOLS.md).
 
 Group/profile capability policy limits new task admission. Optional task-domain
 ownership does not replace individual task claims or revoke a valid completion
-on ordinary handoff. It adds no worker asset ownership.
+on handoff. It adds no worker asset ownership.
 
 Live state/current catalog indexes use SQL. Immutable artifacts use files/S3;
 analytical history uses suitable batched Parquet with exact publication manifests.

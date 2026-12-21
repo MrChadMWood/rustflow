@@ -1,7 +1,7 @@
-# Author an ordinary DAG in YAML
+# Author a DAG in YAML
 
 The Linux preview accepts a YAML graph and one trusted Python implementation
-file. Both YAML and Python authoring use the same ordinary task runner. Planning
+file. Both YAML and Python authoring use the same task runner. Planning
 validates declarations without importing the implementation file or executing task
 bodies. Running does execute trusted Python; it is not a sandbox.
 
@@ -66,7 +66,7 @@ task declarations alone are not enough. Accepted producers do not run again.
 ### Combine generated producer fragments
 
 A generator can emit a `fragments` sequence in the same YAML file. Each item
-contains a `producers` map in the ordinary form. The top-level `producers` map
+contains a `producers` map in the task form. The top-level `producers` map
 is optional when fragments provide the tasks:
 
 ```yaml
@@ -86,10 +86,10 @@ Use the same `flow plan`, `flow run`, and `flow resume` commands. The merged
 DAG can reference tasks across fragments and the top-level map. A task key has
 one declaration: repeating it, even with identical settings, reports
 `YAML_DUPLICATE_KEY` with both key locations before execution. Up to 64
-fragments are allowed; all tasks together still fit the ordinary task limits.
+fragments are allowed; all tasks together still fit the task limits.
 The exact YAML bytes, including fragment boundaries, are pinned for resume.
 RustFlow reads the emitted file; it does not invoke the generator. This form
-supports ordinary producer declarations only.
+supports producer declarations only.
 
 ### Validate generated asset declarations
 
@@ -97,7 +97,7 @@ Use `flow validate-asset-yaml FILE` for passive validation of an AssetWorkflow
 manifest. It reads one regular UTF-8 YAML file up to 64 KiB and returns one
 JSON manifest on success. It does not import callables or check them against
 the graph, resolve mapping IDs against a registry, or create a Definition or
-run. `flow plan`, `flow run`, and `flow resume` keep their ordinary YAML scope.
+run. `flow plan`, `flow run`, and `flow resume` keep their task YAML scope.
 
 The asset grammar also accepts up to 64 `fragments` in that file, each
 containing a `producers` or `partition_predecessors` map, or both. Top-level
@@ -163,7 +163,7 @@ this execution route.
 
 ### Infer input bindings by name
 
-Ordinary YAML can add `infer_inputs: true` at the top level. Each producer can
+Task YAML can add `infer_inputs: true` at the top level. Each producer can
 override it with `infer_inputs: true` or `infer_inputs: false`; the default is
 off. Inference matches only unbound required Python parameters to task names
 in this manifest, regardless of declaration order. YAML uses its existing
@@ -173,7 +173,7 @@ injected arguments are not inferred. Select a named output explicitly; the
 planner does not choose one of several slots. `flow plan ... --yaml ... --json`
 shows the resolved bindings.
 
-### Defer one ordinary scalar root
+### Defer one scalar root
 
 Declare `deferral: checkpoint_v1` on one producer with no `inputs` or `after`
 dependencies:
@@ -206,7 +206,7 @@ function. `flow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
 at or after eligibility, resume with both exact original files as above.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
 
-This uses the [ordinary checkpoint contract](ordinary-resume.md#resume-an-authored-checkpoint),
+This uses the [checkpoint contract](ordinary-resume.md#resume-an-authored-checkpoint),
 including configured placement replacement with the current `expected_revision`.
 It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
 object codecs, or an artifact store. PostgreSQL also refuses classified retry;
@@ -214,7 +214,7 @@ configured scalar placement keeps its existing deadline and retry limits.
 Checkpoint DAGs cannot use repair or linked rerun; restore follows the
 [checkpoint recovery route](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 
-### Pass an ordinary JSON result by name
+### Pass a JSON result by name
 
 Declare `output_codec: json` on a producer whose Python function returns a
 JSON v1 value. For an explicit byte limit, use the same descriptor as Python:
@@ -230,7 +230,7 @@ JSON v1 value. For an explicit byte limit, use the same descriptor as Python:
 ```
 
 `count(payload)` receives the decoded value of `load`'s accepted `result`;
-its own return can still be an ordinary scalar. The default size bound for
+its own return can still be a scalar. The default size bound for
 `output_codec: json` is the same 16 MiB as the Python declaration.
 
 ```sh
@@ -254,7 +254,7 @@ YAML does not support body repair.
 A producer can record declared asset keys as its outputs on `run` and
 `resume`, beside JSON results passed by name. Use the same key strings, checks
 and subset rule as the Python
-[`record_assets=True` declaration](local-preview.md#record-declared-assets-in-an-ordinary-run):
+[`record_assets=True` declaration](local-preview.md#record-declared-assets-in-a-run):
 
 ```yaml
   publish:
@@ -335,7 +335,7 @@ their codecs even when both authoring files and the CAS are offline.
 
 For PostgreSQL use `--postgres` instead of `--db`, with `json` for both slots
 and a JSON list for `values`. The [dedicated database and local artifact
-root](postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task) are
+root](postgres-preview.md#pass-named-json-outputs-to-a-task) are
 required.
 
 On either backend you can add a second independent scalar consumer with its own exact slot
@@ -354,7 +354,7 @@ route. Once the producer and all consumers succeed with a built-in pair, SQLite 
 See also the equivalent
 [Python declarations](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 
-### Pass a trusted ordinary managed result
+### Pass a trusted managed result
 
 For trusted object handoff on **SQLite**, replace the JSON declaration with
 `output_codec: pickle` (Python protocol 5). SQLite also accepts
@@ -408,7 +408,7 @@ their original authority. Retained inspection needs neither authoring file
 nor the placement JSON.
 
 The SDK accepts `yaml=...` and `placement=...` together on scalar/control
-`explain`, `run`, and `resume`. Use placement with ordinary `all_success`
+`explain`, `run`, and `resume`. Use placement with `all_success`
 tasks; it does not combine with `all_done`, deadlines, or linked execution.
 Leave the worker count unset when supplying placement.
 
@@ -460,7 +460,7 @@ Define `def cleanup():` without decorators or parameters in `tasks.py`.
 The join receives no inputs and waits for an accepted success or definitive
 failure from **every** parent. Waiting retries and held, cancelled or blocked
 parents do not satisfy the rule. A successful join does not turn a failed
-run into a successful one. Ordinary `after` and data dependencies elsewhere
+run into a successful one. `after` and data dependencies elsewhere
 still require success.
 
 Omit `inputs` (even `inputs: {}`) and `retry` on the join itself. Parents may
@@ -474,10 +474,10 @@ PostgreSQL YAML and linked rerun/resume do not support `all_done`. Other non-def
 rules are not supported. `flow plan --json` and `flow list --json` show
 `all_done` without running the implementation.
 
-### Run an ordinary follow-up
+### Run a follow-up
 
 On unconfigured scalar SQLite, use `on_success` or `on_failure` with one or
-more `after` parents. The entries name separate ordinary Python functions in
+more `after` parents. The entries name separate plain Python functions in
 the implementation file:
 
 ```yaml
@@ -500,7 +500,7 @@ commands use the same [accepted-result semantics](control-dag.md#run-a-follow-up
 as the Python form. PostgreSQL hooks use Python declarations on the
 dedicated socket-only scalar route.
 
-### Opt in to ordinary retry
+### Opt in to retry
 
 On `flow run` / `flow resume`, add a literal policy under the producer that can
 be safely repeated:
@@ -519,7 +519,7 @@ Keep `summarize` undecorated. Its Python body may import and raise the exact
 This is not permission to repeat uncertain effects.
 
 Use an integer `delay_ms` of 1–60,000. The defaults are one retry after the
-initial attempt and `fixed` backoff. Ordinary scalar SQLite also supports
+initial attempt and `fixed` backoff. Scalar SQLite also supports
 `max_retries` of 1–3 and `backoff: exponential` (double the delay on each
 successive retry, capped at 60 seconds). Local PostgreSQL supports only the
 one-retry fixed policy. `flow plan --json` includes the normalized policy;
@@ -529,7 +529,7 @@ The run exits while the retry is waiting. Inspect `eligible_at_ms` and resume
 using the exact same manifest and Python bytes. Reopening early does not
 consume a retry or reset eligibility. The retry receives the original accepted
 predecessor value, not a fresh execution. See the
-[ordinary retry walkthrough](ordinary-retry.md) for exit statuses and timing.
+[retry walkthrough](ordinary-retry.md) for exit statuses and timing.
 
 ### Opt in to recovery after losing a running task
 
@@ -545,7 +545,7 @@ safe even when the original process may still act:
     loss_policy: retry_safe
 ```
 
-This uses the same [runner-loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss)
+This uses the same [runner-loss recovery](ordinary-recovery.md#resume-after-runner-loss)
 as Python authoring. After the lease expires, exact `flow resume` with both
 original files can take a fresh attempt of the same invocation. Omit the
 policy to keep the default hold. Do not combine the policy with `retry` or
@@ -596,7 +596,7 @@ original eligibility. At or after the cutoff no new
 attempt can start and no late result can be accepted. `flow inspect` shows
 `deadline_expired` and the original cutoff for expired unclaimed work.
 Previously accepted results remain unchanged. See the
-[ordinary deadline behavior](ordinary-retry.md#set-an-absolute-cutoff-on-a-task)
+[deadline behavior](ordinary-retry.md#set-an-absolute-cutoff-on-a-task)
 for cases where an already-dispatched attempt stays held. Linked routes do
 not support YAML deadlines.
 

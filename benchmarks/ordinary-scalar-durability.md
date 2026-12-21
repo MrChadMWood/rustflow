@@ -297,7 +297,7 @@ qualification.
 ### Exact clean stop on both local stores
 
 With a wheel that includes the [unconfigured PostgreSQL attempt
-bound](../docs/runbooks/postgres-preview.md#stop-and-resume-an-ordinary-json-graph),
+bound](../docs/runbooks/postgres-preview.md#stop-and-resume-a-json-graph),
 use the same command with that wheel's exact digest, commit and SQLite format,
 and add `--exact-resume` alongside `--smoke`. Keep `--json-width 4` for the
 12-task graph. This uses the same payloads with exclusive body-marker files as

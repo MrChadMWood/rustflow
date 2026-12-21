@@ -8,7 +8,7 @@ project. The current static catalogs are `contracts/work-items.json` and
 | Milestone | Deliverable |
 | --- | --- |
 | M1 | Native identities/atomic commands, SQLite/PostgreSQL, durable references and worker group eligibility |
-| M2 | Ordinary installation, mixed DAG/CLI/SDK journey and durable RetryPolicy |
+| M2 | Installation, mixed DAG/CLI/SDK journey and durable RetryPolicy |
 | M3 | Protected admission, public recovery/resume/selection, remote continuation and inactive restore |
 | M4 | Per-binding partitions, semantic results, schemas/consumption, ordering, automation and backfill |
 | M5 | Standard lineage, current catalog, safe Parquet history and coherent static export |

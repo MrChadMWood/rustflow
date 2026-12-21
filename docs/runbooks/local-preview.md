@@ -1,8 +1,8 @@
 # Run a local Python DAG from the preview wheel
 
-This Linux preview runs a static DAG of ordinary Python tasks on one machine
+This Linux preview runs a static DAG of Python tasks on one machine
 using native SQLite and local workers (one or two without placement). Use a wheel that matches
-your Linux platform and ordinary CPython interpreter. This is a bounded preview,
+your Linux platform and CPython interpreter. This is a bounded preview,
 not the complete [r3.2 initial release](../architecture/initial-release.md).
 
 ## Install and run outside the checkout
@@ -125,7 +125,7 @@ Longer text ends with ` [truncated]`. Redaction is a safeguard, not a
 guarantee: avoid putting secrets in exception messages.
 
 For a flat graph declared separately from its Python implementation,
-see [ordinary YAML authoring](ordinary-yaml.md).
+see [task YAML authoring](ordinary-yaml.md).
 
 ### Bind tasks by reference or parameter name
 
@@ -209,7 +209,7 @@ annotation includes `None`:
 
 ### Pass a Python object between tasks
 
-Choose an output codec on the producer and bind its return to an ordinary
+Choose an output codec on the producer and bind its return to a
 consumer parameter. The task bodies do not serialize data or create artifacts:
 
 ```python
@@ -239,7 +239,7 @@ flow inspect --db objects.sqlite
 The first command exits 1 because the consumer is still pending. Resume needs
 the same source and exact retained bytes. Inspect needs neither and reports
 object references and codec metadata, never reconstructed values.
-On an unconfigured ordinary run where every task already succeeded, exact
+On an unconfigured run where every task already succeeded, exact
 resume returns the retained report without registering or starting workers.
 
 JSON preserves plain Python dicts with string keys, lists, strings, finite
@@ -253,7 +253,7 @@ never use them with untrusted producers or artifact stores. No codec falls
 back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 (up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
 The same descriptors are available in
-[ordinary YAML](ordinary-yaml.md#pass-an-ordinary-json-result-by-name); keep
+[task YAML](ordinary-yaml.md#pass-a-json-result-by-name); keep
 both original authoring files for exact resume. Pickle and packaged custom
 codecs use local SQLite with or without placement, or dedicated local
 PostgreSQL with placement (including owned domains). Use the same private
@@ -285,15 +285,15 @@ SQLite also supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pic
 without body repair.
 Missing or corrupt object bytes do not cause automatic producer
 reexecution. The existing 2 KiB inline transport limit for the separate
-legacy bytes route does not apply to managed objects.
+raw bytes route does not apply to managed objects.
 
-### Run keyed children from one ordinary JSON result
+### Run keyed children from one JSON result
 
 On unconfigured local SQLite, select a plain Python leaf function with
-`--keyed-child`. Declare one ordinary `@task` producer with JSON v1 and
+`--keyed-child`. Declare one `@task` producer with JSON v1 and
 `max_bytes` at most 1 MiB. Return a list of rows with exactly `key` and `inputs`.
 Every row supplies all named leaf arguments, including keyword-only parameters.
-The leaf returns an ordinary scalar (`False` and `None` are both successes).
+The leaf returns a scalar (`False` and `None` are both successes).
 
 ```python
 from flow_sdk.local import task
@@ -322,7 +322,7 @@ after the producer accepts leaves no children yet. The next command seals the
 entire expansion from that accepted return before claiming a child. Missing or
 invalid bytes before sealing refuse the whole batch. Resume after sealing uses
 the original argument rows and does not reopen the producer blob or repeat
-accepted tasks. Ambiguous attempts retain the ordinary hold policy.
+accepted tasks. Ambiguous attempts retain the hold policy.
 
 Keys are case-sensitive NFC identities, independent of row order. Duplicate
 normalized keys refuse the entire expansion. The native limits are 63 rows, 256
@@ -369,11 +369,11 @@ join or any parent: a parent accepted before its cutoff settles the join,
 while a parent that reaches its cutoff unaccepted (`deadline_expired`, or a
 held dispatch) leaves the join blocked. PostgreSQL also excludes asset declarations and passive
 restore of these graphs. The same rule is available in
-[ordinary scalar YAML on SQLite](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
+[scalar YAML on SQLite](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
 
 ### Configure task placement
 
-For an ordinary scalar/control DAG on SQLite or local PostgreSQL, pass
+For a scalar/control DAG on SQLite or local PostgreSQL, pass
 `--placement FILE` to `flow run`. The file is a UTF-8 JSON object with unique
 keys. This example routes the `disabled` task in `scalars.py` to a logical
 worker slot with the required `flags` capability:
@@ -420,11 +420,11 @@ add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
 
 #### Place a Python JSON object graph
 
-On stock SQLite or dedicated local Unix-socket PostgreSQL, an ordinary DAG using
+On stock SQLite or dedicated local Unix-socket PostgreSQL, a DAG using
 built-in JSON v1 managed returns may combine `--placement` with
 `--artifact-root`. Use the same private artifact root
 for each command. Scalar tasks can coexist in the graph. Placement rules name
-ordinary tasks and capabilities; no asset declaration or artifact handle is
+tasks and capabilities; no asset declaration or artifact handle is
 needed in the consumer.
 
 ```sh
@@ -469,7 +469,7 @@ Configured PostgreSQL JSON accepts `retry={"delay_ms": 1000}` for one
 fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 
 Configured JSON supports required-success graphs, including
-[ordinary YAML declarations](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
+[task YAML declarations](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
 On local SQLite, the same placement and replacement commands support explicit
 `output_codec="pickle"` for trusted protocol-5 handoff and custom codecs from
 trusted installed wheels. To let a producer
@@ -494,7 +494,7 @@ Settled configured SQLite built-in objects, including pickle, support
 and a copy whose remaining tasks were never dispatched can be
 [activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-cut).
 
-Configured managed object runs do not include `--max-attempts`, legacy byte
+Configured managed object runs do not include `--max-attempts`, raw byte
 artifacts, prospective object `explain`, linked execution, or shared storage.
 Configured custom codecs do not support passive database copy or artifact
 restoration. Stopped inspection reads only the stored descriptor and receipt
@@ -508,7 +508,7 @@ required keyword-only `checkpoint` parameter alongside its bound inputs, for
 example `def consume(value, *, checkpoint)`. The first segment receives
 `None`, uses the decoded input, and can return
 `defer(delay_ms=1000, checkpoint=b'{"stage":1}')`. This commits the checkpoint
-and its wake time without accepting an ordinary result or recording a retry.
+and its wake time without accepting a result or recording a retry.
 The object-input checkpoint consumer does not declare a retry policy or its
 own `output_codec`.
 
@@ -686,7 +686,7 @@ declared key without creating an artifact. Inspection can read it after reopenin
 the database, without the source, a worker, or an artifact store.
 
 `None`, bytes (even `b""`), and task exceptions are failures in this mode and
-record no coverage. `flow run` still accepts ordinary `None`, and byte
+record no coverage. `flow run` still accepts `None`, and byte
 materialization can still publish `b""` as a zero-byte artifact.
 Completed-empty mode does not support an artifact store, multiple
 outputs or tasks, selection, placement, retries, continuation or restore,
@@ -730,7 +730,7 @@ Both inspections return
 the same batch with the requested key as `asset`. Inspection does not need the
 source, a worker, or the store and does not verify current byte availability.
 
-Wrong keys or values, oversize bytes, and ordinary task exceptions publish
+Wrong keys or values, oversize bytes, and task exceptions publish
 neither output. Atomic publication does not roll back user code's side effects.
 If the worker is lost or a report is missing, inspect the same database; a
 hold on both keys does not authorize another attempt. This mode does not
@@ -785,7 +785,7 @@ then accepts all verified references with one receipt and one outbox record. A m
 extra, invalid, or oversized output publishes no sibling. The same declaration
 under `flow run` still describes producer intent and does not publish an asset
 unless the task opts in with `record_assets=True`
-([record declared assets in an ordinary run](#record-declared-assets-in-an-ordinary-run)).
+([record declared assets in a run](#record-declared-assets-in-a-run)).
 
 Inspect reports the accepted materialization ID, receipt commit, and exact
 artifact reference without loading the source or attesting current byte
@@ -812,24 +812,24 @@ missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
 
 On SQLite and local PostgreSQL 16, the same command can run one to three
-ordinary tasks after the producer. Connect them using control-only `after` edges:
+tasks after the producer. Connect them using control-only `after` edges:
 
 ```python
 @task(after=["totals"])
 def notify():
-    return False  # Still an ordinary success.
+    return False  # Still a success.
 ```
 
 The materializing task must be the only task that declares assets. On either
 backend it can be the root or depend directly on one
-ordinary prerequisite, with up to two ordinary tasks after the producer. The
+prerequisite, with up to two tasks after the producer. The
 prerequisite is the sole root. The producer cannot claim or reserve assets until
 that prerequisite has a successful native receipt. A known prerequisite failure
 leaves the producer `pending` with no evidence and its descendants `blocked`.
 If the prerequisite is lost, there is no authoritative execution report;
 passive inspection still shows the unclaimed producer as `pending`.
 
-The preview runs one worker and allows ordinary
+The preview runs one worker and allows
 followers to return `None`, booleans, or signed 64-bit integers. A follower is
 eligible only after every predecessor has a successful native receipt. If the
 producer fails or is lost before acceptance, no follower runs. A follower's
@@ -852,7 +852,7 @@ If the input is missing or corrupt, the command stops without publishing and
 passive inspection reports the producer held. The prerequisite's `downstream`
 success entry contains an `artifact` reference instead of `value`; it does
 not contain the bytes. Both backends also support two named inputs from two
-distinct ordinary roots, for example
+distinct roots, for example
 `inputs={"left": "prepare_left", "right": "prepare_right"}`. Each root must
 return a scalar, not bytes. The producer cannot also declare `after`, and at
 most one control-only follower may name the producer in `after` (along with
@@ -888,7 +888,7 @@ values were supplied, without claiming that task code read them or deriving
 lineage from matching artifact bytes.
 
 For a multi-task run, the report contains `version`, `producer` (the
-same report as for a single task), and `downstream` (a map of all ordinary
+same report as for a single task), and `downstream` (a map of all
 tasks, including any prerequisites, to `succeeded` with a `value`,
 `failed`, or `blocked`). A known incomplete DAG
 exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
@@ -941,9 +941,9 @@ held as usual and never retried. If the retry's staging also fails, the
 command reports the usual staging diagnostic and the second attempt keeps
 the original reservation in flight, as above.
 
-### Record declared assets in an ordinary run
+### Record declared assets in a run
 
-To record asset outputs from tasks of an ordinary DAG, declare
+To record asset outputs from tasks of a DAG, declare
 `record_assets=True` beside the task's `assets` and run with an artifact root.
 The same plan can pass Python objects between other tasks:
 
@@ -1014,7 +1014,7 @@ dedicated-socket PostgreSQL with a local artifact root. Recording tasks take no
 `outputs` or `once`, and the plan has no placement, object store, `all_done`
 join, deadline, named outputs, deferral or once-only scope. Linked reruns,
 `flow materialize` and partitioned keys keep their own routes. An
-[ordinary YAML DAG](ordinary-yaml.md#record-declared-assets) declares the same
+[YAML DAG](ordinary-yaml.md#record-declared-assets) declares the same
 tasks with `record_assets`, `subsettable` and `checks`.
 
 ### Restore missing bytes for one materialization
@@ -1104,7 +1104,7 @@ use the [trusted local Unix socket](postgres-preview.md#install-run-and-inspect)
 The static preview returns `version`, `task`, `declared_assets` (sorted),
 `requested_assets` (one key), and `impacted_assets`. It does not execute or import
 the source or touch a database or artifact store; do not pass backend or store
-flags with `--dry-run`. For an ordinary producer it
+flags with `--dry-run`. For a producer it
 shows all declared siblings as impacted, not permission to execute a subset:
 omit `--asset` in that case to materialize all required keys. A subsettable
 producer without an explicit selection is refused. Selected execution does not
@@ -1173,11 +1173,11 @@ described above. An accepted materialization is not proof of logical data change
 
 ## Limits and verification
 
-This SQLite path supports [one opt-in ordinary retry](ordinary-retry.md) and
+This SQLite path supports [one opt-in retry](ordinary-retry.md) and
 [selected rerun of the same source into a linked revision](ordinary-rerun.md).
 It does not provide protected execution, general selection or reprocessing,
 general continuation, remote workers, general asset publication, partitions,
-automation, or catalog support. For the same ordinary task subset on a local
+automation, or catalog support. For the same task subset on a local
 PostgreSQL database, see the [Unix-socket preview](postgres-preview.md).
 Unsupported declarations such as
 `@task(protected=True)` are rejected before run creation or task execution.
@@ -1189,15 +1189,15 @@ disposable socket-only PostgreSQL 16: integer, `False` and `None` returns, one
 classified retry inside the run, a control-only `after` edge, a compaction
 task that declares no asset and records no write, an `all_done` join after a
 definitive branch failure, and a declared asset task through `flow
-materialize`. Each reaches ordinary success with that one command; no check,
+materialize`. Each reaches success with that one command; no check,
 publication or approval command is involved.
 
 ### Tested versions and support direction
 
 The support direction for the initial release is CPython 3.13 or newer and
-PostgreSQL 16 or newer, with ordinary unmodified dependencies. That direction
+PostgreSQL 16 or newer, with unmodified dependencies. That direction
 is not a list of tested configurations. The installed object and placement
-journeys of acceptance case R32-A were last exercised on one Linux x86-64 host
+journeys were last exercised on one Linux x86-64 host
 (glibc 2.43) with CPython 3.14.7 (producers and runners) and CPython 3.13.5 (a
 separately provisioned consumer slot from the matching `cp313` wheel), stock
 SQLite 3.53.3, the `postgres:16.4` image over a private Unix socket, MinIO
@@ -1278,7 +1278,7 @@ flow capture fetch ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" > retained.batch
 ```
 
-#### Run an owner-issued ordinary orders poll
+#### Run an owner-issued orders poll
 
 On local Linux SQLite, an owner can issue a `sample-orders-v1` poll before the
 task reads its source. Use a private capture workspace and an owner-private
@@ -1322,7 +1322,7 @@ native evidence without the snapshot or CAS. An exact repeat of an accepted
 poll returns the same receipt. A held or unsettled attempt has no repeat
 authority; absence of an acknowledgement does not establish rollback.
 This route does not enable arbitrary Python capture declarations, schedule
-admission, or restore/activation of an ordinary capture deployment.
+admission, or restore/activation of a capture deployment.
 
 #### Declare the owner-issued poll in Python
 
@@ -1344,7 +1344,7 @@ come from the owner. The installed CLI checks the declaration without
 importing it and passes those same bytes for native verification before
 claim. The declaration selects the stock reader; the native task reads the
 owner-pinned snapshot and records capture. Calling `orders_snapshot()` from
-an ordinary `flow run` body cannot publish capture evidence.
+a `flow run` body cannot publish capture evidence.
 
 ```sh
 flow capture ordinary-poll ./orders-capture --plan poll.json \
@@ -1366,7 +1366,7 @@ Python extraction functions and graph declarations are outside this route.
 On local SQLite or dedicated socket-only PostgreSQL with a private local CAS,
 take the accepted `commit` and sole materialization ID from the plain
 `ordinary-receipt` response. Supply both with the original owner-issued
-ordinary stock orders plan:
+stock orders plan:
 
 ```sh
 flow capture ordinary-receipt ./orders-capture --plan poll.json \
@@ -1724,12 +1724,12 @@ Serve the exported directory over static HTTP with capture and inbox processes
 stopped. The catalog records native evidence and does not establish actual
 reads, independent destination finality, or authority to repeat the operation.
 
-#### Supply an accepted landing to an ordinary DAG
+#### Supply an accepted landing to a DAG
 
 On SQLite, identify a nonempty stock orders landing by its original owner plan
 and exact materialization ID from `ordinary-receipt`. In the consumer Python
 DAG, declare a JSON input producer as a root, then name it in the downstream
-task's ordinary `inputs`. The root is a placeholder: linked execution supplies
+task's `inputs`. The root is a placeholder: linked execution supplies
 the accepted landing, and never submits or runs that root.
 
 ```python
@@ -1756,7 +1756,7 @@ The command reads the original native capture receipt and its exact landing
 from the source workspace, verifies the object, and stages the same bytes in
 the target CAS. The retained link records the original receipt and artifact.
 An empty poll cannot supply rows or replace an earlier accepted landing. The
-downstream task can transform the supplied JSON as ordinary input; its result
+downstream task can transform the supplied JSON as input; its result
 does not attest a source read, advance the source, or confirm a destination.
 
 For a deliberate stop after one attempt, pass `--max-attempts 1`. Inspect
@@ -1849,7 +1849,7 @@ An observable, unexpired prefix reaching the required bound returns `FRESH`;
 an observable short prefix returns `SHORT`. At or after expiry it returns
 `EXPIRED` if the testimony was observed before expiry. Testimony outside the
 evaluation window returns `UNKNOWN`. Select the evaluation second in the
-accepted policy; supplying a different second refuses. An ordinary nonempty
+accepted policy; supplying a different second refuses. A nonempty
 capture without an attachment has no source testimony and returns `UNKNOWN`.
 An empty or crossed capture, or missing or damaged held evidence, refuses.
 Capture acceptance time, row maximum, and sequence seals do not supply a prefix.
@@ -2176,7 +2176,7 @@ flow schedule resolve "$workspace/daily-batch.json"
 ```
 
 Provisioning registers only metadata. A fresh wake verifies the exact export,
-schema, and member, then accepts the batch into the workspace's ordinary
+schema, and member, then accepts the batch into the workspace's
 `cas` directory. `flow capture pending` and `flow capture fetch` use the same
 exact batch and materialization IDs. A separately provisioned later empty
 occurrence uses the batch's successor checkpoint and leaves that batch
@@ -2186,9 +2186,9 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
-#### Bind a sparse monthly input window to an ordinary SQLite DAG
+#### Bind a sparse monthly input window to a SQLite DAG
 
-Use `flow mapped bind-window` to check the named inputs of one ordinary
+Use `flow mapped bind-window` to check the named inputs of one
 downstream task against a pinned civil-month window. The producer slots are
 explicit UTC instants, so two instants at a fall fold remain distinct. Use
 an owner-private profile with the exact calendar bytes. For example:
@@ -2212,10 +2212,10 @@ an owner-private profile with the exact calendar bytes. For example:
 The anchor is local epoch seconds at the first midnight of the target month.
 The example covers February and March 2024 in `America/New_York`; use its
 TZif bytes with those coordinates. List members in strictly increasing UTC
-order, one producer task per slot. An ordinary graph allows up to 64 tasks,
+order, one producer task per slot. A graph allows up to 64 tasks,
 leaving at most 63 members for one consumer. The target and any preceding
 months must fit inside the pinned calendar horizon. The downstream task
-declares the selected `input` → `producer` edges as ordinary
+declares the selected `input` → `producer` edges as
 `@task(inputs={...})` bindings. A member outside the proven window is excluded.
 A date not declared in `members` never creates an input.
 
@@ -2229,15 +2229,15 @@ flow mapped inspect-window "$profile" --db "$db" --incarnation "$INCARNATION" \
   --window-pin "$WINDOW_PIN" --graph-revision "$GRAPH_REVISION"
 ```
 
-`run-window` rechecks both pins and the exact named inputs. The ordinary runner
+`run-window` rechecks both pins and the exact named inputs. The runner
 validates the window declaration before dispatch and stores a plan revision
-that commits to both the window pin and the ordinary graph revision. This
+that commits to both the window pin and the graph revision. This
 route supports one fresh, unconfigured SQLite DAG of inline scalar tasks.
 A required producer without an accepted successful output blocks the
-downstream task through the ordinary DATA edge.
+downstream task through the DATA edge.
 
 To stop after one attempt, add `--max-attempts 1` to `run-window`. Exit status
-`1` with the ordinary run report means the DAG is incomplete. Resume the same
+`1` with the run report means the DAG is incomplete. Resume the same
 database with the original graph, profile, and pins:
 
 ```sh
@@ -2273,7 +2273,7 @@ object to the profile:
 
 This declares a static mapping from one text coordinate to another, independent
 of the monthly calendar. Add `"reference": "load_reference"` to the consumer's
-ordinary input bindings alongside the selected window edges. The name must be
+input bindings alongside the selected window edges. The name must be
 distinct from the selected window input names.
 
 `bind-window` now also prints an `exact_input_pin` and its mapping relation
@@ -2295,7 +2295,7 @@ For an unpartitioned side input, use this alternative `exact_input` declaration:
 }
 ```
 
-Use the same ordinary DATA edge and `--exact-input-pin` commands. Use a producer
+Use the same DATA edge and `--exact-input-pin` commands. Use a producer
 outside the window's member list and a distinct input name. Do not supply
 `source_partition` or `target_partition`: stopped inspection reports the side
 binding without coordinates or a mapping relation, and reports its exact
@@ -2309,7 +2309,7 @@ receipts, not accepted output-partition coverage.
 
 ##### Bind a sparse civil week with an unpartitioned input
 
-For an ordinary SQLite scalar DAG, use profile `version: 1` and replace
+For a SQLite scalar DAG, use profile `version: 1` and replace
 `preceding_months` with an explicit `week_start` (`"monday"` through
 `"sunday"`). Set `anchor_local_seconds` to the local epoch seconds of a
 midnight on that weekday. For example, `"week_start": "wednesday"` and
@@ -2385,7 +2385,7 @@ Use `bind-window`, `run-window`, `resume-window` and `inspect-window` with the
 same pins as the scalar weekly route. `bind-window` reports the mapping
 revision, both labels, exact source member indices and the composed relation
 revision. A different rename changes the window and plan pins even when the
-ordinary edges are unchanged. Stopped inspection still needs the exact
+edges are unchanged. Stopped inspection still needs the exact
 registered evidence; it reports the original named producer receipts without
 running Python task bodies or reading an artifact store.
 
@@ -2485,7 +2485,7 @@ coordinates are unchanged. Inspection still needs the original registry.
 
 Use an owner-private local partition registry when the sparse source membership
 can change. The registry uses the existing native metadata store and its SQLite
-build and filesystem requirements; the DAG still uses the ordinary SQLite task
+build and filesystem requirements; the DAG still uses the SQLite task
 database. Initialize the registry and retain the returned `workspace_id`:
 
 ```sh
@@ -2513,7 +2513,7 @@ Add this field to the monthly window profile:
 ```
 
 The profile's `members` must match the registered sparse coordinates exactly,
-and still declare each coordinate's ordinary producer and input names. An
+and still declare each coordinate's producer and input names. An
 active axis value without a tuple in the space does not create an input.
 For version 3 publication, keep the independent unpartitioned DATA input and
 the same three output slots. The registered workspace, sparse space, and
@@ -2537,7 +2537,7 @@ successor with the same coordinate active and include the tuple in its sparse
 space. Bind that revision for a fresh run; the prior runs keep their original
 selection and receipts.
 
-##### Bind All upstream members to an ordinary SQLite DAG
+##### Bind All upstream members to a SQLite DAG
 
 Register the sparse source space and the target space, then use
 `flow mapped register-partition` with an owner-private declaration:
@@ -2585,7 +2585,7 @@ flow mapped resume-all all.json dag.py --db run.db --all-pin "$PIN" --plan-revis
 ```
 
 On run and resume, the native runner resolves the exact registry cut again
-before dispatch and commits the pin into the ordinary DAG revision. Keep the
+before dispatch and commits the pin into the DAG revision. Keep the
 original profile, graph, and readable registry history to reopen the run.
 Discovery, retirement, and reintroduction do not change the original
 requirements; to include a different membership, register a fresh space and
@@ -2595,7 +2595,7 @@ cut that resolves to the same members cannot resume the original run.
 A registered empty source is `NO_DEPENDENCIES`: use `inputs: []` and a
 consumer with no prerequisites. Missing records, a relation not yet born at
 the supplied cut, a wrong anchor, or crossed coordinate bindings are refusals,
-not empty membership. The route uses the existing ordinary SQLite task
+not empty membership. The route uses the existing SQLite task
 and predecessor bounds (at most 63 source tasks plus one consumer), along
 with the registry reader and planner limits. It does not expand products of
 axis values or accept partial results when a limit is exceeded. This route
@@ -2849,11 +2849,11 @@ time those commands, but cannot isolate network prefetch or reuse a full
 pre-staged range for the merge-only benchmark without a separately supported
 adapter and workload setup.
 
-#### Run an ordinary daily task
+#### Run a daily task
 
 For one owner-approved scalar Python task, use a schedule profile
 with an `ordinary_root` containing the absolute private paths `plan` and
-`retained_inputs`. `plan` is the ordinary version-1 Python plan JSON;
+`retained_inputs`. `plan` is the version-1 Python plan JSON;
 `retained_inputs` is a canonical scalar JSON map keyed by the plan's input
 producer names, or `{}` for a task with no inputs. See the complete profile
 example in the repository's `docs/development/trigger-launch-binding.md`.
@@ -2877,10 +2877,10 @@ relaunches, new schedules and backfills until an explicit `flow recovery`
 resolution. `wake-once` does not admit an occurrence whose scope another root
 already holds or retains. `flow schedule cancel-task` settles an admitted
 occurrence that lost its scope to another root before it was claimed. See
-[once scopes on a scheduled ordinary root](ordinary-recovery.md#once-scopes-on-a-scheduled-ordinary-root).
+[once scopes on a scheduled root](ordinary-recovery.md#once-scopes-on-a-scheduled-root).
 
 For catch-up, provision the full range once using inclusive `first_day` and
-`last_day`. The ordinary SQLite limit is 16 civil days, or 64 for monthly
+`last_day`. The SQLite limit is 16 civil days, or 64 for monthly
 day-of-month profiles. For example, `"cadence": {"kind":"monthly","day":31}`
 schedules January 31 and March 31 in a range containing both dates, with no
 February occurrence or rollover. Keep
@@ -2914,7 +2914,7 @@ oldest-first. An unresolved earlier root blocks later launches
 for that schedule. If a wake reply is lost, resolve its original profile
 before starting a fresh wake.
 
-#### Wake an ordinary schedule from an external timer
+#### Wake a schedule from an external timer
 
 On Linux with SQLite, an external timer can signal a trusted local owner
 process that imports the installed `flow_sdk.schedule_timer`. Provision the
@@ -2954,14 +2954,14 @@ Once the SDK writes `wake.json`, keep both directories. On a lost or failed
 reply, run `flow schedule resolve "$owner_dir/wake.json"` against the original
 handoff. An inconclusive result does not authorize a retry. A stale cursor,
 inactive deployment, or overlapping root cannot be bypassed by a timer. Use
-the regular queue and `launch-task` commands for accepted ordinary work. An
+the regular queue and `launch-task` commands for accepted work. An
 early or unhealthy observation leaves the designation unused; an observation
 past its window permanently expires it. A pinned timer with no due page
 does not drain an existing backlog.
 
 #### Backfill exact retained daily occurrences
 
-On the stock Linux SQLite ordinary daily route, select one to four explicit
+On the stock Linux SQLite daily route, select one to four explicit
 `EVALUATION_ID:EPOCH_DAY` pairs. Use evaluations from the retained schedule
 history (`pending`, `inspect-day`, or the original wake). Each day must have
 produced a request in that evaluation. Missed days, civil gaps, duplicates, and
@@ -3017,10 +3017,10 @@ evaluations have since entered the queue. Selection and inspection are read-only
 and work with the Python plan and retained inputs offline. Inspection shows the
 fixed membership and per-member native observations: an original accepted
 receipt, a hold, a skip with its reason, or no observed admission or outcome.
-These are task execution records; selection and ordinary success establish no
+These are task execution records; selection and success establish no
 asset materialization or check coverage.
 
-Each launch names one selected day and uses the previous schedule's ordinary
+Each launch names one selected day and uses the previous schedule's
 root and native claim. Earlier unsettled runs or earlier queued requests
 (including unselected days) can make it return `waiting`.
 
@@ -3040,13 +3040,13 @@ held. An omitted day is never skipped by this command and can still block
 progress. The separate owner `skip-task` operation can settle an unselected
 queued day by its original evaluation ID and request key.
 
-To settle every still-pending member of a sealed ordinary selection together:
+To settle every still-pending member of a sealed selection together:
 
 ```sh
 flow schedule backfill-cancel "$profile" "$selection" "$SELECTION_PIN" --reason "Upstream maintenance"
 ```
 
-This works for ordinary day and hour cadences. The command records the same
+This works for day and hour cadences. The command records the same
 reason on each pending member in one SQLite transaction. An original skip
 with the same reason already satisfies that member. If any member is admitted,
 has a different skip reason, or fails verification, no new skip is recorded.
@@ -3060,13 +3060,13 @@ hold. The selection is scoped to the active incarnation and cannot regenerate
 evaluations or rerun completed days. For the one-day typed route, see
 [stock orders capture](#backfill-one-exact-stock-orders-capture).
 
-Only a native claim can start an admitted task. New ordinary launches need the
+Only a native claim can start an admitted task. New launches need the
 pinned plan and inputs; skip, selection cancellation, and inspection work
 with both offline.
 
-#### Schedule one weekday for an ordinary SQLite task
+#### Schedule one weekday for a SQLite task
 
-Add `cadence` to the ordinary scalar `ordinary_root` profile before
+Add `cadence` to the scalar `ordinary_root` profile before
 `flow schedule provision-task "$profile"`:
 
 ```json
@@ -3082,7 +3082,7 @@ profile cannot reopen that registration or launch a sealed selection.
 The same bounded owner commands apply: `wake-once --evaluate-only`
 with the exact provisioned target pins, `resolve`, `pending`, and the
 existing `backfill-select`, `backfill-inspect`, `backfill-launch` and
-`backfill-skip` commands. Up to 16 **civil days** fit in the ordinary profile
+`backfill-skip` commands. Up to 16 **civil days** fit in the profile
 and non-occurrence days still count against `page_days`. An accepted page
 reports those days as `not_scheduled` in `inspect-day`, with the conservative
 `settled_utc` bound and no request. Only requests on the selected weekday
@@ -3091,12 +3091,12 @@ apply: a selected weekday in a gap reports `civil_gap`; a fold has one
 request at the earlier UTC instant, even when the wake occurs at the later
 instant. A late wake outside the earlier instant's deadline produces a
 `missed_deadline` instead. Pending weeks drain oldest first through the
-ordinary native claim. Inspecting or reopening evidence never wakes work.
+native claim. Inspecting or reopening evidence never wakes work.
 
-#### Schedule one calendar day per month for an ordinary SQLite task
+#### Schedule one calendar day per month for a SQLite task
 
 Before `flow schedule provision-task "$profile"`, set the `cadence` field
-of the ordinary scalar `ordinary_root` profile:
+of the scalar `ordinary_root` profile:
 
 ```json
 "cadence": {"kind":"monthly", "day":31}
@@ -3119,10 +3119,10 @@ inclusive cutoff rules apply. Only a retained request can be selected. Keep
 the exact profile, target pins and selection pin to recover its original
 receipt or skip.
 
-Weekly and monthly modes are for stock ordinary scalar SQLite tasks. Typed
+Weekly and monthly modes are for stock scalar SQLite tasks. Typed
 capture and PostgreSQL schedules remain daily on their existing routes.
 
-#### Schedule an ordinary SQLite task hourly in UTC
+#### Schedule a SQLite task hourly in UTC
 
 For the same `ordinary_root` profile and stock scalar Python task, replace
 `first_day`, `last_day`, and `second_of_day` with an inclusive range of
@@ -3162,7 +3162,7 @@ a lost reply. Admission still waits for earlier pending work on that
 trigger and for the previously admitted root to settle. Hourly is a
 finite manual Linux SQLite ordinary-root route.
 
-#### Schedule an ordinary SQLite task by civil hour
+#### Schedule a SQLite task by civil hour
 
 Use the same hourly profile and commands, with
 `"cadence": {"kind":"hourly_civil","fold":"first"}` and pinned TZif bytes
@@ -3186,7 +3186,7 @@ skipped, or selected for backfill.
 The offset spread inside the pinned horizon may be at most one hour.
 Keep the same TZif bytes, horizon, cadence, fold policy, and target pins
 for stopped inspection and replay. The route uses the same manual Linux
-SQLite ordinary queue and 16-hour range limit as UTC hourly schedules.
+SQLite queue and 16-hour range limit as UTC hourly schedules.
 
 #### Backfill one exact stock orders capture
 
@@ -3222,7 +3222,7 @@ Selection and inspection do not need source or artifact bytes. After launch,
 use `backfill-inspect` for the original receipt or held/inconclusive admission,
 including when the launch reply is lost. Reopening a retained launch reports
 the original state without claiming the invocation again. `backfill-skip`
-remains available only for ordinary daily tasks. Stock capture backfill does
+remains available only for daily tasks. Stock capture backfill does
 not provide a multi-day capture campaign, replacement of a held capture,
 consumer replay or check coverage.
 
@@ -3247,7 +3247,7 @@ verifies the source normally at launch.
 
 #### Restore a settled scheduled capture workspace
 
-The same `flow recovery-*` commands used for ordinary SQLite workflows also
+The same `flow recovery-*` commands used for SQLite workflows also
 support a workspace containing accepted stock scheduled orders captures and
 validated terminal pre-admission cancellations.
 Stop orchestrating the source and keep its database inactive after the copy.
@@ -3671,7 +3671,7 @@ for a native-only generation.
 
 #### Include exact SQLite invocation and hold evidence
 
-For an ordinary native run with at least one accepted task, select 1–64
+For a native run with at least one accepted task, select 1–64
 distinct revision/task pairs in one `--invocations` section:
 
 ```sh
@@ -3734,7 +3734,7 @@ generation while its published files remain available. The absence of a
 visible hold does not establish physical stop or external settlement and
 does not authorize retry or resolution.
 
-#### Publish one exact PostgreSQL ordinary DATA ancestry root
+#### Publish one exact PostgreSQL DATA ancestry root
 
 Use the same SELECT-only PostgreSQL catalog profile. Set `run` to
 `local-preview-v1`, set `assets` to `[]`, and omit `invocations`,
@@ -3833,7 +3833,7 @@ or replay authority.
 
 #### Attach acknowledged batches to a PostgreSQL run catalog
 
-For an ordinary run on an active, unlinked dedicated PostgreSQL deployment,
+For a run on an active, unlinked dedicated PostgreSQL deployment,
 set `assets` to `[]`, omit `supplied_inputs`, and add this selection to the
 same SELECT-only catalog profile. You can also include exact `invocations`
 for that run using the read permissions above.
@@ -3889,7 +3889,7 @@ Omit `invocations`. The SELECT-only materialization grants also cover this
 projection. The exporter checks the exact materialization and both named
 input receipts in the same read-only snapshot as the accepted run. Source
 and CAS can already be offline. Wrong pins or insufficient grants leave the
-serving head unchanged. Omit `supplied_inputs` for ordinary asset browsing.
+serving head unchanged. Omit `supplied_inputs` for asset browsing.
 
 Expand **Supplied execution inputs** on the stopped asset page to see the
 original task, argument, attempt and commit pins. The page shows supplied
@@ -3922,10 +3922,10 @@ scheduling authority.
 #### Publish the same selection with acknowledged history
 
 Enroll this materialization's SQLite database with the
-[ordinary history profile](#export-retained-sqlite-history). Export its run with
+[history profile](#export-retained-sqlite-history). Export its run with
 `flow history export-next PROFILE --limit 64 --run local-materialization-v1`.
 Retain the acknowledged batch IDs. In a mode-`0600` request for
-`flow catalog publish-managed PROFILE REQUEST`, use the ordinary `generation`
+`flow catalog publish-managed PROFILE REQUEST`, use the `generation`
 and `expected` fields, set `run` to `local-materialization-v1`, and list the
 single asset under `assets`. Add the exact accepted materialization and commit:
 
@@ -3945,11 +3945,11 @@ stopped browsing, serve the sealed catalog tree: the browser verifies its
 generation-local manifest copies before showing supplied inputs, without the
 source, CAS, SQLite workspace, or original archive.
 
-### Trace supplied inputs of an accepted ordinary task
+### Trace supplied inputs of an accepted task
 
 After the run, select the exact accepted attempt ID for the task. The run
 detail in a stock SQLite catalog lists it as
-`accepted success (task TASK)`. For an ordinary local run, select
+`accepted success (task TASK)`. For a local run, select
 `local-preview-v1` when exporting that catalog.
 
 ```sh
@@ -3985,9 +3985,9 @@ predecessor against the original accepted producer receipt. It works after
 exact resume or slot repair with both authoring files and the CAS offline.
 The same proof is available in a
 [selected static SQLite export](#publish-one-exact-sqlite-named-output-consumers-ancestry)
-or [selected PostgreSQL export](#publish-one-exact-postgresql-ordinary-data-ancestry-root).
+or [selected PostgreSQL export](#publish-one-exact-postgresql-data-ancestry-root).
 
-This route covers accepted first attempts in ordinary unplaced and unlinked
+This route covers accepted first attempts in unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
 and managed JSON results. It covers configured trusted pickle on SQLite,
 including the original producer and replacement consumer after exact artifact
@@ -4012,9 +4012,9 @@ execution, without returning a partial graph. The limits are 64 tasks and 512
 DATA edges. The graph records supplied inputs; it does not
 prove a task read the value or establish asset or OpenLineage relationships.
 
-#### Publish exact ancestry from an ordinary SQLite capture-linked DAG
+#### Publish exact ancestry from a SQLite capture-linked DAG
 
-After [`flow capture run-linked`](#supply-an-accepted-landing-to-an-ordinary-dag)
+After [`flow capture run-linked`](#supply-an-accepted-landing-to-a-dag)
 and any `flow resume-linked` have accepted the downstream result you want to
 inspect, obtain the exact target revision, task and accepted attempt:
 
@@ -4035,7 +4035,7 @@ The capture alias in the target DAG points to the original, namespaced capture
 receipt and accepted landing, including the source cursor revision, window and
 schema digests, binding, coordinate, and exact materialization and artifact
 identifiers. The original graph revision is separate from the capture's native
-invocation revision. Ordinary downstream results are identified by their own
+invocation revision. Downstream results are identified by their own
 accepted commits and outcome digests.
 
 The original source workspace, authoring files and CAS are unnecessary for
@@ -4073,7 +4073,7 @@ head, substitute a newer publication, or search all generations. Keep the
 linked pages available. Declared control-only task predecessors are shown
 separately. They establish neither supplied data nor declared asset
 lineage. This route does not join external transform declarations to
-ordinary task receipts.
+task receipts.
 
 #### Publish one exact SQLite named-output consumer's ancestry
 
@@ -4192,7 +4192,7 @@ retry the scoped export. Already acknowledged batches are not repartitioned.
 
 ### Include observed lineage in a managed catalog generation
 
-Use the ordinary enrolled `flow catalog publish-managed PROFILE REQUEST`
+Use the enrolled `flow catalog publish-managed PROFILE REQUEST`
 path with one retained native run and its selected same-run ACKed history
 batches. To include one source from the stock local OpenLineage journal, add
 an `observation` object to the owner-private generation request:
@@ -4205,7 +4205,7 @@ an `observation` object to the owner-private generation request:
 | `source_registration_record_id` | `record.record_id` returned by `flow observation intent` for that registration |
 
 The publisher verifies the selected registration in the observation journal.
-Keep the ordinary generation and expected-head rules; use a fresh generation
+Keep the generation and expected-head rules; use a fresh generation
 ID to publish a newer observation cut. The browser labels both independent
 cuts and shows reported upstream claims with their own occurrence IDs. A
 poison diagnostic does not replace the last applied evidence. A crossed
@@ -4216,14 +4216,14 @@ Keep the original generation request for exact retry. Once registered for
 publication, it reuses the original observation seal without reopening that
 workspace, even after a newer observation or serving head. The enrolled
 native history scope still verifies the retained archive and root pins.
-This selection is available on the ordinary managed path; omit
+This selection is available on the managed path; omit
 `--capture-pins`. After publishing, both databases and the producer can be
 offline for static browsing.
 
 For two local Btrfs sources, register each source under a separate producer
 root, then register both in one stock `flow observation catalog WORKSPACE
 CATALOG_INTENT FIRST_SOURCE SECOND_SOURCE`. Apply at least one turn for each
-source with the ordinary `flow observation step` command. Set `observation`
+source with the `flow observation step` command. Set `observation`
 in the managed request to a two-element array of the selection objects above,
 in the registered order. The two entries share a workspace, incarnation and
 catalog intent; each retains its own source intent and registration record ID.
@@ -4245,7 +4245,7 @@ delivery, its original sensor evaluation ID, and the acceptance commit of
 the same-version check required by the owner. This can be the initial
 delivery or the accepted ordered correction with its own required PASS.
 Export the confirmed consumer
-run's history. Set `run` in the ordinary managed request to the confirmed
+run's history. Set `run` in the managed request to the confirmed
 consumer run, leave `assets` empty, and select the one acknowledged batch
 containing its confirmation commit.
 
@@ -4354,9 +4354,9 @@ scan, reader registration, or discovery of detached holders.
 
 ### Export outcome history from dedicated local PostgreSQL
 
-On Linux, `flow history enroll-postgres` binds one active, unlinked ordinary
+On Linux, `flow history enroll-postgres` binds one active, unlinked
 preview deployment to one private local archive. Initialize the preview
-through the ordinary PostgreSQL task path first. Use a dedicated PostgreSQL
+through the PostgreSQL task path first. Use a dedicated PostgreSQL
 16+ server with TCP disabled (`listen_addresses = ''`), `fsync` enabled,
 and an owner-provisioned Unix socket with peer authentication. The login
 must own both the database and `flow_native_v1`, and be able to execute
@@ -4674,7 +4674,7 @@ profile used to create the pack. In the owner-private request, set
 Under `batches`, list all 2–4 original `batch_id` values in ascending order.
 Select the exact `run`, leave `assets` empty, and omit `observation` and
 `--capture-pins`. Each selected batch must belong entirely to that run,
-which can have at most 64 accepted outcomes. Use the ordinary `generation`
+which can have at most 64 accepted outcomes. Use the `generation`
 and `expected` fields; keep the original request for retry.
 
 The publisher verifies the original ACKs, archive files and packed rows
@@ -4706,7 +4706,7 @@ native obligations intact. The verifier checks the layout's actual
 packed Parquet pin and the originals needed by writer replay; the standalone
 browser still reads only the sealed catalog projection.
 
-Ordinary pending task admission and consumption use native receipts and
+Pending task admission and consumption use native receipts and
 artifact pins; worker checkpoints use a separate artifact pin. They do not
 look up Parquet by task, commit age or an outbox delivery flag. A snapshot
 that retains archive evidence supplies its exact pin; this API does not
@@ -4717,7 +4717,7 @@ deletion or shared-storage guarantee.
 
 ### Linux process and resource controls
 
-The ordinary native runner starts a fresh isolated Python interpreter for each
+The native runner starts a fresh isolated Python interpreter for each
 attempt, with a cleared environment and a separate Linux process group. On
 exchange exit or failure it attempts to kill processes still in that group and
 reap the leader. A process that leaves the group is not covered; abrupt loss of
@@ -4745,7 +4745,7 @@ syscall.
 
 #### Graph size and execution budgets
 
-An ordinary plan (unconfigured SQLite or dedicated PostgreSQL, scalar, bytes
+A plan (unconfigured SQLite or dedicated PostgreSQL, scalar, bytes
 or managed objects) accepts up to 10,000 tasks by default. Set
 `RUSTFLOW_MAX_PLAN_TASKS` to a decimal count from 1 to 100,000 in the
 environment of `flow` (the native runner inherits it) to change the limit.
@@ -4817,24 +4817,24 @@ resolution. The supported PostgreSQL routes below retain their original
 prepared completion before sending final acceptance.
 Explicit `RetryTask` classification remains a separate durable retry decision.
 An unconfigured scalar task on SQLite or a scalar task on dedicated PostgreSQL
-can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
+can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-runner-loss).
 This can permit a new attempt on the original invocation after lease expiry.
 A durable prepared PostgreSQL completion without a receipt still holds the
 original attempt.
 
 SQLite `materialize` reuses this supervisor for its bounded one-shot graph.
 The native materialization claim and atomic required-output acceptance still
-govern publication; an accepted ordinary prerequisite is resolved from its
+govern publication; an accepted prerequisite is resolved from its
 exact receipt. This route does not expose materialization retry or resume.
 The [dedicated local PostgreSQL routes](postgres-preview.md#renewal-and-lost-replies)
-use the same supervisor for unconfigured and placed scalar returns, legacy byte returns, local JSON,
+use the same supervisor for unconfigured and placed scalar returns, raw byte returns, local JSON,
 linked execution, configured checkpoints, stock named returns and the
 one-shot materialization graph.
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;
 use trusted code. External isolation or reproducibility controls are optional
-and are not prerequisites for ordinary execution.
+and are not prerequisites for execution.
 
 ### Verify the installed wheel
 
@@ -4879,13 +4879,13 @@ markers, so success requires overlap, not just two worker IDs. The failure case
 checks blocked dependents, independent progress, no accepted value or sentinel
 leak, rerun refusal, and source-free inspection without repeat effects. A
 separate case checks that an unsupported declaration creates neither a database
-nor task effects. These checks cover the local preview, not the full R32-M2-02
-acceptance catalog.
+nor task effects. These checks cover the local preview, not every supported
+combination.
 
 The installed SQLite materialization DAG fixture compares a successful batch
 with an exception after building the same batch. It checks the failed native
 receipt has no bundle, no asset bytes are published, and no success-dependent
 task is attempted. A separate case confirms the generator declaration is
-refused before execution. The private R32-P07 source fixture separately
+refused before execution. A private source fixture separately
 verifies worker-owned buffering through native acceptance. The standard
 installed interface does not enable generator task declarations.

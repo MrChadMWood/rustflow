@@ -47,7 +47,7 @@ def independent():
 names required-success predecessors whose results are not passed as arguments.
 `inputs` also requires success, and it injects the named upstream results as
 keyword arguments. `finish` receives just `param=42`; the control task's `False`
-is an ordinary successful return value, not a predicate. You may list a task in
+is a successful return value, not a predicate. You may list a task in
 both `after` and `inputs`; only `inputs` supplies an argument. `independent` has
 no dependency on the diamond.
 
@@ -129,7 +129,7 @@ With the original source, `control_task` succeeds, then `finish` succeeds with
 `42`; previously accepted tasks do not rerun. If instead `ready` is still
 absent at the eligible retry, the one retry is exhausted: the control task
 reports `failed` and `finish` reports `blocked` without executing. Raise
-`RetryTask` only if repeating the task is safe; see [ordinary retry](ordinary-retry.md).
+`RetryTask` only if repeating the task is safe; see [retry](ordinary-retry.md).
 
 This preview supports static all-success dependencies, not tolerant joins,
 dynamic expansion, task-group selection, or arbitrary reprocessing.
@@ -167,7 +167,7 @@ def notify_failed():
 
 Each hook names one or more `after` parents. Hooks are control-only, with no inputs, asset
 declarations, or retry policy of their own. On SQLite, the same declaration
-can be written [in YAML](ordinary-yaml.md#run-an-ordinary-follow-up).
+can be written [in YAML](ordinary-yaml.md#run-a-follow-up).
 
 `False` and `None` are successful parent returns. Every parent must have a
 definitive accepted outcome before a hook is eligible. A success hook runs
@@ -175,14 +175,14 @@ when all parents succeeded; a failure hook runs when at least one failed.
 Waiting to retry, being held, or never starting is not a definitive failure. After
 `flow resume` the scheduler reuses accepted parent and hook receipts, and
 does not repeat accepted bodies. A lost, unaccepted attempt is subject to
-the ordinary hold policy, not an exactly-once guarantee for external effects.
+the hold policy, not an exactly-once guarantee for external effects.
 
 Reports list hooks in `follow_ups`. Once all parents have finished, a condition
 that does not match reports `not_applicable` without creating a task attempt or
 receipt. A hook's own failure is retained separately and does not by itself
 fail the run or change the parents' receipts. To make a successful hook a
-required postcondition, have an ordinary task depend on it with `after`;
-that ordinary task will be blocked if the hook fails or does not apply.
+required postcondition, have a task depend on it with `after`;
+that task will be blocked if the hook fails or does not apply.
 Graphs without hook declarations keep their existing behavior and report
 shape. This route is for `run`, exact `resume`, and `inspect`, not managed
 objects, configured placement, deadlines, deferral, `RetrySafe`, or linked
@@ -206,7 +206,7 @@ mixed and overlapping edges, and unchanged retained state after changed-source
 refusal. It tests both outcomes of the original resume and verifies that a
 failed control branch blocks the join and its downstream task after reopen.
 
-## Bind a resource to an ordinary Python task
+## Bind a resource to a Python task
 
 Use `@resource` on a top-level factory that returns a synchronous context
 manager. A factory's required parameters refer to other factories by name.
@@ -244,9 +244,9 @@ retry, even if a provider raises `RetryTask`. An interrupted worker can lose
 cleanup; native recovery still classifies its attempt under the task's
 existing loss policy.
 
-Resource handles are local to the attempt. Return ordinary values that remain
+Resource handles are local to the attempt. Return values that remain
 valid after cleanup. The graph pins the factory names and source. Keep
-credentials out of source and returned values; an ordinary worker does not
+credentials out of source and returned values; a worker does not
 inherit the submitter's environment. Exact resume of an accepted task does
 not reopen its resources. A Python producer or consumer in a supported named
 output graph can bind resources. Cleanup must succeed before encoding the

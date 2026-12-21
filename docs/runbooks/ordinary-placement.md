@@ -1,6 +1,6 @@
 # Configure local task placement
 
-The installed Linux ordinary preview supports configured **scalar/control** DAGs
+The installed Linux preview supports configured **scalar/control** DAGs
 on SQLite and [local PostgreSQL 16](postgres-preview.md). Give the trusted local
 runner a JSON file with named groups, per-profile selectors, hard routes to
 logical worker slots and capability requirements for individual tasks. For a DAG
@@ -67,7 +67,7 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   precedence over every allow entry. Omit `allow` to allow all supported tasks;
   `"allow": {}` allows none. Omit `exclude` to exclude nothing.
 - A profile's optional `supported` object maps executable task names to exact
-  `sha256:…` definition digests. For these ordinary DAGs, use the
+  `sha256:…` definition digests. For these DAGs, use the
   `plan_revision` reported by `flow explain` (start with an omitted
   `supported` field). Omit `supported` to use every exact definition in the
   validated DAG; `"supported": {}` declares no support. Unknown task names
@@ -113,18 +113,17 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   This is a check against the proposed local cohort, not a persistent heartbeat
   or distributed liveness service.
 
-## Run ordinary tasks and control operations without asset ownership
+## Run tasks and control operations without asset ownership
 
 Use the stock Linux preview wheel in a private virtual environment. Run these
-routes in their own workspaces with the original plans and pins. Ordinary
-placement selects executable **tasks**. An asset version used by a check or a
+routes in their own workspaces with the original plans and pins. Placement selects executable **tasks**. An asset version used by a check or a
 delivery identifies the evidence to verify; it never selects a worker.
 
 ### Run a DAG with no asset declarations
 
 From the repository root, copy the installed check's rendezvous DAG into a fresh
 private directory (`$workspace`) with the wheel's venv active. The first two
-tasks need two compatible local workers; the third receives their ordinary
+tasks need two compatible local workers; the third receives their
 results by task name:
 
 ```sh
@@ -138,7 +137,7 @@ cp tests/installed/fixtures/overlap.py "$workspace/dag.py"
 
 Expect `flag = false`, `empty = null`, and `combine = 42`, all succeeded.
 Omit `--placement` for this shared default. If you configure placement for an
-ordinary DAG, a slot still needs the task's exact executable support and every
+DAG, a slot still needs the task's exact executable support and every
 required capability, even when the task has no hard route.
 
 ### Materialize several assets as one placed executable unit (WP04)
@@ -237,8 +236,8 @@ original version does not apply to a correction.
   `flow-local sensor dispatch DISPATCH_PROFILE --python VENV_PYTHON` for the
   original key and prepared scalar callable. Evaluation alone does not run
   the target. A crossed target is refused; exact dispatch replay returns the
-  original ordinary task result.
-- For [one ordinary daily task](local-preview.md#run-an-ordinary-daily-task),
+  original task result.
+- For [one daily task](local-preview.md#run-a-daily-task),
   install the approved scalar root with `flow schedule provision-task PROFILE`.
   To evaluate without admitting a task, pin the provisioned `definition`,
   `inputs`, and `output_contract`, and run `flow schedule wake-once PROFILE
@@ -247,7 +246,7 @@ original version does not apply to a correction.
   can be retained while no target invocation exists and even while the plan
   and inputs are offline. With the original files available, use the
   [exact retained-day selection and launch](local-preview.md#backfill-exact-retained-daily-occurrences).
-  The compatible ordinary Python worker runs the single selected root; the
+  The compatible Python worker runs the single selected root; the
   calendar evaluation itself is a native control command.
 
 ### Reconcile an original held delivery
@@ -265,7 +264,7 @@ the hold intact; exact accepted replay needs neither inbox nor CAS.
 The same protected deliveries can be [placed](postgres-preview.md#place-the-ordered-destinations):
 `flow capture ordered-placement` activates a revision for the fixed
 `orders-merge` and `orders-inbox` tasks, and `ordered-deliver
---worker-incarnation` claims under it with the same hard checks as ordinary
+--worker-incarnation` claims under it with the same hard checks as
 placed tasks. A placement change or replacement worker never re-admits a
 held delivery. A denied worker gets a `not_admitted` report with its
 `placement_denial`. A request out of the scope's order is refused before any
@@ -274,7 +273,7 @@ write, with exit status 7 and a precise `ORDERED_*` code (see
 outcome is an unconfirmed delivery.
 
 Reconciliation is an operator transition, with no new business-task claim
-and no authority to repeat the effect. For an ordinary scheduled task's
+and no authority to repeat the effect. For a scheduled task's
 unconfirmed launch, use `flow schedule resolve-task PROFILE EVALUATION_ID
 REQUEST_KEY` on the exact original invocation. An inconclusive lookup or a
 retained hold does not authorize relaunch.
@@ -316,7 +315,7 @@ reconciliation. General Python or multi-subject checks, arbitrary operator or
 protected reconciliation, autonomous/shared trigger execution, and cross-host
 worker/control placement are unqualified by these checks. These control routes
 use their own prepared profiles or operator authority; they do not take the
-ordinary DAG's `--placement` file.
+DAG's `--placement` file.
 
 ## Configure preferences and manage workers
 
@@ -378,7 +377,7 @@ Owned domains and grouped materialization do not accept `runtime` or `python`.
 
 ### Retain work for offline profiles
 
-For a fresh ordinary Python or YAML DAG with scalar outputs or supported
+For a fresh Python or YAML DAG with scalar outputs or supported
 object handoff, set `"retain_offline": true` at the top level of the placement
 file (or `"retain_offline": True` in the SDK dictionary). This works on SQLite
 and the dedicated local PostgreSQL socket, including trusted pickle and
@@ -407,7 +406,7 @@ the retained task has compatible offline capacity even when the placement
 file is unavailable.
 
 On **local SQLite or dedicated local PostgreSQL over a Unix socket**, an exact
-configured ordinary scalar resume can also use
+configured scalar resume can also use
 `"retain_offline": true` when changing group membership, routes or profile
 capabilities leaves a queued task with only compatible offline profiles.
 The revised policy governs new claims immediately. A queued task with no
@@ -450,7 +449,7 @@ To abandon the pending consumer, use
 
 ### Explain a proposed placement before launch
 
-For an ordinary scalar Python or YAML DAG, query a proposed fresh configuration
+For a scalar Python or YAML DAG, query a proposed fresh configuration
 in either direction (add `--yaml dag.yaml` for YAML):
 
 ```sh
@@ -485,7 +484,7 @@ retry policies are outside this query's scope.
 
 ### Discover retained placement selectors
 
-Pass the ordinary task name and the existing configured store:
+Pass the task name and the existing configured store:
 
 ```sh
 flow discover-placement load --db run.sqlite
@@ -721,7 +720,7 @@ replacement preserves the cancellation.
 Other artifact modes, linked execution, activation of a copied configured
 scalar run, and cross-host workers are outside configured placement.
 A configured run cannot be resumed without a placement configuration.
-[Ordinary unconfigured execution](ordinary-resume.md)
+[Unconfigured execution](ordinary-resume.md)
 retains its existing behavior.
 
 Installed verification: `python3 -B tests/installed/ordinary_placement.py
@@ -764,11 +763,11 @@ Run the SQLite retry composition with
 Run the PostgreSQL retry composition with
 `python3 -B tests/installed/ordinary_postgres_placed_json_retry.py /absolute/path/to/preview.whl`.
 
-### Check the whole configurable-worker story (R32-K)
+### Check the whole configurable-worker story
 
 `python3 -B tests/installed/ordinary_configurable_workers.py /absolute/path/to/preview.whl`
 (add `--postgres` for the private Unix-socket PostgreSQL 16 lane) runs one
-ordinary run through four placement revisions. Workers with distinct group
+run through four placement revisions. Workers with distinct group
 profiles run `extract` and `load`; a task that prefers the busy loader falls back
 to the idle eligible extractor, never to the offline profile. Without any profile edit, `extract_more`
 is then added to `ingestion`. During admitted claims, one local worker that

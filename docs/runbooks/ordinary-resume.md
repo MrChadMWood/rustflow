@@ -1,6 +1,6 @@
-# Resume an ordinary DAG after local runner loss
+# Resume a DAG after local runner loss
 
-Use the composed Linux CPython preview wheel with ordinary resume support.
+Use the composed Linux CPython preview wheel with resume support.
 For a database copy rather than a runner restart, follow
 [local database recovery](ordinary-recovery.md).
 For a run with configured task placement, use the
@@ -12,7 +12,7 @@ original trusted source bytes, store, working directory, and task dependencies.
 
 ## Inspect and continue the retained run
 
-Start an ordinary DAG with `flow run dag.py --db run.sqlite`, using a fresh
+Start a DAG with `flow run dag.py --db run.sqlite`, using a fresh
 store. No `retry=` policy is needed for continuation. A new run registers the
 whole bounded DAG before any task dispatch. If setup was interrupted before
 registration, the store can be empty: there is no run to resume. Use a new
@@ -78,7 +78,7 @@ nodes on other hosts join the same way through a host-local socket relay
 For a configured run, add a profile in a complete replacement placement
 instead (see [local placement](ordinary-placement.md#activate-placement)).
 
-Installed verification (R32-WP01):
+Installed verification:
 `python3 -B tests/installed/ordinary_shared_join.py WHEEL`, and again with
 `--postgres` for a disposable PostgreSQL 16 socket.
 
@@ -98,21 +98,21 @@ acceptance has been committed.
   had already returned it. It is never reported or passed to a consumer. By
   default its attempt is held after the lease expires, and its consumers are
   blocked; with an explicit
-  [`retry_safe` loss policy](ordinary-recovery.md#resume-after-ordinary-runner-loss)
+  [`retry_safe` loss policy](ordinary-recovery.md#resume-after-runner-loss)
   the task runs again under a new committed attempt.
 
 For a linked target created by `flow rerun`, use
 [`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
-instead. Ordinary `resume` deliberately refuses linked targets.
+instead. `resume` deliberately refuses linked targets.
 
-For an [ordinary YAML run](ordinary-yaml.md), keep the exact original
+For an [task YAML run](ordinary-yaml.md), keep the exact original
 implementation **and** manifest bytes. Use
 `flow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
 to the SDK call below. A change in either file is refused by the same native
 plan check before task dispatch, even if the displayed graph is unchanged.
 For a YAML DAG using [configured placement](ordinary-yaml.md#explain-and-configure-placement),
 add the complete replacement `--placement FILE` with the current `expected_revision`.
-For [YAML JSON](ordinary-yaml.md#pass-an-ordinary-json-result-by-name), also
+For [YAML JSON](ordinary-yaml.md#pass-a-json-result-by-name), also
 pass the original `--artifact-root`. YAML resume does not support linked repair.
 
 The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
@@ -154,7 +154,7 @@ flow inspect --db poll.sqlite
 flow resume poll.py --db poll.sqlite
 ```
 
-To [declare the same checkpoint in YAML](ordinary-yaml.md#defer-one-ordinary-scalar-root),
+To [declare the same checkpoint in YAML](ordinary-yaml.md#defer-one-scalar-root),
 use `deferral: checkpoint_v1` with an unadorned `def poll(*, checkpoint)`
 and pass `--yaml dag.yaml` on run and resume.
 

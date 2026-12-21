@@ -25,9 +25,9 @@ describes the work still being delivered.
 | I want to… | Guide |
 | --- | --- |
 | Pass structured data from one Python task to another | [Pass Python objects between tasks](runbooks/local-preview.md#pass-a-python-object-between-tasks) |
-| Define the workflow in YAML | [Ordinary YAML authoring](runbooks/ordinary-yaml.md) |
+| Define the workflow in YAML | [Task YAML authoring](runbooks/ordinary-yaml.md) |
 | See and control the order of tasks | [Plan a DAG and declare control-only dependencies](runbooks/control-dag.md) |
-| Resume pending work after the runner exits | [Resume an ordinary DAG](runbooks/ordinary-resume.md) |
+| Resume pending work after the runner exits | [Resume a DAG](runbooks/ordinary-resume.md) |
 | Handle a classified failure or rerun selected work | [Retry a task](runbooks/ordinary-retry.md) · [Rerun selected tasks](runbooks/ordinary-rerun.md) |
 | Cancel work or recover the local database | [Cancel one task](runbooks/ordinary-cancel.md) · [Recover a local database](runbooks/ordinary-recovery.md) |
 | Run against a local PostgreSQL database or select eligible workers | [PostgreSQL over a Unix socket](runbooks/postgres-preview.md) · [Configure placement](runbooks/ordinary-placement.md) |
@@ -64,7 +64,7 @@ history and are excluded from the maintained public/retrieval corpus.
 
 ## Current architecture decisions
 
-- [SDK and ordinary integrations](adr/sdk-first.md)
+- [SDK and integrations](adr/sdk-first.md)
 - [Native acceptance and task success](adr/native-acceptance.md)
 - [Local/shared deployment profiles](adr/operational-profiles.md)
 - [Lifecycle and authority](adr/lifecycle-authority.md)
