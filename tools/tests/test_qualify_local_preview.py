@@ -409,6 +409,31 @@ class QualificationTests(unittest.TestCase):
                 qualify.preflight(self.gate.args, {})
             run.assert_not_called()
 
+    def test_preflight_launches_headless_chromium_before_any_long_phase(self):
+        self.gate.args.local_hij_browser = Path("/mock/playwright")
+        self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/mock/python314"
+        calls = []
+
+        def run(argv, **_):
+            calls.append(list(argv))
+            if argv[:2] == [Path("/mock/playwright"), "-I"]:
+                raise subprocess.CalledProcessError(1, argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with (
+            patch.object(qualify, "INSTALLED", self.root),
+            patch.object(qualify, "clean_cut"),
+            patch.object(qualify, "JOURNEYS", ()),
+            patch.object(subprocess, "run", side_effect=run),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            qualify.preflight(self.gate.args, {})
+        probe = calls[-1]
+        self.assertEqual(probe[:3], [Path("/mock/playwright"), "-I", "-c"])
+        self.assertIn("chromium.launch(", probe[3])
+        self.assertIn("browser.close()", probe[3])
+        compile(probe[3], "<browser probe>", "exec")
+
     def test_postgres_fixture_checks_selected_major_and_mount_layout(self):
         with patch.object(qualify.sys, "path", [str(qualify.INSTALLED), *qualify.sys.path]):
             from postgres_preview import Journey

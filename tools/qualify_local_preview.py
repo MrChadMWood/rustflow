@@ -2132,6 +2132,20 @@ def soak(args, env, specs):
     return 1 if any(summary["failed"] for summary in record["selectors"].values()) else 0
 
 
+BROWSER_PROBE = (
+    "import os, sys\n"
+    "assert sys.version_info[:2] == (3, 14)\n"
+    "from playwright.sync_api import sync_playwright\n"
+    "with sync_playwright() as playwright:\n"
+    "    browser = playwright.chromium.launch(\n"
+    "        executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'))\n"
+    "    page = browser.new_page()\n"
+    "    page.set_content('<p>ready</p>')\n"
+    "    assert page.inner_text('p') == 'ready'\n"
+    "    browser.close()\n"
+)
+
+
 def preflight(args, env):
     clean_cut(args.commit)
     for _, cases in JOURNEYS:
@@ -2171,12 +2185,9 @@ def preflight(args, env):
         )
     if args.local_hij_browser:
         require(args.local_hij_browser.is_absolute(), "provide an absolute Playwright interpreter")
-        subprocess.run(
-            [args.local_hij_browser, "-I", "-c",
-             "import sys; import playwright.sync_api; assert sys.version_info[:2] == (3, 14)"],
-            env=env,
-            check=True,
-        )
+        # Launch the browser the H/I/J checks use, so a missing Playwright
+        # browser build fails here in seconds rather than hours later.
+        subprocess.run([args.local_hij_browser, "-I", "-c", BROWSER_PROBE], env=env, check=True)
         subprocess.run([*MAPPED_ROLES, "true"], env=env, check=True)
     return interpreters
 

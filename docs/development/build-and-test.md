@@ -327,7 +327,10 @@ top-level harness totals. Format and Clippy use their exit statuses.
 
 #### Order, concurrency and failures
 
-1. Preflight: format, workspace Clippy and the feature/Clippy checks run first.
+1. Preflight checks each interpreter and, with `--local-hij-browser`, launches
+   and closes headless Chromium through that Playwright interpreter, so a
+   missing browser build fails in seconds. Then format, workspace Clippy and
+   the feature/Clippy checks run first.
    All of them run, and any failure ends the gate in minutes, before a long phase
    starts.
 2. Then three things overlap:
