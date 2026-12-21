@@ -1,119 +1,131 @@
 # Rerun selected tasks
 
-`flow rerun` runs the tasks you choose again in a new database, linked to the
-original run, and reuses the accepted results of every task you did not
-choose. The original run and its history stay exactly as they were.
+`flow rerun` runs the tasks you choose again as a new run in the same
+database, linked to the original run, and reuses the accepted results of every
+task you did not choose. The original run and its history stay exactly as
+they were.
 
-Use it after a failure whose cause you have fixed outside the code, or with a
-body-only code fix. To finish an interrupted run instead, use
-[Resume a run](resume.md).
+Use it after a failure whose cause you have fixed outside the code. To finish
+an interrupted run instead, use [Resume a run](resume.md).
 
 ## Preview the selection
 
-Suppose `flow run dag.py --db original.sqlite` left `A` succeeded, `B` failed,
-`C` blocked and an independent `D` succeeded, with `A → B → C`. Name the tasks
-to run again and preview the result:
+Create `dag.py` in a fresh working directory. `B` fails until a file named
+`fixed` exists:
 
-```sh
-flow inspect --db original.sqlite
-flow rerun dag.py --from-db original.sqlite --task B --task C --dry-run
+```python title="dag.py"
+--8<-- "examples/guides/rerun/dag.py"
 ```
 
-The dry run reads the original database and checks the source file. It does
-not import your code, start a task or create anything. Its JSON report holds
-a `rerun` object with these fields:
+Run it, naming the run `first`:
 
-| Field | Meaning |
+```sh
+flow run dag.py --db run.sqlite --run-id first
+```
+
+The run exits `1`: `A` and `D` succeeded, `B` failed, and `C`, which needs
+`B`, is `upstream_failed`. Name the tasks to run again and preview the
+result:
+
+```sh
+flow inspect --db run.sqlite --run-id first
+flow rerun dag.py --parent first --from B --from C --db run.sqlite --dry-run
+```
+
+The dry run reads the database and checks the source file. It does not import
+your code, start a task or write anything. Its JSON report holds a `decision`
+object whose `tasks` list says what happens to each task:
+
+```json
+{"decision": {"counts": {"bind": 2, "run": 2, "skip": 0}, "parent": "first", "parent_revision": "sha256:db250144f426b14d198b478b0a86a69f090a427440f87600e05bcc1ac8f18e4c", "tasks": [{"action": "bind", "commit": "sha256:3569c9eb8fc071ac770196ceed0dfa8085a6b15b191b3ee5be1d57d03932cc11", "reason": "reused", "source_run": "first", "task": "A"}, {"action": "run", "reason": "selected", "task": "B"}, {"action": "run", "reason": "selected", "task": "C"}, {"action": "bind", "commit": "sha256:2c9377002f455addecba10b1446784df8de227885d335bc0863223812c46ba1b", "reason": "reused", "source_run": "first", "task": "D"}]}, "dry_run": true, "route": "engine", "version": 1}
+```
+
+| `action` | Meaning |
 | --- | --- |
-| `selected` | The tasks that will run. |
-| `reused` | For each selected task, the accepted results it will read from the original run. |
-| `parent_revision`, `revision` | The original run's revision and the new one. |
+| `run` | The task runs again in the new run. `reason` says why: `selected`, `downstream`, `upstream` or `changed`. |
+| `bind` | The new run reuses the task's accepted result from `source_run`, without running it. |
+| `skip` | The task is not selected and has no result to reuse, so it does not run. |
 
-Here `reused.B.A` is the original success of `A`. `C` reuses nothing from
-`B`: it waits for the new result of `B`.
-
-By default only the named tasks run. Selecting `C` alone is refused, because
-its input `B` has no accepted success to reuse.
+By default only the named tasks run. Selecting `C` alone is refused with
+`RERUN_MISSING_PREREQUISITE`, because its input `B` has no accepted success
+to reuse.
 
 ## Add downstream or upstream tasks
 
-- `--include-downstream` adds every task that depends on a named task.
-- `--include-upstream` adds the predecessors that have no accepted success,
-  and stops at results that can be reused.
+- `--downstream` adds every task that depends on a named task.
+- `--upstream` adds the predecessors that have no accepted success, and stops
+  at results that can be reused.
 
 Both of these select `B` and `C` and reuse `A`:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --include-downstream --dry-run
-flow rerun dag.py --from-db original.sqlite --task C --include-upstream --dry-run
+flow rerun dag.py --parent first --from B --downstream --db run.sqlite --dry-run
+flow rerun dag.py --parent first --from C --upstream --db run.sqlite --dry-run
 ```
 
-You can select a task that succeeded, failed, or is blocked by a failure. A
-task that is held, still running or blocked only by a hold or cancellation is
-refused: rerun does not resolve uncertainty. See
-[Resolve a held task](held-task.md).
+A run that still has an undecided task, such as a [held](held-task.md) task
+or one that is still running, is refused with `RERUN_UNCERTAIN`: rerun does
+not resolve uncertainty.
 
 ## Run the selection
 
 Fix the external condition that made `B` fail, without editing `dag.py`, then
-run the selection into a new database:
+run the selection as a new run named `second`:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --task C --db rerun.sqlite
-flow inspect --db original.sqlite
-flow inspect --db rerun.sqlite
+touch fixed
+flow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite
+flow inspect --db run.sqlite --run-id first
+flow inspect --db run.sqlite --run-id second
 ```
 
-Use either `--dry-run` or `--db`, not both. The new database must not exist
-yet. Only `B` and `C` run. The original database still shows the original
-failure of `B` and the results of `A` and `D`.
+Use either `--dry-run` or `--run-id`, not both. Only `B` and `C` run; the
+new run reuses the results of `A` and `D`. The run `first` still shows the
+original failure of `B`. Repeating the same command prints the same report
+with `"replayed": true` and runs nothing; a different selection under a name
+that is already used is refused.
 
-From Python:
+For a YAML workflow, add `--yaml dag.yaml`. On PostgreSQL, use `--postgres`
+in place of `--db run.sqlite`.
 
-```python
-from flow_sdk import local
+## Change the code
 
-preview = local.rerun("dag.py", "original.sqlite", ["B", "C"], dry_run=True)
-report = local.rerun("dag.py", "original.sqlite", ["B", "C"], db="rerun.sqlite")
-```
-
-For a YAML workflow, add `--yaml dag.yaml` (or `yaml="dag.yaml"`). Both files
-must be unchanged.
-
-## Fix a task's code
-
-Keep `dag.py` unchanged and copy it to `fixed.py`. In the copy, change only
-the bodies of the tasks you select, then name them with `--repair-task`:
-
-```sh
-flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
-  --repair-task B --repair-source fixed.py --dry-run
-```
-
-Replace `--dry-run` with `--db rerun.sqlite` to run it. Only `B` runs from
-`fixed.py`; other selected tasks use the original source. A change to anything
-else, such as a decorator, an input, a signature, an import or a helper
-function, is refused before anything runs. To apply that kind of change, start
-a new run with a fresh database.
+`flow rerun` reads the source file you give it, which may differ from the
+original. Any change to the file, even in one task's body, counts as a change
+to every task: each task then runs again with `"reason": "changed"`, and
+nothing is reused. Preview with `--dry-run` to see what will run.
 
 ## Continue a rerun after the runner stops
 
-Use `flow resume-linked` on the new database, with the original source and,
-if you used one, the same repair file:
+The new run is a run like any other. Continue it with `flow resume`, the
+source it was started with, and its name:
 
 ```sh
-flow resume-linked dag.py --db rerun.sqlite --repair-source fixed.py
+flow resume dag.py --db run.sqlite --run-id second
 ```
 
-It needs neither the original database nor a new selection. Tasks that
-already finished, were cancelled or are held do not run again.
+Tasks that already finished, were cancelled or are held do not run again.
 
-## Values stored in an artifact directory
+## Runs that keep values in an artifact directory
 
-If the run passed values through `--artifact-root`, give the same directory
-to `rerun` and `resume-linked`. A reused value whose bytes are missing or
-corrupt is refused; RustFlow never recomputes it silently. If you have an
-exact copy of the bytes, put it back with `flow artifact-restore`:
+A run started with `--artifact-root` uses another form of the command: name
+the original database with `--from-db`, the tasks with `--task`, and a new
+database with `--db`. Give the same directory to every command:
+
+```sh
+flow rerun dag.py --from-db original.sqlite --task B --task C --db rerun.sqlite \
+  --artifact-root "$PWD/cas"
+```
+
+This form also takes `--include-downstream`, `--include-upstream` and
+`--dry-run`, and can apply a body-only fix to selected tasks with
+`--repair-task` and `--repair-source`. Continue such a rerun with
+`flow resume-linked`. The [`flow rerun` reference](../reference/cli/rerun.md)
+lists every option, and `flow_sdk.local.rerun` is the Python form.
+
+A reused value whose bytes are missing or corrupt is refused; RustFlow never
+recomputes it silently. If you have an exact copy of the bytes, put it back
+with `flow artifact-restore`:
 
 ```sh
 flow artifact-restore A /private/backup/a.bin --db original.sqlite \
@@ -127,5 +139,4 @@ safe, select it as well: `--task A --task B`.
 ## What rerun does not do
 
 - It does not change the original run or clear a hold.
-- It does not apply changes to task declarations.
-- It does not repeat a task you did not select.
+- It does not repeat a task you did not select, unless the source changed.

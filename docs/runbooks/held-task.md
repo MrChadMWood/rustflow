@@ -2,61 +2,145 @@
 
 When the runner disappears while a task is running, RustFlow cannot tell
 whether the task's side effects happened, so it marks the task `held` instead
-of running it again. This guide shows how to find a held task, how to avoid
-holds for tasks that are safe to repeat, and how to resolve a hold on a task
-that protects an external write.
+of running it again. This guide shows how to find a held task, how to decide
+what happens to it, and how to avoid holds for tasks that are safe to repeat.
 
 ## How a task becomes held
 
-A task is held when its attempt started but no result was accepted, for
-example because:
+A task is held when its attempt started but no result was accepted, and
+nothing proves what the attempt did:
 
-- the runner was killed or the machine stopped while the task ran;
-- you [cancelled](cancel.md) the task while it was running;
-- its [deadline](retry.md#set-a-deadline-on-a-task) passed while it ran.
+- the runner was killed, or the machine stopped, while the task ran;
+- you [cancelled](cancel.md) the task while it was running.
 
 A held task's code may still be running, or may have finished. When the
 runner is killed, the task's own process can keep running and finish its
 work; the task stays held all the same, because RustFlow never accepted a
 result.
 
+Two similar cases are failures, not holds, because the runner saw them
+happen. If the task's own process exits without returning a result, for
+example because it crashed or was killed, the task fails with
+`"failure":"child_protocol"`. If its [deadline](retry.md#set-a-deadline-on-a-task)
+passes while it runs, RustFlow stops it and the task fails with
+`"failure":"deadline"`. Neither is retried. In a run started with
+`--artifact-root`, a task whose process exits without a result is held
+instead.
+
 ## Find held tasks
+
+This `dag.py` stands in for a pipeline whose `load` writes to another system:
+
+```python title="dag.py"
+--8<-- "examples/guides/held-task/dag.py"
+```
+
+Suppose the runner was killed while `load` ran. Read the database:
 
 ```sh
 flow inspect --db run.sqlite
 ```
 
-```json
-{"version":1,"tasks":{"extract":{"status":"succeeded","value":21},"load":{"status":"held"},"report":{"status":"blocked"}}}
-```
-
-`report` needs the result of `load`, so it is `blocked`. Tasks that do not
-depend on the held task still run.
-
-Right after a crash, a running task can still show `pending`. RustFlow decides
-that the attempt was lost only when its lease ends. `flow resume` waits for
-that, then reports the task as `held` and exits `1`:
+Right after a crash, `load` can still show `running`. RustFlow decides that
+the attempt was lost only when its lease ends, about 15 seconds after the
+runner last renewed it. `flow resume` waits for that, then reports the task
+as `held` and exits `1`:
 
 ```sh
 flow resume dag.py --db run.sqlite
 ```
 
-Resuming again does not change a hold. `flow rerun` refuses to select a held
-task, or a task blocked by one.
+```json
+{"cancel_requested":false,"counts":{"held":1,"succeeded":2,"waiting":1},"created_at_ms":1797842806187,"revision":"sha256:c1d91ba33c616fb008bc62e29a3cc2076197ee078e76c2e163aed06194277b6e","route":"engine","run":"run-1bb1c5813e2b4d150cba63f9fa211c17","sealed":true,"state":"blocked","task_count":4,"tasks":{"extract":{"attempts":1,"retries_used":0,"state":"succeeded","trigger_rule":"all_success","value":21},"independent":{"attempts":1,"retries_used":0,"state":"succeeded","trigger_rule":"all_success","value":7},"load":{"attempts":1,"retries_used":0,"state":"held","trigger_rule":"all_success"},"report":{"attempts":0,"retries_used":0,"state":"waiting","trigger_rule":"all_success"}},"version":1}
+```
+
+`report` needs the result of `load`, so it keeps `waiting`, and the run's
+`state` is `blocked`. Tasks that do not depend on the held task, such as
+`independent`, still run. Resuming again does not change a hold, and
+[`flow rerun`](rerun.md) refuses a run that still has one.
+
+`flow recovery list` shows the open holds of the database:
+
+```sh
+flow recovery list --db run.sqlite
+```
+
+```json
+{"holds":[{"commit":null,"epoch":1,"opened_at_ms":1797842821437,"reason":"prior_dispatch_unresolved","run":"run-1bb1c5813e2b4d150cba63f9fa211c17","state":"open","task":"load"}],"next":null,"route":"engine","version":1}
+```
+
+`reason` is `prior_dispatch_unresolved` when the runner was lost and
+`cancelled_after_admission` when you cancelled a running task. The commands
+below need the hold's `run`, `task` and `epoch`. Set them once:
+
+```sh
+RUN=run-1bb1c5813e2b4d150cba63f9fa211c17   # run from list
+EPOCH=1                                    # epoch from list
+```
+
+`flow recovery inspect` shows one hold in detail, with any decisions already
+recorded:
+
+```sh
+flow recovery inspect --db run.sqlite --run "$RUN" --task load
+```
+
+On PostgreSQL, use `--postgres` in place of `--db run.sqlite` on every
+`flow recovery` command in this section.
 
 ## Decide what to do
 
-Check the system the task writes to, then pick one:
+Check the system the task writes to, then record one decision with
+`flow recovery resolve`. `--actor` and `--explanation` are labels you choose,
+made of letters, digits and `_-.:` (no spaces). They are stored with the
+decision so that others can see who resolved the hold and why.
 
 | The task's effect… | Do this |
 | --- | --- |
-| is safe to repeat | Declare `loss_policy="retry_safe"` so that a lost attempt runs again instead of being held. |
-| must happen at most once | Declare `once=` on the task. A hold can then be resolved with `flow recovery`, below. |
-| neither, and the run is held | Start a new run with a fresh database after checking the effect. The held run keeps its history. |
+| is safe to repeat, or did not happen | Run it again: `--action authorise-repeat`. |
+| is not needed any more | Give up on the task: `--action abandon`. |
+| must happen at most once | Declare `once=` on the task before the run. See [Protect a write that must happen once](#protect-a-write-that-must-happen-once). |
 
-## Let a safe task run again
+A run started with `--artifact-root` keeps its holds in an older form that
+`flow recovery resolve` does not read. Such a hold cannot be resolved: check
+the effect, then start a new run with a new database.
 
-If running the task twice is harmless, declare it:
+### Run the task again
+
+```sh
+flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+  --action authorise-repeat --risk possible_overlap_and_duplicate_effects \
+  --actor alice --explanation load-checked
+flow resume dag.py --db run.sqlite
+```
+
+`--risk possible_overlap_and_duplicate_effects` states the risk you accept:
+the first attempt may still be running or may already have written. Recording
+the decision runs nothing and closes the hold. The next `flow resume` runs
+`load` again on its original inputs, then the tasks that were waiting for it,
+and exits `0` once every task has succeeded.
+
+A hold that comes from a cancellation cannot be repeated; abandon it instead.
+
+### Give up on the task
+
+```sh
+flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+  --action abandon --actor alice --explanation not-needed
+flow resume dag.py --db run.sqlite
+```
+
+The task becomes `cancelled` and never runs again. The next `flow resume`
+marks the tasks that needed it `upstream_failed` and finishes the run.
+
+Running the same `resolve` command again returns the same record with
+`"replayed":true`. A different decision for a hold that is already resolved
+is refused with `ENGINE_RESOLUTION_REFUSED`, and nothing is recorded.
+
+## Let a safe task run again on its own
+
+If running the task twice is always harmless, declare it, and a lost attempt
+runs again without a decision from you:
 
 ```python
 @task(inputs={"value": "extract"}, loss_policy="retry_safe")
@@ -66,6 +150,8 @@ def load(value):
 
 After a lost attempt, the next `flow resume` runs the task again and its
 consumers continue. In YAML, write `loss_policy: retry_safe` under the task.
+A task that declares `loss_policy` cannot also declare `retry` or
+`deadline_at_ms`.
 
 ## Protect a write that must happen once
 
@@ -82,8 +168,9 @@ def load(value):
 ```
 
 RustFlow never starts this task again on its own once it may have acted: not
-on resume, not on retry and not through rerun. When it is held, you resolve it
-with one of three `flow recovery` commands.
+on resume, not on retry and not through rerun. A run with a `once=` task keeps
+its holds in a separate record, so you resolve them with the three
+`flow recovery` commands below instead of `flow recovery resolve`.
 
 ### Read the hold
 

@@ -168,8 +168,8 @@ The site build and `python3 tools/project.py test-tools`
 
 ## Included example files
 
-Tutorials do not type workflow code in Markdown. They include files from
-`examples/` with a Snippets line inside a fenced block:
+Tutorials and guides do not type complete workflow files in Markdown. They
+include files from `examples/` with a Snippets line inside a fenced block:
 
 ````md
 ```python title="orders.py"
@@ -184,6 +184,9 @@ checks that every command it runs appears verbatim in the page, and that
 every documented command runs unless it is listed in its `EXPECTED_UNRUN`
 with a reason; its World
 Bank step uses a recorded API response instead of the network.
+`tests/installed/guide_examples.py` does the same for the guides that include
+files from `examples/guides/`, and also compares the JSON blocks they show
+with what the wheel prints.
 
 When adding a maintained page, explicitly admit it in `tools/public_docs.py`
 and check its links, including links from its destinations. The builder does
