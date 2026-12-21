@@ -121,10 +121,14 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml_json"), journeys)
-        pool = dict(qualify.JOURNEYS)["sqlite-pool"]
-        self.assertIn(qualify.journey("ordinary_materialization_dag"), pool)
-        self.assertIn(qualify.journey("ordinary_yaml_json"), pool)
-        self.assertTrue(all(len(spec.args) == 1 for spec in pool))
+        self.assertEqual([group for group, _ in qualify.JOURNEYS], ["installed"])
+        self.assertIn(qualify.journey("ordinary_materialization_dag"), journeys)
+        self.assertIn(qualify.journey("ordinary_yaml_json"), journeys)
+        self.assertEqual(
+            journeys, [spec for _, group in qualify._JOURNEY_GROUPS for spec in group],
+        )
+        # Every journey has a recorded duration for longest-first scheduling.
+        self.assertEqual(set(qualify.recorded_durations()), {spec.name for spec in journeys})
         self.assertNotIn("installed-supplements/", qualify.sys.stdout.getvalue())
         self.assertEqual(qualify.main(["--list", "--installed-supplements"]), 0)
         self.assertIn("installed-supplements/paired-exact-resume (3.14):",
@@ -178,18 +182,19 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(cache / "build"))
                 gate.return_value.run.assert_called_once()
 
-    def test_postgres_json_runs_once_in_serial_tail_per_interpreter(self):
+    def test_postgres_json_runs_once_per_interpreter(self):
         spec = qualify.journey("ordinary_postgres_json")
         self.assertEqual(
             [group for group, cases in qualify.JOURNEYS
              for case in cases if case.args[0] == spec.args[0]],
-            ["serial-regressions"],
+            ["installed"],
         )
         self.gate.args.pg_image = "postgres:18"
         for minor, _ in qualify.PYTHON_LANES:
             with self.subTest(minor=minor):
                 interpreter = f"/mock/python{minor}"
                 lane = self.root / f"python{minor}"
+                lane.mkdir()
                 wheel = lane / f"preview-cp{minor.replace('.', '')}.whl"
                 with patch.object(self.gate, "command") as command:
                     self.assertTrue(self.gate.installed(interpreter, lane, wheel, self.cut))
@@ -262,9 +267,10 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(
             [group for group, checks in qualify.JOURNEYS for check in checks
              if check == spec],
-            ["serial-regressions"],
+            ["installed"],
         )
         lane = self.root / "postgres-scalar"
+        lane.mkdir()
         wheel = lane / "preview.whl"
         with patch.object(self.gate, "command") as command:
             self.assertTrue(self.gate.installed("/mock/python3.14", lane, wheel, self.cut))
@@ -365,7 +371,7 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "expected PostgreSQL major 18"):
             qualify.check_postgres_version("160004", 18)
 
-    def test_installed_pool_cannot_exceed_measured_cap(self):
+    def test_installed_jobs_cannot_exceed_eight_from_the_environment(self):
         args = [
             self.cut,
             "--out-dir",
@@ -374,7 +380,7 @@ class QualificationTests(unittest.TestCase):
             str(self.root),
         ]
         with (
-            patch.dict(qualify.os.environ, {"RUSTFLOW_INSTALLED_JOBS": "3"}),
+            patch.dict(qualify.os.environ, {"RUSTFLOW_INSTALLED_JOBS": "9"}),
             patch.object(qualify, "preflight") as preflight,
         ):
             with self.assertRaises(SystemExit) as error:
@@ -444,45 +450,94 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clean checkout"):
                 qualify.clean_cut(self.cut)
 
-    def test_serial_prerequisite_failure_stops_lane(self):
-        with patch.object(
-            self.gate, "command", side_effect=subprocess.CalledProcessError(7, "mock")
-        ) as command:
-            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel", self.cut))
-            self.assertEqual(command.call_count, 1)
-            self.assertEqual(command.call_args.args[0][4].name, "ordinary_deadline.py")
-
-    def test_pool_failure_drains_all_journeys_before_serial_tail(self):
-        completed_pool = set()
-        groups = dict(qualify.JOURNEYS)
-        pool_scripts = {spec.args[0] for spec in groups["sqlite-pool"]}
-        tail_start = groups["serial-regressions"][0].args[0]
+    def test_failed_journey_never_stops_the_lane_and_every_failure_is_recorded(self):
+        specs = [spec for _, cases in qualify.JOURNEYS for spec in cases]
+        first = qualify.longest_first(specs, qualify.recorded_durations())[0]
+        ran = []
 
         def fake(argv, log):
-            script = argv[4].name
-            if script in pool_scripts and not argv[6:]:
-                completed_pool.add(script)
-                if script == "ordinary_materialization.py":
-                    raise subprocess.CalledProcessError(7, "mock")
-            elif script == tail_start:
-                self.assertEqual(completed_pool, pool_scripts)
-                raise subprocess.CalledProcessError(8, "mock")
+            ran.append(log.stem)
+            if log.stem in (first.name, "ordinary_deadline"):
+                raise subprocess.CalledProcessError(7, "mock")
 
-        with patch.object(self.gate, "command", side_effect=fake) as command:
+        with patch.object(self.gate, "command", side_effect=fake):
             self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel", self.cut))
-        self.assertEqual(command.call_count, sum(len(checks) for _, checks in qualify.JOURNEYS))
+        self.assertEqual(sorted(ran), sorted(spec.name for spec in specs))
+        self.assertEqual(
+            [name for name, _ in self.gate.outcomes.failed],
+            sorted([f"{self.root.name}/{first.name}", f"{self.root.name}/ordinary_deadline"],
+                   key=[f"{self.root.name}/{name}" for name in ran].index),
+        )
+        self.assertEqual(self.gate.outcomes.blocked, [])
+        self.assertIn("child exited with status 7", qualify.sys.stderr.getvalue())
+        durations = (self.root / "journey-durations.tsv").read_text().splitlines()
+        self.assertEqual(len(durations), len(specs) + 1)
 
-    def test_parallel_python_lanes_isolate_scratch_and_join_before_workspace(self):
+    def test_journeys_run_longest_first_across_the_configured_workers(self):
+        specs = [qualify.journey(name) for name in ("short", "unknown", "long", "middle")]
+        durations = {"short": 1.0, "middle": 5.0, "long": 50.0}
+        self.assertEqual([spec.name for spec in qualify.longest_first(specs, durations)],
+                         ["unknown", "long", "middle", "short"])
+        order = qualify.longest_first(
+            [spec for _, cases in qualify.JOURNEYS for spec in cases], qualify.recorded_durations(),
+        )
+        self.assertEqual(order[0].name, "daily_backfill_large_resume")
+        for jobs in (1, 2, 4):
+            with self.subTest(jobs=jobs):
+                self.gate.args.installed_jobs = jobs
+                lock = threading.Lock()
+                active, peak = [0], [0]
+                started = []
+
+                def fake(argv, log):
+                    with lock:
+                        started.append(log.stem)
+                        active[0] += 1
+                        peak[0] = max(peak[0], active[0])
+                    qualify.time.sleep(0.002)
+                    with lock:
+                        active[0] -= 1
+
+                with patch.object(self.gate, "command", side_effect=fake):
+                    self.assertTrue(self.gate.installed("mock", self.root, "wheel", self.cut))
+                self.assertEqual(peak[0], jobs)
+                # Workers take journeys in submission order.
+                self.assertEqual(started[:jobs], [spec.name for spec in order[:jobs]])
+
+    def test_installed_jobs_default_two_and_configurable_up_to_eight(self):
+        args = [self.cut, "--out-dir", str(self.root), "--cargo-target-dir", str(self.root)]
+        for extra, environment, expected in (
+            ([], {}, 2), (["--installed-jobs", "8"], {}, 8), ([], {"RUSTFLOW_INSTALLED_JOBS": "4"}, 4),
+        ):
+            with self.subTest(extra=extra, environment=environment), \
+                    patch.dict(qualify.os.environ, environment), \
+                    patch.object(qualify, "preflight") as preflight, patch.object(qualify, "Gate"):
+                self.assertEqual(qualify.main([*args, *extra]), 0)
+                self.assertEqual(preflight.call_args.args[0].installed_jobs, expected)
+        for extra in (["--installed-jobs", "9"], ["--installed-jobs", "0"]):
+            with self.subTest(extra=extra), patch.object(qualify, "preflight") as preflight, \
+                    self.assertRaises(SystemExit):
+                qualify.main([*args, *extra])
+            preflight.assert_not_called()
+
+    def test_native_track_overlaps_isolated_lanes_and_every_tail_runs_after_failures(self):
         interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         for failing_minor, supplements in ((None, False), (None, True), ("3.13", True)):
             with self.subTest(failing_minor=failing_minor, supplements=supplements):
+                self.gate.outcomes = qualify.Outcomes()
+                self.gate.native_done = threading.Event()
+                self.gate.tail_builds = {}
                 self.gate.args.installed_supplements = supplements
-                both_started = threading.Barrier(2, timeout=5)
+                # The native track and both lanes are all in flight at once.
+                overlap = threading.Barrier(3, timeout=5)
                 roots = {}
-                finished = set()
-                workspace_finished = set()
+                tails = []
                 self.gate.env["TMPDIR"] = str(self.root)
+                for minor, _ in interpreters:
+                    lane = self.root / f"python{minor}"
+                    lane.mkdir(exist_ok=True)
+                    (lane / "SHA256SUMS").write_text("wheel\n")
 
                 def lane(gate, minor, interpreter):
                     scratch = Path(gate.env["TMPDIR"])
@@ -490,55 +545,68 @@ class QualificationTests(unittest.TestCase):
                     self.assertEqual(scratch.parent, self.root)
                     self.assertEqual(Path(gate.env["CARGO_TARGET_DIR"]), scratch / "target")
                     self.assertEqual(Path(gate.env["CARGO_BUILD_BUILD_DIR"]), scratch / "build")
+                    self.assertIs(gate.outcomes, self.gate.outcomes)
                     roots[minor] = scratch
-                    both_started.wait()
+                    overlap.wait()
                     self.assertNotEqual(roots["3.13"], roots["3.14"])
-                    finished.add(minor)
                     if minor == failing_minor:
-                        raise ValueError("Python lane failed")
+                        gate.outcomes.fail(f"python{minor}/ordinary_deadline", ValueError("journey failed"))
+                    return True
 
                 def workspace(phase, check):
-                    self.assertEqual(finished, {"3.13", "3.14"})
-                    self.assertTrue(all(not root.exists() for root in roots.values()))
-                    workspace_finished.add(phase)
+                    overlap.wait()
+                    self.assertFalse(self.gate.native_done.is_set())
                     return [(1, 0, 0)]
 
-                def local_hij(lanes):
-                    self.assertEqual(lanes, interpreters)
-                    self.assertEqual(workspace_finished, {"workspace"})
-                    workspace_finished.add("local-hij")
-
-                def installed_supplements(lanes):
-                    self.assertEqual(lanes, interpreters)
-                    self.assertEqual(workspace_finished, {"workspace", "local-hij"})
+                def tail(minor, interpreter, *rest):
+                    # Tails share the native track's Cargo target, so they follow it.
+                    self.assertTrue(self.gate.native_done.is_set())
+                    tails.append(minor)
 
                 with (
                     patch.object(qualify, "NATIVE", ()),
                     patch.object(qualify, "clean_cut"),
                     patch.object(qualify, "workspace_summary"),
-                    patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
                     patch.object(self.gate, "build_wheels"),
+                    patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
                     patch.object(self.gate, "check", side_effect=workspace) as check,
-                    patch.object(self.gate, "local_hij", side_effect=local_hij) as hij,
-                    patch.object(self.gate, "installed_supplements",
-                                 side_effect=installed_supplements) as run_supplements,
+                    patch.object(self.gate, "tail_native", return_value=("built", "fixture")),
+                    patch.object(self.gate, "local_hij_lane", side_effect=tail) as hij,
+                    patch.object(self.gate, "installed_supplements", side_effect=tail) as run_supplements,
                 ):
                     if failing_minor is None:
                         self.gate.run(interpreters)
-                        check.assert_called_once_with("workspace", qualify.WORKSPACE)
-                        hij.assert_called_once_with(interpreters)
                     else:
-                        with self.assertRaisesRegex(ValueError, "Python lane failed"):
+                        with self.assertRaisesRegex(ValueError, "failed or were blocked"):
                             self.gate.run(interpreters)
-                        check.assert_not_called()
-                        hij.assert_not_called()
-                    if supplements and failing_minor is None:
-                        run_supplements.assert_called_once_with(interpreters)
-                    else:
-                        run_supplements.assert_not_called()
-                    self.assertEqual(finished, {"3.13", "3.14"})
+                        self.assertIn("FAILED python3.13/ordinary_deadline", qualify.sys.stdout.getvalue())
+                    check.assert_called_once_with("workspace", qualify.WORKSPACE)
+                    self.assertEqual(sorted(call.args[0] for call in hij.call_args_list), ["3.13", "3.14"])
+                    self.assertEqual(run_supplements.call_count, 2 if supplements else 0)
                     self.assertTrue(all(not root.exists() for root in roots.values()))
                     self.assertEqual(self.gate.env["TMPDIR"], str(self.root))
+
+    def test_failed_wheel_build_blocks_every_lane_step_but_not_the_native_track(self):
+        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        self.gate.args.local_hij_browser = Path("/mock/playwright")
+        with (
+            patch.object(qualify, "NATIVE", ()),
+            patch.object(qualify, "clean_cut"),
+            patch.object(qualify, "workspace_summary"),
+            patch.object(self.gate, "build_wheels", side_effect=subprocess.CalledProcessError(101, "cargo")),
+            patch.object(self.gate, "check", return_value=[(1, 0, 0)]) as check,
+            patch.object(qualify.Gate, "wheel_lane") as lane,
+            self.assertRaisesRegex(ValueError, "failed or were blocked"),
+        ):
+            self.gate.run(interpreters)
+        check.assert_called_once_with("workspace", qualify.WORKSPACE)
+        lane.assert_not_called()
+        self.assertEqual([name for name, _ in self.gate.outcomes.failed], ["wheels/build"])
+        blocked = {name: cause for name, cause in self.gate.outcomes.blocked}
+        self.assertEqual(set(blocked.values()), {"wheels/build"})
+        self.assertIn("python3.13/ordinary_deadline", blocked)
+        self.assertIn("python3.14/local-hij", blocked)
+        self.assertEqual(len(blocked), 2 * (len(self.gate.lane_steps("3.13")) + 1))
 
     def test_local_hij_hashes_refuse_an_artifact_changed_after_the_maintained_lane(self):
         wheel = self.root / "preview.whl"
@@ -647,16 +715,17 @@ class QualificationTests(unittest.TestCase):
             patch.object(qualify, "clean_cut"),
             patch.object(self.gate, "command", side_effect=self.fake_build),
             patch.object(self.gate, "installed", side_effect=mutate),
+            patch.object(self.gate, "installed_native_consumers") as consumers,
         ):
             self.gate.build_wheels((("3.13", "/mock/cpython"),))
-            with self.assertRaisesRegex(ValueError, "artifact changed"):
-                self.gate.wheel_lane("3.13", "/mock/cpython")
+            self.assertFalse(self.gate.wheel_lane("3.13", "/mock/cpython"))
+        consumers.assert_called_once()
+        (failure,) = self.gate.outcomes.failed
+        self.assertEqual(failure[0], "python3.13/hash-after")
+        self.assertIn("artifact changed", failure[1])
 
     def test_supplements_keep_child_and_evidence_failures_distinct_and_recheck_hashes(self):
         observation_fixture = self.root / "flow_store-test"
-        self.enterContext(patch.object(
-            self.gate, "observation_store_test", return_value=observation_fixture,
-        ))
         lane = self.root / "python3.14"
         lane.mkdir()
         wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-linux_x86_64.whl"
@@ -666,14 +735,20 @@ class QualificationTests(unittest.TestCase):
         digest = qualify.sha256(wheel)
         hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive))
         (lane / "SHA256SUMS").write_text(hashes)
+        prefix = "python3.14/supplements"
 
-        for failure in ("child", "evidence", None):
+        for failure in ("child", "evidence", "install", "fixture", None):
             with self.subTest(failure=failure):
+                self.gate.outcomes = qualify.Outcomes()
                 stdout = qualify.sys.stdout
                 stdout.truncate(0)
                 stdout.seek(0)
+                ran = []
 
                 def command(argv, log, **kwargs):
+                    ran.append(log.name)
+                    if log.name == "supplements-install.log" and failure == "install":
+                        raise subprocess.CalledProcessError(9, argv)
                     if log.name == "observation.log":
                         self.assertEqual(argv[-2:], qualify.OBSERVATION_MODULES)
                         self.assertEqual(kwargs["extra"]["FLOW_INSTALLED_OBSERVATION"],
@@ -697,32 +772,48 @@ class QualificationTests(unittest.TestCase):
                             raise subprocess.CalledProcessError(7, argv)
                         return SimpleNamespace(stdout="" if failure == "evidence" else "{}\n")
 
+                fixture = None if failure == "fixture" else observation_fixture
                 with patch.object(self.gate, "command", side_effect=command):
-                    interpreters = (("3.14", "/mock/cpython314"),)
-                    if failure == "child":
-                        with self.assertRaises(subprocess.CalledProcessError):
-                            self.gate.installed_supplements(interpreters)
-                        self.assertIn("child exited with status 7", qualify.sys.stderr.getvalue())
-                        self.assertNotIn("paired-exact-resume-evidence", stdout.getvalue())
-                    elif failure == "evidence":
-                        with self.assertRaises(json.JSONDecodeError):
-                            self.gate.installed_supplements(interpreters)
-                        self.assertRegex(stdout.getvalue(), r"paired-exact-resume-evidence .* FAILED")
-                    else:
-                        self.gate.installed_supplements(interpreters)
-                        self.assertEqual((lane / "paired-exact-resume.json").read_text(), "{}\n")
+                    self.gate.installed_supplements("3.14", "/mock/cpython314", fixture)
+                failed = dict(self.gate.outcomes.failed)
+                blocked = dict(self.gate.outcomes.blocked)
+                # The paired fixture never depends on the venv; it always runs.
+                self.assertIn("paired-exact-resume.log", ran)
+                if failure == "child":
+                    self.assertEqual(failed, {f"{prefix}/paired-exact-resume": "child exited with status 7"})
+                    self.assertEqual(blocked, {f"{prefix}/paired-exact-resume-evidence":
+                                               f"{prefix}/paired-exact-resume"})
+                    self.assertIn("child exited with status 7", qualify.sys.stderr.getvalue())
+                elif failure == "evidence":
+                    self.assertEqual(list(failed), [f"{prefix}/paired-exact-resume-evidence"])
+                    self.assertRegex(stdout.getvalue(), r"paired-exact-resume-evidence FAILED")
+                elif failure == "install":
+                    self.assertEqual(list(failed), [f"{prefix}/install"])
+                    self.assertEqual(blocked, dict.fromkeys(
+                        (f"{prefix}/observation", f"{prefix}/observation-skips",
+                         f"{prefix}/deferral-lifecycle"), f"{prefix}/install"))
+                elif failure == "fixture":
+                    self.assertEqual(failed, {})
+                    self.assertEqual(blocked, {
+                        f"{prefix}/observation": "installed-supplements/observation-fixture",
+                        f"{prefix}/observation-skips": "installed-supplements/observation-fixture",
+                    })
+                    self.assertIn("deferral-lifecycle.log", ran)
+                else:
+                    self.assertFalse(self.gate.outcomes)
+                    self.assertEqual((lane / "paired-exact-resume.json").read_text(), "{}\n")
                 self.assertIn("supplements/hash-after passed", stdout.getvalue())
 
-        def mutate(*args):
+        def mutate(argv, log, **kwargs):
             archive.write_bytes(b"changed during supplements")
             raise subprocess.CalledProcessError(8, "fixture")
 
-        with (
-            patch.object(self.gate, "supplement_checks", side_effect=mutate),
-            self.assertRaisesRegex(ValueError, "differs from the maintained lane"),
-        ):
-            self.gate.installed_supplements((("3.14", "/mock/cpython314"),))
-        self.assertIn("child exited with status 8", qualify.sys.stderr.getvalue())
+        self.gate.outcomes = qualify.Outcomes()
+        with patch.object(self.gate, "command", side_effect=mutate):
+            self.gate.installed_supplements("3.14", "/mock/cpython314", observation_fixture)
+        failed = dict(self.gate.outcomes.failed)
+        self.assertEqual(failed[f"{prefix}/install"], "child exited with status 8")
+        self.assertIn("differs from the maintained lane", failed[f"{prefix}/hash-after"])
 
     def test_release_wheel_rejects_mismatched_metadata(self):
         self.gate.args.release = True
@@ -747,8 +838,13 @@ class QualificationTests(unittest.TestCase):
             # Without a native payload the shared-build identity check refuses first.
             with self.assertRaises(KeyError):
                 self.gate.build_wheels((("3.13", "/mock/cpython"),))
-            with self.assertRaisesRegex(ValueError, "Python release version"):
-                self.gate.wheel_lane("3.13", "/mock/cpython")
+            self.assertFalse(self.gate.wheel_lane("3.13", "/mock/cpython"))
+        (failure,) = self.gate.outcomes.failed
+        self.assertEqual(failure[0], "python3.13/hash-before")
+        self.assertIn("Python release version", failure[1])
+        # Nothing runs on an unverified wheel; every lane step is reported blocked.
+        self.assertEqual({cause for _, cause in self.gate.outcomes.blocked}, {"python3.13/hash-before"})
+        self.assertEqual(len(self.gate.outcomes.blocked), len(self.gate.lane_steps("3.13")))
 
     def fake_server(self, events):
         class Journey:
@@ -781,7 +877,7 @@ class QualificationTests(unittest.TestCase):
         return SimpleNamespace(Journey=Journey, DSN="RUSTFLOW_POSTGRES_DSN")
 
     def test_restore_commands_and_fixture_cleanup_on_failed_check(self):
-        events, endpoints = [], iter(("http://127.0.0.1:43120", "http://127.0.0.1:43121"))
+        events, endpoints = [], (f"http://127.0.0.1:{port}" for port in range(43120, 43130))
 
         @contextlib.contextmanager
         def minio(root, label="minio"):
@@ -797,19 +893,22 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "minio", side_effect=minio),
             patch.object(
                 self.gate, "check",
-                side_effect=[None, None, subprocess.CalledProcessError(7, "mock")],
+                side_effect=[None, None, subprocess.CalledProcessError(7, "mock"), None, None],
             ) as check,
         ):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.gate.native_postgres("native-minio", specs, minio=True)
+            self.gate.native_postgres("native-minio", specs, minio=True)
+        self.assertEqual([name for name, _ in self.gate.outcomes.failed], [f"native-minio/{specs[2].name}"])
+        # The remaining MinIO cases are independent of the failed one and still run.
+        self.assertEqual(check.call_count, len(specs))
         (server,) = [event for event in events if event[0] == "server"]
         self.assertEqual(server[2]["owner_private"], True)
         self.assertEqual(server[2]["persistent"], False)
         self.assertEqual(
             [event for event in events if event[0] in ("minio", "minio-removed", "server-removed")],
-            [("minio", f"minio-{specs[0].name}"), ("minio-removed", f"minio-{specs[0].name}"),
-             ("minio", f"minio-{specs[2].name}"), ("minio-removed", f"minio-{specs[2].name}"),
-             ("server-removed", server[1])],
+            [event for index in (0, 2, 3, 4)
+             for event in (("minio", f"minio-{specs[index].name}"),
+                           ("minio-removed", f"minio-{specs[index].name}"))]
+            + [("server-removed", server[1])],
         )
         commands = [event[1] for event in events if event[0] == "command"]
         created = " ".join(next(c for c in commands if "CREATE DATABASE native_s3_result" in c))
@@ -821,7 +920,7 @@ class QualificationTests(unittest.TestCase):
         self.assertIn("--dbname=native_s3_restored", restore)
         self.assertIn(("sql", "postgres", "ALTER DATABASE native_s3_result ALLOW_CONNECTIONS false"),
                       events)
-        first, restored, ordered = (call.args[2] for call in check.call_args_list)
+        first, restored, ordered = (call.args[2] for call in check.call_args_list[:3])
         self.assertTrue(first["RUSTFLOW_TEST_POSTGRES"].endswith("dbname=native_s3_result"))
         self.assertTrue(restored["RUSTFLOW_TEST_POSTGRES"].endswith("dbname=native_s3_restored"))
         # A restore reads its source's objects; a new chain gets a fresh store.
@@ -846,6 +945,106 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(server[2]["persistent"])
         order = [event[0] for event in events if event[0] in ("check", "restart")]
         self.assertEqual(order, ["check"] * 4 + ["restart"] + ["check"] * 4)
+
+    def test_failed_seed_or_restart_blocks_only_the_cases_that_need_it(self):
+        specs = dict(qualify.NATIVE)["native-postgres-restart"]
+        seed = specs[0]
+        dependent = [spec.name for spec in specs[1:] if qualify.shares_state(seed, spec)]
+        self.assertEqual(dependent, ["acknowledged_decisions_after_restart"])
+        for broken in ("seed", "restart"):
+            with self.subTest(broken=broken):
+                self.gate.outcomes = qualify.Outcomes()
+                events = []
+                server = self.fake_server(events)
+                if broken == "restart":
+                    def crash(self):
+                        raise subprocess.CalledProcessError(1, "docker start")
+                    server.Journey.crash_and_reopen = crash
+
+                def check(phase, spec, env):
+                    events.append(("check", spec.name))
+                    if broken == "seed" and spec == seed:
+                        raise subprocess.CalledProcessError(101, "cargo test")
+
+                with (
+                    patch.dict(qualify.sys.modules, {"postgres_preview": server}),
+                    patch.object(self.gate, "check", side_effect=check),
+                ):
+                    self.gate.native_postgres("native-postgres-restart", specs, persistent=True)
+                ran = [name for kind, name in (e[:2] for e in events) if kind == "check"]
+                blocked = dict(self.gate.outcomes.blocked)
+                if broken == "seed":
+                    self.assertEqual(blocked, {f"native-postgres-restart/{dependent[0]}":
+                                               f"native-postgres-restart/{seed.name}"})
+                    self.assertEqual(ran, [spec.name for spec in specs if spec.name not in dependent])
+                else:
+                    restart = f"native-postgres-restart/{specs[4].name}/server-restart"
+                    self.assertEqual([name for name, _ in self.gate.outcomes.failed], [restart])
+                    self.assertEqual(blocked, {f"native-postgres-restart/{spec.name}": restart
+                                               for spec in specs[4:]})
+                    self.assertEqual(ran, [spec.name for spec in specs[:4]])
+                self.assertIn("server-removed", [event[0] for event in events])
+
+    def test_local_hij_blocks_a_browser_check_whose_producer_failed_and_runs_the_rest(self):
+        lane = self.root / "python3.14"
+        lane.mkdir()
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-linux_x86_64.whl"
+        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        wheel.write_bytes(b"wheel")
+        archive.write_bytes(b"source")
+        (lane / "SHA256SUMS").write_text(
+            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive)))
+        self.gate.args.local_hij_browser = Path("/mock/playwright")
+        commands = []
+
+        def command(argv, log, *, capture=False, **kwargs):
+            commands.append(argv)
+            if capture:
+                engine = argv[0].parents[1] / "site-packages/flow_sdk/_bin/flow-local"
+                engine.parent.mkdir(parents=True)
+                engine.touch()
+                return SimpleNamespace(stdout=f"{engine}\n")
+            if "--two-ordered-pass-correction-static" in argv or "--cross-run-sensor-static" in argv:
+                raise subprocess.CalledProcessError(3, argv)
+
+        with (
+            patch.object(self.gate, "command", side_effect=command),
+            patch.object(self.gate, "check") as check,
+        ):
+            self.gate.local_hij_lane("3.14", "/mock/python314", ("fixture", "sidecar", "flow"))
+        prefix = "python3.14/local-hij"
+        check.assert_called_once()
+        self.assertEqual(
+            [name for name, _ in self.gate.outcomes.failed],
+            [f"{prefix}/ordered-pass-correction", f"{prefix}/asset-edge-first",
+             f"{prefix}/asset-edge-second"],
+        )
+        self.assertEqual(dict(self.gate.outcomes.blocked), {
+            f"{prefix}/ordered-pass-correction/browser": f"{prefix}/ordered-pass-correction",
+            f"{prefix}/asset-edges/browser": f"{prefix}/asset-edge-first, {prefix}/asset-edge-second",
+        })
+        flat = [" ".join(map(str, argv)) for argv in commands]
+        self.assertTrue(any("--published-ordered-correction" in line and "ordered-fail-correction" in line
+                            for line in flat))
+        self.assertFalse(any("ordered-pass-correction" in line and "browser_test" in line for line in flat))
+        self.assertEqual(sum("ordinary_named_ancestry_browser_test.py" in line for line in flat), 11)
+        self.assertRegex(qualify.sys.stdout.getvalue(), r"python3.14/local-hij/hash-after passed")
+        self.assertRegex(qualify.sys.stdout.getvalue(), r"python3.14/local-hij \(.*\) FAILED")
+
+    def test_outcome_summary_names_every_failure_and_blocked_step(self):
+        outcomes = qualify.Outcomes()
+        self.assertFalse(outcomes)
+        outcomes.fail("python3.13/a", subprocess.CalledProcessError(7, "x"))
+        outcomes.fail("native-postgres/b", ValueError("bad"))
+        outcomes.block("native-postgres/c", "native-postgres/b")
+        self.assertTrue(outcomes)
+        self.assertEqual(outcomes.under("native-postgres/"), ["native-postgres/b", "native-postgres/c"])
+        self.assertEqual(outcomes.summary().splitlines(), [
+            "qualification summary: 2 failed, 1 blocked",
+            "  FAILED python3.13/a: child exited with status 7",
+            "  FAILED native-postgres/b: ValueError: bad",
+            "  BLOCKED native-postgres/c (needs native-postgres/b)",
+        ])
 
     def test_fresh_server_cases_get_their_own_cluster_and_socket_directory(self):
         events = []
