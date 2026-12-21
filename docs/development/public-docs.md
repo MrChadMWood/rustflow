@@ -50,6 +50,10 @@ site=$("$out/docs-env/bin/python" -B tools/public_docs.py build \
   --bind 127.0.0.1 --directory "$site" 8000
 ```
 
+`UV_PROJECT_ENVIRONMENT` keeps the docs environment under `$out`. Without it,
+`uv sync` or `uv run --group docs` leaves an ignored `.venv` in the checkout;
+delete it afterwards, or set the variable as above.
+
 Open `http://127.0.0.1:8000/`. Serve only the printed `public-site` directory,
 never its parent, the staged `pages/`, or the canonical mixed documentation
 tree. The command runs Zensical in strict mode and checks local targets and
