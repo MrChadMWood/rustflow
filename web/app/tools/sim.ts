@@ -16,6 +16,8 @@ export interface SimTask {
 export interface SimAsset {
   key: string; kind: "asset" | "observed_dataset"; group: string; owner: string; desc: string;
   partitioning: null | { kind: string; name: string; values?: string[] }[]; tags: string[]; producer?: string; checks?: string[];
+  /** Declared roles (structural columns) and the task parameters bound to the asset. */
+  structure?: { revision: string; roles: Record<string, string[]>; bound: { task: string; parameter: string; uses: Record<string, string[]>; origin: "python" | "yaml" | "none" }[] };
 }
 export interface SimAttempt {
   id: string; run: string; task: string; revision: string; partition: string | null; number: number; status: string;
@@ -114,7 +116,12 @@ export function demoSim(): Sim {
     { key: "landing.orders_batches", kind: "asset", group: "landing", owner: "data-eng", desc: "Immutable landing files, one sparse partition per accepted capture poll.", partitioning: [{ kind: "sparse", name: "poll batch" }], tags: ["s3", "parquet"], producer: "extract_orders" },
     { key: "warehouse.orders", kind: "asset", group: "warehouse", owner: "data-eng", desc: "Merged orders fact table. Unpartitioned; each load merges exact accepted batches.", partitioning: null, tags: ["merge", "protected"], producer: "load_orders" },
     { key: "warehouse.customers_dim", kind: "asset", group: "warehouse", owner: "data-eng", desc: "Customer dimension (type 1 snapshot).", partitioning: null, tags: ["snapshot"], producer: "snapshot_customers" },
-    { key: "analytics.sales_daily", kind: "asset", group: "analytics", owner: "analytics", desc: "Daily sales by order date. Ordered: each day requires the previous day's success.", partitioning: [{ kind: "civil_day", name: "day" }], tags: ["daily", "ordered"], producer: "build_daily_sales", checks: ["row_count_positive", "no_null_customer_key", "fresh_within_26h"] },
+    { key: "analytics.sales_daily", kind: "asset", group: "analytics", owner: "analytics", desc: "Daily sales by order date. Ordered: each day requires the previous day's success.", partitioning: [{ kind: "civil_day", name: "day" }], tags: ["daily", "ordered"], producer: "build_daily_sales", checks: ["row_count_positive", "no_null_customer_key", "fresh_within_26h"],
+      structure: { revision: "r22", roles: { key: ["order_date", "region"], measure: ["orders", "revenue", "discount"], customer: ["customer_key"] }, bound: [
+        { task: "region_rollup", parameter: "sales", uses: { group: ["key"], requires: ["measure"] }, origin: "python" },
+        { task: "train_forecast", parameter: "history", uses: { order: ["key"], requires: ["customer", "measure"] }, origin: "yaml" },
+        { task: "build_daily_sales", parameter: "target", uses: {}, origin: "none" },
+      ] } },
     { key: "analytics.revenue_by_region", kind: "asset", group: "analytics", owner: "analytics", desc: "Revenue rollup, daily × region.", partitioning: [{ kind: "civil_day", name: "day" }, { kind: "static", name: "region", values: REGIONS }], tags: ["daily"], producer: "region_rollup", checks: ["sums_match_sales_daily"] },
     { key: "ml.demand_forecast", kind: "asset", group: "ml", owner: "ml-platform", desc: "Weekly demand forecast model and predictions.", partitioning: [{ kind: "iso_week", name: "week" }], tags: ["model"], producer: "train_forecast", checks: ["mape_below_12pct"] },
     { key: "bi.exec_dashboard", kind: "asset", group: "reporting", owner: "analytics", desc: "Executive dashboard extract pushed to the BI tool.", partitioning: null, tags: ["external-effect"], producer: "publish_dashboard" },

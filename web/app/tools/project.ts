@@ -125,6 +125,8 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
       code: a.producer ? { ref: taskById.get(a.producer)!.code, revision: taskById.get(a.producer)!.revision } : null,
       links,
     };
+    if (a.structure) data.structure = [{ deployment: dep, revision: a.structure.revision, roles: a.structure.roles,
+      bound: a.structure.bound.map(b => ({ task: taskRef(b.task), parameter: b.parameter, uses: b.uses, uses_origin: b.origin })) }];
     assetRows.push(data);
     addIndex("assets", a.key, subject, w.resource(data));
     // D10 health: worst signal, with the contributing reason.

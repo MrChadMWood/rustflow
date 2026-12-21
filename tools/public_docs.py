@@ -57,6 +57,7 @@ PUBLIC_ASSETS = (
     "screenshots/catalog-scheduled-empty.png",
     "screenshots/catalog-ordered-backlog.png",
     "screenshots/catalog-native-confirmation.png",
+    "screenshots/catalog-asset-roles.png",
     "stylesheets/extra.css",
 )
 MEMORY_PROJECT = "rustflow-public-docs"

@@ -61,7 +61,11 @@ validation in `flow-engine` is the authority for plan check, submit and run.
 `flow inspect` (and the run report) shows `assets`: each bound asset's roles
 and its bindings with `uses_origin`, read from the stored plan. The engine
 catalog shows the same on each asset as `structure`, once per deployment and
-plan revision.
+plan revision. The web app shows it on the asset's **Roles** tab: each role
+with its columns and the bound parameters that use it, then every binding with
+its uses and `uses_origin`. Finding the assets that declare a role, or the
+roles a column fills, across the catalog (the reverse lookup) is not part of
+this phase.
 
 ## Acceptance cases
 

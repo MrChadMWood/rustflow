@@ -5,7 +5,7 @@ import { AssetName, Card, Copy, Empty, Head, KV, NR, Partition, RefLink, Show, S
 import { cmd } from "../model/commands.ts";
 import * as data from "../model/data.ts";
 import { ago, count, dateTime, humanize, partitionLabel, shortId } from "../model/format.ts";
-import type { Asset, AssetStatusRow, AssetSummary, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
+import type { Asset, AssetStatusRow, AssetStructure, AssetSummary, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
 
 // Newest records only: one relation page each, and the newest 2,000
 // partitions, so an asset page reads a bounded number of files.
@@ -94,6 +94,7 @@ export function AssetView({ id, tab, params }: { id: string; tab: string; params
         { id: "history", label: "History", href: href.asset(id, "history"), n: d.mats ? d.mats.total + (d.covs?.total ?? 0) : null },
         { id: "checks", label: "Checks", href: href.asset(id, "checks"), n: d.checks?.total ?? null },
         { id: "schema", label: "Schema", href: href.asset(id, "schema") },
+        ...(asset.structure?.length ? [{ id: "roles", label: "Roles", href: href.asset(id, "roles"), n: roleNames(asset.structure).length }] : []),
       ];
       return (
         <>
@@ -112,6 +113,7 @@ export function AssetView({ id, tab, params }: { id: string; tab: string; params
           {tab === "history" && <History d={d} />}
           {tab === "checks" && <Checks d={d} />}
           {tab === "schema" && <Schema d={d} />}
+          {tab === "roles" && <Roles asset={asset} />}
         </>
       );
     }}</Show>
@@ -146,6 +148,7 @@ function Overview({ d }: { d: Loaded }) {
             ["Partitioning", asset.partitioning ? (asset.partitioning.dimensions.length ? asset.partitioning.dimensions.map(x => `${x.name}${x.kind ? " (" + humanize(x.kind) + (x.timezone ? ", " + x.timezone : "") + ")" : ""}`).join(" × ") : "unpartitioned") : <NR />],
             ["Producer", asset.producer ? <RefLink r={asset.producer} /> : latest?.producer ? <RefLink r={{ type: "task", id: latest.producer.task, deployment: latest.producer.deployment }} /> : asset.kind === "observed_dataset" ? "external" : <NR />],
             ["Consumers", asset.consumers ? (asset.consumers.length ? asset.consumers.map((c, i) => <span key={i}>{i > 0 && ", "}<RefLink r={c} /></span>) : <NR kind="none" />) : <NR />],
+            ...(asset.structure?.length ? [["Roles", <a class="link mono" href={href.asset(asset.id, "roles")}>{roleNames(asset.structure).join(", ")}</a>] as [string, preact.ComponentChildren]] : []),
             ["Tags", asset.tags ? (asset.tags.length ? asset.tags.map(t => <span class="tag" key={t}>{t}</span>) : <NR kind="none" />) : <NR />],
             ["Code", asset.code?.ref ? <span class="mono">{asset.code.ref}{asset.code.revision ? " @ " + asset.code.revision : ""}</span> : <NR />],
             ["Evidence source", asset.lineage_source ? humanize(asset.lineage_source) : <NR />],
@@ -335,3 +338,62 @@ function Schema({ d }: { d: Loaded }) {
   );
 }
 
+
+const roleNames = (structure: AssetStructure[]) => [...new Set(structure.flatMap(s => Object.keys(s.roles)))].sort();
+const ORIGIN: Record<string, string> = { python: "Python annotation", yaml: "YAML binding" };
+
+/** Declared roles (structural columns): each role with its columns, and the
+ *  task parameters bound to the asset with the roles each one uses for which
+ *  clause (match, filter, order, group, write, requires). One card
+ *  per deployment and plan revision, since roles may differ between them. */
+function Roles({ asset }: { asset: Asset }) {
+  const structure = asset.structure ?? [];
+  if (!structure.length) return <Card title="Roles"><p>No plan in this export declares roles for this asset.</p></Card>;
+  return (
+    <div class="stack">
+      {structure.map((s, i) => {
+        const roles = Object.entries(s.roles).sort(([a], [b]) => (a < b ? -1 : 1));
+        const bound = [...s.bound].sort((a, b) => (a.task.id ?? "").localeCompare(b.task.id ?? "") || a.parameter.localeCompare(b.parameter));
+        const usedBy = (role: string) => bound.flatMap(b => Object.entries(b.uses).filter(([, rs]) => rs.includes(role)).map(([name]) => ({ b, name })));
+        const id = `roles-${i}`;
+        return (
+          <Card key={`${s.deployment.id}:${s.revision}`} id={id} title={structure.length > 1 ? <>Roles · revision <span class="mono" title={s.revision}>{shortId(s.revision, 16)}</span></> : "Roles and columns"}
+            aside={<>Deployment <RefLink r={s.deployment} label={shortId(s.deployment.id ?? "", 20)} />{structure.length > 1 ? null : <> · revision <span class="mono" title={s.revision}>{shortId(s.revision, 16)}</span></>}</>} flush>
+            <table class="roles">
+              <caption class="sr-only">Roles of {asset.key ?? asset.id} and the columns that fill them</caption>
+              <thead><tr><th scope="col">Role</th><th scope="col">Columns</th><th scope="col">Used by</th></tr></thead>
+              <tbody>{roles.map(([role, cols]) => {
+                const users = usedBy(role);
+                return (
+                  <tr key={role}>
+                    <th scope="row" class="mono role">{role}</th>
+                    <td>{cols.map(c => <code class="col" key={c}>{c}</code>)}</td>
+                    <td>{users.length ? users.map(({ b, name }, k) => <span key={k}>{k > 0 && ", "}<RefLink r={b.task} label={b.task.id ?? undefined} /><span class="mono">.{b.parameter}</span> <span class="faint">for</span> <span class="mono">{name}</span></span>) : <span class="faint">no task states it</span>}</td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+            <h3 class="sub-h pad">Bound by tasks</h3>
+            {bound.length ? (
+              <table class="bindings">
+                <caption class="sr-only">Task parameters bound to {asset.key ?? asset.id}</caption>
+                <thead><tr><th scope="col">Task</th><th scope="col">Parameter</th><th scope="col">Uses</th><th scope="col">Uses stated in</th></tr></thead>
+                <tbody>{bound.map(b => {
+                  const uses = Object.entries(b.uses).sort(([x], [y]) => (x < y ? -1 : 1));
+                  return (
+                    <tr key={`${b.task.id}.${b.parameter}`}>
+                      <td><RefLink r={b.task} label={b.task.id ?? undefined} /></td>
+                      <td class="mono">{b.parameter}</td>
+                      <td>{uses.length ? uses.map(([name, rs], k) => <span class="use" key={name}>{k > 0 && <br />}<span class="mono">{name}</span> → <span class="mono role">{rs.join(", ")}</span></span>) : <span class="faint">none stated</span>}</td>
+                      <td>{ORIGIN[b.uses_origin] ?? <span class="faint">not stated</span>}</td>
+                    </tr>
+                  );
+                })}</tbody>
+              </table>
+            ) : <p class="empty-note pad">No task binds this asset in this revision.</p>}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}

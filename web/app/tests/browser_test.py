@@ -28,6 +28,7 @@ import time
 from contextlib import contextmanager
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -180,6 +181,44 @@ def axe(pw, base, evidence, label, hashes, theme="light"):
     return out, {h: v for h, v in serious.items() if v}
 
 
+def check_roles(page, structure):
+    """The asset's Roles tab shows every declared role with its columns and
+    every bound task parameter with the roles it uses, per plan revision."""
+    cards = page.locator("main section.card").filter(has=page.locator("table.roles"))
+    expect(cards).to_have_count(len(structure))
+    for i, entry in enumerate(structure):
+        card = cards.nth(i)
+        rows = card.locator("table.roles tbody tr")
+        expect(rows).to_have_count(len(entry["roles"]))
+        for role, columns in entry["roles"].items():
+            row = rows.filter(has=page.get_by_role("rowheader", name=role, exact=True))
+            expect(row).to_have_count(1)
+            expect(row.locator("code.col")).to_have_text(columns)
+        bindings = card.locator("table.bindings tbody tr")
+        expect(bindings).to_have_count(len(entry["bound"]))
+        for b in entry["bound"]:
+            row = bindings.filter(has_text=b["task"]["id"]).filter(has_text=b["parameter"])
+            expect(row).to_have_count(1)
+            for clause, roles in b["uses"].items():
+                expect(row).to_contain_text(f"{clause} → {', '.join(roles)}")
+                for role in roles:
+                    used = rows.filter(has=page.get_by_role("rowheader", name=role, exact=True))
+                    expect(used).to_contain_text(f"{b['task']['id']}.{b['parameter']} for {clause}")
+            expect(row.locator("td").last).to_have_text({"python": "Python annotation", "yaml": "YAML binding"}.get(b["uses_origin"], "not stated"))
+
+
+def structured_asset(export, root):
+    """The first exported asset that declares roles, or None."""
+    cursor = root["collections"]["assets"]["first"]
+    while cursor:
+        page = body(export, cursor)
+        for asset in page["data"]:
+            if asset.get("structure"):
+                return asset
+        cursor = page["page"].get("next")
+    return None
+
+
 def demo(args):
     ev = Path(args.evidence)
     report = {"mode": "demo", "export": str(args.export)}
@@ -194,6 +233,14 @@ def demo(args):
         report["search_s"] = search(p, "a:sales_daily", "analytics.sales_daily")
         wait_ready(p, "sales_daily")
         s.shot("asset-overview")
+        # Declared roles: About links to the Roles tab, which lists each role
+        # with its columns and the tasks bound to the asset.
+        sales = structured_asset(args.export, json.loads((Path(args.export) / "catalog-v1.json").read_text())["data"])
+        assert sales and sales["id"] == "analytics.sales_daily", "the demo export declares roles on analytics.sales_daily"
+        p.locator("dl.kv").get_by_role("link", name="customer, key, measure").click()
+        wait_ready(p, "sales_daily")
+        check_roles(p, sales["structure"])
+        s.shot("asset-roles")
         p.get_by_role("link", name="Partitions").click()
         wait_ready(p)
         p.locator("button.pcell").first.click()
@@ -303,6 +350,10 @@ def demo(args):
         p.locator(".vbody .vrow a.link.mono").first.click()
         wait_ready(p)
         s.shot("run-dark")
+        p.goto(base + "#/assets/analytics.sales_daily/roles")
+        wait_ready(p, "sales_daily")
+        check_roles(p, sales["structure"])
+        s.shot("asset-roles-dark")
         # Narrow viewport
         p.set_viewport_size(dict(width=390, height=844))
         p.goto(base + "#/")
@@ -312,8 +363,8 @@ def demo(args):
         report["requests"] = len(s.requests)
         report["screenshots"] = s.shots
         s.close()
-        out, serious = axe(pw, base, ev, "demo", ["#/", "#/catalog", "#/assets/analytics.sales_daily/partitions", "#/runs", "#/cluster", "#/recovery", "#/export"])
-        out2, serious2 = axe(pw, base, ev, "demo", ["#/", "#/catalog", "#/assets/analytics.sales_daily/partitions", "#/runs", "#/cluster", "#/recovery", "#/export"], theme="dark")
+        out, serious = axe(pw, base, ev, "demo", ["#/", "#/catalog", "#/assets/analytics.sales_daily/partitions", "#/assets/analytics.sales_daily/roles", "#/runs", "#/cluster", "#/recovery", "#/export"])
+        out2, serious2 = axe(pw, base, ev, "demo", ["#/", "#/catalog", "#/assets/analytics.sales_daily/partitions", "#/assets/analytics.sales_daily/roles", "#/runs", "#/cluster", "#/recovery", "#/export"], theme="dark")
         out.update(out2); serious.update(serious2)
         report["axe"] = {h: [f"{v['id']}({v['impact']},{v['nodes']})" for v in vs] for h, vs in out.items()}
         assert not serious, f"serious axe violations: {serious}"
@@ -349,6 +400,15 @@ def real(args):
         p.get_by_role("link", name="Partitions").click()
         wait_ready(p)
         s.shot("asset-partitions")
+        roles_hash = []
+        structured = structured_asset(args.export, root)
+        report["asset_with_roles"] = structured and structured["id"]
+        if structured:
+            roles_hash = ["#/assets/" + quote(structured["id"], safe="") + "/roles"]
+            p.goto(base + roles_hash[0])
+            wait_ready(p)
+            check_roles(p, structured["structure"])
+            s.shot("asset-roles")
         p.goto(base + "#/runs")
         wait_ready(p, "Runs")
         expect(p.locator(".vbody .vrow").first).to_be_visible()
@@ -392,8 +452,9 @@ def real(args):
         report["requests"] = len(s.requests)
         report["screenshots"] = s.shots
         s.close()
-        out, serious = axe(pw, base, ev, label, ["#/", "#/catalog", "#/runs", "#/export"])
-        out2, serious2 = axe(pw, base, ev, label, ["#/", "#/catalog", "#/runs", "#/export"], theme="dark")
+        hashes = ["#/", "#/catalog", *roles_hash, "#/runs", "#/export"]
+        out, serious = axe(pw, base, ev, label, hashes)
+        out2, serious2 = axe(pw, base, ev, label, hashes, theme="dark")
         out.update(out2); serious.update(serious2)
         report["axe"] = {h: [f"{v['id']}({v['impact']},{v['nodes']})" for v in vs] for h, vs in out.items()}
         assert not serious, f"serious axe violations: {serious}"

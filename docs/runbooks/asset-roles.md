@@ -140,6 +140,26 @@ asset and the task parameters bound to it, read from the stored plan. The
 catalog (`flow catalog export-engine`) shows the same on each asset, once per
 plan revision.
 
+## See roles in the catalog
+
+Export the runs into a catalog directory and serve it on your own machine:
+
+```sh
+mkdir -m 700 catalog
+flow catalog export-engine "$PWD/catalog" --db run.sqlite
+python -m http.server --bind 127.0.0.1 --directory catalog 8000
+```
+
+Open `http://127.0.0.1:8000/`, choose **Catalog** and open an asset. Its
+**About** card lists the asset's roles; the **Roles** tab shows each role with
+the columns that fill it and, under **Used by**, the task parameters that use
+it and for which clause. **Bound by tasks** lists every task parameter bound to
+the asset, the uses it states and whether they come from the Python
+annotation or the YAML binding. A plan revision with different roles gets its
+own card.
+
+![The Roles tab of an asset: each role with its columns, and the tasks bound to the asset](../screenshots/catalog-asset-roles.png)
+
 ## When a role changes
 
 A task's inputs include the roles of the assets it binds. Changing any role of
