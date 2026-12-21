@@ -3756,6 +3756,332 @@
           "(c) command identical at gate-passed 6bf66f18; part-by-part gate match not established (native parts or not checked); last passed maintained gate is 6bf66f18"
         ]
       }
+    },
+    {
+      "acceptance_id": "R32-SC01",
+      "family": "STRUCTURE",
+      "source_case_id": "SC01",
+      "title": "Declared structure",
+      "expected_result": "A plan with roles runs on the engine on both stores; `inspect` shows the roles from the stored plan with every process stopped",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC01 declared structure"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_runs_inspect_and_catalog tools.tests.test_local_structure.PythonPlan.test_declared_roles_and_bindings_in_the_plan",
+        "covers": "Python-declared roles bound by parameter default and by bind= plan with an assets member, run on the execution engine on SQLite and PostgreSQL, and each body reads its column names from the delivered view. After every runner exits, flow inspect --run-id reports the bound asset's roles and bindings from the stored plan without changing durable state.",
+        "limitations": "One host. Only assets bound by some task enter the stored plan.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC02",
+      "family": "STRUCTURE",
+      "source_case_id": "SC02",
+      "title": "Missing role",
+      "expected_result": "A binding that uses an undeclared role is refused by `plan check` and by `submit` with `MISSING_STRUCTURAL_ROLE` at the author's line; nothing is admitted",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC02 missing role"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.PythonPlan.test_missing_role_in_an_annotation_is_refused_at_the_line tools.tests.test_local_structure.Native.test_stated_missing_role_is_refused_by_check_and_submit && cargo test --offline --locked -p flow-engine --lib structure:: && cargo test --offline --locked -p flow-cli --bin flow-local structure_refusals_name_the_task_role_and_asset",
+        "covers": "The SDK refuses a Uses annotation naming an undeclared role at the annotation's line. The native plan check and submit refuse a stated YAML use naming an undeclared role with MISSING_STRUCTURAL_ROLE naming the task, role and asset; flow plan and flow run exit 2 without opening the SQLite or PostgreSQL store, and no body runs.",
+        "limitations": "The engine validation reports the task, role and asset; the author's line is reported by the SDK and YAML front ends before the native check.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC03",
+      "family": "STRUCTURE",
+      "source_case_id": "SC03",
+      "title": "Untouched plans",
+      "expected_result": "A plan with no structure has the same revision digest before and after the change",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC03 untouched plans"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-cli --bin flow-local a_plan_without_structure_keeps_its_document_and_revision && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.PythonPlan.test_plan_without_structure_has_no_new_members tools.tests.test_local_structure.Native.test_existing_manifest_reports_no_new_members",
+        "covers": "A plan without structure serializes without a structure member and keeps a fixed golden revision digest; the SDK plan and the native YAML report of a plan without roles carry no new members. The development evidence compares lowered frames and engine revisions of the example DAGs against the base commit byte for byte.",
+        "limitations": "The golden revision is checked natively; the base-versus-change comparison is recorded evidence, not a repeatable command.",
+        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC04",
+      "family": "STRUCTURE",
+      "source_case_id": "SC04",
+      "title": "Body receives columns",
+      "expected_result": "The task reads its column names from the view on a second worker that shares no filesystem; calling the plain function with a hand-built view gives the same result",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC04 body receives columns"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Views.test_hand_built_view_equals_the_delivered_view tools.tests.test_local_structure.WorkerDelivery.test_bodies_receive_views_and_undeclared_lookups_fail",
+        "covers": "Bodies read column names from the delivered AssetView on the execution engine on both stores; the view is rebuilt in the worker from the plan, not read from a file. Calling the plain function with a hand-built asset(...) view gives the same result as the delivered view.",
+        "limitations": "No second worker on a separate filesystem is exercised; delivery comes from the stored plan only, on one host.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC05",
+      "family": "STRUCTURE",
+      "source_case_id": "SC05",
+      "title": "Structure change and rerun",
+      "expected_result": "Changing any role of a bound asset recomputes the task and its dependants; changing another asset's roles reuses the parent's receipts",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC05 structure change and rerun"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_role_change_recomputes_bound_task_and_dependants && cargo test --offline --locked -p flow-cli --bin flow-local bound_roles_reach_the_revision_and_only_the_bound_task_changes",
+        "covers": "With roles in an assets file, a linked rerun dry run of an unrelated seed binds the bound tasks' receipts when only another asset's roles change, and runs the bound tasks and their dependants when a role of their bound asset changes. Natively, the bound task's inputs digest carries the asset's whole role map and only bound tasks change.",
+        "limitations": "Roles declared in the Python module are part of that module's source, so editing them changes every task of the source; the scoped reuse holds for roles in an assets file or YAML manifest. Dry-run decisions only.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC06",
+      "family": "STRUCTURE",
+      "source_case_id": "SC06",
+      "title": "Typing",
+      "expected_result": "A fixture module passes mypy; a binding with a wrong argument name or type fails mypy",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC06 typing"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.PythonPlan.test_bind_options_are_checked",
+        "covers": "The SDK refuses unknown bind options and malformed bindings when the plan is built.",
+        "limitations": "Not run: no type checker is available offline, and bind= takes keys and mappings that a type checker cannot check against parameter names. The check is at plan time instead.",
+        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC07",
+      "family": "STRUCTURE",
+      "source_case_id": "SC07",
+      "title": "One function, several assets",
+      "expected_result": "Two bindings of one function over assets with different column names run as two tasks with independent receipts, retries and holds",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC07 one function, several assets"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": null
+    },
+    {
+      "acceptance_id": "R32-SC08",
+      "family": "STRUCTURE",
+      "source_case_id": "SC08",
+      "title": "Shared code, separate inputs",
+      "expected_result": "Editing the function recomputes both bindings; editing one asset's roles recomputes one",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC08 shared code, separate inputs"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_role_change_recomputes_bound_task_and_dependants",
+        "covers": "Only the asset half: editing one bound asset's roles recomputes the tasks bound to it. Sharing one function across bindings belongs to the next phase.",
+        "limitations": "Not implemented in this phase.",
+        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC17",
+      "family": "STRUCTURE",
+      "source_case_id": "SC17",
+      "title": "YAML parity",
+      "expected_result": "A YAML manifest and the equivalent Python module lower to the same `assets` and `bindings`; both run on the engine on both stores",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC17 YAML parity"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_yaml_parity_and_inherited_uses",
+        "covers": "A YAML manifest with an assets file and the equivalent Python module produce the same bound assets and bindings in the plan and in flow inspect, and both run on the execution engine on SQLite and PostgreSQL.",
+        "limitations": "Parity is compared on bound assets; uses_origin differs by design where the manifest states the uses.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC18",
+      "family": "STRUCTURE",
+      "source_case_id": "SC18",
+      "title": "Inherited uses",
+      "expected_result": "YAML `bind:` on a callable annotated with `Uses` records those uses with origin `python`; nothing in the manifest restates them; `tasks.py` is not imported during `plan`",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC18 inherited uses"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_yaml_parity_and_inherited_uses",
+        "covers": "A manifest bind: of a callable annotated with Uses records the annotation's uses with origin python in the plan, inspect and catalog; planning does not import tasks.py (no module is loaded or cached).",
+        "limitations": "An annotation that cannot be resolved statically records no uses (origin none) without a note.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC19",
+      "family": "STRUCTURE",
+      "source_case_id": "SC19",
+      "title": "Uses agreement",
+      "expected_result": "The same uses stated in YAML are accepted; different ones are refused with `CONFLICTING_USES` and both locations; uses in YAML for an unannotated callable are accepted with origin `yaml`",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC19 uses agreement"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_yaml_uses_agreement tools.tests.test_local_structure.PythonPlan.test_conflicting_uses_name_both_places",
+        "covers": "Equal uses in YAML and the annotation are accepted; different uses are refused with CONFLICTING_USES naming the annotation line and the YAML location, before any store is opened; uses stated only in YAML are recorded with origin yaml.",
+        "limitations": "One host.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC20",
+      "family": "STRUCTURE",
+      "source_case_id": "SC20",
+      "title": "Nothing declared",
+      "expected_result": "A bound task with no `Uses` anywhere plans and runs; no influence lineage exists; a body lookup of an undeclared role fails the attempt with the role and asset named",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC20 nothing declared"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.PythonPlan.test_stated_uses_without_annotation_and_no_uses_at_all tools.tests.test_local_structure.Native.test_undeclared_role_lookup_fails_the_attempt",
+        "covers": "A bound parameter without uses plans and runs with origin none; no lineage is derived from roles; a body lookup of an undeclared role raises UndeclaredRole and the attempt fails with the role and asset in its message.",
+        "limitations": "SQLite only.",
+        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC21",
+      "family": "STRUCTURE",
+      "source_case_id": "SC21",
+      "title": "Declared once",
+      "expected_result": "One asset key declared in two places of one plan (manifest and fragment, manifest and assets file, Python and assets file) is refused with both locations, before any store is opened",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC21 declared once"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_declared_once_across_manifest_fragment_and_assets_file tools.tests.test_local_structure.PythonPlan.test_one_asset_declared_twice_is_refused_with_both_lines",
+        "covers": "Manifest and fragment, manifest and assets file, Python and assets file, and two Python declarations are each refused with DUPLICATE_ASSET_STRUCTURE naming both locations; flow plan and flow run exit 2 and the store is not opened.",
+        "limitations": "One host.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC22",
+      "family": "STRUCTURE",
+      "source_case_id": "SC22",
+      "title": "Existing manifests",
+      "expected_result": "Every manifest of today's YAML lanes yields byte-identical lowered source, plan revision and resume pin",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC22 existing manifests"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_existing_manifest_reports_no_new_members && cargo test --offline --locked -p flow-frontends --test ordinary_yaml",
+        "covers": "The native YAML report of a manifest without assets or bind carries no new members. The development evidence compares 70 YAML texts of the YAML lanes and tests between the base and changed parser (report bytes, exit code and stderr) and the lowered frames and engine revisions of example DAGs, all identical.",
+        "limitations": "The base-versus-change comparison is recorded development evidence, not a repeatable command.",
+        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
+    },
+    {
+      "acceptance_id": "R32-SC23",
+      "family": "STRUCTURE",
+      "source_case_id": "SC23",
+      "title": "Roles displayed",
+      "expected_result": "The roles and columns of each asset are shown in the stopped catalog and in `flow inspect`",
+      "source": {
+        "path": "docs/architecture/structural-columns.md",
+        "heading": "Acceptance cases",
+        "label": "SC23 roles displayed"
+      },
+      "task_ids": [
+        "R32-M2-02",
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_runs_inspect_and_catalog",
+        "covers": "flow inspect --run-id and the run report show assets with each bound asset's roles and bindings; flow catalog export-engine shows the same on the asset as structure per deployment and plan revision, read with every process stopped, on SQLite and PostgreSQL.",
+        "limitations": "The static web catalog page does not render the structure yet; it is in the exported read model only.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
     }
   ]
 }

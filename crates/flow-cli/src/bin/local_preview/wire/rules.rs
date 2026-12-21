@@ -152,7 +152,9 @@ pub struct Diagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     pub path: String,
-    pub message: &'static str,
+    /// A table row's fixed sentence, or a structure refusal that names the
+    /// asset, role or parameter.
+    pub message: std::borrow::Cow<'static, str>,
     pub hint: &'static str,
     #[serde(skip)]
     pub kind: Kind,
@@ -197,7 +199,7 @@ pub fn check(phase: Phase, input: &Input) -> Vec<Diagnostic> {
                     .and_then(|index| input.plan.tasks.get(index))
                     .map(|task| task.name.clone()),
                 path: site.path,
-                message: rule.message,
+                message: rule.message.into(),
                 hint: rule.hint,
                 kind: rule.kind,
             })
@@ -2101,6 +2103,15 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
+        code: "STRUCTURE_ROUTE_SCOPE",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Semantic("Asset roles are delivered only by the execution engine."),
+        message: "asset roles and bound parameters run only on the execution engine",
+        hint: "remove the features the execution engine does not run yet (such as `--artifact-root` or `output_codec`), or remove the assets and bind declarations",
+        check: |i| at(!i.read.engine && i.plan.has_structure(), "/assets"),
+    },
+    Rule {
         code: "ENGINE_RUN_REQUIRED",
         phase: Phase::Request,
         kind: Kind::Usage,
@@ -2495,13 +2506,42 @@ pub static RULES: &[Rule] = &[
     },
 ];
 
+/// One structure refusal of an engine plan (`engine::structure_refusals`),
+/// checked after the table: the code says what, the message names the
+/// asset, role or parameter.
+pub fn structure(refusal: flow_engine::structure::Refusal, plan: &Plan) -> Diagnostic {
+    let index = refusal
+        .task
+        .as_deref()
+        .and_then(|task| plan.tasks.iter().position(|t| t.name == task));
+    Diagnostic {
+        code: refusal.code,
+        path: index.map_or_else(
+            || "/assets".to_owned(),
+            |index| format!("/tasks/{index}/bind"),
+        ),
+        task: refusal.task,
+        message: refusal.message.into(),
+        hint: match refusal.code {
+            "MISSING_STRUCTURAL_ROLE" => {
+                "declare the role on the asset, or remove it from the task's Uses(...)"
+            }
+            "UNKNOWN_BOUND_ASSET" => {
+                "declare the asset's roles with asset(...), in the YAML assets: block or in an --assets file"
+            }
+            _ => "correct the asset roles or bind declaration",
+        },
+        kind: Kind::Contract,
+    }
+}
+
 /// A frame that does not decode as one bounded plan object.
 pub fn malformed() -> Diagnostic {
     Diagnostic {
         code: "PLAN_MALFORMED",
         task: None,
         path: String::new(),
-        message: "the request is not one bounded version-1 plan object",
+        message: "the request is not one bounded version-1 plan object".into(),
         hint: "rebuild the plan with the installed SDK",
         kind: Kind::Contract,
     }

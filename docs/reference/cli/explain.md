@@ -5,8 +5,9 @@
 Explain prospective worker placement as JSON.
 
 ```text
-usage: flow explain [-h] [--yaml DAG.yaml] [--placement FILE] [--run-id RUN]
-                    [--db PATH | --postgres] (--task NAME | --worker SLOT)
+usage: flow explain [-h] [--yaml DAG.yaml] [--assets FILE] [--placement FILE]
+                    [--run-id RUN] [--db PATH | --postgres] (--task NAME |
+                    --worker SLOT)
                     [SOURCE]
 
 positional arguments:
@@ -15,6 +16,8 @@ positional arguments:
 options:
   -h, --help        show this help message and exit
   --yaml DAG.yaml   YAML DAG
+  --assets FILE     asset roles to read with SOURCE: a YAML file with an
+                    assets: mapping
   --placement FILE  fresh UTF-8 JSON placement
   --run-id RUN      explain one task of this execution-engine run instead
                     (with --task and a backend)

@@ -20,7 +20,8 @@ from time import monotonic
 from venv import EnvBuilder
 
 
-DECODER_MODULES = ("__init__.py", "_local_worker.py", "_local_object.py", "local.py", "_dependency.py")
+DECODER_MODULES = ("__init__.py", "_local_worker.py", "_local_object.py", "local.py", "_dependency.py",
+                   "_structure.py")
 
 
 def decoder_identity(python, approved_components=None):

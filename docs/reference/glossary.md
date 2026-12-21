@@ -9,6 +9,7 @@ explains how they fit together.
 | `after` | A dependency that orders two tasks without passing a value. |
 | Artifact root | An existing private directory, given with `--artifact-root`, where RustFlow stores result bytes and encoded Python objects by content. |
 | Asset | A named piece of data a task produces, with a key such as `sales:daily/totals` (namespace `sales`, path `daily/totals`). |
+| Asset role | A name such as `key` or `valid_from` that an asset maps to one or more of its column names. A task bound to the asset receives an `AssetView` of its roles. See [Declare asset roles](../runbooks/asset-roles.md). |
 | Attempt | One execution of a task body in a fresh Python interpreter. A task can have several attempts. |
 | Cancel | Mark a task, or a whole run, as cancelled. A cancelled task's late result is not accepted. |
 | Catalog | A static, read-only export of runs, tasks, assets, materializations and lineage, served by any static web server. |

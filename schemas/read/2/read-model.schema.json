@@ -379,6 +379,15 @@
         "lineage_source": {"type": ["string", "null"]},
         "code": {"type": ["object", "null"]},
         "summary": {"description": "derived asset_summary file with the newest rows of each relation and the asset status; never authority.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/cursor"}]},
+        "structure": {"description": "Declared asset roles (structural columns): one entry per deployment and plan revision that declares them, with the task parameters bound to the asset. Absent when no plan declares roles.", "type": "array", "items": {"type": "object", "required": ["deployment", "revision", "roles", "bound"], "properties": {
+          "deployment": {"$ref": "#/$defs/ref"},
+          "revision": {"type": "string"},
+          "roles": {"type": "object", "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
+          "bound": {"type": "array", "items": {"type": "object", "required": ["task", "parameter", "uses", "uses_origin"], "properties": {
+            "task": {"$ref": "#/$defs/ref"},
+            "parameter": {"type": "string"},
+            "uses": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+            "uses_origin": {"enum": ["python", "yaml", "none"]}}}}}}},
         "links": {"$ref": "#/$defs/links"}
       }
     },

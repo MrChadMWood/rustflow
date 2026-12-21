@@ -8,7 +8,7 @@ return ``defer(delay_ms=, checkpoint=)`` from any dispatch; the engine
 decides whether the deferral is accepted.
 """
 
-from ._local_worker import _HEX_DIGITS, _execute, main
+from ._local_worker import _HEX_DIGITS, _execute, bound_views, main
 from .local import _Defer, _decode, _plan, _scalar, _version_one
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
@@ -32,7 +32,7 @@ def _checkpoint(text):
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "source", "task", "inputs"}
-    if not _version_one(message) or message.keys() - {"checkpoint_hex"} != keys:
+    if not _version_one(message) or message.keys() - {"checkpoint_hex", "bound"} != keys:
         raise ValueError("invalid checkpoint request")
     code, tasks = _plan(message["source"], allow_assets=False, allow_deferral=True)
     name = message["task"]
@@ -44,6 +44,7 @@ def _decode_request(raw):
         map(_scalar, inputs.values())
     ):
         raise ValueError("invalid checkpoint task inputs")
+    inputs = inputs | bound_views(message.get("bound"), options)
     resumable = "deferral" in options
     if resumable:
         inputs["checkpoint"] = (

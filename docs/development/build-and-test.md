@@ -543,6 +543,25 @@ mixed and overlapping edges, and unchanged retained state after changed-source
 refusal. It tests both outcomes of the original resume and verifies that a
 failed control branch blocks the join and its downstream task after reopen.
 
+### Declare asset roles
+
+For the [asset roles guide](../runbooks/asset-roles.md):
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl --postgres
+```
+
+The journey runs the same roles declared in Python and in a YAML manifest with
+an assets file on the execution engine. Each body reads its column names from
+the delivered view; `flow inspect` and the stopped catalog show the stored
+roles and bindings with their uses origin. A missing role, a repeated
+declaration, conflicting uses and an unknown bound asset are refused by
+`flow plan` and `flow run` without opening the store, and a linked rerun dry
+run recomputes the bound tasks only when the bound asset's roles change.
+Structural columns cases are listed in
+[structural columns](../architecture/structural-columns.md).
+
 ### Resume a run
 
 For the [resume a run guide](../runbooks/resume.md):

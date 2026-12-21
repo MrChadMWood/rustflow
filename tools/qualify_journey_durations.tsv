@@ -62,6 +62,7 @@ ordinary_deadline	43.242
 postgres-ordinary_hold	41.836
 postgres-worked-case-orders-merge	41.396
 postgres-concurrent-kill	41.138
+postgres-structural_columns	40.000
 postgres-remote-destination	39.778
 yaml-sqlite-retry-safe-loss	38.561
 postgres-ordinary_materialization_artifact_restore	38.027
@@ -78,6 +79,7 @@ ordinary_hooks	33.958
 postgres-ordinary_configurable_workers	33.67
 ordinary_two_scalar_materialization	33.506
 postgres-paged-ordered-merge-sensor	30.302
+structural_columns	30.000
 ordinary_subset_materialization	29.817
 postgres-fault-run-cancel-race	29.405
 postgres-dependent_materialization	29.185

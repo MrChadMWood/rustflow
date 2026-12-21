@@ -947,7 +947,8 @@ pub(crate) fn plan_check(
         object_store: request.object_store,
     };
     let postgres = request.postgres;
-    Ok(Plan::check_request(
+    let mut structure = Vec::new();
+    let mut found = Plan::check_request(
         stdin,
         &request,
         |plan| {
@@ -956,8 +957,21 @@ pub(crate) fn plan_check(
                 .and_then(|window| window.validate(plan).ok())
                 .map(|sink| sink.is_some())
         },
-        |plan| routes && engine::legacy_facets(plan, postgres, storage).is_empty(),
-    ))
+        |plan| {
+            let engine = routes && engine::legacy_facets(plan, postgres, storage).is_empty();
+            // Structural columns are checked as the engine will check them
+            // at submission, before any store is opened.
+            if engine && plan.has_structure() {
+                structure = engine::structure_refusals(plan)
+                    .into_iter()
+                    .map(|refusal| wire::rules::structure(refusal, plan))
+                    .collect();
+            }
+            engine
+        },
+    );
+    found.extend(structure);
+    Ok(found)
 }
 
 /// The facts of one execution command line that the admission table reads.
@@ -1517,7 +1531,14 @@ fn command() -> Result<u8> {
             if args.next().is_some() {
                 return Err(Error::Usage);
             }
-            return authoring_yaml(io::stdin().lock());
+            return authoring_yaml(io::stdin().lock(), flow_frontends::validate_ordinary_yaml);
+        }
+        Some("authoring-assets") => {
+            args.next();
+            if args.next().is_some() {
+                return Err(Error::Usage);
+            }
+            return authoring_yaml(io::stdin().lock(), flow_frontends::validate_assets_yaml);
         }
         Some("materialize") => {
             args.next();
@@ -2257,7 +2278,12 @@ fn explain(mut args: impl Iterator<Item = OsString>, input: impl Read) -> Result
     Ok(0)
 }
 
-fn authoring_yaml(input: impl Read) -> Result<u8> {
+/// Parse a YAML DAG (`authoring-yaml`) or an asset-roles file
+/// (`authoring-assets`) and print its passive report.
+fn authoring_yaml(
+    input: impl Read,
+    validate: fn(&str) -> std::result::Result<String, flow_frontends::Failure>,
+) -> Result<u8> {
     // This route is passive: it cannot select a backend or start a worker.
     let mut bytes = Vec::new();
     input
@@ -2268,7 +2294,7 @@ fn authoring_yaml(input: impl Read) -> Result<u8> {
         return Err(Error::Contract);
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| Error::Contract)?;
-    match flow_frontends::validate_ordinary_yaml(source) {
+    match validate(source) {
         Ok(report) => {
             writeln!(io::stdout().lock(), "{report}").map_err(|_| Error::Output)?;
             Ok(0)

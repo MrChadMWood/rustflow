@@ -32,6 +32,7 @@ PUBLIC_PAGES = {
     "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
     "Write Python tasks": "runbooks/local-python-tasks.md",
     "Author a DAG in YAML": "runbooks/yaml-dag.md",
+    "Declare asset roles": "runbooks/asset-roles.md",
     "Control task order": "runbooks/control-dag.md",
     "Resume a run": "runbooks/resume.md",
     "Retry failed tasks": "runbooks/retry.md",
@@ -77,6 +78,7 @@ NAV_SECTIONS = {
     "Guides": [
         "runbooks/local-python-tasks.md",
         "runbooks/yaml-dag.md",
+        "runbooks/asset-roles.md",
         "runbooks/control-dag.md",
         "runbooks/resume.md",
         "runbooks/retry.md",
@@ -304,6 +306,7 @@ SDK_GROUPS = (
             "COMPLETED_EMPTY",
         ),
     ),
+    ("Declare asset roles", ("asset", "AssetView", "Uses", "UndeclaredRole")),
     ("Check a plan", ("plan", "list_tasks", "limits", "environment", "explain")),
     (
         "Run and inspect",
@@ -389,6 +392,23 @@ def sdk_reference(root):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     definitions.setdefault(target.id, node)
+    # An exported class or function defined in a sibling SDK module and
+    # imported by name (`from ._structure import asset`) is read from there.
+    for node in module.body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+            wanted = {
+                alias.name for alias in node.names
+                if alias.asname is None and alias.name in exports
+                and alias.name not in definitions
+            }
+            if not wanted:
+                continue
+            sibling = ast.parse(read_source(
+                root, str(Path(SDK_MODULE).with_name(f"{node.module}.py")),
+            ))
+            for member in sibling.body:
+                if isinstance(member, (ast.ClassDef, ast.FunctionDef)) and member.name in wanted:
+                    definitions[member.name] = member
     others = sorted(
         name
         for name, node in definitions.items()

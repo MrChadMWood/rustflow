@@ -1,0 +1,459 @@
+"""Structural columns: which columns of an asset fill which role.
+
+A role names what a column does (``key``, ``version``, ``valid_from``,
+``valid_to``, ``change_type``, ``event_time``, or any other identifier). An
+asset declares its roles once::
+
+    dim_customer = asset("dw:dim_customer", roles={"key": "customer_id",
+                                                    "valid_from": "valid_from"})
+
+and a task parameter bound to it receives a frozen ``AssetView`` of those
+roles: ``target.column("key")`` is ``"customer_id"``. ``Uses(...)`` in an
+``Annotated`` parameter type may say which roles the task uses for what; each
+named role must then be declared.
+
+This module holds the runtime classes and the passive (AST) reading of those
+declarations. Nothing here imports or runs task code.
+"""
+
+import ast
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
+from typing import Union
+
+MAX_ROLES = 32
+MAX_ROLE_COLUMNS = 16
+MAX_COLUMN_BYTES = 256
+MAX_KEY_BYTES = 128
+MAX_NAME_BYTES = 64
+USE_CLAUSES = ("filter", "group", "match", "order", "requires", "write")
+
+
+def _identifier(value):
+    return (
+        type(value) is str and 0 < len(value) <= MAX_NAME_BYTES and value.isascii()
+        and value.isidentifier()
+    )
+
+
+def valid_key(value):
+    """``namespace:path[/part...]`` of ASCII identifiers, at most 128 bytes."""
+    if type(value) is not str or len(value.encode()) > MAX_KEY_BYTES:
+        return False
+    namespace, colon, path = value.partition(":")
+    return bool(colon) and _identifier(namespace) and all(
+        _identifier(part) for part in path.split("/")
+    )
+
+
+def _valid_column(value):
+    return (
+        type(value) is str and value != "" and len(value.encode()) <= MAX_COLUMN_BYTES
+        and not any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value)
+    )
+
+
+def normalize_roles(key, roles):
+    """The canonical role map: role -> tuple of columns. Raises ``ValueError``."""
+    if not valid_key(key):
+        raise ValueError(
+            f"INVALID_ASSET_STRUCTURE: asset key {key!r} is not namespace:path of ASCII "
+            "identifiers (at most 128 bytes)"
+        )
+    if roles is None:
+        roles = {}
+    if not isinstance(roles, Mapping) or len(roles) > MAX_ROLES:
+        raise ValueError(
+            f"INVALID_ASSET_STRUCTURE: asset {key}: roles must map at most {MAX_ROLES} "
+            "role names to columns"
+        )
+    out = {}
+    for role, columns in roles.items():
+        if not _identifier(role):
+            raise ValueError(
+                f"INVALID_ASSET_STRUCTURE: asset {key}: role {role!r} is not an ASCII "
+                "identifier of at most 64 characters"
+            )
+        if type(columns) is str:
+            columns = (columns,)
+        elif isinstance(columns, Sequence) and not isinstance(columns, (bytes, bytearray)):
+            columns = tuple(columns)
+        else:
+            columns = None
+        if (
+            columns is None or not 1 <= len(columns) <= MAX_ROLE_COLUMNS
+            or not all(_valid_column(column) for column in columns)
+            or len(set(columns)) != len(columns)
+        ):
+            raise ValueError(
+                f"INVALID_ASSET_STRUCTURE: asset {key}: role {role} needs one to "
+                f"{MAX_ROLE_COLUMNS} distinct column names (nonempty, at most "
+                f"{MAX_COLUMN_BYTES} bytes, no control characters)"
+            )
+        out[role] = columns
+    return dict(sorted(out.items()))
+
+
+class UndeclaredRole(LookupError):
+    """A task asked an ``AssetView`` for a role its asset does not declare."""
+
+
+class AssetView:
+    """The declared structure of one asset: its key and its roles.
+
+    ``roles`` maps each role to its columns (a tuple, in declared order).
+    ``columns(role)`` returns them; ``column(role)`` returns the one column
+    of a single-column role. Asking for a role the asset does not declare
+    raises ``UndeclaredRole`` naming the role and the asset. Views are
+    frozen and compare equal when key and roles are equal, so a view built
+    by hand gives a plain function call the same input a run gives.
+    """
+
+    __slots__ = ("_key", "_roles")
+
+    def __init__(self, key: str, roles: Mapping[str, Union[str, Sequence[str]]] | None = None):
+        normalized = normalize_roles(key, roles)
+        object.__setattr__(self, "_key", key)
+        object.__setattr__(self, "_roles", MappingProxyType(normalized))
+
+    @property
+    def key(self) -> str:
+        return self._key
+
+    @property
+    def roles(self) -> Mapping[str, tuple[str, ...]]:
+        return self._roles
+
+    def columns(self, role: str) -> tuple[str, ...]:
+        try:
+            return self._roles[role]
+        except (KeyError, TypeError):
+            declared = ", ".join(self._roles) or "none"
+            raise UndeclaredRole(
+                f"asset {self._key} declares no role {role!r}; declared roles: {declared}"
+            ) from None
+
+    def column(self, role: str) -> str:
+        columns = self.columns(role)
+        if len(columns) != 1:
+            raise ValueError(
+                f"role {role!r} of asset {self._key} has {len(columns)} columns; "
+                "use columns(role)"
+            )
+        return columns[0]
+
+    def __setattr__(self, name, value):
+        raise AttributeError("AssetView is frozen")
+
+    __delattr__ = __setattr__
+
+    def __eq__(self, other):
+        if type(other) is not AssetView:
+            return NotImplemented
+        return self._key == other._key and dict(self._roles) == dict(other._roles)
+
+    def __hash__(self):
+        return hash((self._key, tuple(self._roles.items())))
+
+    def __repr__(self):
+        return f"AssetView({self._key!r}, {dict(self._roles)!r})"
+
+    def __reduce__(self):
+        return (AssetView, (self._key, dict(self._roles)))
+
+
+def asset(key: str, *, roles: Mapping[str, Union[str, Sequence[str]]] | None = None) -> AssetView:
+    """Declare the roles of one asset and return its view.
+
+    Use the result as the default of a task parameter, ``target: AssetView =
+    dim_customer``, or name the key in ``@task(bind={"target": key})``. Each
+    role maps to one column name or a list of them; column names are exact
+    strings. The declaration counts once some task binds it.
+    """
+    return AssetView(key, roles)
+
+
+def normalize_uses(clauses):
+    """``{clause: sorted unique roles}``; raises ``ValueError``."""
+    out = {}
+    for clause, roles in clauses.items():
+        if clause not in USE_CLAUSES:
+            raise ValueError(
+                f"INVALID_ASSET_BINDING: {clause!r} is not one of {', '.join(USE_CLAUSES)}"
+            )
+        if roles is None:
+            continue
+        if type(roles) is str:
+            roles = [roles]
+        elif isinstance(roles, Sequence) and not isinstance(roles, (bytes, bytearray)):
+            roles = list(roles)
+        else:
+            roles = None
+        if not roles or not all(_identifier(role) for role in roles):
+            raise ValueError(
+                f"INVALID_ASSET_BINDING: {clause} needs one or more role names"
+            )
+        out[clause] = sorted(set(roles))
+    return dict(sorted(out.items()))
+
+
+class Uses:
+    """Which roles a task uses for what, as ``Annotated`` metadata.
+
+    ``target: Annotated[AssetView, Uses(match="key", order="valid_from")]``
+    says the task matches on the ``key`` role and orders by ``valid_from``.
+    Each value is one role name or a list of them. With it, every named role
+    must be declared by the bound asset (``MISSING_STRUCTURAL_ROLE``).
+    """
+
+    __slots__ = ("_clauses",)
+
+    def __init__(
+        self, *, match=None, filter=None, order=None, group=None, write=None, requires=None,
+    ):
+        clauses = normalize_uses({
+            "match": match, "filter": filter, "order": order, "group": group, "write": write,
+            "requires": requires,
+        })
+        object.__setattr__(self, "_clauses", MappingProxyType(clauses))
+
+    @property
+    def clauses(self) -> Mapping[str, list[str]]:
+        return self._clauses
+
+    def __setattr__(self, name, value):
+        raise AttributeError("Uses is frozen")
+
+    def __eq__(self, other):
+        return type(other) is Uses and dict(self._clauses) == dict(other._clauses)
+
+    def __hash__(self):
+        return hash(tuple((clause, tuple(roles)) for clause, roles in self._clauses.items()))
+
+    def __repr__(self):
+        return f"Uses({', '.join(f'{c}={r!r}' for c, r in self._clauses.items())})"
+
+
+# ---------------------------------------------------------------------------
+# Passive reading of the declarations (no code runs).
+
+
+def _error(node, message):
+    return ValueError(f"line {node.lineno}: {message}")
+
+
+def _literal(node, message):
+    try:
+        if any(isinstance(part, ast.Call) for part in ast.walk(node)):
+            raise ValueError
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, RecursionError, SyntaxError):
+        raise _error(node, message) from None
+
+
+def _call_of(node, name):
+    return (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
+    )
+
+
+def asset_declaration(node):
+    """``(key, roles)`` for ``asset("ns:key", roles={...})``, else ``None``."""
+    if not _call_of(node, "asset"):
+        return None
+    message = 'asset(...) takes a literal key and an optional literal roles={...}'
+    if len(node.args) != 1 or any(keyword.arg != "roles" for keyword in node.keywords):
+        raise _error(node, message)
+    key = _literal(node.args[0], message)
+    roles = _literal(node.keywords[0].value, message) if node.keywords else None
+    try:
+        return key, normalize_roles(key, roles)
+    except ValueError as exc:
+        raise _error(node, str(exc)) from None
+
+
+def _annotated_parts(node):
+    """``(base, metadata)`` of ``Annotated[base, *metadata]``, else ``None``."""
+    if not isinstance(node, ast.Subscript):
+        return None
+    value = node.value
+    name = value.id if isinstance(value, ast.Name) else (
+        value.attr if isinstance(value, ast.Attribute) else None
+    )
+    if name != "Annotated" or not isinstance(node.slice, ast.Tuple) or len(node.slice.elts) < 2:
+        return None
+    return node.slice.elts[0], node.slice.elts[1:]
+
+
+def uses_annotation(node):
+    """The uses of ``Annotated[AssetView, Uses(...)]``: ``(clauses, node)`` or
+    ``None`` when the expression has no ``Uses(...)``; raises for a ``Uses``
+    call that is not literal."""
+    parts = _annotated_parts(node)
+    if parts is None:
+        return None
+    found = None
+    for item in parts[1]:
+        if _call_of(item, "Uses"):
+            if found is not None or item.args:
+                raise _error(item, "Uses(...) takes keyword role names, once per annotation")
+            clauses = {}
+            for keyword in item.keywords:
+                if keyword.arg is None or keyword.arg in clauses:
+                    raise _error(item, "Uses(...) takes each clause at most once")
+                clauses[keyword.arg] = _literal(
+                    keyword.value, "Uses(...) values are literal role names"
+                )
+            try:
+                found = (normalize_uses(clauses), item)
+            except ValueError as exc:
+                raise _error(item, str(exc)) from None
+    return found
+
+
+def passive_structural_annotation(node):
+    """A type expression whose only calls are literal ``Uses(...)``."""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call) and not _call_of(child, "Uses"):
+            return False
+        if isinstance(child, (ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)):
+            return False
+    return True
+
+
+def alias_declaration(node):
+    """The uses of a module alias ``Name = Annotated[AssetView, Uses(...)]``."""
+    found = uses_annotation(node)
+    if found is None or not passive_structural_annotation(node):
+        return None
+    return found
+
+
+def bind_option(node):
+    """``{parameter: (key-or-name, stated uses or None, node)}`` of ``bind={...}``.
+
+    A value is an asset key (``"dw:dim_customer"``), the name of a module
+    ``asset(...)`` declaration, or ``{"asset": key-or-name, "uses": {...}}``.
+    """
+    message = (
+        'bind must map parameter names to an asset key, an asset(...) name, or '
+        '{"asset": key, "uses": {clause: roles}}'
+    )
+    if not isinstance(node, ast.Dict) or not node.keys:
+        raise _error(node, message)
+    bound = {}
+    for name, value in zip(node.keys, node.values):
+        if not isinstance(name, ast.Constant) or not _identifier(name.value):
+            raise _error(node, message)
+        if name.value in bound:
+            raise _error(node, f"INVALID_ASSET_BINDING: parameter {name.value} is bound twice")
+        stated = None
+        if isinstance(value, ast.Dict):
+            fields = {}
+            for field, item in zip(value.keys, value.values):
+                if (
+                    not isinstance(field, ast.Constant) or field.value not in ("asset", "uses")
+                    or field.value in fields
+                ):
+                    raise _error(value, message)
+                fields[field.value] = item
+            if "asset" not in fields:
+                raise _error(value, message)
+            if "uses" in fields:
+                clauses = _literal(fields["uses"], message)
+                if type(clauses) is not dict:
+                    raise _error(value, message)
+                try:
+                    stated = normalize_uses(clauses)
+                except ValueError as exc:
+                    raise _error(value, str(exc)) from None
+                if not stated:
+                    raise _error(value, "INVALID_ASSET_BINDING: uses names no role")
+            value = fields["asset"]
+        if isinstance(value, ast.Name):
+            target = ("name", value.id)
+        elif isinstance(value, ast.Constant) and type(value.value) is str:
+            if not valid_key(value.value):
+                raise _error(value, f"INVALID_ASSET_BINDING: {value.value!r} is not an asset key")
+            target = ("key", value.value)
+        else:
+            raise _error(value, message)
+        bound[name.value] = (target, stated, value)
+    return bound
+
+
+def resolve(function, bound, names, roles, aliases, *, stated_in, stated_where=None):
+    """The wire ``bind`` of one task: ``{parameter: {"asset", "uses"?, "uses_origin"}}``.
+
+    ``bound`` is the decorator's ``bind`` (``bind_option``) or empty;
+    parameters whose default names a module ``asset(...)`` declaration are
+    bound too. ``names`` maps declaration names to keys, ``roles`` every
+    declared key (module, YAML or assets file) to its roles, and ``aliases``
+    module aliases to their uses.
+    """
+    args = function.args
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    parameters = {
+        arg.arg: (arg, default)
+        for arg, default in (*zip(positional, defaults), *zip(args.kwonlyargs, args.kw_defaults))
+    }
+    targets = {}
+    for parameter, (target, stated, node) in bound.items():
+        if parameter not in parameters:
+            raise _error(node, f"INVALID_ASSET_BINDING: bind names {parameter}, which is not a "
+                               f"parameter of {function.name}")
+        kind, value = target
+        if kind == "name":
+            if value not in names:
+                raise _error(node, f"UNKNOWN_BOUND_ASSET: {value} is not an asset(...) "
+                                   "declaration of this module")
+            value = names[value]
+        targets[parameter] = (value, stated, node)
+    for parameter, (arg, default) in parameters.items():
+        if isinstance(default, ast.Name) and default.id in names:
+            key = names[default.id]
+            if parameter in targets and targets[parameter][0] != key:
+                raise _error(default, f"INVALID_ASSET_BINDING: parameter {parameter} is bound "
+                                      "to two assets")
+            if parameter not in targets:
+                targets[parameter] = (key, None, default)
+    out = {}
+    for parameter, (key, stated, node) in sorted(targets.items()):
+        arg = parameters[parameter][0]
+        annotated = None
+        if arg.annotation is not None:
+            annotation = arg.annotation
+            if isinstance(annotation, ast.Name) and annotation.id in aliases:
+                annotated = aliases[annotation.id]
+            else:
+                annotated = uses_annotation(annotation)
+        entry = {"asset": key}
+        if annotated is not None and stated is not None and annotated[0] != stated:
+            raise _error(annotated[1], (
+                f"CONFLICTING_USES: parameter {parameter} of {function.name} uses "
+                f"{annotated[0]} here and {stated} where it is bound "
+                f"({stated_where or ('in the YAML manifest' if stated_in == 'yaml' else f'line {node.lineno}')}); "
+                "make them equal or remove one"
+            ))
+        if annotated is not None:
+            entry["uses"] = annotated[0]
+            entry["uses_origin"] = "python"
+            declared = roles.get(key)
+            if declared is not None:
+                for clause, used in annotated[0].items():
+                    for role in used:
+                        if role not in declared:
+                            raise _error(annotated[1], (
+                                f"MISSING_STRUCTURAL_ROLE: parameter {parameter} of "
+                                f"{function.name} uses role {role} ({clause}) of asset {key}, "
+                                f"which declares {', '.join(declared) or 'no roles'}"
+                            ))
+        elif stated is not None:
+            entry["uses"] = stated
+            entry["uses_origin"] = stated_in
+        else:
+            entry["uses_origin"] = "none"
+        out[parameter] = entry
+    return out
+

@@ -14,6 +14,11 @@
 //! `{"version":1,"status":"deferred","delay_ms":...,"checkpoint_hex":...}`,
 //! what the body's `defer(delay_ms=, checkpoint=)` returned. That child
 //! writes no report line.
+//!
+//! A task with bound parameters (structural columns) also receives
+//! `"bound": {parameter: {"key": asset, "roles": {role: [column, ...]}}}`,
+//! from the stored plan revision; the child hands each parameter a frozen
+//! `AssetView`.
 
 use super::child::{ChildCommand, Exchange, exchange};
 use super::program::{Attempt, Outcome, Program, Programs, Stop, class, worker_note};
@@ -22,6 +27,7 @@ use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_store_api::EdgeKind;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -72,6 +78,25 @@ impl Programs for PythonPrograms {
         } else {
             WORKER_MODULE
         };
+        // Structural columns: each bound parameter receives a view of its
+        // asset's roles, read from the stored plan revision, so a worker
+        // needs no file beyond the plan to deliver them.
+        let mut bound = BTreeMap::new();
+        for (task, bindings) in &plan.structure.bindings {
+            let mut views = Map::new();
+            for binding in bindings {
+                let roles = plan
+                    .structure
+                    .assets
+                    .get(&binding.asset)
+                    .ok_or("a bound asset declares no structure in this plan")?;
+                views.insert(
+                    binding.parameter.clone(),
+                    json!({"key": binding.asset, "roles": roles.roles}),
+                );
+            }
+            bound.insert(task.clone(), Value::Object(views));
+        }
         Ok(Arc::new(PythonSource {
             command: ChildCommand {
                 program: self.python.clone(),
@@ -81,6 +106,7 @@ impl Programs for PythonPrograms {
             },
             source: code.source,
             resumable,
+            bound,
         }))
     }
 }
@@ -91,6 +117,9 @@ pub struct PythonSource {
     source: String,
     /// The plan has a checkpoint task and runs through the checkpoint child.
     resumable: bool,
+    /// Task to `{parameter: {"key": asset, "roles": {...}}}` for its bound
+    /// parameters (structural columns); absent for a task with none.
+    bound: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +225,9 @@ impl Program for PythonSource {
         let mut request = json!({
             "version": 1, "source": self.source, "task": attempt.task(), "inputs": inputs,
         });
+        if let Some(bound) = self.bound.get(attempt.task()) {
+            request["bound"] = bound.clone();
+        }
         if let (true, Some(checkpoint)) = (attempt.resumable, &attempt.checkpoint) {
             if checkpoint.len() > CHECKPOINT_BYTES {
                 return Outcome::not_started(

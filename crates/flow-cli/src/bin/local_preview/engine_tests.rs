@@ -884,3 +884,130 @@ fn run_state_is_cancelled_only_when_a_task_was_cancelled() {
     );
     assert_eq!(run_state(&counts(&["succeeded"]), false), "succeeded");
 }
+
+fn structured(assets: &str, tasks: &[&str]) -> Plan {
+    let raw = frame(tasks);
+    let raw = format!("{},\"assets\":{assets}}}", &raw[..raw.len() - 1]);
+    routed(&raw, true).unwrap_or_else(|codes| panic!("refused {codes:?}: {raw}"))
+}
+
+const CUSTOMER: &str = r#"{"dw:customer":{"roles":{"key":["customer_id"],"valid_from":["valid_from"]}},
+    "dw:orders":{"roles":{"key":["order_id"]}}}"#;
+
+/// SC03: a plan without structure lowers exactly as before structural
+/// columns: no `structure` member in the stored document and the inputs
+/// digest of the earlier formula, so its revision is unchanged.
+#[test]
+fn a_plan_without_structure_keeps_its_document_and_revision() {
+    let plan = parse(&frame(&CHAIN));
+    let lowered = lower(&plan, None).unwrap();
+    let document = serde_json::to_value(&lowered.plan).unwrap();
+    assert!(document.get("structure").is_none(), "{document}");
+    for (task, spec) in plan.tasks.iter().zip(&lowered.plan.tasks) {
+        assert_eq!(
+            spec.inputs,
+            digest(
+                "rustflow/python-inputs/v1",
+                &json!({"inputs": task.inputs, "optional": task.optional_inputs}),
+            )
+        );
+    }
+    assert_eq!(
+        lowered.plan.revision(),
+        "sha256:1b108ccafe33b09241eb9c43d647dbac053ee38060879f42557972de5dd8bc81",
+        "the revision of a plan without structure changed"
+    );
+}
+
+/// SC01/SC05: roles and bindings reach the revision; changing any role of a
+/// bound asset changes that task's inputs digest only, and changing another
+/// asset's roles changes nothing a task declares.
+#[test]
+fn bound_roles_reach_the_revision_and_only_the_bound_task_changes() {
+    let tasks = [
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"b","inputs":{"x":"a"},"bind":{"target":{"asset":"dw:customer","uses":{"match":["key"]},"uses_origin":"python"}}}"#,
+        r#"{"name":"c","inputs":{"y":"b"}}"#,
+    ];
+    let first = lower(&structured(CUSTOMER, &tasks), None).unwrap();
+    let document = serde_json::to_value(&first.plan).unwrap();
+    assert_eq!(
+        document["structure"],
+        json!({"assets": {"dw:customer": {"roles": {"key": ["customer_id"], "valid_from": ["valid_from"]}}},
+               "bindings": {"b": [{"parameter": "target", "asset": "dw:customer",
+                                   "uses": {"match": ["key"]}, "uses_origin": "python"}]}})
+    );
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&first.plan, &first.request).unwrap();
+    let inputs = |lowered: &Lowered| -> Vec<String> {
+        lowered
+            .plan
+            .tasks
+            .iter()
+            .map(|t| t.inputs.clone())
+            .collect()
+    };
+    // An unused role of the bound asset: only `b` declares something else.
+    let renamed = CUSTOMER.replace("\"valid_from\"]", "\"loaded_at\"]");
+    let second = lower(&structured(&renamed, &tasks), None).unwrap();
+    let (before, after) = (inputs(&first), inputs(&second));
+    assert_eq!(
+        (
+            before[0] == after[0],
+            before[1] == after[1],
+            before[2] == after[2]
+        ),
+        (true, false, true)
+    );
+    assert_ne!(first.plan.revision(), second.plan.revision());
+    // Another asset's roles: declared but bound by no task here.
+    let other = CUSTOMER.replace("order_id", "order_key");
+    let third = lower(&structured(&other, &tasks), None).unwrap();
+    assert_eq!(inputs(&first), inputs(&third));
+    assert_eq!(first.plan.revision(), third.plan.revision());
+    // The definition of every task is the source and task name: unchanged.
+    for (one, two) in first.plan.tasks.iter().zip(&second.plan.tasks) {
+        assert_eq!(one.definition, two.definition);
+    }
+}
+
+/// SC02: a stated use of an undeclared role, a binding to an undeclared
+/// asset and a bound parameter that is also an input are refused by the
+/// native check with their codes; nothing is lowered from such a plan.
+#[test]
+fn structure_refusals_name_the_task_role_and_asset() {
+    let codes = |tasks: &[&str]| -> Vec<&'static str> {
+        structure_refusals(&structured(CUSTOMER, tasks))
+            .into_iter()
+            .map(|refusal| refusal.code)
+            .collect()
+    };
+    assert_eq!(
+        codes(&[
+            r#"{"name":"b","inputs":{},"bind":{"t":{"asset":"dw:customer","uses":{"order":["version"]},"uses_origin":"yaml"}}}"#
+        ]),
+        ["MISSING_STRUCTURAL_ROLE"]
+    );
+    assert_eq!(
+        codes(&[
+            r#"{"name":"b","inputs":{},"bind":{"t":{"asset":"dw:nothing","uses_origin":"none"}}}"#
+        ]),
+        ["UNKNOWN_BOUND_ASSET"]
+    );
+    assert_eq!(
+        codes(&[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"b","inputs":{"t":"a"},"bind":{"t":{"asset":"dw:customer","uses_origin":"none"}}}"#
+        ]),
+        ["INVALID_ASSET_BINDING"]
+    );
+    let refusal = structure_refusals(&structured(
+        CUSTOMER,
+        &[r#"{"name":"b","inputs":{},"bind":{"t":{"asset":"dw:customer","uses":{"order":["version"]},"uses_origin":"yaml"}}}"#],
+    ))
+    .remove(0);
+    for part in ["t", "version", "order", "dw:customer", "key, valid_from"] {
+        assert!(refusal.message.contains(part), "{}", refusal.message);
+    }
+    assert!(structure_refusals(&structured(CUSTOMER, &[r#"{"name":"a","inputs":{}}"#])).is_empty());
+}

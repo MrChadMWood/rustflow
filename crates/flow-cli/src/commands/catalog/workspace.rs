@@ -546,6 +546,8 @@ struct Asset {
     checks: Vec<usize>,
     /// (source, hold index) of holds whose scope names this asset.
     holds: Vec<(usize, usize)>,
+    /// (source, structure index): declared roles per plan revision.
+    structures: Vec<(usize, usize)>,
 }
 
 fn validate_sources(sources: &[CatalogWorkspaceSource]) -> Result<String, Error> {
@@ -887,6 +889,12 @@ fn project_into(
             }
             asset.outputs.push((si, k));
         }
+        // Declared roles name an asset by key even before it has outputs.
+        for (k, declared) in s.structures.iter().enumerate() {
+            let asset = assets.entry(declared.asset.clone()).or_default();
+            asset.key = Some(declared.asset.clone());
+            asset.structures.push((si, k));
+        }
         for (k, hold) in s.holds.iter().enumerate() {
             for (kind, name, _) in &hold.writes {
                 // A hold names the asset as its write scope does (often the
@@ -1148,6 +1156,8 @@ fn project_into(
         // One partitioning per asset key across every source, or refuse.
         let partitioning = match (&asset.key, asset.calendars.len(), asset.unpartitioned) {
             (None, ..) => Value::Null,
+            // Known only from declared roles: nothing says how it is partitioned.
+            _ if asset.outputs.is_empty() => Value::Null,
             (Some(_), 0, _) => json!({"dimensions":[]}),
             (Some(_), 1, false) => json!({"dimensions":[{"name":"civil_day","kind":"civil_day",
                 "calendar_contract":asset.calendars.first()}]}),
@@ -1234,6 +1244,24 @@ fn project_into(
             "latest_materialization":materializations.first()
                 .map(|m| json!({"type":"materialization","id":m["id"]})),
             "lineage_source":"accepted_receipts","code":null,"links":links});
+        // Declared roles, one entry per deployment and plan revision; roles
+        // may differ between revisions and each is shown with its own.
+        if !asset.structures.is_empty() {
+            let declared: Vec<Value> = asset
+                .structures
+                .iter()
+                .map(|(si, k)| {
+                    let src = &srcs[*si];
+                    let st = &src.s.structures[*k];
+                    json!({"deployment":deployment_ref(src.inc),"revision":st.revision,
+                        "roles":st.roles,
+                        "bound":st.bound.iter().map(|b| json!({"task":task_ref(src.inc, &b.task),
+                            "parameter":b.parameter,"uses":b.uses,"uses_origin":b.uses_origin}))
+                            .collect::<Vec<_>>()})
+                })
+                .collect();
+            data["structure"] = Value::Array(declared);
+        }
         let facts = derived::AssetFacts {
             data: data.clone(),
             partitions,

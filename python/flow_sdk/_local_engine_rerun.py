@@ -20,7 +20,8 @@ from . import local
 
 _RERUN_USAGE = """flow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
-                  (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]"""
+                  (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]
+                  [--assets FILE]"""
 
 _RESTORE_USAGE = """usage:
   flow restore status (--db PATH | --postgres)
@@ -45,7 +46,7 @@ def owns(argv):
 
 
 def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstream, dry_run,
-             slots, yaml):
+             slots, yaml, assets=None):
     if not local._native_key(parent):
         raise ValueError("parent must be a native run key")
     if not tasks or any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
@@ -61,6 +62,7 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
         postgres=postgres,
         slots=slots,
         run_id=run_id,
+        assets=assets,
     )
     args, frame = local._admitted(local._NATIVE, request)
     selection = ["--parent", parent]
@@ -76,7 +78,7 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
 
 
 def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, downstream=False,
-          upstream=False, dry_run=False, slots=1, yaml=None):
+          upstream=False, dry_run=False, slots=1, yaml=None, assets=None):
     """Re-execute ``tasks`` of run ``parent`` as the new linked run ``run_id``.
 
     Unselected tasks whose declaration is unchanged and whose parent outcome
@@ -90,6 +92,7 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, downst
     request = _request(
         source, parent, list(tasks), run_id=run_id, db=db, postgres=postgres,
         downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots, yaml=yaml,
+        assets=assets,
     )
     result = local._native(request, capture=True, diagnostic=True)
     if result.returncode not in (0, 1):
@@ -153,13 +156,16 @@ def main(argv):
         "--slots", type=int, default=1, metavar="N", help="concurrent task bodies (default 1)",
     )
     parser.add_argument("--yaml", metavar="DAG.yaml", help="YAML DAG used with SOURCE")
+    parser.add_argument(
+        "--assets", metavar="FILE", help="asset roles (an assets: mapping) used with SOURCE",
+    )
     options = parser.parse_args(argv[1:])
     try:
         report = rerun(
             options.source, options.parent, options.tasks, run_id=options.run,
             db=options.db, postgres=options.postgres, downstream=options.downstream,
             upstream=options.upstream, dry_run=options.dry_run, slots=options.slots,
-            yaml=options.yaml,
+            yaml=options.yaml, assets=options.assets,
         )
         status = 0
     except local.LocalRunIncomplete as exc:

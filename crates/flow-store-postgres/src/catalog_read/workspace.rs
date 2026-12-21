@@ -213,6 +213,7 @@ fn read_workspace_at(
         triggers,
         trigger_runs,
         plan_budgets,
+        structures: Vec::new(),
     };
     validate(source.validate())?;
     for n in bundled {

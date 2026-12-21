@@ -16,6 +16,7 @@ pub mod plan;
 pub mod protect;
 mod restore;
 pub mod retry;
+pub mod structure;
 pub mod trigger;
 mod workers;
 

@@ -12,9 +12,11 @@ pub mod scalar_locations;
 pub mod schema;
 mod schema_number;
 mod schema_ref;
+mod structure_yaml;
 pub mod typed_scalar;
 pub mod yaml;
 pub use ordinary_yaml::{validate_named_yaml, validate_ordinary_yaml};
+pub use structure_yaml::validate_assets_yaml;
 pub use yaml::{Backend, Limits, Location, Rejection, Report, inspect};
 pub(crate) use yaml::{fail, inspect_capture};
 
@@ -87,6 +89,9 @@ const CODES: &[&str] = &[
     "INVALID_KEYED_EXPANSIONS",
     "CONFLICTING_PREDECESSOR_MAPPING",
     "INVALID_ASSET_REFERENCE",
+    "INVALID_ASSET_STRUCTURE",
+    "DUPLICATE_ASSET_STRUCTURE",
+    "INVALID_ASSET_BINDING",
 ];
 pub fn rejection_index(code: &str) -> Option<u32> {
     CODES
