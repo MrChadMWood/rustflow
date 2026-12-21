@@ -170,7 +170,7 @@ class SdkRouteRules(unittest.TestCase):
         # The scanner recognises the kind of message the request builders used to raise.
         for message in (
             "once requires an unconfigured scalar SQLite or PostgreSQL run",
-            "output_codec requires a supported ordinary object run/resume with --artifact-root",
+            "output_codec requires a supported object run/resume with --artifact-root",
             "object_store requires PostgreSQL run or resume",
             "placement domains require dedicated PostgreSQL",
             "linked output_codec requires built-in JSON",

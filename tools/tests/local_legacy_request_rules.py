@@ -10,7 +10,7 @@ part of the SDK. Do not edit: it is the reference the native rows translate.
 """
 
 _OBJECT_STORE_SCOPE_ERROR = (
-    "object_store requires PostgreSQL run or resume of an ordinary managed-object graph "
+    "object_store requires PostgreSQL run or resume of a managed-object graph "
     "without artifact_root, config, keyed_child or expected_incarnation"
 )
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
@@ -23,7 +23,7 @@ _CHECKPOINT_REENTRY_SCOPE_ERROR = (
     "loss_policy on a checkpoint task requires a scalar root without an artifact root, "
     "or a placed object consumer with --artifact-root"
 )
-_OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
+_OBJECT_SCOPE_ERROR = "output_codec requires a supported object run/resume with --artifact-root"
 _PLACED_OBJECT_SCOPE_ERROR = (
     "SQLite placement with --artifact-root requires ordinary run/resume with built-in JSON v1 "
     "or a trusted pickle or packaged custom codec, without --max-attempts"

@@ -12,6 +12,6 @@ positional arguments:
 
 options:
   -h, --help       show this help message and exit
-  --yaml DAG.yaml  ordinary YAML DAG
+  --yaml DAG.yaml  YAML DAG
   --json           show the YAML DAG plan as JSON
 ```

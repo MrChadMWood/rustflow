@@ -9,8 +9,8 @@ usage: flow catalog [-h] COMMAND ...
 
 positional arguments:
   COMMAND
-    ordinary-upstream   read supplied DATA ancestry for one accepted ordinary
-                        task attempt
+    ordinary-upstream   read supplied DATA ancestry for one accepted task
+                        attempt
     export-sqlite       publish a retained SQLite run with optional selected
                         evidence
     export-postgres     publish a retained run from a dedicated PostgreSQL
@@ -36,7 +36,7 @@ options:
 
 ## flow catalog ordinary-upstream
 
-Read supplied DATA ancestry for one accepted ordinary task attempt.
+Read supplied DATA ancestry for one accepted task attempt.
 
 ```text
 usage: flow catalog ordinary-upstream [-h] [--postgres |
@@ -44,8 +44,8 @@ usage: flow catalog ordinary-upstream [-h] [--postgres |
                                       [DB] TASK ATTEMPT
 
 positional arguments:
-  DB                    existing private ordinary SQLite database
-  TASK                  exact ordinary task name
+  DB                    existing private SQLite database
+  TASK                  exact task name
   ATTEMPT               exact accepted attempt ID
 
 options:
@@ -88,7 +88,7 @@ options:
                         SQLite named-output consumer
   --receipt-lineage INCARNATION REVISION
                         select supplied DATA lineage and impact for one
-                        settled ordinary SQLite revision
+                        settled SQLite revision
   --retained-upstream INPUT ROOT_PIN
                         with --ordinary-ancestry, pin a retained publication
                         for this exact supplied input

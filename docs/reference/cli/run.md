@@ -18,7 +18,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --yaml DAG.yaml       ordinary YAML DAG
+  --yaml DAG.yaml       YAML DAG
   --db PATH             new SQLite database
   --postgres            trusted local PostgreSQL Unix socket via
                         RUSTFLOW_POSTGRES_DSN
@@ -36,8 +36,8 @@ options:
                         S3-compatible bucket for managed objects (PostgreSQL;
                         instead of --artifact-root)
   --keyed-child FUNCTION
-                        pin a leaf function for one ordinary JSON producer
-                        (Python SQLite)
+                        pin a leaf function for one JSON producer (Python
+                        SQLite)
   --config FILE         nonsecret UTF-8 JSON snapshot (schema and values;
                         Python SQLite with --artifact-root)
   --max-attempts MAX_ATTEMPTS

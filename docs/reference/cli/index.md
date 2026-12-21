@@ -17,7 +17,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | [`flow rerun --parent`](rerun.md#flow-rerun-parent) | rerun selected tasks of an execution-engine run as a new linked run |
 | [`flow cancel`](cancel.md) | request cancellation of one stored task or the whole run |
 | [`flow resume-linked`](resume-linked.md) | continue eligible work in an existing linked rerun target |
-| [`flow runs`](runs.md) | operator-approved ordinary runs in one local PostgreSQL database |
+| [`flow runs`](runs.md) | operator-approved runs in one local PostgreSQL database |
 
 ## Check and explain
 
@@ -48,7 +48,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | [`flow policy`](deploy.md) | publish or show a shared deployment's worker policy |
 | [`flow domains`](deploy.md) | list, assign or release placement-domain owners |
 | [`flow provision-postgres`](provision-postgres.md) | prepare one empty dedicated Unix-socket PostgreSQL deployment for its first JSON run |
-| [`flow discover-placement`](discover-placement.md) | find retained placement selectors for a configured ordinary task |
+| [`flow discover-placement`](discover-placement.md) | find retained placement selectors for a configured task |
 | [`flow inspect-placement`](inspect-placement.md) | read current or originally admitted policy for an exact retained pair |
 | [`flow placement-domain`](placement-domain.md) | inspect, drain or hand off a retained PostgreSQL scheduling domain |
 

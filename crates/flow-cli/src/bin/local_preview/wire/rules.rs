@@ -543,7 +543,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
-        message: "object_store requires PostgreSQL run or resume of an ordinary managed-object graph without artifact_root, config, keyed_child or expected_incarnation",
+        message: "object_store requires PostgreSQL run or resume of a managed-object graph without artifact_root, config, keyed_child or expected_incarnation",
         hint: "use artifact_root for this graph, or remove config, keyed_child and expected_incarnation",
         check: |i| {
             let s = sdk(i)?;
@@ -609,7 +609,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(4),
         message: "config requires unconfigured Python SQLite run or resume with artifact_root",
-        hint: "remove placement, or bind configuration values as ordinary task inputs",
+        hint: "remove placement, or bind configuration values as task inputs",
         check: |i| {
             let s = sdk(i)?;
             at(s.run_resume() && s.r.config && s.placement(), "/placement")
@@ -934,7 +934,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
-        message: "output_codec requires a supported ordinary object run/resume with --artifact-root",
+        message: "output_codec requires a supported object run/resume with --artifact-root",
         hint: "pass an artifact root (or an object store on PostgreSQL)",
         check: |i| {
             let s = sdk(i)?;
@@ -1145,7 +1145,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::BudgetsUnsupported,
         removal: Removal::Stage(3),
-        message: "configured budgets apply to unconfigured ordinary run and resume without placement, deferral, named returns or materialization",
+        message: "configured budgets apply to unconfigured run and resume without placement, deferral, named returns or materialization",
         hint: "remove budgets",
         check: |i| {
             at(
@@ -1161,7 +1161,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "monthly windows and all-partition mappings require ordinary SQLite run or resume",
+        message: "monthly windows and all-partition mappings require SQLite run or resume",
         hint: "run the mapped plan on SQLite",
         check: |i| {
             at(
@@ -1190,7 +1190,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "checkpoint deferral requires ordinary run or resume (on PostgreSQL without classified retry)",
+        message: "checkpoint deferral requires run or resume (on PostgreSQL without classified retry)",
         hint: "run or resume the plan; on PostgreSQL remove retry",
         check: |i| {
             let d = deferral(i)?;
@@ -1342,7 +1342,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "once requires an unconfigured scalar ordinary run, resume or linked rerun without artifacts, placement, repair, keyed children or mappings",
+        message: "once requires an unconfigured scalar run, resume or linked rerun without artifacts, placement, repair, keyed children or mappings",
         hint: "run once-protected tasks unconfigured without an artifact root",
         check: |i| {
             let plan = i.plan;
@@ -1443,7 +1443,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "keyed children require ordinary SQLite run or resume with artifacts, without placement, mappings or repair",
+        message: "keyed children require SQLite run or resume with artifacts, without placement, mappings or repair",
         hint: "run the keyed producer unconfigured on SQLite with an artifact root",
         check: |i| {
             keyed_producer(i.plan)?;
@@ -1498,7 +1498,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "recorded assets require a fresh unconfigured ordinary run or resume with an artifact root and no other specialized facet",
+        message: "recorded assets require a fresh unconfigured run or resume with an artifact root and no other specialized facet",
         hint: "record assets in a plan without placement, repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections",
         check: |i| {
             let plan = i.plan;
@@ -1568,7 +1568,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
-        message: "named outputs require ordinary run or resume (or a linked target) with artifacts, without repair or single-output codecs",
+        message: "named outputs require run or resume (or a linked target) with artifacts, without repair or single-output codecs",
         hint: "run named outputs with an artifact root",
         check: |i| {
             let plan = i.plan;
@@ -1634,7 +1634,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::PlacementUnsupported,
         removal: Removal::Stage(4),
-        message: "configured named outputs require ordinary run or resume and distinct consumer slots",
+        message: "configured named outputs require run or resume and distinct consumer slots",
         hint: "select distinct slots, or remove placement",
         check: |i| {
             if !i.plan.has_named() || i.plan.placement.is_none() {
@@ -1755,7 +1755,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "loss_policy requires unconfigured scalar ordinary run or resume (or placed scalar PostgreSQL), without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
+        message: "loss_policy requires unconfigured scalar run or resume (or placed scalar PostgreSQL), without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
         hint: "run retry-safe tasks unconfigured without an artifact root",
         check: |i| {
             let plan = i.plan;
@@ -1810,7 +1810,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(4),
-        message: "placed managed objects use built-in JSON, trusted pickle or a pinned custom codec on ordinary run or resume, and built-in JSON elsewhere",
+        message: "placed managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume, and built-in JSON elsewhere",
         hint: "use a supported codec, or remove placement",
         check: |i| {
             let plan = i.plan;
@@ -1831,7 +1831,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
-        message: "managed objects combine with trigger rules and deadlines only in an unconfigured ordinary object graph without hooks, assets, loss_policy, once, named outputs or deferral",
+        message: "managed objects combine with trigger rules and deadlines only in an unconfigured object graph without hooks, assets, loss_policy, once, named outputs or deferral",
         hint: "remove placement and the other facets, or the trigger rule and deadline",
         check: |i| {
             let plan = i.plan;
@@ -2033,7 +2033,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "ordinary hooks do not combine with asset declarations",
+        message: "hooks do not combine with asset declarations",
         hint: "remove the hook or the asset declarations",
         check: |i| {
             if !i.plan.tasks.iter().any(|task| !task.assets.is_empty()) {
@@ -2268,7 +2268,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Admission,
         kind: Kind::ObjectStoreUnsupported,
         removal: Removal::Stage(3),
-        message: "--object-store supports PostgreSQL run and resume of an ordinary managed-object graph",
+        message: "--object-store supports PostgreSQL run and resume of a managed-object graph",
         hint: "remove named outputs, deferral, keyed children, mappings, expected incarnation and owned domains",
         check: |i| {
             let a = run(i)?;

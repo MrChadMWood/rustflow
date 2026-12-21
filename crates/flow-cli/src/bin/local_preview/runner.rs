@@ -254,7 +254,7 @@ impl Error {
             Self::PlanLimitConfig => return format!("PLAN_LIMIT_INVALID: RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer from 1 to {}; nothing was written", flow_model::preview_submission::MAX_PLAN_TASKS).into(),
             Self::RouteTooLarge => return format!("PLAN_TOO_LARGE_FOR_ROUTE: placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most {ROUTE_TASKS} tasks; nothing was written").into(),
             Self::BudgetsInvalid => "BUDGETS_INVALID: task_ms must be 1000 to 86400000, exchange_ms 1000 to 60000, and staging_ms 10 to six exchanges (milliseconds); nothing was written",
-            Self::BudgetsUnsupported => "BUDGETS_UNSUPPORTED: configured budgets apply to unconfigured ordinary run and resume on SQLite or dedicated PostgreSQL without placement, deferral, named returns or materialization; nothing was written",
+            Self::BudgetsUnsupported => "BUDGETS_UNSUPPORTED: configured budgets apply to unconfigured run and resume on SQLite or dedicated PostgreSQL without placement, deferral, named returns or materialization; nothing was written",
             Self::KeyedExpansion(error) => return format!("keyed child expansion refused: {error}").into(),
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
@@ -293,7 +293,7 @@ impl Error {
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
             Self::ObjectStore(code) => return format!("{code}: configured object store refused; no attempt was accepted (check the store configuration, versioning, reachability and the exact retained object version)").into(),
-            Self::ObjectStoreUnsupported => "--object-store supports PostgreSQL run and resume of an ordinary managed-object graph (unconfigured built-in JSON, or configured placement with built-in JSON, trusted pickle or a pinned custom codec); it excludes owned domains, named outputs, byte artifacts, preprovisioned first runs, max-attempts, linked execution, restore and passive copy",
+            Self::ObjectStoreUnsupported => "--object-store supports PostgreSQL run and resume of a managed-object graph (unconfigured built-in JSON, or configured placement with built-in JSON, trusted pickle or a pinned custom codec); it excludes owned domains, named outputs, byte artifacts, preprovisioned first runs, max-attempts, linked execution, restore and passive copy",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::MaterializationStaging => "materialization output staging failed in the local artifact store",
             Self::PlacementConfig => "invalid ordinary placement configuration",

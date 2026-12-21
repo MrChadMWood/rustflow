@@ -12,30 +12,29 @@ usage: flow materialize [-h] [--yaml ASSETS.yaml] [--db PATH | --postgres]
                         SOURCE
 
 Materialize one to four assets from one producer with one worker. SQLite and
-PostgreSQL support a root producer with up to three ordinary followers. Both
-also support one ordinary root prerequisite directly before the producer and
-up to two ordinary followers. On either backend, the producer may bind that
-prerequisite's committed scalar result (None, bool, or signed 64-bit integer)
-or up to 2 KiB of committed bytes verified against the same-host artifact
-store reference, via one named input instead of after. Followers must depend
-directly or transitively on the producer via after and may also name the
-prerequisite. Both backends also support two named producer inputs from two
-distinct ordinary roots. Both roots must commit scalar results, not bytes,
-before the producer can run. This shape allows no producer after and at most
-one control-only follower. The follower must name the producer in after and
-may also name either or both roots. SQLite also supports exactly two ordinary
-scalar tasks in a named DATA chain ending at a producer of one required asset,
-without after edges or followers. Only the producer declares assets. No
-retries. Return bytes for one asset or a dict of bytes for exactly the
-declared assets, up to 2 KiB total, independent of the input limit. On either
-backend, --asset KEY selects one output from a sole producer with
-subsettable=True and two to four declared keys. It takes only requested_asset
-and returns up to 2 KiB of bytes. On either backend, repeat --asset to select
-two distinct keys from a sole subsettable producer declaring three or four
-keys. It takes only requested_assets (a sorted list) and returns a dict of
-bytes for exactly those two keys, up to 2 KiB total. With --dry-run, show the
-static impact (all siblings for an ordinary producer) without a backend or
-artifact store.
+PostgreSQL support a root producer with up to three followers. Both also
+support one root prerequisite directly before the producer and up to two
+followers. On either backend, the producer may bind that prerequisite's
+committed scalar result (None, bool, or signed 64-bit integer) or up to 2 KiB
+of committed bytes verified against the same-host artifact store reference,
+via one named input instead of after. Followers must depend directly or
+transitively on the producer via after and may also name the prerequisite.
+Both backends also support two named producer inputs from two distinct roots.
+Both roots must commit scalar results, not bytes, before the producer can run.
+This shape allows no producer after and at most one control-only follower. The
+follower must name the producer in after and may also name either or both
+roots. SQLite also supports exactly two scalar tasks in a named DATA chain
+ending at a producer of one required asset, without after edges or followers.
+Only the producer declares assets. No retries. Return bytes for one asset or a
+dict of bytes for exactly the declared assets, up to 2 KiB total, independent
+of the input limit. On either backend, --asset KEY selects one output from a
+sole producer with subsettable=True and two to four declared keys. It takes
+only requested_asset and returns up to 2 KiB of bytes. On either backend,
+repeat --asset to select two distinct keys from a sole subsettable producer
+declaring three or four keys. It takes only requested_assets (a sorted list)
+and returns a dict of bytes for exactly those two keys, up to 2 KiB total.
+With --dry-run, show the static impact (all siblings for a producer) without a
+backend or artifact store.
 
 positional arguments:
   SOURCE               trusted UTF-8 Python file

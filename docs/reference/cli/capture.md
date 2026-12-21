@@ -13,7 +13,7 @@ positional arguments:
     record              accept a completed batch or explicit empty poll
     poll                observe and accept an exact sealed orders snapshot
                         window
-    ordinary-poll       run an owner-issued poll as an ordinary task
+    ordinary-poll       run an owner-issued poll as a task
     ordinary-receipt    inspect the exact owner-issued poll without reading
                         its source
     scheduled-register  register one owner-issued capture occurrence
@@ -42,8 +42,7 @@ positional arguments:
                         reapplying it
     ordered-reconcile   confirm an authorized held delivery from its original
                         inbox or destination receipt
-    run-linked          run an ordinary DAG with an exact accepted capture as
-                        input
+    run-linked          run a DAG with an exact accepted capture as input
     checkpoint          read the accepted source position
     pending             select an exact pending page at a retained source cut
     fetch               write one exact accepted batch to stdout after byte
@@ -127,7 +126,7 @@ options:
 
 ## flow capture ordinary-poll
 
-Run an owner-issued poll as an ordinary task.
+Run an owner-issued poll as a task.
 
 ```text
 usage: flow capture ordinary-poll [-h] [--postgres] --plan FILE
@@ -574,7 +573,7 @@ options:
 
 ## flow capture run-linked
 
-Run an ordinary DAG with an exact accepted capture as input.
+Run a DAG with an exact accepted capture as input.
 
 ```text
 usage: flow capture run-linked [-h] --plan FILE
@@ -593,7 +592,7 @@ options:
   --plan FILE
   --materialization MATERIALIZATION
   --producer TASK
-  --db DB               fresh ordinary SQLite target
+  --db DB               fresh SQLite target
   --artifact-root ARTIFACT_ROOT
                         private target artifact directory
   --max-attempts {1}

@@ -152,7 +152,7 @@ def main(argv):
     parser.add_argument(
         "--slots", type=int, default=1, metavar="N", help="concurrent task bodies (default 1)",
     )
-    parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary YAML DAG used with SOURCE")
+    parser.add_argument("--yaml", metavar="DAG.yaml", help="YAML DAG used with SOURCE")
     options = parser.parse_args(argv[1:])
     try:
         report = rerun(

@@ -19,7 +19,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --yaml DAG.yaml       ordinary YAML DAG
+  --yaml DAG.yaml       YAML DAG
   --check               check the request against the native admission table;
                         print diagnostics as JSON and exit 1 if refused,
                         without running

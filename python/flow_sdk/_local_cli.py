@@ -103,7 +103,7 @@ def _add_artifact_root(parser):
 
 
 def _add_yaml(parser):
-    parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary YAML DAG")
+    parser.add_argument("--yaml", metavar="DAG.yaml", help="YAML DAG")
 
 
 def _read_config(path):
@@ -138,7 +138,7 @@ def _configured_execution(options):
         or options.keyed_child is not None
         or getattr(options, "object_store", None) is not None
     ):
-        raise ValueError("--config requires ordinary Python SQLite run or resume with --artifact-root")
+        raise ValueError("--config requires Python SQLite run or resume with --artifact-root")
     config = _read_config(options.config[0])
     operation = local.run if options.command == "run" else local.resume
     try:
@@ -219,9 +219,9 @@ def build_parser():
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     runs = commands.add_parser(
         "runs",
-        help="operator-approved ordinary runs in one local PostgreSQL database",
+        help="operator-approved runs in one local PostgreSQL database",
         description=(
-            "Submit, approve, revoke and work operator-approved ordinary runs. One deployment "
+            "Submit, approve, revoke and work operator-approved runs. One deployment "
             "operator owns approval for the database; claims require a current approval."
         ),
         allow_abbrev=False,
@@ -267,15 +267,15 @@ def build_parser():
     )
     catalog_commands = catalog.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     ordinary_upstream = catalog_commands.add_parser(
-        "ordinary-upstream", help="read supplied DATA ancestry for one accepted ordinary task attempt",
+        "ordinary-upstream", help="read supplied DATA ancestry for one accepted task attempt",
         allow_abbrev=False,
     )
     ancestry_backend = ordinary_upstream.add_mutually_exclusive_group()
     ancestry_backend.add_argument("--postgres", action="store_true", help="active dedicated local PostgreSQL preview")
     ancestry_backend.add_argument("--postgres-profile", metavar="PROFILE",
                                  help="reviewed read-only profile for an inactive named JSON copy")
-    ordinary_upstream.add_argument("db", metavar="DB", nargs="?", help="existing private ordinary SQLite database")
-    ordinary_upstream.add_argument("task", metavar="TASK", help="exact ordinary task name")
+    ordinary_upstream.add_argument("db", metavar="DB", nargs="?", help="existing private SQLite database")
+    ordinary_upstream.add_argument("task", metavar="TASK", help="exact task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
     export_sqlite = catalog_commands.add_parser(
         "export-sqlite", help="publish a retained SQLite run with optional selected evidence",
@@ -307,7 +307,7 @@ def build_parser():
     )
     export_sqlite.add_argument(
         "--receipt-lineage", action="append", nargs=2, metavar=("INCARNATION", "REVISION"),
-        help="select supplied DATA lineage and impact for one settled ordinary SQLite revision",
+        help="select supplied DATA lineage and impact for one settled SQLite revision",
     )
     inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
     inactive_ancestry.add_argument(
@@ -409,7 +409,7 @@ def build_parser():
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
         ("poll", "observe and accept an exact sealed orders snapshot window"),
-        ("ordinary-poll", "run an owner-issued poll as an ordinary task"),
+        ("ordinary-poll", "run an owner-issued poll as a task"),
         ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
         ("scheduled-register", "register one owner-issued capture occurrence"),
         ("scheduled-wake", "accept one explicit wake for the registered occurrence"),
@@ -424,7 +424,7 @@ def build_parser():
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
         ("ordered-reconcile", "confirm an authorized held delivery from its original inbox or destination receipt"),
-        ("run-linked", "run an ordinary DAG with an exact accepted capture as input"),
+        ("run-linked", "run a DAG with an exact accepted capture as input"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
@@ -443,7 +443,7 @@ def build_parser():
             operation.add_argument("--plan", metavar="FILE", required=True)
             operation.add_argument("--materialization", required=True)
             operation.add_argument("--producer", metavar="TASK", required=True)
-            operation.add_argument("--db", required=True, help="fresh ordinary SQLite target")
+            operation.add_argument("--db", required=True, help="fresh SQLite target")
             operation.add_argument("--artifact-root", required=True, help="private target artifact directory")
             operation.add_argument("--max-attempts", type=int, choices=(1,))
         elif verb in ("ordinary-poll", "ordinary-receipt") or verb.startswith("scheduled-"):
@@ -613,20 +613,20 @@ def build_parser():
         help="materialize one to four assets from one producer",
         description=(
             "Materialize one to four assets from one producer with one worker. "
-            "SQLite and PostgreSQL support a root producer with up to three ordinary followers. "
-            "Both also support one ordinary root prerequisite directly before the producer "
-            "and up to two ordinary followers. On either backend, the producer may bind that "
+            "SQLite and PostgreSQL support a root producer with up to three followers. "
+            "Both also support one root prerequisite directly before the producer "
+            "and up to two followers. On either backend, the producer may bind that "
             "prerequisite's committed scalar result (None, bool, or signed 64-bit integer) "
             "or up to 2 KiB of committed bytes verified against the same-host artifact store "
             "reference, via one named input instead of after. "
             "Followers must depend directly or transitively "
             "on the producer via after and may also name the prerequisite. "
-            "Both backends also support two named producer inputs from two distinct ordinary roots. "
+            "Both backends also support two named producer inputs from two distinct roots. "
             "Both roots must commit scalar results, not bytes, before the producer can run. "
             "This shape allows no producer after and at most one "
             "control-only follower. The follower must name the producer in after and "
             "may also name either or both roots. "
-            "SQLite also supports exactly two ordinary scalar tasks in a named DATA chain "
+            "SQLite also supports exactly two scalar tasks in a named DATA chain "
             "ending at a producer of one required asset, without after edges or followers. "
             "Only the producer declares assets. No retries. "
             "Return bytes for one asset or a dict of bytes for exactly the declared assets, "
@@ -637,7 +637,7 @@ def build_parser():
             "distinct keys from a sole subsettable producer declaring three or four keys. "
             "It takes only requested_assets (a sorted list) and returns a dict of bytes "
             "for exactly those two keys, up to 2 KiB total. With --dry-run, show the "
-            "static impact (all siblings for an ordinary producer) without a backend or artifact store."
+            "static impact (all siblings for a producer) without a backend or artifact store."
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
@@ -743,7 +743,7 @@ def build_parser():
         )
         command.add_argument(
             "--keyed-child", metavar="FUNCTION",
-            help="pin a leaf function for one ordinary JSON producer (Python SQLite)",
+            help="pin a leaf function for one JSON producer (Python SQLite)",
         )
         command.add_argument(
             "--config", metavar="FILE", action="append",
@@ -805,7 +805,7 @@ def build_parser():
     rerun = commands.add_parser(
         "rerun",
         help="select tasks by name or declared asset key",
-        description="Select at least one --task or --asset seed from an ordinary local run.",
+        description="Select at least one --task or --asset seed from a local run.",
         allow_abbrev=False,
     )
     rerun.add_argument(
@@ -894,7 +894,7 @@ def build_parser():
     )
     inspect.add_argument("--run-id", metavar="RUN", help="read one execution-engine run")
     discover_placement = commands.add_parser(
-        "discover-placement", help="find retained placement selectors for a configured ordinary task",
+        "discover-placement", help="find retained placement selectors for a configured task",
         allow_abbrev=False,
     )
     discovery_selector = discover_placement.add_mutually_exclusive_group(required=True)
@@ -1048,14 +1048,14 @@ def build_parser():
     register_monthly.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
     register_monthly.add_argument("--record-id", required=True, help="independently selected partition record ID")
     bind_window = mapped_commands.add_parser(
-        "bind-window", help="check ordinary DAG inputs against a pinned monthly or weekly window",
+        "bind-window", help="check DAG inputs against a pinned monthly or weekly window",
         allow_abbrev=False,
     )
     bind_window.add_argument("profile", metavar="PROFILE")
     bind_window.add_argument("graph", metavar="GRAPH")
     for verb, help_text in (
-        ("run-window", "start an ordinary SQLite DAG with a pinned window"),
-        ("resume-window", "resume an ordinary SQLite DAG with its original pinned window"),
+        ("run-window", "start a SQLite DAG with a pinned window"),
+        ("resume-window", "resume a SQLite DAG with its original pinned window"),
     ):
         command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         command.add_argument("profile", metavar="PROFILE")
@@ -1069,7 +1069,7 @@ def build_parser():
         if verb == "resume-window":
             command.add_argument("--incarnation", help="original incarnation; required for civil publication")
     inspect_window = mapped_commands.add_parser(
-        "inspect-window", help="read exact ordinary SQLite input receipts for a checked window",
+        "inspect-window", help="read exact SQLite input receipts for a checked window",
         allow_abbrev=False,
     )
     inspect_window.add_argument("profile", metavar="PROFILE")
@@ -1078,8 +1078,8 @@ def build_parser():
     inspect_window.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
     inspect_window.add_argument("--publication-pin", help="required for an independently selected publication month")
     for verb, help_text in (
-        ("bind-all", "bind an ordinary DAG to one registered All-upstream snapshot"),
-        ("run-all", "start an ordinary SQLite DAG with the checked All pin"),
+        ("bind-all", "bind a DAG to one registered All-upstream snapshot"),
+        ("run-all", "start a SQLite DAG with the checked All pin"),
         ("resume-all", "resume with the original registered All pin"),
     ):
         command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -1272,22 +1272,22 @@ def build_parser():
     for verb, help_text in (
         ("provision-empty", "register one exact typed empty orders occurrence"),
         ("provision-batch", "register one exact typed nonempty orders occurrence"),
-        ("provision-task", "register one owner-approved ordinary Python root"),
+        ("provision-task", "register one owner-approved Python root"),
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
-        ("inspect-day", "read one civil day's decision from an exact ordinary schedule evaluation"),
+        ("inspect-day", "read one civil day's decision from an exact schedule evaluation"),
         ("inspect-hour", "read one hour's decision on the pinned schedule clock"),
-        ("pending", "page through retained queued ordinary occurrences"),
-        ("skip-task", "permanently skip one queued ordinary occurrence"),
+        ("pending", "page through retained queued occurrences"),
+        ("skip-task", "permanently skip one queued occurrence"),
         ("resolve", "read exact results from the original handoff"),
-        ("launch-task", "claim and execute the exact admitted ordinary root once"),
-        ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
+        ("launch-task", "claim and execute the exact admitted root once"),
+        ("resolve-task", "read the exact root receipt or recovery hold"),
         ("cancel-task", "cancel an admitted, never-claimed root whose once scope another run retains"),
-        ("backfill-select", "seal exact retained ordinary or stock orders capture occurrences"),
+        ("backfill-select", "seal exact retained task or stock orders capture occurrences"),
         ("backfill-inspect", "read a sealed selection and its original occurrence results"),
         ("backfill-launch", "admit and launch one selected occurrence"),
-        ("backfill-skip", "permanently skip one selected ordinary occurrence before admission"),
-        ("backfill-cancel", "atomically skip a sealed ordinary selection before admission"),
+        ("backfill-skip", "permanently skip one selected occurrence before admission"),
+        ("backfill-cancel", "atomically skip a sealed selection before admission"),
     ):
         operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
@@ -1307,7 +1307,7 @@ def build_parser():
         elif verb == "wake-once":
             operation.add_argument(
                 "--evaluate-only", action="store_true",
-                help="retain a pinned ordinary or stock orders evaluation without admitting a run",
+                help="retain a pinned task or stock orders evaluation without admitting a run",
             )
         elif verb == "backfill-select":
             operation.add_argument(
@@ -1404,7 +1404,7 @@ def main(argv=None):
     if options.command == "run":
         if options.retained is None:
             if options.source is None:
-                run.error("ordinary run requires SOURCE")
+                run.error("run requires SOURCE")
         elif len(options.retained) != 1 or any(
             getattr(options, option) is not None
             for option in (
@@ -1413,7 +1413,7 @@ def main(argv=None):
                 "keyed_child", "slots", "run_id",
             )
         ):
-            run.error("retained run requires exactly one name without ordinary run options")
+            run.error("retained run requires exactly one name without run options")
         if options.expect_incarnation is not None and (
             len(options.expect_incarnation) != 1 or options.config is not None
         ):

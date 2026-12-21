@@ -1557,7 +1557,7 @@ class LocalMaterialization(unittest.TestCase):
         help_text = " ".join(stdout.getvalue().split())
         for text in (
             "one worker", "SQLite and PostgreSQL support a root producer with up to three",
-            "Both also support one ordinary root prerequisite", "up to two ordinary followers",
+            "Both also support one root prerequisite", "up to two followers",
             "directly or transitively on the producer via after",
             "On either backend, the producer may bind that prerequisite's committed scalar",
             "None, bool, or signed 64-bit integer",
@@ -1567,7 +1567,7 @@ class LocalMaterialization(unittest.TestCase):
             "or up to 2 KiB of committed bytes verified against the same-host artifact store reference",
             "reports a local artifact reference, not the bytes",
             "there is no execution report (exit 2)", "inspect-materialization to read the held producer state",
-            "Both backends also support two named producer inputs from two distinct ordinary roots",
+            "Both backends also support two named producer inputs from two distinct roots",
             "On either backend, repeat --asset to select two distinct keys",
             "Both roots must commit scalar results, not bytes, before the producer can run",
             "at most one control-only follower", "independent roots still run",

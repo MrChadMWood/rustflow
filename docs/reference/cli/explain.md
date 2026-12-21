@@ -14,7 +14,7 @@ positional arguments:
 
 options:
   -h, --help        show this help message and exit
-  --yaml DAG.yaml   ordinary YAML DAG
+  --yaml DAG.yaml   YAML DAG
   --placement FILE  fresh UTF-8 JSON placement
   --run-id RUN      explain one task of this execution-engine run instead
                     (with --task and a backend)

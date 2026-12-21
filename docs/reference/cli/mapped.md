@@ -18,16 +18,13 @@ positional arguments:
     register-monthly-partition
                         register one pinned partition space, time axis or
                         mapping in a prepared workspace
-    bind-window         check ordinary DAG inputs against a pinned monthly or
-                        weekly window
-    run-window          start an ordinary SQLite DAG with a pinned window
-    resume-window       resume an ordinary SQLite DAG with its original pinned
+    bind-window         check DAG inputs against a pinned monthly or weekly
                         window
-    inspect-window      read exact ordinary SQLite input receipts for a
-                        checked window
-    bind-all            bind an ordinary DAG to one registered All-upstream
-                        snapshot
-    run-all             start an ordinary SQLite DAG with the checked All pin
+    run-window          start a SQLite DAG with a pinned window
+    resume-window       resume a SQLite DAG with its original pinned window
+    inspect-window      read exact SQLite input receipts for a checked window
+    bind-all            bind a DAG to one registered All-upstream snapshot
+    run-all             start a SQLite DAG with the checked All pin
     resume-all          resume with the original registered All pin
     init-partitions     initialize an owner-private partition registry
     register-partition  register one immutable partition membership or sparse
@@ -129,7 +126,7 @@ options:
 
 ## flow mapped bind-window
 
-Check ordinary DAG inputs against a pinned monthly or weekly window.
+Check DAG inputs against a pinned monthly or weekly window.
 
 ```text
 usage: flow mapped bind-window [-h] PROFILE GRAPH
@@ -144,7 +141,7 @@ options:
 
 ## flow mapped run-window
 
-Start an ordinary SQLite DAG with a pinned window.
+Start a SQLite DAG with a pinned window.
 
 ```text
 usage: flow mapped run-window [-h] --db DB --window-pin WINDOW_PIN
@@ -177,7 +174,7 @@ options:
 
 ## flow mapped resume-window
 
-Resume an ordinary SQLite DAG with its original pinned window.
+Resume a SQLite DAG with its original pinned window.
 
 ```text
 usage: flow mapped resume-window [-h] --db DB --window-pin WINDOW_PIN
@@ -213,7 +210,7 @@ options:
 
 ## flow mapped inspect-window
 
-Read exact ordinary SQLite input receipts for a checked window.
+Read exact SQLite input receipts for a checked window.
 
 ```text
 usage: flow mapped inspect-window [-h] --db DB --window-pin WINDOW_PIN
@@ -241,7 +238,7 @@ options:
 
 ## flow mapped bind-all
 
-Bind an ordinary DAG to one registered All-upstream snapshot.
+Bind a DAG to one registered All-upstream snapshot.
 
 ```text
 usage: flow mapped bind-all [-h] PROFILE GRAPH
@@ -256,7 +253,7 @@ options:
 
 ## flow mapped run-all
 
-Start an ordinary SQLite DAG with the checked All pin.
+Start a SQLite DAG with the checked All pin.
 
 ```text
 usage: flow mapped run-all [-h] --db DB --all-pin ALL_PIN

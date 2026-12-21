@@ -272,7 +272,7 @@ def environment(*, db=None):
     With no database, describe this installation. Its distribution version is
     ``"unknown"`` when installed version metadata is missing or invalid.
     With an existing SQLite database, read the retained launch report for a
-    fresh unconfigured ordinary run. This does not need the original source or
+    fresh unconfigured run. This does not need the original source or
     artifact store. The report is diagnostic, not used for admission or as
     per-attempt provenance.
     """
@@ -403,7 +403,7 @@ def task(
     requires=None,
     groups=None,
 ):
-    """Mark an ordinary task with optional inputs, retry, control and asset declarations.
+    """Mark a task with optional inputs, retry, control and asset declarations.
 
     Return the function itself with two markers for consumers:
     ``function.output`` stands for its return value and
@@ -432,7 +432,7 @@ def task(
     (1–3, excluding the initial attempt) defaults to 1. Optional ``backoff``
     defaults to ``"fixed"``; ``"exponential"`` doubles the delay for each
     successive retry, starting with ``delay_ms``. Non-default values require
-    an ordinary unconfigured scalar or managed-object SQLite run or resume.
+    an unconfigured scalar or managed-object SQLite run or resume.
 
     Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
     losing a dispatched attempt, including when that attempt already acted
@@ -492,7 +492,7 @@ def task(
     segment is an ASCII identifier of at most 64 characters and a key is at
     most 128 characters. Declare at most 16 keys per task and 64 per plan,
     each with exactly one producer. A declaration is not materialization
-    evidence. An ordinary producer must materialize all declared keys. To
+    evidence. A producer must materialize all declared keys. To
     materialize selected keys, use ``subsettable=True`` on the sole task.
     For one key, declare two to four keys and take only ``requested_asset``.
     For two keys on SQLite, declare three to four keys and take only
@@ -1571,7 +1571,7 @@ def _plan(
             for options in tasks.values()
         )
     ):
-        raise ValueError("resource bindings require an ordinary task plan without asset outputs or checkpoints")
+        raise ValueError("resource bindings require a task plan without asset outputs or checkpoints")
     if declared_tasks is not None and tasks != declared_tasks:
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     if any("loss_policy" in options for options in tasks.values()) and (
@@ -1621,7 +1621,7 @@ def _plan(
     if has_asset_declaration and any(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
-        raise ValueError("ordinary hooks require a plan without asset declarations")
+        raise ValueError("hooks require a plan without asset declarations")
     # Scalar plans keep joins and cutoffs apart; managed-object plans (which
     # never declare assets) can pin both.
     # Scalar joins with cutoffs are a route row (DEADLINE_WITH_TRIGGER_RULE)
@@ -2366,7 +2366,7 @@ def _validate_named_graph(tasks):
 
 def _reject_objects(tasks):
     if _has_objects(tasks):
-        raise ValueError("output_codec requires a supported ordinary object run/resume with --artifact-root")
+        raise ValueError("output_codec requires a supported object run/resume with --artifact-root")
 
 
 def _reject_subsettable(tasks):
@@ -2377,7 +2377,7 @@ def _reject_subsettable(tasks):
 def _reject_all_done(tasks):
     rules = {entry["trigger_rule"] for entry in tasks if "trigger_rule" in entry}
     if rules:
-        subject = "ordinary hooks" if rules.intersection(_HOOK_RULES) else "all_done"
+        subject = "hooks" if rules.intersection(_HOOK_RULES) else "all_done"
         raise ValueError(
             f"{subject} execution requires unconfigured scalar run or resume "
             "on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)"
@@ -2508,7 +2508,7 @@ def plan(source, *, yaml=None):
 
     The version 1 result contains only task declarations, sorted by name.
     No source imports run and no database is needed. With ``yaml=PATH``, the
-    bundled parser reads an ordinary YAML DAG whose ``tasks.NAME``
+    bundled parser reads a YAML DAG whose ``tasks.NAME``
     callables name unadorned top-level functions in the Python source.
     Use preview_materialization() to inspect a subsettable declaration.
     """
@@ -2582,7 +2582,7 @@ def _execution_plan(
     source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, config=None, locations_out=None, eligibility=False,
 ):
-    """The ordinary plan document. With ``eligibility``, task requirements
+    """The plan document. With ``eligibility``, task requirements
     and groups are accepted and sent as a top-level ``eligibility`` map."""
     if yaml is not None:
         if eligibility:
@@ -4130,7 +4130,7 @@ def run(
     For an unconfigured built-in JSON first run, ``expected_incarnation``
     selects the exact deployment from ``provision_postgres``. Use the same
     private artifact root. Normal resume needs no first-run pin.
-    Pass ``yaml=PATH`` to use an ordinary YAML DAG over unadorned functions.
+    Pass ``yaml=PATH`` to use a YAML DAG over unadorned functions.
     YAML accepts the same explicit ``output_codec`` declarations as Python
     with a private artifact root. Pickle requires trusted code and storage and
     the same compatible Python and installed packages on SQLite run/resume.
@@ -4143,7 +4143,7 @@ def run(
     local storage to let tasks return bytes up to 2 KiB. The successful
     task's report contains a local ArtifactRef in "artifact" instead of a
     "value" member.
-    Ordinary unconfigured SQLite plans can declare ``output_codec`` to
+    Unconfigured SQLite plans can declare ``output_codec`` to
     persist return values as objects. A success reports "object" with its
     codec and reference; codec failures report a fixed "stage". With one
     worker, pass ``max_attempts=1`` to stop after one attempt and resume later.
@@ -4152,7 +4152,7 @@ def run(
     Pass the same declaration on resume.
     In unconfigured Python SQLite execution with a private artifact root,
     ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
-    Bind it by name with ordinary task inputs. Supply only nonsecret values,
+    Bind it by name with task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
     Unconfigured local Unix-socket PostgreSQL object runs with a private
     artifact root or an object store accept classified retries (not on a
@@ -4161,7 +4161,7 @@ def run(
     bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root for ordinary built-in JSON v1, trusted
+    placement can use artifact_root for built-in JSON v1, trusted
     pickle v1 or a trusted packaged custom codec on SQLite or local
     Unix-socket PostgreSQL, without max_attempts. On PostgreSQL, a
     ``placement["domains"]`` mapping can own scalar or such object tasks.
@@ -4176,7 +4176,7 @@ def run(
     supported object run without checkpoints or assets to retain tasks that have
     only offline compatible profiles. Online workers drain eligible work before
     reporting incomplete. Resume the exact plan with a compatible online
-    replacement and the inspected placement revision. Exact ordinary scalar
+    replacement and the inspected placement revision. Exact scalar
     replacements on SQLite and dedicated local PostgreSQL can also retain
     compatible offline profiles (see resume).
     Object resume requires the original accepted bytes in the same artifact
@@ -4248,7 +4248,7 @@ def inspect(db=None, *, postgres=False):
 
     SQLite and PostgreSQL reports may include the bounded lineage object
     described by rerun(). Local artifact references are reported without
-    opening the artifact store. Configured ordinary runs instead include their
+    opening the artifact store. Configured runs instead include their
     current placement_revision.
     Stock SQLite and dedicated local PostgreSQL named producers report their
     two retained ``named_outputs``.
@@ -4991,7 +4991,7 @@ def _semantic_yield_producer(tasks):
             for entry in tasks
         )
     ):
-        raise ValueError("semantic_yield requires one root byte batch and ordinary followers")
+        raise ValueError("semantic_yield requires one root byte batch and followers")
     return producer
 
 
@@ -5048,20 +5048,20 @@ def materialize(
 
     Select a SQLite path or postgres=True (trusted Unix socket via
     RUSTFLOW_POSTGRES_DSN).
-    A root producer may have up to three ordinary followers on either backend.
-    Either backend also allows one ordinary root prerequisite directly before
-    the producer and up to two ordinary followers. Only committed prerequisite
+    A root producer may have up to three followers on either backend.
+    Either backend also allows one root prerequisite directly before
+    the producer and up to two followers. Only committed prerequisite
     success lets the producer run. The producer declares one to four asset keys;
     other tasks declare none. On either backend, the producer may bind
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
     after. This passes the exact committed None, bool, signed 64-bit integer,
     or up to 2 KiB of committed bytes verified against the same-host artifact
     store reference. Both backends also support two named producer inputs from
-    two distinct ordinary roots. Both roots must return scalars, not bytes,
+    two distinct roots. Both roots must return scalars, not bytes,
     and both receipts must commit before the producer can claim or reserve
     assets. The producer cannot declare after. An optional control-only follower
     must name the producer in after and may also name either or both roots.
-    SQLite also supports two ordinary scalar tasks chained by named DATA
+    SQLite also supports two scalar tasks chained by named DATA
     inputs to a producer of one required asset, with no after edges or followers.
     The accepted producer report retains both supplied-input receipt pins.
     In the other shapes, followers must depend on the producer directly or
@@ -5111,8 +5111,8 @@ def materialize(
     contain one task declaring two to four unpartitioned assets with subsettable=True
     and taking only requested_asset, not a bound input. It returns up to 2 KiB of
     bytes for the requested key. No other task, input, after, or retry is supported.
-    A subsettable producer requires an explicit selection; an ordinary
-    producer does not accept one. Use preview_materialization() to see impact.
+    A subsettable producer requires an explicit selection; a
+    non-subsettable producer does not accept one. Use preview_materialization() to see impact.
     Either backend also supports ``assets=[key_a, key_b]`` instead of ``asset`` for a
     standalone subsettable producer declaring three or four unpartitioned keys.
     It takes only ``requested_assets`` (a sorted list) and must return a dict
@@ -5658,7 +5658,7 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
-    For an exact configured ordinary scalar run on SQLite or a dedicated local
+    For an exact configured scalar run on SQLite or a dedicated local
     PostgreSQL socket, without owned domains, checkpoints or assets,
     ``placement["retain_offline"] = True`` allows a revision to leave queued
     tasks pending for compatible offline profiles. Keep the original per-task
@@ -5684,7 +5684,7 @@ def resume(
     PostgreSQL object plans require the original local CAS bytes for pending
     consumers, or, for a run started with ``object_store``, the same store
     configuration (any runner host that reaches the database and bucket).
-    For an ordinary YAML run, pass the implementation file as source
+    For a YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     For YAML managed objects, pass the original artifact root as well. If placed, pass
     the complete replacement policy with the current expected revision.
@@ -5804,7 +5804,7 @@ def rerun(
     artifact_root=None,
     max_attempts=None,
 ):
-    """Select tasks by name or asset key using an ordinary run's exact original source.
+    """Select tasks by name or asset key using a run's exact original source.
 
     For a YAML parent, pass its exact original manifest as yaml as well
     as the exact Python implementation, including for dry runs. Select by task
@@ -5909,7 +5909,7 @@ def rerun(
 _APPROVED_RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 _APPROVED_PLAN_LIMIT = 8
 _APPROVED_SCOPE_ERROR = (
-    "approved runs support ordinary inline scalar Python or YAML tasks with Hold or "
+    "approved runs support inline scalar Python or YAML tasks with Hold or "
     "retry_safe loss policy; no retry, deadline, checkpoint, hook, asset, object or placement"
 )
 

@@ -11,29 +11,28 @@ positional arguments:
   COMMAND
     provision-empty   register one exact typed empty orders occurrence
     provision-batch   register one exact typed nonempty orders occurrence
-    provision-task    register one owner-approved ordinary Python root
+    provision-task    register one owner-approved Python root
     wake-once         evaluate one bounded page and attempt at most one
                       admission
     inspect           read an exact retained evaluation/request and its target
-    inspect-day       read one civil day's decision from an exact ordinary
-                      schedule evaluation
+    inspect-day       read one civil day's decision from an exact schedule
+                      evaluation
     inspect-hour      read one hour's decision on the pinned schedule clock
-    pending           page through retained queued ordinary occurrences
-    skip-task         permanently skip one queued ordinary occurrence
+    pending           page through retained queued occurrences
+    skip-task         permanently skip one queued occurrence
     resolve           read exact results from the original handoff
-    launch-task       claim and execute the exact admitted ordinary root once
-    resolve-task      read the exact ordinary root receipt or recovery hold
+    launch-task       claim and execute the exact admitted root once
+    resolve-task      read the exact root receipt or recovery hold
     cancel-task       cancel an admitted, never-claimed root whose once scope
                       another run retains
-    backfill-select   seal exact retained ordinary or stock orders capture
+    backfill-select   seal exact retained task or stock orders capture
                       occurrences
     backfill-inspect  read a sealed selection and its original occurrence
                       results
     backfill-launch   admit and launch one selected occurrence
-    backfill-skip     permanently skip one selected ordinary occurrence before
+    backfill-skip     permanently skip one selected occurrence before
                       admission
-    backfill-cancel   atomically skip a sealed ordinary selection before
-                      admission
+    backfill-cancel   atomically skip a sealed selection before admission
 
 options:
   -h, --help          show this help message and exit
@@ -69,7 +68,7 @@ options:
 
 ## flow schedule provision-task
 
-Register one owner-approved ordinary Python root.
+Register one owner-approved Python root.
 
 ```text
 usage: flow schedule provision-task [-h] PROFILE
@@ -93,7 +92,7 @@ positional arguments:
 
 options:
   -h, --help       show this help message and exit
-  --evaluate-only  retain a pinned ordinary or stock orders evaluation without
+  --evaluate-only  retain a pinned task or stock orders evaluation without
                    admitting a run
 ```
 
@@ -115,7 +114,7 @@ options:
 
 ## flow schedule inspect-day
 
-Read one civil day's decision from an exact ordinary schedule evaluation.
+Read one civil day's decision from an exact schedule evaluation.
 
 ```text
 usage: flow schedule inspect-day [-h] PROFILE EVALUATION_ID EPOCH_DAY
@@ -147,7 +146,7 @@ options:
 
 ## flow schedule pending
 
-Page through retained queued ordinary occurrences.
+Page through retained queued occurrences.
 
 ```text
 usage: flow schedule pending [-h] [--after AFTER] [--limit LIMIT] PROFILE
@@ -163,7 +162,7 @@ options:
 
 ## flow schedule skip-task
 
-Permanently skip one queued ordinary occurrence.
+Permanently skip one queued occurrence.
 
 ```text
 usage: flow schedule skip-task [-h] --reason REASON
@@ -195,7 +194,7 @@ options:
 
 ## flow schedule launch-task
 
-Claim and execute the exact admitted ordinary root once.
+Claim and execute the exact admitted root once.
 
 ```text
 usage: flow schedule launch-task [-h] PROFILE EVALUATION_ID REQUEST_KEY
@@ -211,7 +210,7 @@ options:
 
 ## flow schedule resolve-task
 
-Read the exact ordinary root receipt or recovery hold.
+Read the exact root receipt or recovery hold.
 
 ```text
 usage: flow schedule resolve-task [-h] PROFILE EVALUATION_ID REQUEST_KEY
@@ -243,7 +242,7 @@ options:
 
 ## flow schedule backfill-select
 
-Seal exact retained ordinary or stock orders capture occurrences.
+Seal exact retained task or stock orders capture occurrences.
 
 ```text
 usage: flow schedule backfill-select [-h] PROFILE MEMBER [MEMBER ...]
@@ -293,7 +292,7 @@ options:
 
 ## flow schedule backfill-skip
 
-Permanently skip one selected ordinary occurrence before admission.
+Permanently skip one selected occurrence before admission.
 
 ```text
 usage: flow schedule backfill-skip [-h] --reason REASON
@@ -313,7 +312,7 @@ options:
 
 ## flow schedule backfill-cancel
 
-Atomically skip a sealed ordinary selection before admission.
+Atomically skip a sealed selection before admission.
 
 ```text
 usage: flow schedule backfill-cancel [-h] --reason REASON

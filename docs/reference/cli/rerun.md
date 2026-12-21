@@ -13,14 +13,14 @@ usage: flow rerun [-h] [--yaml DAG.yaml] [--check] (--from-db PATH |
                   [--max-attempts {1}] [--artifact-root PATH]
                   SOURCE
 
-Select at least one --task or --asset seed from an ordinary local run.
+Select at least one --task or --asset seed from a local run.
 
 positional arguments:
   SOURCE                exact original complete UTF-8 Python file
 
 options:
   -h, --help            show this help message and exit
-  --yaml DAG.yaml       ordinary YAML DAG
+  --yaml DAG.yaml       YAML DAG
   --check               check the request against the native admission table;
                         print diagnostics as JSON and exit 1 if refused,
                         without running
@@ -79,5 +79,5 @@ options:
   --postgres       trusted local PostgreSQL Unix socket via
                    RUSTFLOW_POSTGRES_DSN
   --slots N        concurrent task bodies (default 1)
-  --yaml DAG.yaml  ordinary YAML DAG used with SOURCE
+  --yaml DAG.yaml  YAML DAG used with SOURCE
 ```
