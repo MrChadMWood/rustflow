@@ -32,7 +32,7 @@ wheel=$(find "$build_dir" -maxdepth 1 -name '*.whl' -print)
 
 The script builds from the committed source of the checkout and writes one
 wheel, named like `rustflow_local_preview-VERSION-cp314-none-linux_x86_64.whl`,
-into `$build_dir`. Add `--offline` if the Cargo dependencies are already
+into `$build_dir`, next to an archive of the exact source it built. Add `--offline` if the Cargo dependencies are already
 cached. `--jobs` limits parallel compile jobs; raise it on a larger machine.
 
 ## Install the wheel

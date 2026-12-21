@@ -23,6 +23,7 @@ the tasks that still need them.
 ```
 
 ```sh
+mkdir -m 700 artifacts
 flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts" --max-attempts 1
 flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
 ```
