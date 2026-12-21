@@ -63,6 +63,15 @@ ADR pages, plus the generated reference pages below. Pages are staged
 unchanged.
 A clean site build does not qualify a runtime example.
 
+`PUBLIC_PAGES` in `tools/public_docs.py` gives each published page its title,
+and `NAV_SECTIONS` places every one of them under exactly one navigation tab
+(Home, Get started, Guides, Reference, Project); the build refuses a page that
+is listed in one but not the other. The theme, palette toggle and Markdown
+extensions, including content tabs (`=== "Python"`), are in
+`tools/docs_site/zensical.toml`. Zensical renders content tabs, navigation
+tabs, light and dark schemes and code copy buttons, and the Python API page is
+generated Markdown, so the site needs no MkDocs plugin.
+
 ## Generated reference pages
 
 The reference pages under `docs/reference/` are generated and committed, so
