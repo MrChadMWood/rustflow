@@ -13,6 +13,11 @@
 //! (structural columns) are read from each run's stored plan document. The
 //! v2 store has no materialized assets, partitions, checks, recovery holds or
 //! triggers yet: those collections are empty.
+//!
+//! [`sqlite`] and [`postgres`] let the workspace exports read an engine
+//! deployment beside old-route sources: `export-workspace` takes each file in
+//! the format it has, and `export-workspace-postgres` reads the deployment a
+//! profile pins from whichever schema holds it.
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{Deployment, OutcomeStatus};
 use flow_store::native_task::{
@@ -21,11 +26,87 @@ use flow_store::native_task::{
     CatalogWorkspaceSource, CatalogWorkspaceStructure, CatalogWorkspaceWorker,
     WorkspaceAttemptState, WorkspaceInvocationState,
 };
-use flow_store_api::read::Snapshot;
-use flow_store_api::{AttemptState, EdgeKind, InvocationState};
+use flow_store_api::read::{self, Scope, Sessions, Snapshot};
+use flow_store_api::{AttemptState, EdgeKind, Intent, InvocationState, StoreError};
 use std::collections::BTreeMap;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
+const SOURCE: flow_model::Error = flow_model::Error("CATALOG_SOURCE_FAILED");
+
+/// One read-only snapshot of a whole deployment.
+fn deployment_snapshot(store: &mut dyn Sessions) -> Result<Snapshot, flow_model::Error> {
+    read::session(store, Intent::Read, |session| {
+        read::snapshot(session, Scope::Deployment, MAX_ROWS)
+    })
+    .map_err(|_| SOURCE)?
+    .ok_or(UNAVAILABLE)
+}
+
+/// The workspace source of an execution-engine SQLite deployment, or `None`
+/// when the file has another format (an old-route store, read by its own
+/// reader). The file is identified and read without writing it.
+pub(crate) fn sqlite(
+    db: &std::path::Path,
+) -> Result<Option<CatalogWorkspaceSource>, flow_model::Error> {
+    let mut store = match flow_store::v2::SqliteStore::open_read_only(db) {
+        Ok(store) => store,
+        Err(StoreError::Format { .. }) => return Ok(None),
+        Err(_) => return Err(SOURCE),
+    };
+    source(&deployment_snapshot(&mut store)?, "sqlite").map(Some)
+}
+
+/// The workspace source of the execution-engine deployment `deployment` in
+/// the PostgreSQL database of `client`, or the client back when that
+/// database holds no such engine deployment (the old schema's reader then
+/// looks for it). An engine schema the reader may not use is not searched.
+#[cfg(unix)]
+#[cfg_attr(
+    test,
+    allow(dead_code, reason = "reached from the installed flow-local exporter")
+)]
+pub(crate) fn postgres(
+    mut client: postgres::Client,
+    deployment: &Deployment,
+) -> Result<Result<CatalogWorkspaceSource, postgres::Client>, flow_model::Error> {
+    use flow_store_api::schema::POSTGRES_SCHEMA;
+    let usable: bool = client
+        .query_one(
+            "SELECT COALESCE(has_schema_privilege(to_regnamespace($1)::oid, 'USAGE'), false)",
+            &[&POSTGRES_SCHEMA],
+        )
+        .and_then(|row| row.try_get(0))
+        .map_err(|_| SOURCE)?;
+    if !usable {
+        return Ok(Err(client));
+    }
+    let pinned = client
+        .query_opt(
+            &format!(
+                "SELECT namespace, incarnation FROM \"{POSTGRES_SCHEMA}\".deployment \
+                 WHERE singleton = 1"
+            ),
+            &[],
+        )
+        .map_err(|_| SOURCE)?
+        .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)));
+    if pinned.as_ref().is_none_or(|(namespace, incarnation)| {
+        *namespace != deployment.namespace || *incarnation != deployment.incarnation
+    }) {
+        return Ok(Err(client));
+    }
+    let mut store = flow_store_postgres::v2::PostgresStore::open(client, POSTGRES_SCHEMA)
+        .map_err(|_| SOURCE)?;
+    let snapshot = deployment_snapshot(&mut store)?;
+    // The deployment cannot change between the check and the snapshot
+    // unless it was replaced; a replaced deployment is not the pinned one.
+    if snapshot.deployment.namespace != deployment.namespace
+        || snapshot.deployment.incarnation != deployment.incarnation
+    {
+        return Err(UNAVAILABLE);
+    }
+    source(&snapshot, "postgres").map(Ok)
+}
 
 /// Rows per table one source may hold; the reader refuses beyond it.
 pub(crate) const MAX_ROWS: usize = 1 << 21;

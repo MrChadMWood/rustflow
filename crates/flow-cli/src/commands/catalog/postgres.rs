@@ -343,15 +343,21 @@ impl WorkspaceProfile {
             namespace: profile.namespace,
             incarnation: profile.deployment_incarnation,
         };
-        let mut client = reader.connect("rustflow_workspace_catalog", SOURCE)?;
+        let client = reader.connect("rustflow_workspace_catalog", SOURCE)?;
+        // The pinned deployment is the database's execution-engine
+        // deployment or one in the old schema; a database may hold both.
+        let mut client = match super::catalog::engine_source::postgres(client, &deployment)? {
+            Ok(source) => return Ok(source),
+            Err(client) => client,
+        };
         PostgresTasks::read_workspace_catalog_source(&mut client, &deployment)
             .map_err(|_| SELECTION)
     }
 }
 
-/// Every accepted run of up to eight dedicated PostgreSQL deployments of one
-/// workspace, each read by its SELECT-only Unix-socket login in one
-/// snapshot, sealed as one workspace catalog generation.
+/// Every run of up to eight PostgreSQL deployments of one workspace
+/// (execution-engine or old-route), each read by its SELECT-only Unix-socket
+/// login in one snapshot, sealed as one workspace catalog generation.
 pub(crate) fn export_workspace(args: &[OsString]) -> Result<serde_json::Value, Error> {
     let [destination, profiles @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));

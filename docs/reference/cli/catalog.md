@@ -16,11 +16,12 @@ positional arguments:
     export-postgres     publish a retained run from a dedicated PostgreSQL
                         reader
     export-capture      publish an exact retained SQLite delivery cut
-    export-workspace    publish every accepted run of up to eight native
-                        SQLite databases as one catalog
+    export-workspace    publish every run of up to eight execution-engine or
+                        old-route SQLite databases as one catalog
     export-workspace-postgres
-                        publish every accepted run of up to eight dedicated
-                        PostgreSQL deployments as one catalog
+                        publish every run of up to eight PostgreSQL
+                        deployments (execution-engine or old-route, one reader
+                        profile each) as one catalog
     export-engine       publish every run of up to eight execution-engine
                         deployments as one catalog
     openlineage-engine  write execution-engine runs as replayable OpenLineage
@@ -139,7 +140,7 @@ options:
 
 ## flow catalog export-workspace
 
-Publish every accepted run of up to eight native SQLite databases as one catalog.
+Publish every run of up to eight execution-engine or old-route SQLite databases as one catalog.
 
 ```text
 usage: flow catalog export-workspace [-h] DIRECTORY DB [DB ...]
@@ -154,7 +155,7 @@ options:
 
 ## flow catalog export-workspace-postgres
 
-Publish every accepted run of up to eight dedicated PostgreSQL deployments as one catalog.
+Publish every run of up to eight PostgreSQL deployments (execution-engine or old-route, one reader profile each) as one catalog.
 
 ```text
 usage: flow catalog export-workspace-postgres [-h]
@@ -162,7 +163,7 @@ usage: flow catalog export-workspace-postgres [-h]
 
 positional arguments:
   DIRECTORY   dedicated static directory
-  PROFILE     owner-private reader profile
+  PROFILE     owner-private reader profile of one deployment
 
 options:
   -h, --help  show this help message and exit

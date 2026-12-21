@@ -122,7 +122,7 @@ pub(crate) fn is_read_only_role(
               AND NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
                   ON n.oid = c.relnamespace
-                WHERE n.nspname = 'flow_native_v1' AND c.relkind IN ('r','p','v','m','f')
+                WHERE n.nspname IN ('flow_native_v1', 'flow_native_v2') AND c.relkind IN ('r','p','v','m','f')
                   AND (has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                        OR has_any_column_privilege(c.oid, 'INSERT,UPDATE,REFERENCES'))
               )",

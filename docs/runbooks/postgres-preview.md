@@ -1621,16 +1621,28 @@ other operating systems.
 ## Publish every run of several databases as one catalog
 
 `flow catalog export-workspace-postgres DIRECTORY PROFILE [PROFILE ...]`
-reads every accepted run of up to eight dedicated databases of one workspace
-(for example a database of operator-approved runs, a stock run and a
-materialization chain), each through its SELECT-only Unix-socket reader in one
-`REPEATABLE READ` read-only snapshot, and seals one static generation. Each
-profile has exactly `version`, `socket_dir`, `socket_owner_uid`, `port`,
-`database`, `reader_role`, `namespace` and `deployment_incarnation`. Each
-source exports the same read model as its SQLite counterpart: named DATA
-inputs of a stock run, the materialization chain's supplied inputs and asset
-key, recorded asset outputs and check results of `flow run`, and recorded plan
-budgets. Lineage edges of other databases, such as operator-approved runs,
+reads every run of up to eight deployments of one workspace (for example the
+execution-engine deployment of plain `flow run --postgres` runs, a database of
+operator-approved runs and a materialization chain), each through its
+SELECT-only Unix-socket reader in one `REPEATABLE READ` read-only snapshot, and
+seals one static generation. Each profile has exactly `version`, `socket_dir`,
+`socket_owner_uid`, `port`, `database`, `reader_role`, `namespace` and
+`deployment_incarnation`; the namespace and incarnation pin one deployment,
+read from the `deployment` table of the engine's `flow_native_v2` schema or the
+old route's `flow_native_v1` schema. A database that holds both takes one
+profile per deployment, and the reader role needs `USAGE` and `SELECT` on each
+schema it reads:
+
+```sh
+psql -d "$DB" -c "GRANT USAGE ON SCHEMA flow_native_v2 TO $READER;
+  GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v2 TO $READER"
+psql -d "$DB" -Atc "SELECT namespace, incarnation FROM flow_native_v2.deployment"
+```
+
+Each source exports the same read model as its SQLite counterpart: engine runs
+with their attempts, accepted outcomes and named DATA inputs, the
+materialization chain's supplied inputs and asset key, recorded asset outputs
+and check results of old-route `flow run` plans, and recorded plan budgets. Lineage edges of other databases, such as operator-approved runs,
 are their retained predecessor lists (`declared`, not proof of reads). The export
 is the versioned `rustflow.read/2` read model, served with the RustFlow web
 app as its `index.html`. See

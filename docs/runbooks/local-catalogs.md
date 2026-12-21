@@ -5,13 +5,18 @@ Export static catalogs of runs, assets and lineage that work with the engine sto
 
 ## Browse several runs, partitions and lineage in one catalog
 
-Every stock local database holds one run under a reused run ID. To search runs,
-tasks and assets, inspect partitions and follow lineage across several of them,
-publish one workspace catalog from up to eight owner-private native SQLite
-databases of the same workspace into a dedicated directory:
+A plain `flow run tasks.py --db runs.sqlite` runs on the execution engine, and
+every such run, under its own run ID, is kept in that one database. Plans that
+use a feature the engine does not run yet (artifact roots, assets, placement and
+the others in the [current implementation](../reference/current-implementation.md))
+keep their old route, whose database holds
+one run under a reused run ID. To search runs, tasks and assets, inspect
+partitions and follow lineage across several databases of either kind, publish
+one workspace catalog from up to eight owner-private native SQLite databases of
+the same workspace into a dedicated directory:
 
 ```sh
-flow catalog export-workspace "$SNAPSHOT" week.sqlite chain.sqlite dag.sqlite
+flow catalog export-workspace "$SNAPSHOT" runs.sqlite week.sqlite chain.sqlite
 ```
 
 The export is the versioned `rustflow.read/2` read model, served with the
@@ -24,19 +29,30 @@ native ID such as a stock run ID is only unique within one deployment, and
 looking up one old run reads one index leaf and the run's pack. The contract, bounds and limitations are
 in
 the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-catalog`).
-Dedicated PostgreSQL databases use
-`flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`.
+Each file is read in its own format: an execution-engine database through
+the shared engine reader, any other through its old route's reader. Engine runs
+show their status, every task's attempts and accepted outcome, named DATA
+inputs as execution lineage, workers, and declared asset roles; the engine
+records no materializations, partitions, checks, recovery holds or automations
+yet, so its runs add none.
+PostgreSQL deployments use
+`flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`, one
+reader profile per deployment; a database where both engine and old-route runs
+were made holds two deployments and takes two profiles
+([PostgreSQL workspace catalog](postgres-preview.md#publish-every-run-of-several-databases-as-one-catalog)).
 
-Runs of the execution engine (`flow run --slots N --run-id NAME`) are read by
-one shared reader over its store, on SQLite or PostgreSQL, and export into the
-same read model and web app:
+The engine's other readers work on one engine deployment, SQLite or
+PostgreSQL. `flow catalog export-engine` publishes the same read model from
+engine deployments only; name a run with `--run-id` (`flow runs list` lists
+them):
 
 ```sh
 mkdir "$SNAPSHOT" "$HISTORY"
-flow catalog export-engine "$SNAPSHOT" --db engine.db      # or --postgres
-flow history export-engine "$HISTORY" --db engine.db       # Parquet batches
-flow catalog openlineage-engine --db engine.db --run-id etl > etl.openlineage.json
-flow inspect --run-id etl --attempts --db engine.db
+flow run tasks.py --db runs.sqlite --run-id etl           # or --postgres
+flow catalog export-engine "$SNAPSHOT" --db runs.sqlite    # or --postgres
+flow history export-engine "$HISTORY" --db runs.sqlite     # Parquet batches
+flow catalog openlineage-engine --db runs.sqlite --run-id etl > etl.openlineage.json
+flow inspect --run-id etl --attempts --db runs.sqlite
 ```
 
 `history export-engine` resumes a batch whose acknowledgement was lost and

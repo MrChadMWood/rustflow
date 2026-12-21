@@ -42,8 +42,10 @@ use std::path::{Path, PathBuf};
 
 /// PostgreSQL schema of the local execution deployment, beside the old schema (D1).
 pub const SCHEMA: &str = "flow_native_v2";
-/// Deployment namespace of a deployment `flow-local` initializes.
-pub const NAMESPACE: &str = "local";
+/// Deployment namespace of a deployment `flow-local` initializes: the one
+/// reserved local workspace that the old routes' stores also use, so one
+/// workspace catalog spans engine and old-route deployments.
+pub const NAMESPACE: &str = flow_store::native_task::local_preview::NAMESPACE;
 /// The one output slot of a scalar task.
 pub const RETURN_SLOT: &str = "return";
 /// Codec of an inline scalar: compact JSON of null, a boolean or an integer.

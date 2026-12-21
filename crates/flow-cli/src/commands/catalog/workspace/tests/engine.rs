@@ -86,8 +86,11 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
 /// retried once) -> report; report fails, so notify is upstream_failed and
 /// the tolerant cleanup is ready. `later` is submitted and not started.
 pub(super) fn engine_run(db: &Path) {
-    let mut engine =
-        Engine::open(SqliteStore::initialize(db, "workspace:engine").unwrap()).unwrap();
+    engine_run_in(db, "workspace:engine");
+}
+
+fn engine_run_in(db: &Path, namespace: &str) {
+    let mut engine = Engine::open(SqliteStore::initialize(db, namespace).unwrap()).unwrap();
     let mut audit = spec(
         "audit",
         TriggerRule::AllSuccess,
@@ -264,6 +267,65 @@ fn an_engine_run_on_the_v2_store_projects_into_the_read_model() {
     fs::create_dir(&out).unwrap();
     let reply = publish(&out, vec![engine_source(&db)]).unwrap();
     assert!(out.join("catalog-v1.json").is_file(), "{reply}");
+}
+
+/// `export-workspace` takes each SQLite file in its own format: an
+/// execution-engine deployment and an old-route store of one workspace seal
+/// into one generation, and the engine file is read without being written.
+#[cfg(target_os = "linux")]
+#[test]
+fn export_workspace_reads_engine_and_old_route_stores_together() {
+    let dir = scratch("engine-mixed");
+    let old = dir.0.join("old.sqlite");
+    let mut store = SqliteTaskStore::initialize(&old, "workspace:engine").unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    accept(&mut store, &worker, "nightly", "extract");
+    drop(store);
+    let engine = dir.0.join("engine.db");
+    engine_run(&engine);
+    let unchanged = fs::read(&engine).unwrap();
+    let sources = read_sources(&[old.clone().into(), engine.clone().into()], false).unwrap();
+    assert_eq!(
+        sources.iter().map(|s| s.data_bindings).collect::<Vec<_>>(),
+        ["retained_predecessors", "ordinary_inputs"]
+    );
+    let out = dir.0.join("export");
+    fs::create_dir(&out).unwrap();
+    let export = |dbs: &[&Path]| {
+        let mut args = vec![
+            OsString::from("export-workspace-sqlite"),
+            out.clone().into_os_string(),
+        ];
+        args.extend(dbs.iter().map(|db| db.as_os_str().to_owned()));
+        execute(&args)
+    };
+    let reply = export(&[&engine, &old]).unwrap();
+    assert_eq!(reply["sources"], 2);
+    let root: Value =
+        serde_json::from_slice(&fs::read(out.join("catalog-v1.json")).unwrap()).unwrap();
+    assert_eq!(root["data"]["namespace"], "workspace:engine");
+    let counts: BTreeMap<String, u64> = root["data"]["cut"]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["deployment"]["id"].as_str().unwrap().to_owned(),
+                s["counts"]["runs"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let engine_incarnation = sources[1].deployment.incarnation.clone();
+    assert_eq!(counts[&sources[0].deployment.incarnation], 1);
+    assert_eq!(counts[&engine_incarnation], 2);
+    assert_eq!(fs::read(&engine).unwrap(), unchanged);
+    // Deployments of another workspace are not mixed in, in either format.
+    let other = dir.0.join("other.db");
+    engine_run_in(&other, "workspace:other");
+    assert_eq!(
+        export(&[&old, &other]).unwrap_err(),
+        Error("CATALOG_SELECTION_UNAVAILABLE")
+    );
 }
 
 /// Publish the engine-run workspace to `$WORKSPACE_EXPORT_DIR` (browser

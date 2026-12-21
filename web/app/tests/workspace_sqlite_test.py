@@ -3,17 +3,20 @@
 Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_sqlite_test.py INSTALLED_FLOW [--evidence DIR]
 
 The installed wheel builds four dedicated native databases: a weekly two-day
-partitioned publication, its stopped (held) sibling, a dependent scalar
-materialization chain and an ordinary four-task DAG. `flow catalog
-export-workspace` seals every retained run of all four into one generation of
-the versioned read model: content-addressed packs of paged collections,
-point-read resources, paged relations and derived indexes, with the web app
-as the export's index.html. Refusals keep the served head. With the
-databases, sources and artifact stores renamed offline, Chromium on a plain
-static GET server opens the app, reads one old run from its index leaf and
-its pack, finds one stock run ID in three deployments, inspects civil-day
-partitions, follows three lineage hops, opens a worker, refuses a damaged
-pack, and runs the app's full real-export journey with axe in both themes.
+partitioned publication, its stopped (held) sibling and a dependent scalar
+materialization chain on their old routes, and a plain four-task DAG run
+(`flow run`) on the execution engine. `flow catalog export-workspace` seals
+every retained run of all four, old-route and engine alike, into one
+generation of the versioned read model: content-addressed packs of paged
+collections, point-read resources, paged relations and derived indexes, with
+the web app as the export's index.html. Refusals keep the served head. With
+the databases, sources and artifact stores renamed offline, Chromium on a
+plain static GET server opens the app, reads one old run from its index leaf
+and its pack, opens the engine run's timeline, attempts and DATA inputs,
+finds one stock run ID in two deployments and the engine run by its ID,
+inspects civil-day partitions, follows three lineage hops, opens a worker,
+refuses a damaged pack, and runs the app's full real-export journey with axe
+in both themes.
 """
 
 import argparse
@@ -56,10 +59,9 @@ def enrich(rows):
 def report(rows, base):
     return rows + base
 """
-# A plain DAG runs on the execution engine, whose store `export-workspace`
-# does not read (`flow catalog export-engine` publishes it). Budgets at their
-# default values keep this stock source on its old route, unchanged otherwise.
-STOCK_DAG = DAG + 'budgets = {"task_ms": 600000, "exchange_ms": 5000, "staging_ms": 30000}\n'
+# The plain DAG runs on the execution engine; `export-workspace` reads its
+# store beside the old-route stores of the other sources.
+DAG_TASKS = ("clean", "enrich", "extract", "report")
 DAYS = ("civil-day:1730592000", "civil-day:1730764800")
 
 
@@ -86,7 +88,8 @@ def build_sources(flow, work):
     week.mkdir(mode=0o700)
     ordinary_weekly_window.exercise(week, flow, env, publication="candidate")
     sources = {"week": week / "original.sqlite", "held": week / "partial.sqlite"}
-    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", STOCK_DAG, "run")):
+    runs = {}
+    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", DAG, "run")):
         state = work / name
         state.mkdir(mode=0o700)
         source = state / "tasks.py"
@@ -98,11 +101,13 @@ def build_sources(flow, work):
             args += ["--artifact-root", state / "cas"]
         report = json.loads(call(*args).stdout)
         if verb == "run":
-            assert {t: r["status"] for t, r in report["tasks"].items()} == dict.fromkeys(
-                ("clean", "enrich", "extract", "report"), "succeeded"), report
+            assert report["route"] == "engine" and report["state"] == "succeeded", report
+            assert {t: r["state"] for t, r in report["tasks"].items()} == dict.fromkeys(
+                DAG_TASKS, "succeeded"), report
+            runs[name] = report["run"]
         source.rename(state / "offline.py")
         sources[name] = db
-    return call, sources
+    return call, sources, runs
 
 
 def export(call, catalog, dbs, *, error=None):
@@ -114,7 +119,7 @@ def export(call, catalog, dbs, *, error=None):
     return json.loads(result.stdout)
 
 
-def check_export(catalog, sources, reply):
+def check_export(catalog, sources, runs, reply):
     ex = Export(catalog)
     root, data = ex.root, ex.data
     assert data["format"]["version"] == "2.0" and data["captured_at"].endswith("Z")
@@ -142,11 +147,12 @@ def check_export(catalog, sources, reply):
     # No invocation or attempt collections: both are reached through runs.
     assert "invocations" not in data["collections"] and "attempts" not in data["collections"]
     assert "invocations" not in data["derived"]["id_index"]
-    # Four databases reuse two stock run IDs; the deployment tells them apart.
-    runs = ex.collection("runs")
-    assert sorted((r["deployment"]["id"], r["id"]) for r in runs) == sorted([
+    # Two old-route databases reuse one stock run ID; the deployment tells
+    # them apart. The engine names its run.
+    exported = ex.collection("runs")
+    assert sorted((r["deployment"]["id"], r["id"]) for r in exported) == sorted([
         (inc["week"], "local-preview-v1"), (inc["held"], "local-preview-v1"),
-        (inc["dag"], "local-preview-v1"), (inc["chain"], "local-materialization-v1")])
+        (inc["dag"], runs["dag"]), (inc["chain"], "local-materialization-v1")])
     invocations = ex.invocations()
     assert len(invocations) == 5 + 5 + 3 + 4
     attempts = ex.attempts()
@@ -193,9 +199,20 @@ def check_export(catalog, sources, reply):
         assert edge["evidence"]["kind"] == "data_input"
         target = edge["from"]
     assert [h["task"] for h in hops] == ["totals", "prepare", "raw"]
-    dag_rev = next(i["revision"] for i in invocations if i["deployment"]["id"] == inc["dag"])
-    report = ex.get("invocations", inv(inc["dag"], "local-preview-v1", dag_rev, "report"))
-    assert sorted(e["from"]["task"] for e in ex.related(report, "inputs")) == ["enrich", "extract"]
+    # The engine run: its status, every task's accepted attempt and outcome,
+    # and its DATA inputs as execution lineage.
+    engine = ex.get("runs", {"type": "run", "id": runs["dag"], "deployment": inc["dag"]})
+    assert engine["status"] == "succeeded", engine
+    dag = {i["task"]: i for i in invocations if i["deployment"]["id"] == inc["dag"]}
+    assert sorted(dag) == list(DAG_TASKS) and all(i["status"] == "succeeded" for i in dag.values()), dag
+    dag_attempts = [a for a in attempts if a["deployment"]["id"] == inc["dag"]]
+    assert len(dag_attempts) == 4 and all(a["status"] == "succeeded" and a["accepted"] for a in dag_attempts)
+    dag_rev = dag["report"]["revision"]
+    report = ex.get("invocations", inv(inc["dag"], runs["dag"], dag_rev, "report"))
+    inputs = ex.related(report, "inputs")
+    assert sorted((e["from"]["task"], e["evidence"]["parameter"]) for e in inputs) == [
+        ("enrich", "rows"), ("extract", "base")], inputs
+    assert all(e["layer"] == "execution" for e in inputs)
     # One run's resource and relations are one pack.
     chain = ex.get("runs", {"type": "run", "id": "local-materialization-v1", "deployment": inc["chain"]})
     assert chain["links"]["invocations"]["pack"] == chain["links"]["attempts"]["pack"]
@@ -203,10 +220,10 @@ def check_export(catalog, sources, reply):
 
 
 def publish(flow, work, catalog):
-    call, sources = build_sources(flow, work)
+    call, sources, runs = build_sources(flow, work)
     dbs = list(sources.values())
     first = export(call, catalog, dbs)
-    view = check_export(catalog, sources, first)
+    view = check_export(catalog, sources, runs, first)
     generations = set((catalog / "generations").iterdir())
     # Refusals leave the served head and generation set unchanged.
     for args, error in (
@@ -223,14 +240,14 @@ def publish(flow, work, catalog):
     # Re-export of unchanged evidence (as after an interrupted publication)
     # reads fresh snapshots and seals the same selected cut, no new rows.
     again = export(call, catalog, list(reversed(dbs)))
-    replay = check_export(catalog, sources, again)
+    replay = check_export(catalog, sources, runs, again)
     assert again["generation"] != first["generation"]
     assert replay[1]["data"]["cut"] == view[1]["data"]["cut"] | {"sources": [
         s | {"captured_at": r["captured_at"]} for s, r in zip(view[1]["data"]["cut"]["sources"], replay[1]["data"]["cut"]["sources"])]}
     # Stop RustFlow's evidence: every database, source and artifact store offline.
     for name in ("week", "chain", "dag"):
         (work / name).rename(work / f"{name}-offline")
-    return replay
+    return (*replay, runs)
 
 
 def visit(s, hash_):
@@ -244,7 +261,7 @@ def generation_files(seen):
     return [path.split("?")[0] for _, path in seen if "/generations/" in path]
 
 
-def journey(catalog, root, inc, hops, evidence):
+def journey(catalog, root, inc, hops, runs, evidence):
     """App journeys on the served export, GET-only and same-origin."""
     ex = Export(catalog)
     data = root["data"]
@@ -279,11 +296,33 @@ def journey(catalog, root, inc, hops, evidence):
             assert len(fetched) <= 5 and packs[0] in run_leaves, fetched
             assert chain["links"]["attempts"]["pack"] in packs, fetched
 
-            # One stock run ID, three deployments: search lists each.
+            # The engine run: its timeline, one accepted attempt per task
+            # and the report task's two DATA inputs.
+            visit(s, f"#/runs/{runs['dag']}?d={inc['dag']}")
+            browser_test.wait_ready(page, runs["dag"])
+            expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
+            for task in DAG_TASKS:
+                expect(main).to_contain_text(task)
+            expect(page.locator("main p").first).to_contain_text("Succeeded")
+            s.shot("engine-run")
+            page.locator(".gantt button.bar, main table button.link-btn").first.click()
+            expect(page.locator(".attempt h3")).to_be_visible()
+            s.shot("engine-attempt")
+            visit(s, f"#/tasks/report?d={inc['dag']}")
+            browser_test.wait_ready(page, "report")
+            inputs = page.locator("section.card", has=page.get_by_role("heading", name="Inputs and outputs"))
+            for upstream in ("enrich", "extract"):
+                expect(inputs.get_by_role("link", name=upstream, exact=True).first).to_be_visible()
+            s.shot("engine-task")
+
+            # One stock run ID in two old-route deployments: search lists
+            # each; the engine run is found by its own ID.
             page.keyboard.press("/")
             box = page.get_by_role("combobox", name="Search")
             box.fill("local-preview-v1")
-            expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(3)
+            expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(2)
+            box.fill(runs["dag"])
+            expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(1)
             page.keyboard.press("Escape")
 
             # Civil-day partitions of the weekly asset.
@@ -348,10 +387,10 @@ def browse(flow, work, evidence):
     host = work / "http"
     catalog = host / "catalog"
     catalog.mkdir(parents=True)
-    raw, root, inc, hops = publish(flow, work, catalog)
+    raw, root, inc, hops, runs = publish(flow, work, catalog)
     # Keep the export as published, before any journey or tamper check.
     shutil.copytree(catalog, evidence / "export", dirs_exist_ok=True)
-    journey(catalog, root, inc, hops, evidence)
+    journey(catalog, root, inc, hops, runs, evidence)
     # The app's full real-export journey and axe, light and dark.
     report = browser_test.real(argparse.Namespace(export=catalog, evidence=evidence, label="sqlite"))
     (evidence / "real-sqlite.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
@@ -371,10 +410,12 @@ def main():
         work = Path(scratch) / "work"
         work.mkdir()
         browse(flow, work, evidence)
-    print("PASS installed SQLite: one rustflow.read/2 workspace export from four stock databases; refusals "
-          "preserve the head; with sources offline, the GET-only web app read one old run from its index leaf "
-          "and pack, found one run ID in three deployments, showed two civil-day partitions, followed three "
-          "lineage hops, refused a damaged pack and passed the real-export journey with axe.")
+    print("PASS installed SQLite: one rustflow.read/2 workspace export from three old-route databases and one "
+          "execution-engine database; refusals preserve the head; with sources offline, the GET-only web app "
+          "read one old run from its index leaf and pack, showed the engine run's timeline, attempts and DATA "
+          "inputs, found one stock run ID in two deployments and the engine run by its ID, showed two civil-day "
+          "partitions, followed three lineage hops, refused a damaged pack and passed the real-export journey "
+          "with axe.")
 
 
 if __name__ == "__main__":

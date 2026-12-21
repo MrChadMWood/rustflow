@@ -3,18 +3,20 @@
 Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_postgres_test.py WHEEL [--evidence DIR]
 
 The exact wheel, in a fresh virtual environment, runs two operator-approved
-four-task DAG runs in one PostgreSQL 16.4 database and the stock ordinary run
-and dependent scalar materialization chain in their own dedicated databases.
-`flow catalog export-workspace-postgres` reads every run of the three through
-SELECT-only Unix-socket logins, each database in one read-only snapshot, and
+four-task DAG runs (old route) and then one plain `flow run` of the same DAG
+(execution engine) in one PostgreSQL 16.4 database, a plain engine run in a
+second database and a dependent scalar materialization chain (old route) in a
+third. `flow catalog export-workspace-postgres` reads four deployments, one
+profile each (the mixed database has an old-route and an engine deployment),
+through SELECT-only Unix-socket logins, each in one read-only snapshot, and
 seals one generation of packs with the web app as its index.html. Refusals
 keep the previous head and leave the database dump unchanged. With the
 container stopped, Chromium on a plain static GET server reads one old run
-from its index leaf and pack, searches runs and tasks, opens the materialized
-asset by its key, follows three retained predecessor hops and runs the app's
-full real-export journey with axe in both themes. The stock run and the
-materialization chain export the same DATA routes as on SQLite: the stock
-run's sealed ordinary input bindings and the chain's named supplied inputs.
+from its index leaf and pack, opens an engine run, searches runs and tasks,
+opens the materialized asset by its key, follows three retained predecessor
+hops and runs the app's full real-export journey with axe in both themes.
+The engine runs and the materialization chain export the same DATA routes as
+on SQLite: the engine runs' named inputs and the chain's named supplied inputs.
 """
 
 import argparse
@@ -35,9 +37,14 @@ from local_preview import require  # noqa: E402
 from postgres_preview import Journey  # noqa: E402
 from preview_matrix import POSTGRES_IMAGE  # noqa: E402
 from read_model import HEAD, Export  # noqa: E402
-from workspace_sqlite_test import DAG, STOCK_DAG, generation_files, visit  # noqa: E402
+from workspace_sqlite_test import DAG, DAG_TASKS, generation_files, visit  # noqa: E402
 
 DATABASES = ("ws_approved", "ws_chain", "ws_stock")
+# One profile per deployment: ws_approved holds an old-route and an engine
+# deployment; ws_engine names the engine one.
+DEPLOYMENTS = (("ws_approved", "flow_native_v1"), ("ws_engine", "flow_native_v2"),
+               ("ws_chain", "flow_native_v1"), ("ws_stock", "flow_native_v2"))
+DATABASE = {"ws_engine": "ws_approved"}
 READER = "stopped_ancestry_reader"
 UNAVAILABLE = "CATALOG_SELECTION_UNAVAILABLE"
 
@@ -52,11 +59,12 @@ def provision_reader(pg, databases):
     ])
     pg.sql("postgres", f"CREATE ROLE {READER} LOGIN")
     for db in databases:
-        pg.sql(db, f"""
-            REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC;
-            GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
-            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO {READER}
-        """)
+        pg.sql(db, f"REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC")
+        for schema in {s for d, s in DEPLOYMENTS if DATABASE.get(d, d) == db}:
+            pg.sql(db, f"""
+                GRANT USAGE ON SCHEMA {schema} TO {READER};
+                GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO {READER}
+            """)
     return uid
 
 
@@ -68,10 +76,6 @@ def produce(pg):
     cas.mkdir(mode=0o700)
     dag = cwd / "dag.py"
     dag.write_text(DAG, encoding="utf-8")
-    # The stock source keeps its old route (see STOCK_DAG); approved runs
-    # take the plain DAG.
-    stock = cwd / "stock.py"
-    stock.write_text(STOCK_DAG, encoding="utf-8")
     chain = cwd / "chain.py"
     chain.write_text(CHAIN, encoding="utf-8")
 
@@ -82,7 +86,10 @@ def produce(pg):
     for db in DATABASES:
         pg.sql("postgres", f"CREATE DATABASE {db}")
     flow("ws_chain", "materialize", chain, "--artifact-root", cas, "--postgres")
-    flow("ws_stock", "run", stock, "--postgres", "--workers", "2")
+    # A plain run takes the execution engine, with two concurrent task bodies.
+    report = flow("ws_stock", "run", dag, "--postgres", "--workers", "2")
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"ws_stock: {report}")
+    runs = {"ws_stock": report["run"]}
     for name in ("nightly", "adhoc"):
         approval = flow("ws_approved", "runs", "approve", dag, "--run", name, "--postgres")["approval"]
         require(approval["state"] == "approved", f"{name} not approved")
@@ -91,12 +98,17 @@ def produce(pg):
     for name in ("nightly", "adhoc"):
         tasks = report["runs"][name]["tasks"]
         require(len(tasks) == 4 and all(t["succeeded"] for t in tasks.values()), f"{name} incomplete")
+    # A plain run beside the approved runs: the engine's schema in the same
+    # database as the old route's.
+    report = flow("ws_approved", "run", dag, "--postgres")
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"ws_approved: {report}")
+    runs["ws_engine"] = report["run"]
     deployments = {}
-    for db in DATABASES:
+    for name, schema in DEPLOYMENTS:
         namespace, incarnation = pg.sql(
-            db, "SELECT namespace || ' ' || incarnation FROM flow_native_v1.deployment").split()
-        deployments[db] = {"namespace": namespace, "incarnation": incarnation}
-    return cwd, deployments
+            DATABASE.get(name, name), f"SELECT namespace || ' ' || incarnation FROM {schema}.deployment").split()
+        deployments[name] = {"namespace": namespace, "incarnation": incarnation}
+    return cwd, deployments, runs
 
 
 def export(pg, destination, profiles, error=None):
@@ -105,7 +117,7 @@ def export(pg, destination, profiles, error=None):
     return None if error is not None else json.loads(out)
 
 
-def check_export(catalog, deployments):
+def check_export(catalog, deployments, engine_runs):
     ex = Export(catalog)
     root, data = ex.root, ex.data
     for name in browser_test.APP_FILES:
@@ -118,16 +130,19 @@ def check_export(catalog, deployments):
     assert all(s["backend"] == "postgres" for s in cuts)
     # The same DATA routes as SQLite; approved runs keep their predecessors.
     assert by[inc["ws_approved"]]["input_route"] == "retained_predecessors"
-    assert by[inc["ws_stock"]]["input_route"] == "ordinary_inputs"
     assert by[inc["ws_chain"]]["input_route"] == "materialization_dag"
     assert by[inc["ws_approved"]]["counts"]["runs"] == 2 and by[inc["ws_approved"]]["counts"]["invocations"] == 8
-    assert by[inc["ws_stock"]]["counts"]["runs"] == 1 and by[inc["ws_stock"]]["counts"]["invocations"] == 4
+    for engine in ("ws_engine", "ws_stock"):
+        assert by[inc[engine]]["input_route"] == "ordinary_inputs", by[inc[engine]]
+        assert by[inc[engine]]["counts"]["runs"] == 1 and by[inc[engine]]["counts"]["invocations"] == 4
     runs = ex.collection("runs")
     assert sorted((r["deployment"]["id"], r["id"]) for r in runs) == sorted([
         (inc["ws_approved"], "approved:adhoc"), (inc["ws_approved"], "approved:nightly"),
-        (inc["ws_stock"], "local-preview-v1"), (inc["ws_chain"], "local-materialization-v1")])
+        (inc["ws_engine"], engine_runs["ws_engine"]), (inc["ws_stock"], engine_runs["ws_stock"]),
+        (inc["ws_chain"], "local-materialization-v1")])
+    assert all(r["status"] == "succeeded" for r in runs), runs
     invocations = ex.invocations()
-    assert len(invocations) == 8 + 4 + by[inc["ws_chain"]]["counts"]["invocations"]
+    assert len(invocations) == 8 + 4 + 4 + by[inc["ws_chain"]]["counts"]["invocations"]
     workers = ex.collection("workers")
     assert {w["deployment"]["id"] for w in workers} == set(inc.values())
     assets = ex.collection("assets")
@@ -150,13 +165,17 @@ def check_export(catalog, deployments):
         assert edge["evidence"]["kind"] == "data_input" and edge["layer"] == "execution", edge
         target = edge["from"]
     assert chain == ["totals", "prepare", "raw"], chain
-    stock_rev = next(i["revision"] for i in invocations if i["deployment"]["id"] == inc["ws_stock"])
-    stock = ex.get("invocations", {"type": "invocation", "deployment": inc["ws_stock"],
-                                   "run": "local-preview-v1", "revision": stock_rev, "task": "report"})
-    stock_edges = ex.related(stock, "inputs")
-    assert sorted((e["from"]["task"], e["evidence"]["parameter"]) for e in stock_edges) == [
-        ("enrich", "rows"), ("extract", "base")], stock_edges
-    assert all(e["layer"] == "execution" for e in stock_edges)
+    # Engine runs: every task accepted once, with its named DATA inputs.
+    for engine in ("ws_engine", "ws_stock"):
+        tasks = {i["task"]: i for i in invocations if i["deployment"]["id"] == inc[engine]}
+        assert sorted(tasks) == list(DAG_TASKS) and all(i["status"] == "succeeded" for i in tasks.values())
+        stock = ex.get("invocations", {"type": "invocation", "deployment": inc[engine],
+                                       "run": engine_runs[engine], "revision": tasks["report"]["revision"],
+                                       "task": "report"})
+        stock_edges = ex.related(stock, "inputs")
+        assert sorted((e["from"]["task"], e["evidence"]["parameter"]) for e in stock_edges) == [
+            ("enrich", "rows"), ("extract", "base")], stock_edges
+        assert all(e["layer"] == "execution" for e in stock_edges)
     nightly = [i for i in invocations if i["run"]["id"] == "approved:nightly"]
     revision = nightly[0]["revision"]
     ref = lambda task: {"type": "invocation", "deployment": inc["ws_approved"], "run": "approved:nightly",
@@ -170,25 +189,26 @@ def check_export(catalog, deployments):
 
 
 def journey(pg, work):
-    cwd, deployments = produce(pg)
+    cwd, deployments, engine_runs = produce(pg)
     uid = provision_reader(pg, DATABASES)
     host = work / "http"
     catalog = host / "catalog"
     catalog.mkdir(parents=True, mode=0o700)
     profiles = []
-    for db in DATABASES:
-        path = cwd / f"{db}.json"
+    for name, _ in DEPLOYMENTS:
+        path = cwd / f"{name}.json"
         path.touch(mode=0o600)
-        profile = dict(version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432, database=db,
-                       reader_role=READER, namespace=deployments[db]["namespace"],
-                       deployment_incarnation=deployments[db]["incarnation"])
+        profile = dict(version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432,
+                       database=DATABASE.get(name, name), reader_role=READER,
+                       namespace=deployments[name]["namespace"],
+                       deployment_incarnation=deployments[name]["incarnation"])
         path.write_text(json.dumps(profile), encoding="utf-8")
         profiles.append((path, profile))
     paths = [path for path, _ in profiles]
     before = {db: pg.snapshot(db) for db in DATABASES}
     first = export(pg, catalog, paths)
     raw = (catalog / HEAD).read_bytes()
-    root, asset, key, hops = check_export(catalog, deployments)
+    root, asset, key, hops = check_export(catalog, deployments, engine_runs)
     assert root["generation"] == first["generation"]
     generations = set((catalog / "generations").iterdir())
     # One stale incarnation, a wrong role or a duplicate refuses the whole
@@ -197,6 +217,11 @@ def journey(pg, work):
     stale.touch(mode=0o600)
     stale.write_text(json.dumps(dict(profiles[0][1], deployment_incarnation="0" * 32)), encoding="utf-8")
     export(pg, catalog, [*paths[1:], stale], error=UNAVAILABLE)
+    # A profile pins its deployment, engine or old route, by namespace too.
+    other = cwd / "other.json"
+    other.touch(mode=0o600)
+    other.write_text(json.dumps(dict(profiles[1][1], namespace="workspace:other")), encoding="utf-8")
+    export(pg, catalog, [paths[0], other, *paths[2:]], error=UNAVAILABLE)
     role = cwd / "role.json"
     role.touch(mode=0o600)
     role.write_text(json.dumps(dict(profiles[0][1], reader_role="postgres")), encoding="utf-8")
@@ -206,15 +231,16 @@ def journey(pg, work):
     # Republication reads fresh snapshots and seals the same selected cut.
     again = export(pg, catalog, list(reversed(paths)))
     assert again["generation"] != first["generation"]
-    replay, *_ = check_export(catalog, deployments)
+    replay, *_ = check_export(catalog, deployments, engine_runs)
     assert replay["data"]["cut"]["digest"] == root["data"]["cut"]["digest"]
     for db in DATABASES:
         assert pg.snapshot(db) == before[db], f"export modified {db}"
     old = deployments["ws_approved"]["incarnation"]
-    return (catalog / HEAD).read_bytes(), replay, asset, key, hops, old
+    engine = (engine_runs["ws_engine"], deployments["ws_engine"]["incarnation"])
+    return (catalog / HEAD).read_bytes(), replay, asset, key, hops, old, engine
 
 
-def browse(host, raw, root, asset, key, hops, inc, evidence):
+def browse(host, raw, root, asset, key, hops, inc, engine, evidence):
     catalog = host / "catalog"
     # Keep the export as published, before the journeys.
     shutil.copytree(catalog, evidence / "export", dirs_exist_ok=True)
@@ -248,13 +274,25 @@ def browse(host, raw, root, asset, key, hops, inc, evidence):
             assert len(fetched) <= 5 and packs[0] in run_leaves, fetched
             assert adhoc["links"]["attempts"]["pack"] in packs, fetched
 
+            # The engine run beside the approved runs in their database.
+            run, deployment = engine
+            visit(s, f"#/runs/{run}?d={deployment}")
+            browser_test.wait_ready(page, run)
+            expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
+            expect(page.locator("main p").first).to_contain_text("Succeeded")
+            for task in DAG_TASKS:
+                expect(main).to_contain_text(task)
+            s.shot("engine-run")
+
             # Runs by whole ID; tasks by name across deployments.
             page.keyboard.press("/")
             box = page.get_by_role("combobox", name="Search")
             box.fill("approved:nightly")
             expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(1)
+            box.fill(run)
+            expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(1)
             box.fill("report")
-            expect(page.get_by_role("option").filter(has_text="task ·")).to_have_count(2)
+            expect(page.get_by_role("option").filter(has_text="task ·")).to_have_count(3)
             page.keyboard.press("Escape")
 
             # The materialized asset by its retained key.
@@ -300,13 +338,14 @@ def main():
         work = Path(directory) / "static"
         work.mkdir(mode=0o700)
         with pg.server(args.image) as version:
-            raw, root, asset, key, hops, inc = journey(pg, work)
+            raw, root, asset, key, hops, inc, engine = journey(pg, work)
         # The PostgreSQL server and every RustFlow process are stopped here.
-        browse(work / "http", raw, root, asset, key, hops, inc, evidence)
-    print(f"PASS installed PostgreSQL {version} rustflow.read/2 workspace export: four runs from three databases, "
-          f"refusals keep the head, the GET-only web app read one old run from its index leaf and pack, searched "
-          f"runs and tasks, opened the asset, followed three predecessor hops and passed the real-export journey "
-          f"with axe: {wheel}")
+        browse(work / "http", raw, root, asset, key, hops, inc, engine, evidence)
+    print(f"PASS installed PostgreSQL {version} rustflow.read/2 workspace export: five runs from four deployments "
+          f"in three databases (one database holds an old-route and an engine deployment), refusals keep the "
+          f"head, the GET-only web app read one old run from its index leaf and pack, opened an engine run, "
+          f"searched runs and tasks, opened the asset, followed three predecessor hops and passed the real-export "
+          f"journey with axe: {wheel}")
 
 
 if __name__ == "__main__":

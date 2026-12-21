@@ -32,7 +32,10 @@ attempts. An engine run is rerun with `flow rerun --parent RUN` and restored
 with `flow restore`; the earlier-path commands refuse an engine SQLite file,
 and the earlier `recovery-*` verbs an engine-only PostgreSQL database
 (`ENGINE_ROUTE_UNAVAILABLE`); plans that use a feature still handled by an
-earlier path keep that path and its fixed-run, fresh-store rules.
+earlier path keep that path and its fixed-run, fresh-store rules. The
+workspace catalog exports (`flow catalog export-workspace` and
+`export-workspace-postgres`) read engine and earlier-path deployments together
+into one catalog.
 [Shared deployments](../runbooks/shared-deployments.md) (stage 4) put one
 engine deployment in one PostgreSQL schema reached over a Unix socket or
 verified TLS: `flow deploy init|status|submit|inspect` operate it and

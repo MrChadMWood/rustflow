@@ -353,19 +353,21 @@ def build_parser():
     export_capture.add_argument("--pins", metavar="PROFILE", required=True)
     export_workspace = catalog_commands.add_parser(
         "export-workspace",
-        help="publish every accepted run of up to eight native SQLite databases as one catalog",
+        help="publish every run of up to eight execution-engine or old-route SQLite databases "
+        "as one catalog",
         allow_abbrev=False,
     )
     export_workspace.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
     export_workspace_postgres = catalog_commands.add_parser(
         "export-workspace-postgres",
-        help="publish every accepted run of up to eight dedicated PostgreSQL deployments as one catalog",
+        help="publish every run of up to eight PostgreSQL deployments (execution-engine or "
+        "old-route, one reader profile each) as one catalog",
         allow_abbrev=False,
     )
     export_workspace_postgres.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_workspace_postgres.add_argument(
-        "profiles", metavar="PROFILE", nargs="+", help="owner-private reader profile"
+        "profiles", metavar="PROFILE", nargs="+", help="owner-private reader profile of one deployment"
     )
     export_engine = catalog_commands.add_parser(
         "export-engine",

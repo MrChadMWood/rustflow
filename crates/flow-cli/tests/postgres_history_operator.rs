@@ -94,8 +94,12 @@ fn installed_history_restarts_the_original_bound_batch() {
             .unwrap()
     };
     let source = work.join("history-dag.py");
-    // Default-valued budgets keep the plan on its old route, whose store the
-    // PostgreSQL history outbox and archive read; a plain DAG runs on the engine.
+    // Old-route-only fixture: the PostgreSQL history operator, its archive
+    // and the archive-backed catalog read the old route's outbox. Default-valued
+    // budgets keep this plan there; a plain DAG runs on the execution engine,
+    // whose outbox `flow history export-engine` exports. Stage 8 ports these
+    // readers to the engine; stage 3 moves the budgets facet, so it must
+    // re-seed this fixture or land that port first.
     fs::write(
         &source,
         "from flow_sdk.local import task\n\

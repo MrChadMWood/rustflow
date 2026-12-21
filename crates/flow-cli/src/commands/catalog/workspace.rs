@@ -1636,6 +1636,7 @@ pub(super) fn project(
 }
 
 /// Read every source, each in its own read-only snapshot, before staging.
+/// Execution-engine and old-route databases mix in one selection.
 #[cfg(target_os = "linux")]
 pub(super) fn read_sources(
     dbs: &[OsString],
@@ -1653,6 +1654,12 @@ pub(super) fn read_sources(
                 rustix::process::geteuid().as_raw(),
             )
             .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+        }
+        // An execution-engine deployment is read by the shared v2 reader;
+        // any other file by the old-route store's reader.
+        if let Some(source) = super::engine_source::sqlite(db)? {
+            sources.push(source);
+            continue;
         }
         let store =
             SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;

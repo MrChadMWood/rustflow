@@ -95,11 +95,16 @@ milliseconds named `*_ms` (decision D7).
 
 `flow catalog export-workspace` (SQLite) and `export-workspace-postgres`
 emit, for up to eight native sources of one workspace, each read in one
-read-only snapshot:
+read-only snapshot, the collections below. A source is an execution-engine
+deployment or an old-route store: `export-workspace` reads each SQLite file in
+its format, and a PostgreSQL profile pins one deployment, found in the engine
+schema `flow_native_v2` or the old schema `flow_native_v1`. Engine and
+old-route deployments of one workspace share its namespace and mix in one
+generation.
 
 `flow catalog export-engine DIRECTORY (--db PATH ... | --postgres)` emits the
 same generation from up to eight execution-engine (v2, format 200)
-deployments. One reader in `flow-store-api` (`read::snapshot`) reads runs,
+deployments only. One reader in `flow-store-api` (`read::snapshot`) reads runs,
 invocations, edges, attempts, acceptances and output metadata with the same
 statements on SQLite and PostgreSQL; only that source changed, so the web app
 is unchanged. Engine invocation states map directly to the public statuses

@@ -1,8 +1,10 @@
 """Shared installed helpers: export one store's workspace catalog and project it.
 
-`export_sqlite` runs `flow catalog export-workspace` over one SQLite store;
-`export_postgres` provisions a SELECT-only login on the fixture's private
-socket and runs `flow catalog export-workspace-postgres` over one database.
+`export_sqlite` runs `flow catalog export-workspace` over one SQLite store
+(execution-engine or old-route); `export_postgres` provisions a SELECT-only
+login on the fixture's private socket and runs `flow catalog
+export-workspace-postgres` over one database, one profile per deployment it
+holds (the execution engine's and the old route's schema may share it).
 `projection` reads the sealed rustflow.read/2 generation (gzip packs, through
 the verifying reader the web app journeys use) and keeps the backend-neutral
 facts of every run, invocation, lineage edge, asset, materialization and
@@ -21,6 +23,7 @@ sys.path.insert(0, str(ROOT / "web" / "app" / "tests"))
 from read_model import Export  # noqa: E402
 
 READER = "workspace_export_reader"
+SCHEMAS = ("flow_native_v1", "flow_native_v2")
 
 
 def export_sqlite(flow, cwd, env, destination, *stores):
@@ -43,27 +46,33 @@ def provision_postgres_reader(journey, database):
     exists = journey.sql("postgres", f"SELECT count(*) FROM pg_roles WHERE rolname = '{READER}'")
     if int(exists) == 0:
         journey.sql("postgres", f"CREATE ROLE {READER} LOGIN")
-    journey.sql(database, f"""
-        REVOKE CREATE,TEMPORARY ON DATABASE {database} FROM PUBLIC;
-        GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
-        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO {READER}
-    """)
-    return uid
+    journey.sql(database, f"REVOKE CREATE,TEMPORARY ON DATABASE {database} FROM PUBLIC")
+    schemas = [schema for schema in SCHEMAS
+               if journey.sql(database, f"SELECT to_regnamespace('{schema}') IS NOT NULL").strip() == "t"]
+    for schema in schemas:
+        journey.sql(database, f"""
+            GRANT USAGE ON SCHEMA {schema} TO {READER};
+            GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO {READER}
+        """)
+    return uid, schemas
 
 
 def export_postgres(journey, database, cwd, destination):
-    uid = provision_postgres_reader(journey, database)
-    namespace, incarnation = journey.sql(
-        database, "SELECT namespace || ' ' || incarnation FROM flow_native_v1.deployment").split()
-    profile = Path(cwd) / f"{database}-reader.json"
-    profile.touch(mode=0o600)
-    profile.write_text(json.dumps(dict(
-        version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
-        database=database, reader_role=READER, namespace=namespace,
-        deployment_incarnation=incarnation)), encoding="utf-8")
+    uid, schemas = provision_postgres_reader(journey, database)
+    profiles = []
+    for schema in schemas:
+        namespace, incarnation = journey.sql(
+            database, f"SELECT namespace || ' ' || incarnation FROM {schema}.deployment").split()
+        profile = Path(cwd) / f"{database}-{schema}-reader.json"
+        profile.touch(mode=0o600)
+        profile.write_text(json.dumps(dict(
+            version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
+            database=database, reader_role=READER, namespace=namespace,
+            deployment_incarnation=incarnation)), encoding="utf-8")
+        profiles.append(profile)
     destination.mkdir(mode=0o700)
     return json.loads(journey.command("workspace export", [
-        journey.flow, "catalog", "export-workspace-postgres", destination, profile], cwd=cwd))
+        journey.flow, "catalog", "export-workspace-postgres", destination, *profiles], cwd=cwd))
 
 
 # Run-local identities; a deployment differs per backend. Instants (`*_at`)

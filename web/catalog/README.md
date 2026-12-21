@@ -29,17 +29,28 @@ published selection, with no live fallback.
 
 ## Export a multi-run workspace catalog
 
-Stock local databases each hold one run, and every one reuses the same run ID
-(`local-preview-v1`, `local-materialization-v1`). To search runs and assets,
-inspect partitions and follow lineage across several of them, publish one
-workspace catalog from up to eight owner-private native SQLite databases of the
-same workspace, then open it in a browser:
+A plain `flow run` runs on the execution engine, and one engine database holds
+every run made with it, each under its own run ID. Plans that keep an old route
+(artifact roots, assets, placement, ...) use a database per run, and every one
+reuses the same run ID (`local-preview-v1`, `local-materialization-v1`). To
+search runs and assets, inspect partitions and follow lineage across several
+databases of either kind, publish one workspace catalog from up to eight
+owner-private native SQLite databases of the same workspace, then open it in a
+browser:
 
 ```sh
 mkdir snapshot
-flow catalog export-workspace snapshot week.sqlite chain.sqlite dag.sqlite
+flow catalog export-workspace snapshot runs.sqlite week.sqlite chain.sqlite
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
+
+Each file is read in its own format. An execution-engine database exports
+every run with its status, every task's attempts and accepted outcome, its
+named DATA inputs as `data_input` edges (`input_route` `ordinary_inputs`), its
+workers and the declared asset roles of its plans; the engine records no
+materializations, partitions, checks, recovery holds or automations yet. Engine
+and old-route deployments of one workspace share its namespace, so they seal
+into one generation.
 
 Each source is read in **one read-only snapshot** and pinned on the export
 root by its deployment incarnation and SHA-256 read cut. The sources are
@@ -79,25 +90,31 @@ index packs and the run's pack, never the whole export.
 
 ### From one PostgreSQL deployment
 
-A dedicated PostgreSQL database holds the stock run, the materialization chain
-or several operator-approved `approved:<name>` runs. Publish every accepted run
-of up to eight such databases of one workspace as one catalog, each through an
-owner-private SELECT-only Unix-socket reader profile like the one used by
-`export-postgres` (`version`, `socket_dir`, `socket_owner_uid`, `port`,
-`database`, `reader_role`, `namespace`, `deployment_incarnation`, nothing
-else):
+A PostgreSQL database holds the execution engine's deployment (schema
+`flow_native_v2`: every plain `flow run --postgres`), an old-route deployment
+(schema `flow_native_v1`: a materialization chain or several operator-approved
+`approved:<name>` runs), or both. Publish every run of up to eight such
+deployments of one workspace as one catalog, each through an owner-private
+SELECT-only Unix-socket reader profile like the one used by `export-postgres`
+(`version`, `socket_dir`, `socket_owner_uid`, `port`, `database`,
+`reader_role`, `namespace`, `deployment_incarnation`, nothing else). The
+profile's namespace and incarnation pin one deployment, read from the
+`deployment` table of its schema; a database with both schemas takes one
+profile for each, and the reader role needs `USAGE` and `SELECT` on each schema
+it reads:
 
 ```sh
-flow catalog export-workspace-postgres snapshot /abs/approved.json /abs/stock.json
+flow catalog export-workspace-postgres snapshot /abs/approved.json /abs/engine.json
 ```
 
-All runs of one database are read in one `REPEATABLE READ` read-only
+All runs of one deployment are read in one `REPEATABLE READ` read-only
 transaction that first checks the exact active deployment, so each source is
 one consistent cut across its runs; the same source bounds apply. A
-wrong incarnation, a role that cannot connect or a duplicate source refuses the
-whole export and keeps the head. Each source reads the same routes as its
-SQLite counterpart. A stock run with sealed ordinary input bindings exports
-named `data_input` edges (`input_route` `ordinary_inputs`). A dependent
+wrong namespace or incarnation, a role that cannot connect or a duplicate
+source refuses the whole export and keeps the head. Each source reads the same
+routes as its SQLite counterpart. Engine runs export as on SQLite, with named
+`data_input` edges (`input_route` `ordinary_inputs`), as does an old-route
+stock run with sealed ordinary input bindings. A dependent
 materialization chain names its asset by its key, unpartitioned, and exports
 its supplied inputs as `data_input` edges (`materialization_dag`). The
 recorded plan budgets of a stock run are on its run. Other databases,

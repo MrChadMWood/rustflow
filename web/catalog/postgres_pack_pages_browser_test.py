@@ -54,8 +54,12 @@ def publish(journey, row_limits):
     root = journey.root
     journey.sql("postgres", f"CREATE DATABASE {DB}")
     source = root / "history_tasks.py"
-    # Default-valued budgets keep the plan on its old route: PostgreSQL
-    # history export and its pack pages read that route's store.
+    # Old-route-only fixture: PostgreSQL history export, its archive and pack
+    # pages read the old route's outbox. Default-valued budgets keep the plan
+    # there; a plain DAG runs on the execution engine, whose outbox `flow
+    # history export-engine` exports. Stage 8 ports these readers to the
+    # engine; stage 3 moves the budgets facet, so it must re-seed this fixture
+    # or land that port first.
     source.write_text("from flow_sdk.local import task\n" + "".join(
         f"@task\ndef item_{i:02d}():\n    return {i}\n" for i in range(64)
     ) + 'budgets = {"task_ms": 600000, "exchange_ms": 5000, "staging_ms": 30000}\n')
