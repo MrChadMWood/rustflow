@@ -1,6 +1,7 @@
 # Use tools/public_docs.py to stage the explicitly maintained pages first.
 [project]
-site_name = "RustFlow documentation"
+site_name = "RustFlow Alpha Preview"
+site_description = "Run Python data workflows locally and keep the work that already finished."
 docs_dir = "pages"
 site_dir = "site"
 use_directory_urls = false
@@ -8,6 +9,34 @@ extra_css = ["stylesheets/extra.css"]
 
 [project.theme]
 font = false
+features = [
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "search.highlight",
+]
+
+# Follow the reader's system preference, with a toggle in the header.
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "deep orange"
+accent = "deep orange"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "deep orange"
+accent = "deep orange"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
 
 [project.validation]
 invalid_links = true

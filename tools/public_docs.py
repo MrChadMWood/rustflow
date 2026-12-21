@@ -60,8 +60,46 @@ PUBLIC_ASSETS = (
     "stylesheets/extra.css",
 )
 MEMORY_PROJECT = "rustflow-public-docs"
-# The generated reference group follows the tutorials in the navigation.
-NAV_REFERENCE_AFTER = "tutorials/world-bank-etl.md"
+# Top-level navigation tabs and the public pages under each, in order. Every
+# public page appears in exactly one section; GENERATED marks where the
+# generated reference pages go.
+GENERATED = None
+NAV_SECTIONS = {
+    "Home": ["index.md"],
+    "Get started": [
+        "get-started/why.md",
+        "get-started/install.md",
+        "get-started/concepts.md",
+        "tutorials/first-workflow.md",
+        "tutorials/world-bank-etl.md",
+    ],
+    "Guides": [
+        "runbooks/ordinary-yaml.md",
+        "runbooks/control-dag.md",
+        "runbooks/ordinary-resume.md",
+        "runbooks/ordinary-retry.md",
+        "runbooks/ordinary-rerun.md",
+        "runbooks/ordinary-cancel.md",
+        "runbooks/ordinary-recovery.md",
+        "runbooks/local-sensor-evaluation.md",
+        "runbooks/postgres-preview.md",
+        "runbooks/ordinary-placement.md",
+        "runbooks/shared-deployments.md",
+        "runbooks/local-preview.md",
+        "screenshots/README.md",
+    ],
+    "Reference": [GENERATED, "reference/glossary.md"],
+    "Project": [
+        "roadmap.md",
+        "development/build-and-test.md",
+        "architecture/engine.md",
+        "adr/sdk-first.md",
+        "adr/native-acceptance.md",
+        "adr/operational-profiles.md",
+        "adr/lifecycle-authority.md",
+        "adr/identity-and-compatibility.md",
+    ],
+}
 SNIPPET = re.compile(r'^[ \t]*-+8<-+[ \t]+"([^"\n]+)"[ \t]*$', re.MULTILINE)
 
 
@@ -958,8 +996,7 @@ def check_terms(root):
     texts["README.md"] = read_source(root, "README.md").decode()
     if problems := term_problems(texts):
         raise ValueError(
-            f"internal terms in published text ({TERM_ADVICE}):\n"
-            + "\n".join(problems)
+            f"internal terms in published text ({TERM_ADVICE}):\n" + "\n".join(problems)
         )
 
 
@@ -1138,6 +1175,25 @@ def toml_nav(items, indent="  "):
     return ",\n".join(rendered)
 
 
+def site_nav(reference_nav):
+    """The navigation tabs: each section's titled pages, in NAV_SECTIONS order."""
+    titles = {page: title for title, page in PUBLIC_PAGES.items()}
+    placed = [page for pages in NAV_SECTIONS.values() for page in pages if page]
+    if sorted(placed) != sorted(titles):
+        raise ValueError("NAV_SECTIONS must place every public page exactly once")
+    nav = []
+    for section, pages in NAV_SECTIONS.items():
+        items = []
+        for page in pages:
+            if page is GENERATED:
+                items.extend(reference_nav)
+            else:
+                items.append((titles[page], page))
+        # A section of one page, such as Home, is a plain tab.
+        nav.append(items[0] if len(items) == 1 else (section, items))
+    return nav
+
+
 def build_site(root, run):
     _, reference_nav = check_generated(root)
     check_terms(root)
@@ -1159,11 +1215,7 @@ def build_site(root, run):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(read_source(root, name))
 
-    nav = []
-    for title, page in PUBLIC_PAGES.items():
-        nav.append((title, page))
-        if page == NAV_REFERENCE_AFTER:
-            nav.append(("Reference", reference_nav))
+    nav = site_nav(reference_nav)
     config = read_source(root, "tools/docs_site/zensical.toml").decode()
     (run / "zensical.toml").write_text(
         config.replace(
