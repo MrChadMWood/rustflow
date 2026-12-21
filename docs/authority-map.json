@@ -143,12 +143,6 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/PROJECT_REVIEW.md",
-      "role": "CURRENT_REPLACEMENT",
-      "original_sha256": "5f268df2201167c855f56dad81f1d44a1240df66026f80c5b3d75e6d3afed584",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/adr/identity-and-compatibility.md",
       "role": "CURRENT_REPLACEMENT",
       "original_sha256": "e7c5e864091bb5602647d8e746b588baefe386e0a82031ae6b05f20e0b1c912b",
@@ -185,51 +179,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/decisions/LF-T010-passive-diagnostic-envelope.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "85c797d2c2eeafe984580caa2282584efe6531490d0ed853c302e3ca7c4c0c5a",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/LF-T011-authoring-diagnostic-envelope.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "1533dbc03501a0be2f1881e47178c60666e3cd6adad849c96c78e371f57c1a67",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/decisions/README.md",
       "role": "CURRENT_REPLACEMENT",
       "original_sha256": "823ca624ed08cd995e0cb090b4c0f8eb836a4ad1d8f7d672001f4d61739215f6",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/ADOPTION.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "b1b3925eaa437f61972752db3b3ab1ede74d3f22db333ef995cfca56bed1e658",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/CORRECTIVE_REVIEW.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "945803bce52bcb87fe3e1bf846ed61e45afde773b27cc8a491f11dc60dd7b525",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/CURRENT_STATE_REVIEW.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "51cc27400099108b2d767890954153e5d5f45e5e8908f6f09a791b25d737130c",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/ENGINEERING_CONTRACTS.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "b687a23ff0432c866b82859310ec3cde4b91d3cebfcc954bc92cf28943c0b777",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/IMPLEMENTATION_PLAN.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "3cf653430e70651ab734ce0ca9943edfaac5ff0969dfda85643d8e76adc8553e",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -239,33 +191,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/decisions/RF-DATAOPS-001/STORAGE_IDENTITY_CORRECTION.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "a114708c82daef8fa44c5de84dc037f73dc11172f978b2c59cda79653804e203",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/WORKFLOW.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "2c653ec7e02a857f9df52cf096fdc06205f99c1b05083ff1f55bd0b73dbbfb43",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/decisions/RF-DATAOPS-001/output-set-schema-adaptation.md",
       "role": "RETIRED_REQUIREMENT_OR_DIARY",
       "original_sha256": "ebc04ab6bf41a67c091b0b6dd1bd23e905bd18e1e472bfd14acacf22b2eadb23",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/reference/README.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "af065fe9fcd7e772f4935603969bc22e20e3191cd9cd5c4a45d3903b908d01ab",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-DATAOPS-001/reference/Rustflow_Full_Release_DataOps_Architecture_Report.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "eff9e4d79194b1f0c9fcd3067a4f865e409213bd37285b8fc1832ef902ba1e89",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -302,24 +230,6 @@
       "path": "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md",
       "role": "IMMUTABLE_REFERENCE_INPUT",
       "original_sha256": "0f3f4a1d5c32796a68f2104daf3c72450bf2737cde76213fa7737b195ed9ac1e",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-SDK-FIRST-002/CONSTRUCTION_MEMBERS.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "f0aae25de3c276383450b255eeabec6074f0ebdb10e7b7ec8f9ee3c95f8e2efd",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-SDK-FIRST-002/DECISION.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "3cca2a552e5e4177ae91b499851d3cbb2693fb90c85d58f64ea4234a93f32524",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-SDK-FIRST-002/FUTURE_RULE_CALENDARS.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "7dce9f37a407be0ebdbab4d82faf5ff8a678be7d7e630553fd331b6a143d9d9c",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -371,24 +281,6 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/decisions/RF-SDK-FIRST-002/WORKFLOW_MEMBERS.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "aba62e4a2f2a2402a1072c3fa269fc5ad1712bc38ecfbbe3bc0561ea3bff5961",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-SDK-FIRST-002/WORKFLOW_REUSE.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "eb60700ea02754e7b47b2cc04ea89b49df331fd07056e5d22f48f4745dd2deef",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/RF-SDK-FIRST-002/WORKFLOW_SELECTION.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "cea84139a7189c0ee5b5b3150dfb30135b11c4953965ed16db71acce1b2c7b52",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/decisions/dependency-preparation.md",
       "role": "RETIRED_REQUIREMENT_OR_DIARY",
       "original_sha256": "fcca3135711b6423c7dccc0d512edebfd6633bb2fbc280c608ade0dba85d7141",
@@ -401,28 +293,10 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/decisions/history/README.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "2bc2bdaf6766fe9432fb8d9195db7812b1f2cd6c8fd97e56f21617cbe9f2266d",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/decisions/history/operator-input-2026-10-17.md",
       "role": "IMMUTABLE_REFERENCE_INPUT",
       "original_sha256": "b264d6a81c48f3300718bb319bdf895e1ab39da537bb83df2a2f99f6a52dce8f",
       "reason": "Exact direction-source bytes hashed by retained B01 diagnostic tooling; no current product authority."
-    },
-    {
-      "path": "docs/decisions/history/workflow-before-functional-breadth-20261115.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "2b51d01d47bafb7315299f2db29fb0fba11a1f653efc9a4fa6bb6e54a47ba661",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/decisions/operator-directions-2026-10-17.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "8b4bde2b30c7914db004b40dcb19df74b659d3a8a245d720c5cc611c4f7c8e5c",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
       "path": "docs/dependencies/asset-serde-feature-review.md",
@@ -473,21 +347,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/development/algorithm-tradeoffs-and-oracles.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "7075f5c86b8b31ecc2850548f0b00ae718f78b29a3dfdcd3845dcb0f5c72a420",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/development/build-and-test.md",
       "role": "CURRENT_REPLACEMENT",
       "original_sha256": "ba7dd23e72a4c55784c08a67094b68971d8ea1fc75f27f535dcea1eb15b23690",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/external-intents.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "e303bfe03005b76d109dc7f96f665ba178793f74461bdb794543dd6bbca5bdf5",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -497,93 +359,9 @@
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
-      "path": "docs/development/lf-dx007-exit-matrix.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "121c433e986733a37e48077beb86444d9fca93b12228eec08a6bf4bc47f9a717",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx008-capacity-account.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "02239b38d46105b104885a7c6ec660bbf552760391b3c44d56d416fce4bd1fe8",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx008-contract-gaps.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "7a930a850b21e595b74be93a87e075d83655e8fa015f01f347cc51599ab687b1",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx008-mapped-inputs.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "8b0c286bdffedef053477a343c7f6a1084521aee0fddb6fcf9bdd1861aa2e82e",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx008-posix-calendars.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "33515173c14da61853e6a956ca4d6ecf3163e29ea43b3e6fa27a869ef6c87e43",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
       "path": "docs/development/lf-dx008-predecessors.md",
       "role": "RETIRED_REQUIREMENT_OR_DIARY",
       "original_sha256": "56e3c43d0e870e56f368ce326adccc244a624d6607b2798ae0c7f2d392463838",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx008-required-window-inputs.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "7f2380c88cee7ac399582ed0acae8492f3a239ed0c79e38cabd4572dbf3605d6",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx009-control-lifecycle.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "5d715a7eef24a272e757c12c3ea55fda11c6137816aac7cc7effc4264e0613d1",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx009-repeat-use.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "76aa3894902c6a649bea87d74ff6d3fde6a9e3113a468751cd9011b8224d3b06",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx009-sealed-expansion.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "d2f9ed540692d7fae6caeedf90619508bd781cde5c37ad5dd0d2eefb4695cbac",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-dx009-unstarted-cancellation.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "d101085859f7f56900cebddf8338ea9764b01b415f8b5b5fa9f451fac414892b",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/lf-t055-local-file-contract-gap.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "f888fa3507608ad9682b5f95ba595dea90621bcab08b69bda6e9dafc1ea35381",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/native-backup-restore.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "2495837b55f4db66886a465830494cc49b20f53851a3444944118386495f8458",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/native-branches.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "3a34a9e4263ad55f9639a6c03a62a59df40bf8717d420645d897e7d82d282a14",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/native-package-smoke.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "c699d094f5671806d90f2a8af7b971d7f7ff07a41dcbad8e23d76b7d967e3a42",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
@@ -632,12 +410,6 @@
       "path": "docs/development/scopes/verification.md",
       "role": "CURRENT_REPLACEMENT",
       "original_sha256": "e7ea039ea46b17e32cb75626c02407327c95b08f94ff3ffabd6a21fdf991f361",
-      "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
-    },
-    {
-      "path": "docs/development/validated-scheduler-boundaries.md",
-      "role": "RETIRED_REQUIREMENT_OR_DIARY",
-      "original_sha256": "b90933d6055465a972f7ac3f9650548fec7770cc64dd37d60c6e4e4cd4cb4398",
       "reason": "No authority beyond adopted r3.2 scope; exact bytes retained where source/fixture provenance requires."
     },
     {
