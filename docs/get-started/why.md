@@ -1,0 +1,76 @@
+# Why RustFlow
+
+## The problem
+
+A data job often starts as one script: download something, clean it, write a
+report. Then it grows steps. When step four fails, you rerun the whole script,
+and steps one to three repeat work that already finished: another API call,
+another slow query, another download that might return different data.
+
+Orchestrators solve this, but most of them ask you to run a service first: a
+scheduler, a web server, a metadata database. For a job on one machine that is
+a lot of setup before the first task runs.
+
+## What RustFlow does
+
+RustFlow runs your Python functions as tasks and keeps each accepted result in
+a database. When a run stops, for any reason, `flow resume` continues from where
+it stopped. Finished tasks are not run again; their saved results are passed to
+the tasks that still need them.
+
+```python title="orders.py"
+--8<-- "examples/tutorials/first-workflow/orders.py"
+```
+
+```sh
+flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts" --max-attempts 1
+flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
+```
+
+The first command stops after one task attempt. The second finishes the report
+using the rows already saved, even if `orders.csv` is gone by then. The
+[first tutorial](../tutorials/first-workflow.md) walks through it.
+
+What sets RustFlow apart:
+
+- **No service to start.** The `flow` command and a SQLite file are enough. The
+  runner exits when the work is done or stopped; nothing keeps running.
+- **Finished results are kept exactly.** Each task's accepted result is stored
+  once, with its identity. Resume, rerun and downstream tasks read that result;
+  they do not recompute it.
+- **An uncertain attempt is held, not repeated.** If a runner disappears while a
+  task was running, RustFlow cannot know whether the task's side effects
+  happened. By default it holds that task for you to decide, instead of running
+  it again. Independent tasks keep going. You can mark a task as safe to repeat.
+- **You can inspect state without your code.** `flow inspect` reads the database
+  without importing your workflow or decoding saved values, so you can look at a
+  run after the source has changed or moved.
+- **The same engine runs on SQLite and PostgreSQL.** Start with a local file;
+  move to a PostgreSQL deployment when several machines should share the work.
+
+## Who it suits
+
+- Data jobs on one machine that have outgrown a single script.
+- Pipelines that call slow or rate-limited services, where repeating a finished
+  step costs time or money.
+- Teams that want to review run state and history from plain files and a
+  static catalog, without operating a web service.
+
+## When not to use it yet
+
+RustFlow is an Alpha Preview. Choose an established orchestrator instead if you
+need any of these today:
+
+- **A supported release.** Interfaces and stored formats can still change
+  between preview builds, and there is no upgrade path between them.
+- **Platforms other than Linux.** The preview runs on x86-64 Linux with glibc
+  and CPython 3.13 or 3.14.
+- **A one-line install.** You build the wheel from source; a prebuilt download
+  is coming.
+- **A hosted UI or always-on scheduler.** Schedules exist, but something
+  outside RustFlow, such as cron or a systemd timer, wakes them.
+- **A large integration library.** Use your own Python code and packages inside
+  tasks; there are no ready-made connectors.
+- **Every feature at once.** Some feature combinations are refused today. The
+  [diagnostics reference](../reference/diagnostics.md) lists them, and the
+  [roadmap](../roadmap.md) says which ones the first beta brings together.

@@ -16,6 +16,29 @@ work without fetching that result again.
   eligible work using the original inputs. An uncertain attempt may stay held;
   resume does not mean every task is safe to repeat.
 
+Read [why RustFlow](docs/get-started/why.md) for when it fits and when it does
+not yet.
+
+## Install
+
+RustFlow is an **Alpha Preview for evaluation** on x86-64 Linux with glibc and
+CPython 3.13 or 3.14. Today you build the wheel from source with the pinned Rust
+toolchain; a prebuilt wheel download is coming.
+
+```sh
+git clone https://github.com/MrChadMWood/rustflow.git
+cd rustflow
+build_dir=$(mktemp -d)
+python3.14 -B tools/build_local_preview.py --out-dir "$build_dir" --jobs 2
+python3.14 -m venv "$HOME/rustflow-venv"
+. "$HOME/rustflow-venv/bin/activate"
+python -m pip --isolated install --no-index --no-deps "$build_dir"/*.whl
+flow --version
+```
+
+The [install guide](docs/get-started/install.md) lists the requirements and
+checks.
+
 ## Try it: summarize a CSV and resume without rereading it
 
 The [quickstart](docs/tutorials/first-workflow.md) walks through a small orders
@@ -40,20 +63,19 @@ For a real public data source, [build a small World Bank ETL workflow](docs/tuto
 fetch population estimates, normalize the rows, and write a CSV. You can stop
 after the API request and finish from the saved response.
 
-## What you can use today
+## Learn more
 
-RustFlow is an **Alpha Preview for evaluation**. The quickstart builds or
-installs a matching preview wheel on x86-64 Linux with glibc and
-CPython 3.13 or 3.14. Use the [local workflow guide](docs/runbooks/local-preview.md)
-for supported task and artifact options, the
-[YAML guide](docs/runbooks/ordinary-yaml.md) for declarative authoring, or the
-[local PostgreSQL guide](docs/runbooks/postgres-preview.md) for a dedicated
-database over a Unix socket.
-
-Independently hosted workers, shared versioned storage, and the broader
-data-platform workflows are part of the
-[initial beta scope](docs/architecture/initial-release.md). See
-[development status](STATUS.md) for what has actually been verified.
+- [Concepts](docs/get-started/concepts.md): tasks, DAGs, runs, assets, lineage,
+  catalogs and store backends.
+- [YAML guide](docs/runbooks/ordinary-yaml.md) for declarative authoring.
+- [Local workflow guide](docs/runbooks/local-preview.md) for task and artifact
+  options.
+- [Local PostgreSQL guide](docs/runbooks/postgres-preview.md) for a dedicated
+  database over a Unix socket.
+- [Glossary](docs/reference/glossary.md) and
+  [command-line reference](docs/reference/cli/index.md).
+- [Roadmap](docs/roadmap.md) for what the first beta adds, and
+  [development status](STATUS.md) for what has been verified.
 
 ## Contribute
 

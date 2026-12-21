@@ -7,6 +7,9 @@ SQLite, without running a separate orchestration service.
 
 ## Start here
 
+New to RustFlow? Read [why RustFlow](get-started/why.md), then
+[install](get-started/install.md) it and learn the [concepts](get-started/concepts.md).
+
 [**Run and resume your first workflow**](tutorials/first-workflow.md) — install
 the Alpha Preview, read a CSV, stop after saving the rows, and finish the report
 in a new runner without rereading the CSV.
@@ -37,6 +40,7 @@ options and operational limits in more detail.
 
 ## Reference and contributing
 
+- [Glossary](reference/glossary.md)
 - [Roadmap](roadmap.md)
 - [Build and test from source](development/build-and-test.md)
 - [Native engine boundaries](architecture/engine.md)

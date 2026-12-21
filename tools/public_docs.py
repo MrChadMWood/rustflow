@@ -23,6 +23,9 @@ OUTPUT_ROOT = (
 )
 PUBLIC_PAGES = {
     "Home": "index.md",
+    "Why RustFlow": "get-started/why.md",
+    "Install": "get-started/install.md",
+    "Concepts": "get-started/concepts.md",
     "Run and resume your first workflow": "tutorials/first-workflow.md",
     "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
     "Author a DAG in YAML": "runbooks/ordinary-yaml.md",
@@ -38,6 +41,7 @@ PUBLIC_PAGES = {
     "Shared deployments and workers": "runbooks/shared-deployments.md",
     "Local workflow guide": "runbooks/local-preview.md",
     "Static catalog screenshots": "screenshots/README.md",
+    "Glossary": "reference/glossary.md",
     "Roadmap": "roadmap.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
