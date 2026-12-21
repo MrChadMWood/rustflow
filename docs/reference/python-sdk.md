@@ -333,7 +333,7 @@ resume. This does not require a backend, import the source, or run tasks.
 | [`rerun`](#rerun) | Select tasks by name or asset key using a run's exact original source. |
 | [`resume_linked`](#resume_linked) | Continue eligible work in an existing linked rerun target. |
 | [`cancel`](#cancel) | Request cancellation of one exact task in an existing local run. |
-| [`cancel_run`](#cancel_run) | Request run-wide cancellation of an existing local preview run. |
+| [`cancel_run`](#cancel_run) | Request run-wide cancellation of an existing local run. |
 
 ### run
 
@@ -736,7 +736,7 @@ With `run_id`, cancel the task in that execution-engine run; the reply's
 def cancel_run(db=None, *, postgres=False, run_id=None)
 ```
 
-Request run-wide cancellation of an existing local preview run.
+Request run-wide cancellation of an existing local run.
 
 The native engine durably records the intent and applies the per-task
 decision to every task in one transaction: never-started tasks will not

@@ -5327,7 +5327,7 @@ def cancel(task, db=None, *, postgres=False, run_id=None):
 
 
 def cancel_run(db=None, *, postgres=False, run_id=None):
-    """Request run-wide cancellation of an existing local preview run.
+    """Request run-wide cancellation of an existing local run.
 
     The native engine durably records the intent and applies the per-task
     decision to every task in one transaction: never-started tasks will not
