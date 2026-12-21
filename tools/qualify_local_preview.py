@@ -32,7 +32,16 @@ try:
 finally:
     sys.path.pop(0)
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
+# Opt-in only (--reduced-priority): a penalized gate loses timing races to
+# ordinary desktop and worker load.
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
+# Cheap source checks that end the run in minutes before any long phase starts.
+LINT = frozenset((
+    "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
+    "shared-worker-feature",
+))
+DEFAULT_CARGO_JOBS = 16
+DEFAULT_TEST_THREADS = 4
 MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
     "--propagation", "private", "--pid", "--fork", "--kill-child", "--net", "--",
@@ -58,6 +67,11 @@ def stock_sqlite_format(root=ROOT):
 PAIRED_RESUME_ARGS = (
     "--sqlite-format", stock_sqlite_format(), "--json-objects", "--json-width", "4", "--smoke",
     "--exact-resume",
+)
+
+
+GATE_ERRORS = (
+    AssertionError, OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile,
 )
 
 
@@ -101,7 +115,7 @@ def cargo_test(
 
 INSTALLED_TIMER = tuple(
     cargo_test(case.rsplit("::", 1)[-1],
-               f"-j 2 -p flow-cli --test schedule_operator {case} -- --ignored --exact")
+               f"-p flow-cli --test schedule_operator {case} -- --ignored --exact")
     for case in (
         "wheel_installed_schedule_timer_restart",
         "wheel_installed_timer_launches_original_daily_root_once",
@@ -116,7 +130,7 @@ INSTALLED_TIMER = tuple(
     )
 )
 INSTALLED_CAPTURE = tuple(
-    cargo_test(case, f"-j 2 -p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact")
+    cargo_test(case, f"-p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact")
     for case in (
         "wheel_installed_sealed_json_capture_feeds_exact_inbox",
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
@@ -125,7 +139,7 @@ INSTALLED_CAPTURE = tuple(
 # R32-H: a native exporter or stock pack is killed at each link boundary;
 # the wheel-installed history commands resume without loss or duplicate rows.
 INSTALLED_HISTORY = tuple(
-    cargo_test(case, f"-j 2 -p flow-store --lib {case} -- --ignored --test-threads=1")
+    cargo_test(case, f"-p flow-store --lib {case} -- --ignored --test-threads=1")
     for case in (
         "wheel_installed_history_resumes_after_link_loss",
         "wheel_installed_stock_pack_resumes_after_link_loss",
@@ -133,7 +147,7 @@ INSTALLED_HISTORY = tuple(
 )
 INSTALLED_MAPPED_SENSOR = cargo_test(
     "wheel-installed-mapped-sensor",
-    "-j 2 -p flow-store --lib "
+    "-p flow-store --lib "
     "workspace::dependency_tests::sparse_port_planner_tests::"
     "sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut -- --exact",
 )
@@ -242,7 +256,7 @@ NATIVE = (
             ),
             cargo_test(
                 "preview-materialization",
-                "-p flow-store --lib native_task::preview_materialization::tests -- --test-threads=2",
+                "-p flow-store --lib native_task::preview_materialization::tests",
             ),
         ),
     ),
@@ -356,15 +370,15 @@ NATIVE = (
             ),
             cargo_test(
                 "materialization-scope",
-                "-p flow-store --lib native_task::materialization::tests::scope -- --test-threads=2",
+                "-p flow-store --lib native_task::materialization::tests::scope",
             ),
             cargo_test(
                 "worker-checkpoint",
-                "-p flow-store --lib native_task::worker_checkpoint::tests -- --test-threads=2",
+                "-p flow-store --lib native_task::worker_checkpoint::tests",
             ),
             cargo_test(
                 "native-worker-sqlite",
-                "-p flow-runtime --test native_worker_sqlite -- --test-threads=2",
+                "-p flow-runtime --test native_worker_sqlite",
             ),
             cargo_test(
                 "replacement-worker",
@@ -413,7 +427,7 @@ NATIVE = (
 )
 WORKSPACE = cargo_test(
     "workspace-regression",
-    "--workspace --all-targets --no-fail-fast -- --test-threads=2",
+    "--workspace --all-targets --no-fail-fast",
     allow_empty_harnesses=True,
 )
 
@@ -790,8 +804,9 @@ class Gate:
         cwd=None,
     ):
         with log.open("a") as output:
+            penalized = reduced and getattr(self.args, "reduced_priority", False)
             return subprocess.run(
-                (*REDUCED, *argv) if reduced else argv,
+                (*REDUCED, *argv) if penalized else argv,
                 cwd=ROOT if cwd is None else cwd,
                 env=self.env | (extra or {}),
                 stdout=subprocess.PIPE if capture else output,
@@ -1102,7 +1117,7 @@ class Gate:
                     ROOT / "tools/build_local_preview.py",
                     "--offline",
                     "--jobs",
-                    "2",
+                    str(self.args.cargo_jobs),
                     *(("--release",) if release else ()),
                     "--out-dir",
                     lane,
@@ -1174,7 +1189,7 @@ class Gate:
         fixture.mkdir(mode=0o700)
         stopped = {"RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE": str(fixture)}
         self.command(
-            ("cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-cli",
+            ("cargo", "test", "--offline", "--locked", "-p", "flow-cli",
              "--test", "local_capture_inbox", "--",
              "wheel_installed_sealed_json_capture_feeds_exact_inbox",
              "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
@@ -1186,7 +1201,7 @@ class Gate:
             },
         )
         self.command(
-            ("cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-cli",
+            ("cargo", "test", "--offline", "--locked", "-p", "flow-cli",
              "--bin", "flow", "--", "sealed_json_stopped_inbox_projection", "--ignored"),
             log, extra=stopped,
         )
@@ -1540,7 +1555,22 @@ class Gate:
                 json.loads(report)
                 evidence.write_text(report)
 
+    def lint(self):
+        """Run every cheap source check; stop before any long phase if one failed."""
+        failed = []
+        with timed("native"):
+            for spec in dict(NATIVE).get("native", ()):
+                if spec.name not in LINT:
+                    continue
+                try:
+                    self.check("native", spec)
+                except GATE_ERRORS as error:
+                    print(f"native/{spec.name}: {error}", file=sys.stderr, flush=True)
+                    failed.append(f"native/{spec.name}")
+            require(not failed, f"preflight source checks failed: {', '.join(failed)}")
+
     def run(self, interpreters):
+        self.lint()
         for phase, checks in NATIVE:
             with timed(phase):
                 if phase in POSTGRES_PHASES:
@@ -1548,7 +1578,8 @@ class Gate:
                     self.native_postgres(phase, checks, persistent=persistent, minio=minio)
                 else:
                     for spec in checks:
-                        self.check(phase, spec)
+                        if spec.name not in LINT:
+                            self.check(phase, spec)
         if self.args.python_jobs == 1:
             for minor, interpreter in interpreters:
                 self.run_python_lane(minor, interpreter)
@@ -1837,6 +1868,21 @@ def main(argv=None):
         default=os.environ.get("RUSTFLOW_INSTALLED_JOBS"),
         help="SQLite pool limit per lane (default: 1 with parallel lanes, 2 with serial lanes)",
     )
+    parser.add_argument(
+        "--cargo-jobs", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_CARGO_JOBS", DEFAULT_CARGO_JOBS)),
+        help=f"Cargo build jobs for every gate build (default: {DEFAULT_CARGO_JOBS})",
+    )
+    parser.add_argument(
+        "--test-threads", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_TEST_THREADS", DEFAULT_TEST_THREADS)),
+        help="default libtest threads where a check does not pin its own "
+             f"(default: {DEFAULT_TEST_THREADS})",
+    )
+    parser.add_argument(
+        "--reduced-priority", action="store_true",
+        help="run gate commands under nice 12 and idle I/O priority (off by default)",
+    )
     installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
     native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE} | {
         spec.name: spec for phase in POSTGRES_PHASES for spec in dict(NATIVE)[phase]
@@ -1871,6 +1917,8 @@ def main(argv=None):
         args.installed_jobs = 1 if args.python_jobs == 2 else 2
     elif args.installed_jobs not in (1, 2):
         parser.error("--installed-jobs must be 1 or 2")
+    if args.cargo_jobs < 1 or args.test_threads < 1:
+        parser.error("--cargo-jobs and --test-threads must be positive")
     if args.pg_major < POSTGRES_MAJOR:
         parser.error(f"--pg-major must be at least {POSTGRES_MAJOR}")
     try:
@@ -1895,9 +1943,9 @@ def main(argv=None):
             }
             env.update(
                 TMPDIR=str(args.tmp_dir),
-                CARGO_BUILD_JOBS="2",
+                CARGO_BUILD_JOBS=str(args.cargo_jobs),
                 CARGO_INCREMENTAL="0",
-                RUST_TEST_THREADS="2",
+                RUST_TEST_THREADS=str(args.test_threads),
                 RUSTFLOW_QUALIFY_PG_MAJOR=str(args.pg_major),
             )
             if not args.rehearse:
@@ -1927,14 +1975,7 @@ def main(argv=None):
         )
         with timed("qualification"):
             Gate(args, out, env).run(interpreters)
-    except (
-        AssertionError,
-        OSError,
-        ValueError,
-        KeyError,
-        subprocess.SubprocessError,
-        zipfile.BadZipFile,
-    ) as error:
+    except GATE_ERRORS as error:
         print(f"qualification failed: {error}", file=sys.stderr)
         return 1
     return 0

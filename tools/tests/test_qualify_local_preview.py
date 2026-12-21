@@ -22,6 +22,7 @@ class QualificationTests(unittest.TestCase):
         self.cut = "a" * 40
         self.gate = qualify.Gate(
             SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
+                            cargo_jobs=16, test_threads=4, reduced_priority=False,
                             tmp_dir=self.root, release=False, local_hij_browser=None,
                             installed_supplements=False,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
@@ -380,6 +381,57 @@ class QualificationTests(unittest.TestCase):
                 qualify.main(args)
             self.assertEqual(error.exception.code, 2)
             preflight.assert_not_called()
+
+    def test_lint_reports_every_cheap_failure_before_any_long_phase(self):
+        lint = [spec for spec in dict(qualify.NATIVE)["native"] if spec.name in qualify.LINT]
+        self.assertEqual([spec.name for spec in lint], [
+            "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
+            "shared-worker-feature",
+        ])
+        ran = []
+
+        def check(phase, spec, env=None):
+            ran.append(spec.name)
+            if spec.name in ("clippy", "shared-worker-feature"):
+                raise subprocess.CalledProcessError(101, spec.args)
+
+        with (
+            patch.object(self.gate, "check", side_effect=check),
+            patch.object(self.gate, "native_postgres") as postgres,
+            self.assertRaisesRegex(ValueError, "native/clippy, native/shared-worker-feature"),
+        ):
+            self.gate.run((("3.14", "/mock/python314"),))
+        self.assertEqual(ran, [spec.name for spec in lint])
+        postgres.assert_not_called()
+
+    def test_priority_penalty_is_opt_in_and_cargo_caps_are_configurable(self):
+        log = self.root / "command.log"
+        with patch.object(qualify.subprocess, "run") as run:
+            self.gate.command(("cargo", "build"), log)
+            self.assertEqual(run.call_args.args[0], ("cargo", "build"))
+            self.gate.args.reduced_priority = True
+            self.gate.command(("cargo", "build"), log)
+            self.assertEqual(run.call_args.args[0], (*qualify.REDUCED, "cargo", "build"))
+            self.gate.command(("cargo", "fmt"), log, reduced=False)
+            self.assertEqual(run.call_args.args[0], ("cargo", "fmt"))
+        args = [self.cut, "--out-dir", str(self.root), "--cargo-target-dir", str(self.root)]
+        for extra, jobs, threads in (([], "16", "4"),
+                                     (["--cargo-jobs", "24", "--test-threads", "8"], "24", "8")):
+            with self.subTest(extra=extra), \
+                    patch.object(qualify, "preflight") as preflight, patch.object(qualify, "Gate"):
+                self.assertEqual(qualify.main([*args, *extra]), 0)
+                parsed, env = preflight.call_args.args
+                self.assertFalse(parsed.reduced_priority)
+                self.assertEqual((env["CARGO_BUILD_JOBS"], env["RUST_TEST_THREADS"]), (jobs, threads))
+        # Native checks inherit the configured caps; only correctness pins remain.
+        pinned = {spec.name for _, checks in qualify.NATIVE for spec in checks
+                  if any(arg.startswith("--test-threads") for arg in spec.args)}
+        self.assertEqual(pinned, {"preview-materialization-postgres",
+                                  "named-local-and-versioned-acceptance"})
+        for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, *qualify.INSTALLED_HISTORY,
+                     qualify.INSTALLED_MAPPED_SENSOR, qualify.WORKSPACE):
+            self.assertNotIn("-j", spec.args)
+            self.assertNotIn("--test-threads=2", spec.args)
 
     def test_dirty_or_wrong_source_rejected(self):
         with patch.object(subprocess, "check_output", return_value="b" * 40) as git:
