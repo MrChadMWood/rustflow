@@ -195,7 +195,7 @@ impl Cohort {
         graph: &Graph<'_>,
         workers: usize,
     ) -> Result<Self> {
-        let (socket, config) = endpoint.owned_unix();
+        let (socket, config) = endpoint.owned_unix()?;
         let tasks = graph.submissions();
         let deadlines = graph.deadlines();
         let terminal_rules = graph.terminal_rules();
@@ -262,7 +262,7 @@ impl Cohort {
     /// Launcher plus `workers` worker owner sets for approved runs. The
     /// launcher only reads approvals and the final bounded report.
     pub(super) fn open_approved(endpoint: &SocketEndpoint, workers: usize) -> Result<Self> {
-        let (socket, config) = endpoint.owned_unix();
+        let (socket, config) = endpoint.owned_unix()?;
         let pool = capacity(workers)?;
         let launcher = ReservedControl::reserve(&pool, Instant::now() + PLAN_BUDGET, |until| {
             Control::open_approved(
@@ -293,7 +293,7 @@ impl Cohort {
         workers: usize,
         route: Route,
     ) -> Result<Self> {
-        let (socket, config) = endpoint.owned_unix();
+        let (socket, config) = endpoint.owned_unix()?;
         let pool = capacity(workers)?;
         let name = if matches!(route, Route::Json { .. }) {
             "rustflow-json-report"
@@ -392,7 +392,7 @@ pub(super) struct NamedAcceptance {
 impl NamedAcceptance {
     pub(super) fn attach(endpoint: &SocketEndpoint, deployment: &Deployment) -> Result<Self> {
         let pool = capacity(1)?;
-        let (socket, config) = endpoint.owned_unix();
+        let (socket, config) = endpoint.owned_unix()?;
         let attach = |name| {
             ReservedControl::attach_with(&pool, None, |until| {
                 Acceptance::attach(

@@ -490,7 +490,7 @@ struct MaterializationOwners {
 impl Renewal<PostgresTasks> {
     fn postgres(endpoint: &SocketEndpoint, store: &PostgresTasks) -> Result<Self> {
         let pool = scalar_postgres::capacity(1)?;
-        let (socket, config) = endpoint.owned_unix();
+        let (socket, config) = endpoint.owned_unix()?;
         let attach = |name| {
             ReservedControl::attach_with(&pool, None, |until| {
                 Acceptance::attach_materialization(

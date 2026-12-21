@@ -24,7 +24,7 @@ use flow_store::{
 use flow_model::native_task::Invocation;
 
 pub(super) type NamedDependencies<'a> = [(&'a Invocation, &'a LocalNamedInput)];
-use flow_store_postgres::PostgresTasks;
+use flow_store_postgres::{PostgresTasks, transport::Endpoint};
 use postgres::{
     Client, Config, NoTls,
     config::{Host, SslMode, SslNegotiation},
@@ -34,7 +34,7 @@ use std::{
     env, fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -785,8 +785,8 @@ impl Backend {
                     && view.placement_revision.is_some()
                     && !crate::private_postgres_reader::is_read_only_role(
                         &mut client,
-                        endpoint.0.get_user().ok_or(Error::Postgres)?,
-                        endpoint.0.get_dbname().ok_or(Error::Postgres)?,
+                        endpoint.socket()?.get_user().ok_or(Error::Postgres)?,
+                        endpoint.socket()?.get_dbname().ok_or(Error::Postgres)?,
                     )
                     .map_err(|_| Error::Postgres)?
                 {
@@ -900,18 +900,59 @@ pub(super) fn open_sqlite_worker(db: &Path, deployment: &Deployment) -> Result<S
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) struct SocketEndpoint(Config);
+/// `RUSTFLOW_POSTGRES_DSN`: a keyword DSN naming a local Unix socket, or a
+/// `postgresql://` URL that reaches the database over the one shared
+/// transport (TCP with TLS, or a socket directory).
+///
+/// Only execution-engine commands accept a URL. The older per-route stores
+/// install their schema through a local-socket session and refuse it with
+/// `POSTGRES_URL_ENGINE_ONLY`.
+pub(super) struct SocketEndpoint(Route);
+
+enum Route {
+    Socket(Box<Config>),
+    Url(Arc<Endpoint>),
+}
+
+/// Also read for a URL whose password is not inline (one line, mode 0600).
+const PASSWORD_FILE: &str = "RUSTFLOW_POSTGRES_PASSWORD_FILE";
 
 impl SocketEndpoint {
     pub(super) fn from_env() -> Result<Self> {
-        Self::parse(&env::var("RUSTFLOW_POSTGRES_DSN").map_err(|_| Error::Postgres)?)
+        let mut endpoint =
+            Self::parse(&env::var("RUSTFLOW_POSTGRES_DSN").map_err(|_| Error::Postgres)?)?;
+        if let (Route::Url(url), Some(file)) = (&mut endpoint.0, env::var_os(PASSWORD_FILE)) {
+            if url.has_password() {
+                return Err(url_error(
+                    "the URL holds a password and so does the password file",
+                ));
+            }
+            let mut password = read_password(Path::new(&file))?;
+            while password.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                password.pop();
+            }
+            if password.is_empty() {
+                return Err(url_error("the password file is empty"));
+            }
+            *url = Arc::new((**url).clone().with_password(&password));
+        }
+        Ok(endpoint)
     }
 
     pub(super) fn parse(dsn: &str) -> Result<Self> {
         let dsn = dsn.trim_start();
-        if dsn.len() > 8192 || dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
+        if dsn.len() > 8192 {
             return Err(Error::Postgres);
         }
+        if dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
+            return Endpoint::parse(dsn)
+                .map(|url| Self(Route::Url(Arc::new(url))))
+                .map_err(|error| url_error(&error.0));
+        }
+        Self::parse_socket(dsn).map(|config| Self(Route::Socket(Box::new(config))))
+    }
+
+    fn parse_socket(dsn: &str) -> Result<Config> {
         let parsed: Config = dsn.parse().map_err(|_| Error::Postgres)?;
         let [Host::Unix(host)] = parsed.get_hosts() else {
             return Err(Error::Postgres);
@@ -956,33 +997,81 @@ impl SocketEndpoint {
         if let Some(password) = parsed.get_password() {
             config.password(password);
         }
-        Ok(Self(config))
+        Ok(config)
     }
 
-    pub(super) fn owned_unix(&self) -> (PathBuf, tokio_postgres::Config) {
+    /// The local-socket configuration every older per-route store needs.
+    fn socket(&self) -> Result<&Config> {
+        match &self.0 {
+            Route::Socket(config) => Ok(config),
+            Route::Url(_) => Err(Error::Engine(
+                "POSTGRES_URL_ENGINE_ONLY: this run's route keeps its own PostgreSQL store, \
+                 which needs RUSTFLOW_POSTGRES_DSN as a keyword DSN for a local Unix socket \
+                 (host=/socket/dir dbname=... user=...); a postgresql:// URL serves \
+                 execution-engine runs and shared deployments only; nothing was written"
+                    .into(),
+            )),
+        }
+    }
+
+    /// An execution-engine session over the endpoint's own transport.
+    pub(super) fn connect_engine(&self, read_only: bool) -> Result<Client> {
+        let Route::Url(url) = &self.0 else {
+            return self.connect(read_only);
+        };
+        let url = Arc::clone(url);
+        let (send, receive) = mpsc::sync_channel(1);
+        // The transport bounds connect and dead-peer detection itself; this
+        // thread adds the same overall startup bound as the socket route.
+        thread::Builder::new()
+            .spawn(move || {
+                let client = url
+                    .connect()
+                    .map_err(|_| Error::Postgres)
+                    .and_then(|mut client| {
+                        client
+                            .batch_execute(if read_only {
+                                "SET statement_timeout = 5000; SET lock_timeout = 5000; \
+                             SET default_transaction_read_only = on"
+                            } else {
+                                "SET statement_timeout = 5000; SET lock_timeout = 5000"
+                            })
+                            .map_err(|_| Error::Postgres)?;
+                        Ok(client)
+                    });
+                let _ = send.send(client);
+            })
+            .map_err(|_| Error::Postgres)?;
+        receive
+            .recv_timeout(CONNECT_TIMEOUT)
+            .map_err(|_| Error::Postgres)?
+    }
+
+    pub(super) fn owned_unix(&self) -> Result<(PathBuf, tokio_postgres::Config)> {
+        let socket = self.socket()?;
         // parse() built this Config from exactly one Unix host and port.
-        let [Host::Unix(directory)] = self.0.get_hosts() else {
+        let [Host::Unix(directory)] = socket.get_hosts() else {
             unreachable!("validated Unix endpoint")
         };
         let mut config = tokio_postgres::Config::new();
         config
-            .dbname(self.0.get_dbname().expect("validated database"))
-            .user(self.0.get_user().expect("validated user"))
+            .dbname(socket.get_dbname().expect("validated database"))
+            .user(socket.get_user().expect("validated user"))
             // Server-side cleanup aids; the monotonic client limit still
             // controls acknowledgement and cannot certify backend exit.
             .options("-c statement_timeout=5000 -c lock_timeout=1500 -c idle_in_transaction_session_timeout=5000")
             .ssl_mode(tokio_postgres::config::SslMode::Disable);
-        if let Some(password) = self.0.get_password() {
+        if let Some(password) = socket.get_password() {
             config.password(password);
         }
-        (
-            directory.join(format!(".s.PGSQL.{}", self.0.get_ports()[0])),
+        Ok((
+            directory.join(format!(".s.PGSQL.{}", socket.get_ports()[0])),
             config,
-        )
+        ))
     }
 
     pub(super) fn connect(&self, read_only: bool) -> Result<Client> {
-        let mut config = self.0.clone();
+        let mut config = self.socket()?.clone();
         config.options(if read_only {
             "-c statement_timeout=5000 -c lock_timeout=5000 -c default_transaction_read_only=on"
         } else {
@@ -1023,12 +1112,13 @@ impl SocketEndpoint {
     }
 
     pub(super) fn for_target_database(&self, database: &str) -> Result<Self> {
-        if self.0.get_dbname() == Some(database) {
+        let socket = self.socket()?;
+        if socket.get_dbname() == Some(database) {
             return Err(Error::Postgres);
         }
-        let mut config = self.0.clone();
+        let mut config = socket.clone();
         config.dbname(database);
-        Ok(Self(config))
+        Ok(Self(Route::Socket(Box::new(config))))
     }
 
     pub(super) fn initialize_rerun(&self, link: &PreviewRerun) -> Result<PostgresTasks> {
@@ -1048,6 +1138,21 @@ impl SocketEndpoint {
             deployment.clone(),
         )?)
     }
+}
+
+fn url_error(why: &str) -> Error {
+    Error::Engine(format!("POSTGRES_URL: {why}; nothing was written"))
+}
+
+fn read_password(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).map_err(|_| url_error("the password file cannot be read"))?;
+    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > 1024 {
+        return Err(url_error(
+            "the password file must be a regular file of at most 1 KiB with mode 0600",
+        ));
+    }
+    fs::read(path).map_err(|_| url_error("the password file cannot be read"))
 }
 
 #[cfg(test)]
@@ -1078,11 +1183,35 @@ mod tests {
         .unwrap();
         assert!(parent.for_target_database("original").is_err());
         let target = parent.for_target_database("new_run").unwrap();
-        assert_eq!(parent.0.get_dbname(), Some("original"));
-        assert_eq!(target.0.get_dbname(), Some("new_run"));
-        assert_eq!(target.0.get_hosts(), parent.0.get_hosts());
-        assert_eq!(target.0.get_ports(), parent.0.get_ports());
-        assert_eq!(target.0.get_user(), parent.0.get_user());
-        assert!(target.0.get_password() == parent.0.get_password());
+        let (parent, target) = (parent.socket().unwrap(), target.socket().unwrap());
+        assert_eq!(parent.get_dbname(), Some("original"));
+        assert_eq!(target.get_dbname(), Some("new_run"));
+        assert_eq!(target.get_hosts(), parent.get_hosts());
+        assert_eq!(target.get_ports(), parent.get_ports());
+        assert_eq!(target.get_user(), parent.get_user());
+        assert!(target.get_password() == parent.get_password());
+    }
+
+    #[test]
+    fn a_url_serves_the_engine_and_older_routes_refuse_it() {
+        let url = SocketEndpoint::parse(
+            "postgresql://flow@db.example:5432/flow?sslrootcert=/nonexistent/ca.pem",
+        );
+        // The CA file is read at parse time; a missing one is refused.
+        assert!(matches!(url, Err(Error::Engine(ref m)) if m.starts_with("POSTGRES_URL:")));
+        let url = SocketEndpoint::parse("postgresql://flow@%2Ftmp%2Frustflow-test/flow").unwrap();
+        for refused in [
+            url.connect(false).err(),
+            url.owned_unix().err(),
+            url.for_target_database("other").err(),
+        ] {
+            assert!(
+                matches!(refused, Some(Error::Engine(ref m)) if m.starts_with("POSTGRES_URL_ENGINE_ONLY:"))
+            );
+        }
+        assert!(matches!(
+            SocketEndpoint::parse("postgresql://flow@db/flow?sslmode=prefer"),
+            Err(Error::Engine(ref m)) if m.starts_with("POSTGRES_URL:")
+        ));
     }
 }

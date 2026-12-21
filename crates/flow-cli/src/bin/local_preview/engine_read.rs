@@ -90,7 +90,7 @@ fn open(source: &Source, write: bool) -> Result<Opened, Error> {
         }
         Source::Postgres => {
             let endpoint = SocketEndpoint::from_env().map_err(|_| SOURCE)?;
-            let client = endpoint.connect(!write).map_err(|_| SOURCE)?;
+            let client = endpoint.connect_engine(!write).map_err(|_| SOURCE)?;
             PostgresStore::open(client, SCHEMA)
                 .map(|store| Opened::Postgres(Box::new(store)))
                 .map_err(store_error)
