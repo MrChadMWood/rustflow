@@ -35,7 +35,7 @@ PYTHON_MODULES = (
     "_engine_checkpoint_worker.py",
     "observations.py",
     "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
-    "_dependency.py", "py.typed",
+    "_dependency.py", "_structure.py", "py.typed",
 )
 NATIVE = "flow_sdk/_bin/flow-local"
 SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"

@@ -6,6 +6,7 @@
 
 use crate::eligibility::TaskPlacement;
 use crate::retry::RetryPolicy;
+pub use crate::structure::{AssetBinding, AssetStructure, Structure, UsesOrigin};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
 use flow_store_api::{EdgeKind, ScopeKey, ScopeKind, TriggerRule};
@@ -198,6 +199,10 @@ pub struct PlanSpec {
     /// groups (guards 5 and 6). A task without an entry declares none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub placement: BTreeMap<String, TaskPlacement>,
+    /// Structural columns: the roles of bound assets and which task
+    /// parameters receive them. Absent when the plan declares none.
+    #[serde(default, skip_serializing_if = "Structure::is_empty")]
+    pub structure: Structure,
 }
 
 impl PlanSpec {
@@ -206,6 +211,7 @@ impl PlanSpec {
             tasks,
             code: None,
             placement: BTreeMap::new(),
+            structure: Structure::default(),
         }
     }
 
@@ -586,6 +592,16 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             ));
         }
         found.extend(placement.diagnostics(task));
+    }
+    for refusal in crate::structure::validate(
+        &plan.structure,
+        plan.tasks.iter().map(|task| task.task.as_str()),
+    ) {
+        found.push(Diagnostic {
+            code: refusal.code,
+            task: refusal.task,
+            message: refusal.message,
+        });
     }
     if found.is_empty() && has_cycle(plan, &index) {
         found.push(diagnostic(

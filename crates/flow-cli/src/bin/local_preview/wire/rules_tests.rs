@@ -824,6 +824,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "MONTHLY_WINDOW_WITH_ALL_MAPPING",
             "OPTIONAL_INPUT_UNBOUND",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
+            "STRUCTURE_ROUTE_SCOPE",
             "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
             "ASSET_PRODUCERS",
         ],
@@ -1341,6 +1342,7 @@ const DISPATCHER_ROWS: &[&str] = &[
     "ENGINE_RUN_REQUIRED",
     "OPTIONAL_INPUT_UNBOUND",
     "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
+    "STRUCTURE_ROUTE_SCOPE",
     "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
 ];
 
@@ -1407,6 +1409,23 @@ fn plan_check_reports_code_task_and_path_for_one_request() {
         "{}",
         error.message()
     );
+}
+
+/// Roles run only where the engine delivers them: a structured plan that a
+/// legacy facet keeps on an old route is refused by the dispatcher row.
+#[test]
+fn structure_on_an_old_route_is_refused() {
+    let frame = br#"{"version":1,"source":"...","artifacts":true,
+        "assets":{"dw:customer":{"roles":{"key":["customer_id"]}}},
+        "tasks":[{"name":"load","inputs":{},
+            "bind":{"target":{"asset":"dw:customer","uses_origin":"none"}}}]}"#;
+    let mut request = requests()[0];
+    request.artifact_root = true;
+    let codes: Vec<_> = Plan::check_request(&frame[..], &request, |_| None, |_| false)
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    assert_eq!(codes, ["STRUCTURE_ROUTE_SCOPE"]);
 }
 
 /// The SDK request corpus (`tools/tests/fixtures/plan_request_corpus.json`,

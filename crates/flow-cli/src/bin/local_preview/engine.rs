@@ -195,10 +195,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 "rustflow/python-task/v1",
                 &json!({"source": source, "task": task.name}),
             ),
-            inputs: digest(
-                "rustflow/python-inputs/v1",
-                &json!({"inputs": task.inputs, "optional": task.optional_inputs}),
-            ),
+            inputs: digest("rustflow/python-inputs/v1", &task_inputs(plan, task)),
             outputs: vec![SlotContract {
                 slot: RETURN_SLOT.to_owned(),
                 codec_contract: inline_scalar_contract(),
@@ -233,6 +230,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             tasks,
             code: Some(code.clone()),
             placement: Default::default(),
+            structure: structure(plan),
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -303,6 +301,132 @@ pub(super) fn run_plan<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Op
         .plan_document(&summary.run.revision)
         .map_err(engine_error)?
         .and_then(|document| PlanSpec::parse(&document)))
+}
+
+/// What a task's inputs digest covers. A task with bound parameters also
+/// covers each binding and the whole role map of each bound asset, so a
+/// change to any role of a bound asset recomputes the task on a linked
+/// rerun, and a change to another asset does not. A task without bindings
+/// keeps the digest it had before structural columns existed.
+fn task_inputs(plan: &Plan, task: &wire::Task) -> Value {
+    let mut inputs = json!({"inputs": task.inputs, "optional": task.optional_inputs});
+    if !task.bind.is_empty() {
+        let bound: serde_json::Map<String, Value> = task
+            .bind
+            .iter()
+            .map(|(parameter, bind)| {
+                (
+                    parameter.clone(),
+                    json!({
+                        "asset": bind.asset,
+                        "roles": plan.assets.get(&bind.asset).map(|asset| &asset.roles),
+                        "uses": bind.uses,
+                    }),
+                )
+            })
+            .collect();
+        inputs["bound"] = Value::Object(bound);
+    }
+    inputs
+}
+
+/// The structure part of the plan revision: every binding, and the roles
+/// of each asset some task binds. Declared but unbound assets are checked
+/// ([`structure_refusals`]) and left out.
+pub fn structure(plan: &Plan) -> flow_engine::plan::Structure {
+    use flow_engine::plan::{AssetBinding, Structure};
+    let mut structure = Structure::default();
+    for task in &plan.tasks {
+        if task.bind.is_empty() {
+            continue;
+        }
+        let bindings = task
+            .bind
+            .iter()
+            .map(|(parameter, bind)| AssetBinding {
+                parameter: parameter.clone(),
+                asset: bind.asset.clone(),
+                uses: bind.uses.clone(),
+                uses_origin: bind.uses_origin,
+            })
+            .collect();
+        structure.bindings.insert(task.name.clone(), bindings);
+        for bind in task.bind.values() {
+            if let Some(asset) = plan.assets.get(&bind.asset) {
+                structure.assets.insert(bind.asset.clone(), asset.clone());
+            }
+        }
+    }
+    structure
+}
+
+/// Every structure refusal of a plan: each declared asset, bound or not,
+/// and each binding, and a bound parameter that is also a data input.
+pub fn structure_refusals(plan: &Plan) -> Vec<flow_engine::structure::Refusal> {
+    use flow_engine::structure::{Refusal, asset_problem, validate};
+    let mut found: Vec<Refusal> = plan
+        .assets
+        .iter()
+        .filter_map(|(key, asset)| asset_problem(key, asset))
+        .map(|message| Refusal {
+            code: "INVALID_ASSET_STRUCTURE",
+            task: None,
+            message,
+        })
+        .collect();
+    for task in &plan.tasks {
+        for parameter in task.bind.keys() {
+            if task.inputs.contains_key(parameter) || task.resources.contains_key(parameter) {
+                found.push(Refusal {
+                    code: "INVALID_ASSET_BINDING",
+                    task: Some(task.name.clone()),
+                    message: format!(
+                        "parameter {parameter} is bound to an asset and also to an input"
+                    ),
+                });
+            }
+        }
+    }
+    let structure = structure(plan);
+    found.extend(
+        validate(&structure, plan.tasks.iter().map(|task| task.name.as_str()))
+            .into_iter()
+            .filter(|refusal| refusal.code != "INVALID_ASSET_STRUCTURE"),
+    );
+    found
+}
+
+/// The structure of a stored plan revision for `inspect`: per asset, its
+/// roles and the parameters bound to it. `None` when it declares none.
+pub fn structure_json(structure: &flow_engine::plan::Structure) -> Option<Value> {
+    if structure.is_empty() {
+        return None;
+    }
+    let mut assets = serde_json::Map::new();
+    for (key, asset) in &structure.assets {
+        let bound: Vec<Value> = structure
+            .bindings
+            .iter()
+            .flat_map(|(task, bindings)| {
+                bindings
+                    .iter()
+                    .filter(|binding| &binding.asset == key)
+                    .map(move |binding| {
+                        let mut row = json!({
+                            "task": task,
+                            "parameter": binding.parameter,
+                            "uses_origin": binding.uses_origin.as_str(),
+                        });
+                        if !binding.uses.is_empty() {
+                            row["uses"] = json!(binding.uses);
+                        }
+                        row
+                    })
+            })
+            .collect();
+        assets.insert(key.clone(), json!({"roles": asset.roles, "bound": bound}));
+    }
+    Some(Value::Object(assets))
 }
 
 /// Where an engine deployment lives.
@@ -1330,6 +1454,16 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     json["state"] = run_state(&counts, row.cancel_requested_at_ms.is_some()).into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
+    // Structural columns of the stored revision: what `inspect` shows of each
+    // asset's roles, read from the store with no process running.
+    if let Some(assets) = engine
+        .plan_document(&row.revision)
+        .map_err(engine_error)?
+        .and_then(|document| PlanSpec::parse(&document))
+        .and_then(|plan| structure_json(&plan.structure))
+    {
+        json["assets"] = assets;
+    }
     Ok(Report {
         json,
         all_succeeded: all_succeeded && row.sealed,

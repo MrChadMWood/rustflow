@@ -5,11 +5,11 @@
 Continue a submitted DAG, with or without a retry policy.
 
 ```text
-usage: flow resume [-h] [--yaml DAG.yaml] (--db PATH | --postgres) [--check]
-                   [--artifact-root PATH] [--object-store FILE]
-                   [--keyed-child FUNCTION] [--config FILE]
-                   [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
-                   [--workers N | --placement FILE]
+usage: flow resume [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
+                   --postgres) [--check] [--artifact-root PATH]
+                   [--object-store FILE] [--keyed-child FUNCTION]
+                   [--config FILE] [--max-attempts MAX_ATTEMPTS] [--slots N]
+                   [--run-id RUN] [--workers N | --placement FILE]
                    SOURCE
 
 positional arguments:
@@ -18,6 +18,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --yaml DAG.yaml       YAML DAG
+  --assets FILE         asset roles to read with SOURCE: a YAML file with an
+                        assets: mapping
   --db PATH             existing SQLite database
   --postgres            trusted local PostgreSQL Unix socket via
                         RUSTFLOW_POSTGRES_DSN

@@ -5,10 +5,10 @@
 Run a local Python DAG.
 
 ```text
-usage: flow run [-h] [--yaml DAG.yaml] (--db PATH | --postgres |
-                --retained NAME) [--check] [--expect-incarnation ID]
-                [--artifact-root PATH] [--object-store FILE]
-                [--keyed-child FUNCTION] [--config FILE]
+usage: flow run [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
+                --postgres | --retained NAME) [--check]
+                [--expect-incarnation ID] [--artifact-root PATH]
+                [--object-store FILE] [--keyed-child FUNCTION] [--config FILE]
                 [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
                 [--workers N | --placement FILE]
                 [SOURCE]
@@ -19,6 +19,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --yaml DAG.yaml       YAML DAG
+  --assets FILE         asset roles to read with SOURCE: a YAML file with an
+                        assets: mapping
   --db PATH             SQLite database that holds many runs (a new file for a
                         plan that uses a feature the execution engine does not
                         run yet)

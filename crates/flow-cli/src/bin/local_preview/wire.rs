@@ -190,6 +190,21 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub once: Option<Vec<OnceScope>>,
+    /// Structural columns: parameter to the asset whose structure it
+    /// receives. The asset's roles are in the plan's `assets`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bind: BTreeMap<String, Bind>,
+}
+
+/// One bound parameter: the asset key, the roles the task says it uses for
+/// what, and who said so (`python`, `yaml` or `none`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bind {
+    pub asset: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uses: BTreeMap<String, Vec<String>>,
+    pub uses_origin: flow_engine::structure::UsesOrigin,
 }
 
 /// One declared check over a recorded asset; severity defaults to error.
@@ -508,6 +523,9 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub budgets: Option<PreviewBudgets>,
+    /// Structural columns: asset key to its declared roles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, flow_engine::structure::AssetStructure>,
 }
 
 fn present_keyed_child<'de, D: Deserializer<'de>>(
@@ -996,6 +1014,11 @@ impl Plan {
             .into_iter()
             .flat_map(|phase| plan.diagnose(read, Some(request), sink, phase))
             .collect()
+    }
+
+    /// The plan declares structural columns: asset roles or bound parameters.
+    pub fn has_structure(&self) -> bool {
+        !self.assets.is_empty() || self.tasks.iter().any(|task| !task.bind.is_empty())
     }
 
     pub fn has_recorded_assets(&self) -> bool {

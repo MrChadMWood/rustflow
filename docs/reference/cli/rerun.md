@@ -58,6 +58,7 @@ Rerun selected tasks of an execution-engine run as a new linked run.
 usage: flow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   --from TASK [--from TASK ...] [--downstream] [--upstream]
                   (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]
+                  [--assets FILE]
 
 Rerun selected tasks of an execution-engine run as a new linked run.
 Unselected tasks whose declaration is unchanged and whose parent outcome is a
@@ -80,4 +81,5 @@ options:
                    RUSTFLOW_POSTGRES_DSN
   --slots N        concurrent task bodies (default 1)
   --yaml DAG.yaml  YAML DAG used with SOURCE
+  --assets FILE    asset roles (an assets: mapping) used with SOURCE
 ```

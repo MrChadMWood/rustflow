@@ -553,6 +553,7 @@ _JOURNEY_GROUPS = (
                     "local_preview",
                     "ordinary_hold",
                     "control_dag",
+                    "structural_columns",
                     "ordinary_familiar_tasks",
                     "ordinary_failure_reexecution",
                     # The tutorials' documented commands on their examples/ files.
@@ -737,6 +738,7 @@ _JOURNEY_GROUPS = (
                     "ordinary_hold",
                     "ordinary_retry",
                     "control_dag",
+                    "structural_columns",
                     "ordinary_cancel",
                     "ordinary_placed_json_cancel",
                     "ordinary_resume",

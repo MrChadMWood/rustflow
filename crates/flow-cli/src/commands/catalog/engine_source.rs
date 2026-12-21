@@ -9,15 +9,17 @@
 //! Mapping: v2 invocation states settle the public status directly (no
 //! re-derivation from predecessors); an accepted attempt is the receipt;
 //! named DATA edges between accepted successes are `ordinary_inputs`
-//! lineage. CONTROL edges stay predecessors only. The v2 store has no
-//! assets, partitions, checks, recovery holds or triggers yet: those
-//! collections are empty.
+//! lineage. CONTROL edges stay predecessors only. Declared asset roles
+//! (structural columns) are read from each run's stored plan document. The
+//! v2 store has no materialized assets, partitions, checks, recovery holds or
+//! triggers yet: those collections are empty.
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{Deployment, OutcomeStatus};
 use flow_store::native_task::{
-    CatalogWorkspaceAttempt, CatalogWorkspaceEdge, CatalogWorkspaceInvocation,
-    CatalogWorkspaceLifecycle, CatalogWorkspaceReceipt, CatalogWorkspaceSource,
-    CatalogWorkspaceWorker, WorkspaceAttemptState, WorkspaceInvocationState,
+    CatalogWorkspaceAttempt, CatalogWorkspaceBinding, CatalogWorkspaceEdge,
+    CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle, CatalogWorkspaceReceipt,
+    CatalogWorkspaceSource, CatalogWorkspaceStructure, CatalogWorkspaceWorker,
+    WorkspaceAttemptState, WorkspaceInvocationState,
 };
 use flow_store_api::read::Snapshot;
 use flow_store_api::{AttemptState, EdgeKind, InvocationState};
@@ -218,9 +220,47 @@ pub(crate) fn source(
         triggers: Vec::new(),
         trigger_runs: BTreeMap::new(),
         plan_budgets: Vec::new(),
+        structures: structures(snapshot)?,
     };
     if !source.validate() {
         return Err(UNAVAILABLE);
     }
     Ok(source)
+}
+
+/// Declared asset roles and bindings of every stored plan in the snapshot,
+/// sorted by (asset, revision). A plan without structure adds nothing.
+fn structures(snapshot: &Snapshot) -> Result<Vec<CatalogWorkspaceStructure>, flow_model::Error> {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        #[serde(default)]
+        structure: flow_engine::structure::Structure,
+    }
+    let mut out = Vec::new();
+    for (revision, document) in &snapshot.plans {
+        let structure = serde_json::from_slice::<Document>(document)
+            .map_err(|_| UNAVAILABLE)?
+            .structure;
+        for (asset, declared) in &structure.assets {
+            let mut bound = Vec::new();
+            for (task, bindings) in &structure.bindings {
+                for binding in bindings.iter().filter(|b| &b.asset == asset) {
+                    bound.push(CatalogWorkspaceBinding {
+                        task: task.clone(),
+                        parameter: binding.parameter.clone(),
+                        uses: binding.uses.clone(),
+                        uses_origin: binding.uses_origin.as_str(),
+                    });
+                }
+            }
+            out.push(CatalogWorkspaceStructure {
+                asset: asset.clone(),
+                revision: revision.clone(),
+                roles: declared.roles.clone(),
+                bound,
+            });
+        }
+    }
+    out.sort_by(|a, b| (&a.asset, &a.revision).cmp(&(&b.asset, &b.revision)));
+    Ok(out)
 }

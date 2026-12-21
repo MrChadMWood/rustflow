@@ -10,7 +10,7 @@ is recorded separately.
 ## One current contract
 
 - [work-items.json](work-items.json) defines 20 scoped implementation tasks, their dependencies, deliverables, exit criteria and review references.
-- [acceptance.json](acceptance.json) preserves the review's 118 acceptance specifications and joins each one to responsible tasks.
+- [acceptance.json](acceptance.json) preserves the review's 118 acceptance specifications, adds 15 adopted structural-columns cases, and joins each one to responsible tasks.
 - An explicitly supplied workspace ledger owns live task selection, assignments, holds, jobs and progress. The static catalogs do not assign a worker or prove completion. The `implementation_status` values record the adoption baseline; future operational progress belongs to that ledger.
 - The review's [142-row concept inventory](../docs/architecture/r3.2/CONCEPT-COVERAGE.csv) and [semantic details](../docs/architecture/r3.2/SEMANTIC-DETAILS.md) retain the full semantic coverage. Adapter and authoring-convenience rows do not create a requirement to clone every external class or ship every tool integration in M1/M2.
 
@@ -25,6 +25,7 @@ The approved review was written as a proposal. Adoption makes its requirements c
 | `R32-W01`–`R32-W26` | [Incremental workflow](../docs/architecture/r3.2/WORKFLOW-CASE-STUDY.md) | 26 | Empty polls, schema history, sparse batches, consumption, ordering and protected recovery |
 | `R32-WP01`–`R32-WP18` | [Worker policies](../docs/architecture/r3.2/WORKER-PLACEMENT.md) | 18 | Capabilities, groups, routes, grants, reassignment, liveness and performance boundaries |
 | `R32-P01`–`R32-P39` | [Protocol failure matrix](../docs/architecture/r3.2/PROTOCOLS.md) | 39 | Native/backend, artifact, destination, export, recovery and placement failure boundaries |
+| `R32-SC01`–`R32-SC08`, `R32-SC17`–`R32-SC23` | [Structural columns](../docs/architecture/structural-columns.md) | 15 | Asset roles: declaration, checks, delivery to task bodies, YAML form, reruns and display |
 
 A–K, S, W and WP identifiers come from the review. P identifiers are local stable IDs assigned in source-row order; each retains the exact failure label because the protocol table did not number its rows. Prefixing every ID with `R32-` avoids confusion with older case families. These are specifications, not counts of passing tests.
 

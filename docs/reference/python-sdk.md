@@ -5,6 +5,7 @@
 Workflows import from `flow_sdk.local`, for example `from flow_sdk.local import task`. This page lists the names in `flow_sdk.local.__all__` by purpose, then the module's other public definitions. It is generated from the module source; Python keeps each docstring, so `help(flow_sdk.local.task)` shows the same text.
 
 - [Author tasks](#author-tasks)
+- [Declare asset roles](#declare-asset-roles)
 - [Check a plan](#check-a-plan)
 - [Run and inspect](#run-and-inspect)
 - [Materialize assets](#materialize-assets)
@@ -48,6 +49,7 @@ def task(
     checks=None,
     requires=None,
     groups=None,
+    bind=None,
 )
 ```
 
@@ -175,6 +177,13 @@ instead use a trusted custom codec from an installed pure-Python wheel. Each of 
 two scalar consumers binds its one keyword as
 `inputs={"value": {"task": "producer", "output": "slot"}}`.
 
+`bind={"target": "dw:dim_customer"}` gives parameter `target` the
+declared structure of that asset, an `AssetView` of its roles (see
+`asset`). The long form `{"asset": key, "uses": {"match": "key"}}`
+also says which roles the task uses for what. A parameter default that
+names an `asset(...)` declaration binds the same way:
+`def load(target: AssetView = dim_customer)`.
+
 A parameter default can declare the same data binding:
 `def consumer(rows: list[dict] = producer.output)` is
 `inputs={"rows": producer}`, and `producer.named_output("slot")` selects
@@ -241,6 +250,99 @@ key, or as the value of the pinned key in the dict an `empty_asset`
 materialization returns. Success records a `completed_empty` commit with no
 artifact. The worker compares by identity; `None` and empty bytes do not count.
 
+## Declare asset roles
+
+| Name | Summary |
+| --- | --- |
+| [`asset`](#asset) | Declare the roles of one asset and return its view. |
+| [`AssetView`](#assetview) | The declared structure of one asset: its key and its roles. |
+| [`Uses`](#uses) | Which roles a task uses for what, as `Annotated` metadata. |
+| [`UndeclaredRole`](#undeclaredrole) | A task asked an `AssetView` for a role its asset does not declare. |
+
+### asset
+
+```python
+def asset(
+    key: str,
+    *,
+    roles: Mapping[str, Union[str, Sequence[str]]] | None = None,
+) -> AssetView
+```
+
+Declare the roles of one asset and return its view.
+
+Use the result as the default of a task parameter, `target: AssetView = dim_customer`, or name the key in `@task(bind={"target": key})`. Each
+role maps to one column name or a list of them; column names are exact
+strings. The declaration counts once some task binds it.
+
+### AssetView
+
+```python
+class AssetView
+AssetView(key: str, roles: Mapping[str, Union[str, Sequence[str]]] | None = None)
+```
+
+The declared structure of one asset: its key and its roles.
+
+`roles` maps each role to its columns (a tuple, in declared order).
+`columns(role)` returns them; `column(role)` returns the one column
+of a single-column role. Asking for a role the asset does not declare
+raises `UndeclaredRole` naming the role and the asset. Views are
+frozen and compare equal when key and roles are equal, so a view built
+by hand gives a plain function call the same input a run gives.
+
+#### AssetView.key
+
+```python
+def key(self) -> str
+```
+
+#### AssetView.roles
+
+```python
+def roles(self) -> Mapping[str, tuple[str, ...]]
+```
+
+#### AssetView.columns
+
+```python
+def columns(self, role: str) -> tuple[str, ...]
+```
+
+#### AssetView.column
+
+```python
+def column(self, role: str) -> str
+```
+
+### Uses
+
+```python
+class Uses
+Uses(*, match=None, filter=None, order=None, group=None, write=None, requires=None)
+```
+
+Which roles a task uses for what, as `Annotated` metadata.
+
+`target: Annotated[AssetView, Uses(match="key", order="valid_from")]`
+says the task matches on the `key` role and orders by `valid_from`.
+Each value is one role name or a list of them. With it, every named role
+must be declared by the bound asset (`MISSING_STRUCTURAL_ROLE`).
+
+#### Uses.clauses
+
+```python
+def clauses(self) -> Mapping[str, list[str]]
+```
+
+### UndeclaredRole
+
+```python
+class UndeclaredRole(LookupError)
+```
+
+A task asked an `AssetView` for a role its asset does not declare.
+
 ## Check a plan
 
 | Name | Summary |
@@ -254,7 +356,7 @@ artifact. The worker compares by identity; `None` and empty bytes do not count.
 ### plan
 
 ```python
-def plan(source, *, yaml=None)
+def plan(source, *, yaml=None, assets=None)
 ```
 
 Return the static plan for a UTF-8 source file without running it.
@@ -263,12 +365,15 @@ The version 1 result contains only task declarations, sorted by name.
 No source imports run and no database is needed. With `yaml=PATH`, the
 bundled parser reads a YAML DAG whose `tasks.NAME`
 callables name unadorned top-level functions in the Python source.
+With `assets=PATH`, it also reads asset roles from that file (an
+`assets:` mapping, as in the YAML DAG). A plan whose tasks bind assets
+also has `assets`: the roles of each bound asset.
 Use preview_materialization() to inspect a subsettable declaration.
 
 ### list_tasks
 
 ```python
-def list_tasks(source, *, yaml=None)
+def list_tasks(source, *, yaml=None, assets=None)
 ```
 
 List task names and direct dependencies from the validated static plan.
@@ -304,7 +409,7 @@ per-attempt provenance.
 ### explain
 
 ```python
-def explain(source, *, placement, task=None, worker=None, yaml=None)
+def explain(source, *, placement, task=None, worker=None, yaml=None, assets=None)
 ```
 
 Explain prospective worker placement for one task or one worker slot.
@@ -354,6 +459,7 @@ def run(
     object_store=None,
     slots=None,
     run_id=None,
+    assets=None,
 )
 ```
 
@@ -371,6 +477,8 @@ For an unconfigured built-in JSON first run, `expected_incarnation`
 selects the exact deployment from `provision_postgres`. Use the same
 private artifact root. Normal resume needs no first-run pin.
 Pass `yaml=PATH` to use a YAML DAG over unadorned functions.
+Pass `assets=PATH` to read asset roles from a separate file (see
+`asset`); resume needs the same roles.
 YAML accepts the same explicit `output_codec` declarations as Python
 with a private artifact root. Pickle requires trusted code and storage and
 the same compatible Python and installed packages on SQLite run/resume.
@@ -488,6 +596,7 @@ def resume(
     object_store=None,
     slots=None,
     run_id=None,
+    assets=None,
 )
 ```
 
@@ -530,6 +639,7 @@ consumers, or, for a run started with `object_store`, the same store
 configuration (any runner host that reaches the database and bucket).
 For a YAML run, pass the implementation file as source
 and the manifest as `yaml=PATH`. Both must match the original bytes.
+If run read asset roles with `assets=PATH`, pass a file with the same roles.
 For YAML managed objects, pass the original artifact root as well. If placed, pass
 the complete replacement policy with the current expected revision.
 For YAML checkpoint deferral, pass the exact original manifest and source.
@@ -544,7 +654,7 @@ Like run, return a report on success or raise LocalRunIncomplete with
 ### submit
 
 ```python
-def submit(source, db=None, *, postgres=False, run_id=None, yaml=None)
+def submit(source, db=None, *, postgres=False, run_id=None, yaml=None, assets=None)
 ```
 
 Submit a scalar DAG to the execution engine without executing it.

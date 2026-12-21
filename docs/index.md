@@ -80,6 +80,7 @@ machine with SQLite, without running a separate orchestration service.
 | --- | --- |
 | Connect tasks and pass Python objects between them | [Write Python tasks](runbooks/local-python-tasks.md) |
 | Declare the workflow in YAML | [Author a DAG in YAML](runbooks/yaml-dag.md) |
+| Give tasks the column names of a table | [Declare asset roles](runbooks/asset-roles.md) |
 | Make a task wait for another, or run after a failure | [Control task order](runbooks/control-dag.md) |
 | Finish a run that stopped partway | [Resume a run](runbooks/resume.md) |
 | Try a task again after a temporary failure | [Retry failed tasks](runbooks/retry.md) |

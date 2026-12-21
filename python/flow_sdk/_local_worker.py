@@ -16,6 +16,7 @@ from importlib.util import spec_from_file_location
 from inspect import Parameter, signature
 
 from . import _local_object
+from . import _structure
 from .local import (
     AssetResult,
     COMPLETED_EMPTY,
@@ -489,6 +490,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         if message["task"] != producer["name"]:
             raise ValueError("completed-empty worker request does not match local plan")
         return code, producer["name"], {}, False, False, None, None, True
+    bound = message.pop("bound", None)
     recorded = message.pop("recorded_assets", None)
     artifacts = message.pop("artifacts", False)
     object_io = message.pop("object_io", _NO_OBJECT_IO)
@@ -593,6 +595,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     # Control edges are validated in the plan, not passed as function arguments.
     if options is None or inputs.keys() != options["inputs"].keys():
         raise ValueError("worker request does not match local plan")
+    inputs = inputs | bound_views(bound, options)
     # The plan's declared keys are already validated, unique and sorted.
     if (
         materialization_assets is not None
@@ -619,6 +622,29 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     if recorded is not None:
         materialization_assets = recorded
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
+
+
+def bound_views(bound, options):
+    """The ``AssetView`` of each bound parameter (structural columns).
+
+    ``bound`` is the request's ``{parameter: {"key", "roles"}}`` from the
+    stored plan revision; it must name exactly the task's bound parameters
+    and their assets.
+    """
+    declared = options.get("bind", {})
+    if bound is None:
+        bound = {}
+    if type(bound) is not dict or bound.keys() != declared.keys():
+        raise ValueError("bound assets do not match local plan")
+    views = {}
+    for parameter, view in bound.items():
+        if (
+            type(view) is not dict or view.keys() != {"key", "roles"}
+            or view["key"] != declared[parameter]["asset"] or type(view["roles"]) is not dict
+        ):
+            raise ValueError("bound assets do not match local plan")
+        views[parameter] = _structure.AssetView(view["key"], view["roles"])
+    return views
 
 
 class _Recorded(tuple):

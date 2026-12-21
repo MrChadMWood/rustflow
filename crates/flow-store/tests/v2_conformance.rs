@@ -182,6 +182,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
             .collect(),
         code: None,
         placement: Default::default(),
+        structure: Default::default(),
     }
 }
 

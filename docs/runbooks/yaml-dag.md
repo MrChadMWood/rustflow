@@ -146,6 +146,12 @@ fragments:
 Each task name may be declared only once; a repeat is reported as
 `YAML_DUPLICATE_KEY` with both locations. A file can hold up to 64 fragments.
 
+## Declare asset roles
+
+A manifest can declare the column roles of an asset in a top-level `assets:`
+map and give a task parameter a view of them with `bind:`. See
+[Declare asset roles](asset-roles.md).
+
 ## Reference
 
 - [`flow run`](../reference/cli/run.md) and the other commands accept

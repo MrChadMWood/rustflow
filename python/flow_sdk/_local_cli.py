@@ -106,6 +106,13 @@ def _add_yaml(parser):
     parser.add_argument("--yaml", metavar="DAG.yaml", help="YAML DAG")
 
 
+def _add_assets(parser):
+    parser.add_argument(
+        "--assets", metavar="FILE",
+        help="asset roles to read with SOURCE: a YAML file with an assets: mapping",
+    )
+
+
 def _read_config(path):
     try:
         data = local._read_regular_file(path, _CONFIG_FILE_LIMIT, "configuration snapshot")
@@ -587,18 +594,21 @@ def build_parser():
     )
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     _add_yaml(plan)
+    _add_assets(plan)
     plan.add_argument("--json", action="store_true", help="show the YAML DAG plan as JSON")
     listing = commands.add_parser(
         "list", help="list tasks and direct dependencies from source", allow_abbrev=False
     )
     listing.add_argument("source", metavar="SOURCE", help="UTF-8 Python file")
     _add_yaml(listing)
+    _add_assets(listing)
     listing.add_argument("--json", action="store_true", help="show the task list as JSON")
     explain = commands.add_parser(
         "explain", help="explain prospective worker placement as JSON", allow_abbrev=False
     )
     explain.add_argument("source", metavar="SOURCE", nargs="?", help="trusted UTF-8 Python file")
     _add_yaml(explain)
+    _add_assets(explain)
     explain.add_argument("--placement", metavar="FILE", help="fresh UTF-8 JSON placement")
     explain.add_argument(
         "--run-id", metavar="RUN",
@@ -713,6 +723,7 @@ def build_parser():
             **({"nargs": "?"} if verb == "run" else {}),
         )
         _add_yaml(command)
+        _add_assets(command)
         backend = _add_backend(command, db_help=db_help)
         command.add_argument(
             "--check", action="store_true",
@@ -1494,14 +1505,14 @@ def main(argv=None):
             print(json.dumps(local.limits(), separators=(",", ":")))
             return 0
         if options.command == "plan":
-            report = local.plan(options.source, yaml=options.yaml)
+            report = local.plan(options.source, yaml=options.yaml, assets=options.assets)
             if options.yaml is not None and not options.json:
                 _print_task_summary(report, "DAG")
             else:
                 print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command == "list":
-            report = local.list_tasks(options.source, yaml=options.yaml)
+            report = local.list_tasks(options.source, yaml=options.yaml, assets=options.assets)
             if options.json:
                 print(json.dumps(report, separators=(",", ":")))
             else:
@@ -1511,6 +1522,7 @@ def main(argv=None):
             if (
                 options.task is None or len(options.task) != 1 or options.source is not None
                 or options.placement is not None or options.yaml is not None
+                or options.assets is not None
             ):
                 explain.error("--run-id requires exactly one --task and no SOURCE")
             report = local.explain_run(
@@ -1529,7 +1541,7 @@ def main(argv=None):
                 raise ValueError("select exactly one task or worker")
             selection = {"task" if options.task is not None else "worker": values[0]}
             report = local.explain(
-                options.source, yaml=options.yaml,
+                options.source, yaml=options.yaml, assets=options.assets,
                 placement=local._read_placement(options.placement), **selection
             )
             print(json.dumps(report, separators=(",", ":")))
@@ -1757,6 +1769,7 @@ def main(argv=None):
                 object_store=options.object_store,
                 slots=options.slots,
                 run_id=options.run_id,
+                assets=options.assets,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

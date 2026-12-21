@@ -18,6 +18,7 @@ use crate::schema::{self, FORMAT, Type};
 use crate::{Intent, StoreError, StoreResult};
 use flow_model::native_history::{ObjectPin, OutcomeBatch, OutcomeEvent};
 use flow_model::native_task::{Deployment, InvocationId, MAX_DISCOVERY_PAGE, valid_digest};
+use std::collections::BTreeMap;
 
 /// How statements are spelled for a backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +272,8 @@ pub struct Snapshot {
     pub acceptances: Vec<AcceptanceRow>,
     pub outputs: Vec<OutputMeta>,
     pub events: Vec<Event>,
+    /// Stored plan documents of the runs' revisions, by revision.
+    pub plans: BTreeMap<String, Vec<u8>>,
 }
 
 impl Snapshot {
@@ -460,6 +463,22 @@ pub fn snapshot(
                 .any(|attempt| attempt.worker_incarnation == worker.incarnation)
         });
     }
+    // Plans are immutable rows keyed by revision; one per revision in scope.
+    let plan_statement = select(&dialect, "plan", "WHERE \"revision\" = ?1");
+    let mut plans = BTreeMap::new();
+    for run in &runs {
+        if plans.contains_key(&run.revision) {
+            continue;
+        }
+        let row = session
+            .query(&plan_statement, &[Param::Text(&run.revision)])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| corrupt("run of an unknown plan"))?;
+        let mut c = Cells::new(row);
+        c.text()?;
+        plans.insert(run.revision.clone(), c.bytes()?);
+    }
     Ok(Some(Snapshot {
         deployment,
         read_at_ms,
@@ -471,6 +490,7 @@ pub fn snapshot(
         acceptances,
         outputs,
         events,
+        plans,
     }))
 }
 

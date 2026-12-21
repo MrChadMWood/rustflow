@@ -64,14 +64,14 @@ pub use catalog_read::{
 };
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
-    CatalogWorkspaceAttempt, CatalogWorkspaceCheck, CatalogWorkspaceEdge,
+    CatalogWorkspaceAttempt, CatalogWorkspaceBinding, CatalogWorkspaceCheck, CatalogWorkspaceEdge,
     CatalogWorkspaceEvaluation, CatalogWorkspaceHold, CatalogWorkspaceHoldRelease,
     CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle, CatalogWorkspacePartition,
     CatalogWorkspacePlanBudgets, CatalogWorkspaceReceipt, CatalogWorkspaceSource,
-    CatalogWorkspaceTrigger, CatalogWorkspaceWorker, MAX_WORKSPACE_ATTEMPTS,
-    MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS, MAX_WORKSPACE_INVOCATIONS,
-    MAX_WORKSPACE_OUTPUTS, MAX_WORKSPACE_WORKERS, WorkspaceAttemptState, WorkspaceInvocationState,
-    WorkspaceOutputKind,
+    CatalogWorkspaceStructure, CatalogWorkspaceTrigger, CatalogWorkspaceWorker,
+    MAX_WORKSPACE_ATTEMPTS, MAX_WORKSPACE_EVALUATIONS, MAX_WORKSPACE_HOLDS,
+    MAX_WORKSPACE_INVOCATIONS, MAX_WORKSPACE_OUTPUTS, MAX_WORKSPACE_WORKERS, WorkspaceAttemptState,
+    WorkspaceInvocationState, WorkspaceOutputKind,
 };
 #[cfg(target_os = "linux")]
 mod local_named_attempt;

@@ -26,12 +26,15 @@ from collections.abc import Callable
 from typing import Any, overload
 
 from ._dependency import attach as _attach_markers
+from . import _structure
+from ._structure import AssetView, UndeclaredRole, Uses, asset
 from ._dependency import P as _P, R as _R, TaskFunction
 from ._local_object import descriptor as _codec_descriptor
 from ._local_object import MAX_BYTES as _OBJECT_BYTES
 
 __all__ = [
     "AssetResult",
+    "AssetView",
     "AssetYamlError",
     "COMPLETED_EMPTY",
     "LocalCommandError",
@@ -40,6 +43,7 @@ __all__ = [
     "RetryTask",
     "approve_run",
     "approved_runs",
+    "asset",
     "cancel",
     "cancel_run",
     "defer",
@@ -78,6 +82,8 @@ __all__ = [
     "run",
     "submit_run",
     "task",
+    "UndeclaredRole",
+    "Uses",
     "work_approved_runs",
 ]
 
@@ -402,6 +408,7 @@ def task(
     checks=None,
     requires=None,
     groups=None,
+    bind=None,
 ):
     """Mark a task with optional inputs, retry, control and asset declarations.
 
@@ -528,6 +535,13 @@ def task(
     two scalar consumers binds its one keyword as
     ``inputs={"value": {"task": "producer", "output": "slot"}}``.
 
+    ``bind={"target": "dw:dim_customer"}`` gives parameter ``target`` the
+    declared structure of that asset, an ``AssetView`` of its roles (see
+    ``asset``). The long form ``{"asset": key, "uses": {"match": "key"}}``
+    also says which roles the task uses for what. A parameter default that
+    names an ``asset(...)`` declaration binds the same way:
+    ``def load(target: AssetView = dim_customer)``.
+
     A parameter default can declare the same data binding:
     ``def consumer(rows: list[dict] = producer.output)`` is
     ``inputs={"rows": producer}``, and ``producer.named_output("slot")`` selects
@@ -536,6 +550,11 @@ def task(
     producer's return type; at runtime it is a marker that refuses any use as
     a value, so call the plain function with that argument supplied.
     """
+    if bind is not None and (
+        not isinstance(bind, dict) or not bind
+        or not all(_identifier(parameter) for parameter in bind)
+    ):
+        raise ValueError("bind must map parameter names to assets")
     if infer_inputs is not None and type(infer_inputs) is not bool:
         raise ValueError("infer_inputs must be Boolean")
     for declared in (requires, groups):
@@ -718,6 +737,12 @@ def _task_options(
             if names:
                 options[option] = names
             continue
+        if option == "bind":
+            if option in seen:
+                raise _declaration_error(value, "bind may be declared at most once")
+            seen.add(option)
+            options["bind"] = _structure.bind_option(value)
+            continue
         if option == "deferral":
             if not allow_deferral:
                 raise _declaration_error(
@@ -743,7 +768,7 @@ def _task_options(
                 node,
                 "@task accepts only inputs, resources, retry, loss_policy, deadline_at_ms, after, "
                 "trigger_rule, assets, subsettable, output_codec, outputs, infer_inputs, once, "
-                "record_assets and checks, each at most once",
+                "record_assets, checks and bind, each at most once",
             )
         seen.add(option)
         if option == "infer_inputs":
@@ -1183,7 +1208,7 @@ def _is_task_function(node):
     )
 
 
-def _parameters(node, *, typed_defaults=()):
+def _parameters(node, *, typed_defaults=(), structural=()):
     args = node.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
@@ -1202,6 +1227,10 @@ def _parameters(node, *, typed_defaults=()):
         or any(
             arg.annotation is not None and arg.arg not in typed_defaults
             and not (arg.arg in dependencies and _passive_annotation(arg.annotation))
+            and not (
+                arg.arg in structural
+                and _structure.passive_structural_annotation(arg.annotation)
+            )
             for arg in parameters
         )
         or getattr(node, "type_params", ())
@@ -1212,6 +1241,8 @@ def _parameters(node, *, typed_defaults=()):
     for argument, default in _parameter_defaults(node):
         if default is None or argument.arg in dependencies:
             continue
+        if argument.arg in structural and isinstance(default, ast.Name):
+            continue  # An asset(...) declaration: a structural binding.
         try:
             if any(isinstance(part, ast.Call) for part in ast.walk(default)):
                 raise ValueError
@@ -1305,7 +1336,10 @@ def _imports(node):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            alias.name in ("task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult")
+            alias.name in (
+                "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
+                "asset", "AssetView", "Uses",
+            )
             and alias.asname is None
             for alias in node.names
         ):
@@ -1320,7 +1354,7 @@ def _imports(node):
         raise _declaration_error(
             node,
             "only standard library imports and local task, resource, RetryTask, COMPLETED_EMPTY, "
-            "AssetResult and defer imports are supported",
+            "AssetResult, defer, asset, AssetView and Uses imports are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -1390,17 +1424,96 @@ def _parse_source(source):
     return tree, code
 
 
+def _without_bind(tasks):
+    return {
+        name: {key: value for key, value in options.items() if key != "bind"}
+        for name, options in tasks.items()
+    }
+
+
+def _structure_declarations(tree, assets_in):
+    """Asset roles declared in the module and outside it, and ``Uses`` aliases.
+
+    Returns ``(names, roles, aliases)``: declaration name -> key, key ->
+    roles, alias name -> ``(uses, node)``. A key declared twice anywhere is
+    ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even when the two
+    declarations are equal.
+    """
+    names, roles, aliases, where = {}, {}, {}, {}
+    for key, declared, place in assets_in:
+        roles[key] = declared
+        where[key] = place
+    for node in tree.body:
+        if not (
+            isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            continue
+        declaration = _structure.asset_declaration(node.value)
+        if declaration is not None:
+            key, declared = declaration
+            if key in roles:
+                raise _declaration_error(node, (
+                    f"DUPLICATE_ASSET_STRUCTURE: asset {key} is declared here and at "
+                    f"{where[key]}; declare each asset's roles once"
+                ))
+            names[node.targets[0].id] = key
+            roles[key] = declared
+            where[key] = f"Python line {node.lineno}"
+            continue
+        alias = _structure.alias_declaration(node.value)
+        if alias is not None:
+            aliases[node.targets[0].id] = alias
+    return names, roles, aliases
+
+
+def _structure_assignment(node, names, aliases):
+    """A module-level ``Name = asset(...)`` or ``Name = Annotated[..., Uses(...)]``."""
+    if not (
+        isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        return False
+    target = node.targets[0].id
+    if target in names:
+        return names[target] == _structure.asset_declaration(node.value)[0]
+    return target in aliases
+
+
+def _structural_parameters(node, names):
+    """Task parameters that may carry a structural annotation or default."""
+    found = {
+        argument.arg for argument, default in _parameter_defaults(node)
+        if isinstance(default, ast.Name) and default.id in names
+    }
+    if len(node.decorator_list) == 1 and isinstance(node.decorator_list[0], ast.Call):
+        for keyword in node.decorator_list[0].keywords:
+            if keyword.arg == "bind" and isinstance(keyword.value, ast.Dict):
+                found.update(
+                    key.value for key in keyword.value.keys
+                    if isinstance(key, ast.Constant) and type(key.value) is str
+                )
+    return found
+
+
 def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
     allow_semantic_yield=False, declared_tasks=None, budgets_out=None, eligibility_out=None,
+    assets_in=(), structure_out=None, bind_where=None,
 ):
     """Validate the entire module and DAG without running any source code.
 
     A module-level literal ``budgets`` dict is appended to ``budgets_out``.
     With ``eligibility_out`` (a dict), ``@task(requires=..., groups=...)``
     is accepted and collected there by task name instead of entering the plan.
+
+    Structural columns: ``assets_in`` lists asset roles declared outside the
+    module (YAML manifest, ``--assets`` file) as ``(key, roles, where)``;
+    the roles of every bound asset are added to ``structure_out`` (a dict).
+    ``bind_where`` names where each YAML task's ``bind`` is written.
     """
     tree, code = _parse_source(source)
+    asset_names, roles, aliases = _structure_declarations(tree, assets_in)
     task_limit = _plan_task_limit()
     generators = {
         body.co_name for body in code.co_consts
@@ -1447,6 +1560,8 @@ def _plan(
             if budgets_out is not None:
                 budgets_out.append(declared_budgets)
             names = ["budgets"]
+        elif _structure_assignment(node, asset_names, aliases):
+            names = [node.targets[0].id]
         elif isinstance(node, ast.FunctionDef):
             functions.append(node)
             if node.name == "task":
@@ -1459,7 +1574,10 @@ def _plan(
                 and isinstance(node.decorator_list[0], ast.Name)
                 and node.decorator_list[0].id == "resource"
             )
-            parameters = _resource_dependencies(node) if is_resource else _parameters(node)
+            parameters = (
+                _resource_dependencies(node) if is_resource
+                else _parameters(node, structural=_structural_parameters(node, asset_names))
+            )
             if is_resource:
                 if not resource_imported or node.name in generators:
                     raise _declaration_error(node, "import resource from flow_sdk.local and return a context manager")
@@ -1474,6 +1592,22 @@ def _plan(
                     allow_semantic_yield=allow_semantic_yield, function=node, defined=tasks,
                     allow_eligibility=eligibility_out is not None,
                 )
+                bound = _structure.resolve(
+                    node, options.pop("bind", {}), asset_names, roles, aliases,
+                    stated_in="python" if declared_tasks is None else "yaml",
+                    stated_where=(bind_where or {}).get(node.name),
+                )
+                if bound and structure_out is not None:
+                    _structure.check(node, bound, roles, where=(bind_where or {}).get(node.name))
+                if bound:
+                    if not bound.keys().isdisjoint(
+                        options["inputs"].keys() | options.get("resources", {}).keys()
+                    ):
+                        raise _declaration_error(node, (
+                            "INVALID_ASSET_BINDING: a parameter is bound to an asset and also "
+                            "to an input or resource"
+                        ))
+                    options["bind"] = bound
                 declared = {
                     key: options.pop(key) for key in ("requires", "groups") if key in options
                 }
@@ -1572,8 +1706,17 @@ def _plan(
         )
     ):
         raise ValueError("resource bindings require a task plan without asset outputs or checkpoints")
-    if declared_tasks is not None and tasks != declared_tasks:
+    if declared_tasks is not None and _without_bind(tasks) != _without_bind(declared_tasks):
         raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
+    if structure_out is not None:
+        for options in tasks.values():
+            for binding in options.get("bind", {}).values():
+                if binding["asset"] in roles:
+                    structure_out[binding["asset"]] = {
+                        "roles": {
+                            role: list(columns) for role, columns in roles[binding["asset"]].items()
+                        },
+                    }
     if any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
             not options.keys().isdisjoint(
@@ -1661,7 +1804,9 @@ def _plan(
             raise _declaration_error(function, "resource binding refers to an unknown factory")
         infer = options.pop("infer_inputs", infer_inputs)
         if options.keys().isdisjoint(("deferral", "subsettable")):
-            required = _required_parameters(function) - resources.keys()
+            required = (
+                _required_parameters(function) - resources.keys() - options.get("bind", {}).keys()
+            )
             missing = required - options["inputs"].keys()
             if infer and "trigger_rule" not in options:
                 for name in sorted(missing & tasks.keys()):
@@ -1791,7 +1936,7 @@ def _yaml_projection(report, raw, digest):
     invalid = LocalCommandError("invalid local YAML authoring response")
     if (
         not _version_one(report)
-        or report.keys() != {"version", "dag_id", "source_sha256", "tasks", "task_origins"}
+        or report.keys() - {"assets"} != {"version", "dag_id", "source_sha256", "tasks", "task_origins"}
     ):
         raise invalid
     if report["source_sha256"] != digest:
@@ -1813,7 +1958,7 @@ def _yaml_projection(report, raw, digest):
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
                 "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
-                "assets", "record_assets", "subsettable", "checks",
+                "assets", "record_assets", "subsettable", "checks", "bind",
             }
         ):
             raise invalid
@@ -1828,6 +1973,8 @@ def _yaml_projection(report, raw, digest):
         ):
             raise invalid
         tasks[name] = {"inputs": dict(sorted(inputs.items()))}
+        if "bind" in entry:
+            tasks[name]["bind"] = _yaml_bind(entry["bind"], invalid)
         if "infer_inputs" in entry:
             if type(entry["infer_inputs"]) is not bool:
                 raise invalid
@@ -1927,7 +2074,95 @@ def _yaml_projection(report, raw, digest):
         if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
             raise invalid
 
-    return tasks, _yaml_locations(report["task_origins"], raw, tasks)
+    return (
+        tasks,
+        _yaml_locations(report["task_origins"], raw, tasks),
+        _yaml_assets(report.get("assets", {}), "YAML", invalid),
+    )
+
+
+def _yaml_bind(bind, invalid):
+    """A projected YAML ``bind``: parameter -> {"asset": key, "uses"?: {...}}."""
+    if type(bind) is not dict or not 1 <= len(bind) <= _INPUT_LIMIT:
+        raise invalid
+    out = {}
+    for parameter, entry in bind.items():
+        if (
+            not _yaml_name(parameter) or type(entry) is not dict
+            or not {"asset"} <= entry.keys() <= {"asset", "uses"}
+            or not _structure.valid_key(entry["asset"])
+        ):
+            raise invalid
+        out[parameter] = {"asset": entry["asset"]}
+        if "uses" in entry:
+            try:
+                uses = _structure.normalize_uses(entry["uses"])
+            except (ValueError, AttributeError, TypeError):
+                raise invalid from None
+            if not uses or uses != entry["uses"]:
+                raise invalid
+            out[parameter]["uses"] = uses
+    return out
+
+
+def _yaml_assets(assets, label, invalid):
+    """Natively parsed asset roles: a list of ``(key, roles, where)``."""
+    if type(assets) is not dict or len(assets) > _ASSET_LIMIT:
+        raise invalid
+    found = []
+    for key, entry in assets.items():
+        if (
+            type(entry) is not dict or entry.keys() != {"roles", "line", "column"}
+            or not all(
+                type(entry[part]) is str and re.fullmatch(r"[1-9][0-9]{0,4}", entry[part])
+                for part in ("line", "column")
+            )
+        ):
+            raise invalid
+        try:
+            roles = _structure.normalize_roles(key, entry["roles"])
+        except (ValueError, AttributeError, TypeError):
+            raise invalid from None
+        found.append((key, roles, f"{label} line {entry['line']}, column {entry['column']}"))
+    return found
+
+
+def _assets_file(path):
+    """The asset roles of an ``--assets`` file, read by the bundled parser."""
+    if path is None:
+        return []
+    raw, digest = _read_authoring_yaml(path)
+    result = _native((["authoring-assets"], raw), capture=True, diagnostic=True)
+    if result.returncode == 2:
+        raise ValueError(_yaml_diagnostic(result.stderr).replace("YAML", "assets file", 1))
+    invalid = LocalCommandError("invalid local assets file response")
+    if result.returncode != 0:
+        raise invalid
+    try:
+        report = _decode(result.stdout)
+    except (ValueError, RecursionError):
+        raise invalid from None
+    if (
+        not _version_one(report) or report.keys() != {"version", "source_sha256", "assets"}
+        or report["source_sha256"] != digest
+    ):
+        raise invalid
+    return _yaml_assets(report["assets"], f"assets file {os.fspath(path)}", invalid)
+
+
+def _structure_inputs(*sources):
+    """Merge asset roles declared outside the module; one key twice is refused."""
+    merged, where = [], {}
+    for source in sources:
+        for key, roles, place in source:
+            if key in where:
+                raise ValueError(
+                    f"DUPLICATE_ASSET_STRUCTURE: asset {key} is declared at {where[key]} and at "
+                    f"{place}; declare each asset's roles once"
+                )
+            where[key] = place
+            merged.append((key, roles, place))
+    return merged
 
 
 def _yaml_locations(origins, raw, tasks):
@@ -1990,8 +2225,8 @@ def _authoring_yaml(path):
         report = _decode(result.stdout)
     except (ValueError, RecursionError):
         raise LocalCommandError("invalid local YAML authoring response") from None
-    tasks, locations = _yaml_projection(report, raw, digest)
-    return digest, tasks, locations
+    tasks, locations, assets = _yaml_projection(report, raw, digest)
+    return digest, tasks, locations, assets
 
 
 def _yaml_diagnostic(stderr):
@@ -2023,11 +2258,14 @@ def _python_location(error, original_lines=None):
     return ValueError(f"Python: {message}")
 
 
-def _yaml_execution_plan(source, yaml, *, allow_deferral=False, locations_out=None):
-    digest, projected, locations = _authoring_yaml(yaml)
+def _yaml_execution_plan(source, yaml, *, allow_deferral=False, locations_out=None, assets=None):
+    digest, projected, locations, declared = _authoring_yaml(yaml)
     if locations_out is not None:
         locations_out.update(locations)
-    return _lower_yaml_tasks(source, digest, projected, locations, allow_deferral=allow_deferral)
+    return _lower_yaml_tasks(
+        source, digest, projected, locations, allow_deferral=allow_deferral,
+        assets_in=_structure_inputs(declared, _assets_file(assets)),
+    )
 
 
 class AssetYamlError(ValueError):
@@ -2075,7 +2313,7 @@ def _asset_yaml_plan(source, yaml):
     return raw, _lower_yaml_tasks(source, digest, tasks, locations)
 
 
-def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=False):
+def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=False, assets_in=()):
     try:
         original = _read_source(source)
         tree, _ = _parse_source(original)
@@ -2151,17 +2389,31 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
                 arguments.append(f"checks={options['checks']!r}")
             if "deferral" in options:
                 arguments.append('deferral="checkpoint_v1"')
+            if "bind" in options:
+                bind = {
+                    parameter: entry if "uses" in entry else entry["asset"]
+                    for parameter, entry in options["bind"].items()
+                }
+                arguments.append(f"bind={bind!r}")
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
         generated.append(line)
         original_lines.append(number)
     lowered = "".join(generated)
+    structure = {}
     try:
-        _, tasks = _plan(lowered, allow_deferral=allow_deferral, declared_tasks=projected)
+        _, tasks = _plan(
+            lowered, allow_deferral=allow_deferral, declared_tasks=projected,
+            assets_in=assets_in, structure_out=structure,
+            bind_where={name: "YAML line {}, column {}".format(*locations[name]) for name in projected},
+        )
     except ValueError as exc:
         raise _python_location(exc, original_lines) from None
-    return {"version": 1, "source": lowered, "tasks": _task_entries(tasks)}
+    plan = {"version": 1, "source": lowered, "tasks": _task_entries(tasks)}
+    if structure:
+        plan["assets"] = dict(sorted(structure.items()))
+    return plan
 
 
 def _read_placement(path):
@@ -2503,28 +2755,39 @@ def _materialization_selection(asset, assets):
     return "requested_assets", sorted(keys)
 
 
-def plan(source, *, yaml=None):
+def plan(source, *, yaml=None, assets=None):
     """Return the static plan for a UTF-8 source file without running it.
 
     The version 1 result contains only task declarations, sorted by name.
     No source imports run and no database is needed. With ``yaml=PATH``, the
     bundled parser reads a YAML DAG whose ``tasks.NAME``
     callables name unadorned top-level functions in the Python source.
+    With ``assets=PATH``, it also reads asset roles from that file (an
+    ``assets:`` mapping, as in the YAML DAG). A plan whose tasks bind assets
+    also has ``assets``: the roles of each bound asset.
     Use preview_materialization() to inspect a subsettable declaration.
     """
     if yaml is None:
-        _, tasks = _plan(_read_source(source), allow_deferral=True)
+        structure = {}
+        _, tasks = _plan(
+            _read_source(source), allow_deferral=True,
+            assets_in=_structure_inputs(_assets_file(assets)), structure_out=structure,
+        )
         entries = _task_entries(tasks)
     else:
-        entries = _yaml_execution_plan(source, yaml, allow_deferral=True)["tasks"]
+        lowered = _yaml_execution_plan(source, yaml, allow_deferral=True, assets=assets)
+        entries, structure = lowered["tasks"], lowered.get("assets", {})
     _reject_subsettable(entries)
-    return {
+    result = {
         "version": 1,
         "tasks": sorted(entries, key=lambda entry: entry["name"]),
     }
+    if structure:
+        result["assets"] = dict(sorted(structure.items()))
+    return result
 
 
-def list_tasks(source, *, yaml=None):
+def list_tasks(source, *, yaml=None, assets=None):
     """List task names and direct dependencies from the validated static plan.
 
     Tasks, input parameters and ``after`` predecessors are in lexical order,
@@ -2532,7 +2795,7 @@ def list_tasks(source, *, yaml=None):
     ``all_success``. No source code is run and no store is needed. The listing
     is for discovery, not a run request or a check of worker eligibility.
     """
-    report = plan(source, yaml=yaml)
+    report = plan(source, yaml=yaml, assets=assets)
     return {
         "version": 1,
         "tasks": [
@@ -2580,7 +2843,7 @@ def _backend_args(db, postgres):
 
 def _execution_plan(
     source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False,
-    allow_semantic_yield=False, config=None, locations_out=None, eligibility=False,
+    allow_semantic_yield=False, config=None, locations_out=None, eligibility=False, assets=None,
 ):
     """The plan document. With ``eligibility``, task requirements
     and groups are accepted and sent as a top-level ``eligibility`` map."""
@@ -2589,6 +2852,7 @@ def _execution_plan(
             raise ValueError("requires and groups are not supported with --yaml")
         return _yaml_execution_plan(
             source, yaml, allow_deferral=allow_deferral, locations_out=locations_out,
+            assets=assets,
         )
     source = _read_source(source)
     if config is not None:
@@ -2598,12 +2862,16 @@ def _execution_plan(
         source = _lower(config, source)
     budgets = []
     declared = {} if eligibility else None
+    structure = {}
     _, tasks = _plan(
         source, subset_parameter=subset_parameter, allow_assets=allow_assets,
         allow_deferral=allow_deferral, allow_semantic_yield=allow_semantic_yield,
         budgets_out=budgets, eligibility_out=declared,
+        assets_in=_structure_inputs(_assets_file(assets)), structure_out=structure,
     )
     plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    if structure:
+        plan["assets"] = dict(sorted(structure.items()))
     if budgets:
         plan["budgets"] = budgets[0]
     if declared:
@@ -2894,6 +3162,7 @@ def _execution_request(
     object_store=None,
     slots=None,
     run_id=None,
+    assets=None,
 ):
     # Argument values only: every feature-combination rule is a native
     # admission-table row, checked before launch (`flow-local plan check`).
@@ -2925,6 +3194,7 @@ def _execution_request(
     yaml_locations = {} if yaml is not None else None
     plan = _execution_plan(
         source, yaml=yaml, config=config, allow_deferral=True, locations_out=yaml_locations,
+        assets=assets,
     )
     if keyed_child is not None:
         from ._local_keyed import declaration
@@ -3045,6 +3315,34 @@ def _engine_reply(result):
     return type(reply) is dict and reply.get("route") == "engine"
 
 
+def _engine_structure(assets):
+    """The ``assets`` of an engine run report: per bound asset its roles and
+    the task parameters bound to it (structural columns)."""
+    if type(assets) is not dict or not assets:
+        return False
+    for key, entry in assets.items():
+        if (
+            not _structure.valid_key(key) or type(entry) is not dict
+            or entry.keys() != {"roles", "bound"} or type(entry["bound"]) is not list
+        ):
+            return False
+        try:
+            _structure.normalize_roles(key, entry["roles"])
+        except (ValueError, AttributeError, TypeError):
+            return False
+        for row in entry["bound"]:
+            if (
+                type(row) is not dict
+                or not {"task", "parameter", "uses_origin"} <= row.keys()
+                <= {"task", "parameter", "uses_origin", "uses"}
+                or not _identifier(row["task"]) or not _identifier(row["parameter"])
+                or row["uses_origin"] not in ("python", "yaml", "none")
+                or ("uses" in row) is (row["uses_origin"] == "none")
+            ):
+                return False
+    return True
+
+
 def _engine_report(result, *, running):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise _engine_failure(result, "report")
@@ -3052,7 +3350,9 @@ def _engine_report(result, *, running):
         report = _decode(result.stdout)
         _check_engine_run(report)
         if (
-            report.keys() != {"version", "route", "state", "counts", "tasks", *_ENGINE_RUN_FIELDS}
+            report.keys() - {"assets"}
+            != {"version", "route", "state", "counts", "tasks", *_ENGINE_RUN_FIELDS}
+            or ("assets" in report and not _engine_structure(report["assets"]))
             or report["state"] not in _ENGINE_RUN_STATES
             or type(report["tasks"]) is not dict
             or len(report["tasks"]) != report["task_count"]
@@ -3087,7 +3387,7 @@ def _engine_report(result, *, running):
     return report
 
 
-def submit(source, db=None, *, postgres=False, run_id=None, yaml=None):
+def submit(source, db=None, *, postgres=False, run_id=None, yaml=None, assets=None):
     """Submit a scalar DAG to the execution engine without executing it.
 
     The plan must use only features the execution engine runs; otherwise
@@ -3097,7 +3397,8 @@ def submit(source, db=None, *, postgres=False, run_id=None, yaml=None):
     generates one. Return the run report with every task's state.
     """
     return _engine_report(
-        _native(_run_request(source, db, 1, postgres=postgres, yaml=yaml, slots=0, run_id=run_id),
+        _native(_run_request(source, db, 1, postgres=postgres, yaml=yaml, slots=0, run_id=run_id,
+                             assets=assets),
                 capture=True, diagnostic=True),
         running=False,
     )
@@ -3240,6 +3541,7 @@ def _run_request(
     object_store=None,
     slots=None,
     run_id=None,
+    assets=None,
 ):
     if expected_incarnation is not None and not _native_key(expected_incarnation):
         raise ValueError("expected_incarnation must be a native deployment incarnation ID")
@@ -3260,6 +3562,7 @@ def _run_request(
         object_store=object_store,
         slots=slots,
         run_id=run_id,
+        assets=assets,
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
@@ -3640,7 +3943,7 @@ def _explain_report(result, expected):
     return report
 
 
-def explain(source, *, placement, task=None, worker=None, yaml=None):
+def explain(source, *, placement, task=None, worker=None, yaml=None, assets=None):
     """Explain prospective worker placement for one task or one worker slot.
 
     Pass a fresh run placement dict, without ``expected_revision``, and
@@ -3660,7 +3963,7 @@ def explain(source, *, placement, task=None, worker=None, yaml=None):
     if worker is not None and not _native_key(worker):
         raise ValueError("worker must be a valid placement slot")
     _check_placement(placement, "explain")
-    plan = _execution_plan(source, yaml=yaml, allow_assets=False)
+    plan = _execution_plan(source, yaml=yaml, allow_assets=False, assets=assets)
     _reject_objects(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
     _reject_once(plan["tasks"])
@@ -4151,7 +4454,7 @@ def _check_recorded_assets(assets):
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
-    object_store=None, slots=None, run_id=None,
+    object_store=None, slots=None, run_id=None, assets=None,
 ):
     """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
@@ -4167,6 +4470,8 @@ def run(
     selects the exact deployment from ``provision_postgres``. Use the same
     private artifact root. Normal resume needs no first-run pin.
     Pass ``yaml=PATH`` to use a YAML DAG over unadorned functions.
+    Pass ``assets=PATH`` to read asset roles from a separate file (see
+    ``asset``); resume needs the same roles.
     YAML accepts the same explicit ``output_codec`` declarations as Python
     with a private artifact root. Pickle requires trusted code and storage and
     the same compatible Python and installed packages on SQLite run/resume.
@@ -4262,6 +4567,7 @@ def run(
         object_store=object_store,
         slots=slots,
         run_id=run_id,
+        assets=assets,
     )
     result = _native(request, capture=True, diagnostic=True)
     if _engine_requested(slots, run_id) or _engine_reply(result):
@@ -5690,7 +5996,7 @@ def recovery_activate(
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
     yaml=None, max_attempts=None, config=None, keyed_child=None, object_store=None,
-    slots=None, run_id=None,
+    slots=None, run_id=None, assets=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -5731,6 +6037,7 @@ def resume(
     configuration (any runner host that reaches the database and bucket).
     For a YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
+    If run read asset roles with ``assets=PATH``, pass a file with the same roles.
     For YAML managed objects, pass the original artifact root as well. If placed, pass
     the complete replacement policy with the current expected revision.
     For YAML checkpoint deferral, pass the exact original manifest and source.
@@ -5748,7 +6055,7 @@ def resume(
         source, db, workers, postgres=postgres, command="resume", yaml=yaml,
         artifact_root=artifact_root, placement=placement, max_attempts=max_attempts,
         config=config, keyed_child=keyed_child, object_store=object_store,
-        slots=slots, run_id=run_id,
+        slots=slots, run_id=run_id, assets=assets,
     ), capture=True, diagnostic=True)
     if _engine_requested(slots, run_id) or _engine_reply(result):
         return _engine_report(result, running=True)
@@ -5940,7 +6247,7 @@ def rerun(
             slots=workers, yaml=yaml,
         )
     if run_id is not None:
-        raise ValueError("run_id names a linked engine run; give parent as well")
+        raise ValueError("run_id needs parent: pass the run to rerun as parent=")
     request = _rerun_request(
         source,
         from_db,

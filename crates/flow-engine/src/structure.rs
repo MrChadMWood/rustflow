@@ -1,0 +1,395 @@
+//! Structural columns: which columns of an asset fill which role, and which
+//! task parameters receive a view of that structure.
+//!
+//! A role names what a column does (`key`, `version`, `valid_from`, ...); the
+//! vocabulary is open. An asset's structure maps each declared role to its
+//! columns, opaque exact strings. A binding hands one task parameter a view
+//! of one asset's structure and may say which roles the task uses for what
+//! (`match`, `filter`, `order`, `group`, `write`, `requires`). The kernel
+//! stores both with the plan revision and checks them; it never reads data.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Most roles one asset declares.
+pub const MAX_ROLES: usize = 32;
+/// Most columns one role names.
+pub const MAX_ROLE_COLUMNS: usize = 16;
+/// Longest column name, in bytes.
+pub const MAX_COLUMN_BYTES: usize = 256;
+/// Longest asset key, in bytes.
+pub const MAX_ASSET_KEY_BYTES: usize = 128;
+/// Longest role or parameter name, in bytes.
+pub const MAX_NAME_BYTES: usize = 64;
+/// Most bound parameters one task declares.
+pub const MAX_BINDINGS: usize = 64;
+/// What a task may say it uses a role for.
+pub const USE_CLAUSES: [&str; 6] = ["filter", "group", "match", "order", "requires", "write"];
+
+/// The roles of one asset: role name to its columns, in declared order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetStructure {
+    pub roles: BTreeMap<String, Vec<String>>,
+}
+
+/// Where a binding's `uses` came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsesOrigin {
+    /// The task's own code: a `Uses(...)` annotation or the decorator.
+    Python,
+    /// The YAML manifest's `bind` entry.
+    Yaml,
+    /// Nobody said which roles the task uses.
+    None,
+}
+
+impl UsesOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::Yaml => "yaml",
+            Self::None => "none",
+        }
+    }
+}
+
+/// One task parameter that receives a view of one asset's structure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetBinding {
+    pub parameter: String,
+    pub asset: String,
+    /// Clause (`match`, `order`, ...) to the roles it uses, each list
+    /// strictly ascending. Empty when nobody said.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uses: BTreeMap<String, Vec<String>>,
+    pub uses_origin: UsesOrigin,
+}
+
+/// The structure part of a plan revision. Empty for a plan that declares
+/// none, and then absent from the stored document, so such a plan keeps the
+/// revision it had before structural columns existed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Structure {
+    /// Asset key to its roles. Only assets some task binds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, AssetStructure>,
+    /// Task key to its bindings, strictly ascending by parameter.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, Vec<AssetBinding>>,
+}
+
+impl Structure {
+    pub fn is_empty(&self) -> bool {
+        self.assets.is_empty() && self.bindings.is_empty()
+    }
+
+    /// A task's bindings, if it has any.
+    pub fn of(&self, task: &str) -> &[AssetBinding] {
+        self.bindings.get(task).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// `namespace:path[/part...]`, each part an ASCII identifier of at most 64
+/// bytes, at most 128 bytes in all.
+pub fn valid_asset_key(key: &str) -> bool {
+    key.len() <= MAX_ASSET_KEY_BYTES
+        && key.split_once(':').is_some_and(|(namespace, path)| {
+            identifier(namespace) && path.split('/').all(identifier)
+        })
+}
+
+/// An ASCII identifier: a letter or `_`, then letters, digits or `_`.
+pub fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= MAX_NAME_BYTES
+        && bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// A column name: nonempty, bounded, no control characters.
+pub fn valid_column(column: &str) -> bool {
+    !column.is_empty() && column.len() <= MAX_COLUMN_BYTES && !column.chars().any(char::is_control)
+}
+
+/// One structure refusal: a stable code, the task it applies to, and a
+/// sentence that names the asset, role or parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub task: Option<String>,
+    pub message: String,
+}
+
+fn refusal(code: &'static str, task: Option<&str>, message: String) -> Refusal {
+    Refusal {
+        code,
+        task: task.map(str::to_owned),
+        message,
+    }
+}
+
+/// Why one asset's declared structure is not valid, if it is not.
+pub fn asset_problem(key: &str, structure: &AssetStructure) -> Option<String> {
+    if !valid_asset_key(key) {
+        return Some(format!(
+            "asset key {key:?} is not namespace:path of ASCII identifiers (at most 128 bytes)"
+        ));
+    }
+    if structure.roles.len() > MAX_ROLES {
+        return Some(format!(
+            "asset {key} declares {} roles; at most {MAX_ROLES} are allowed",
+            structure.roles.len()
+        ));
+    }
+    for (role, columns) in &structure.roles {
+        if !identifier(role) {
+            return Some(format!(
+                "asset {key}: role {role:?} is not an ASCII identifier of at most 64 bytes"
+            ));
+        }
+        if columns.is_empty() || columns.len() > MAX_ROLE_COLUMNS {
+            return Some(format!(
+                "asset {key}: role {role} needs one to {MAX_ROLE_COLUMNS} columns"
+            ));
+        }
+        if let Some(column) = columns.iter().find(|column| !valid_column(column)) {
+            return Some(format!(
+                "asset {key}: role {role} column {column:?} is empty, longer than \
+                 {MAX_COLUMN_BYTES} bytes or contains a control character"
+            ));
+        }
+        if columns
+            .iter()
+            .enumerate()
+            .any(|(at, column)| columns[..at].contains(column))
+        {
+            return Some(format!("asset {key}: role {role} names one column twice"));
+        }
+    }
+    None
+}
+
+/// Check a plan's structure against its task keys. Empty means admissible.
+pub fn validate<'a>(
+    structure: &Structure,
+    tasks: impl IntoIterator<Item = &'a str>,
+) -> Vec<Refusal> {
+    let mut found = Vec::new();
+    for (key, asset) in &structure.assets {
+        if let Some(problem) = asset_problem(key, asset) {
+            found.push(refusal("INVALID_ASSET_STRUCTURE", None, problem));
+        }
+    }
+    let tasks: std::collections::BTreeSet<&str> = tasks.into_iter().collect();
+    for (task, bindings) in &structure.bindings {
+        let name = Some(task.as_str());
+        if !tasks.contains(task.as_str()) {
+            found.push(refusal(
+                "INVALID_ASSET_BINDING",
+                None,
+                format!("bindings name task {task}, which is not in this plan"),
+            ));
+            continue;
+        }
+        if bindings.is_empty() || bindings.len() > MAX_BINDINGS {
+            found.push(refusal(
+                "INVALID_ASSET_BINDING",
+                name,
+                format!("a task binds one to {MAX_BINDINGS} parameters"),
+            ));
+        }
+        if bindings
+            .windows(2)
+            .any(|pair| pair[0].parameter >= pair[1].parameter)
+        {
+            found.push(refusal(
+                "INVALID_ASSET_BINDING",
+                name,
+                "bound parameters must be unique and ascending".to_owned(),
+            ));
+        }
+        for binding in bindings {
+            let parameter = &binding.parameter;
+            if !identifier(parameter) {
+                found.push(refusal(
+                    "INVALID_ASSET_BINDING",
+                    name,
+                    format!("bound parameter {parameter:?} is not an ASCII identifier"),
+                ));
+            }
+            let Some(asset) = structure.assets.get(&binding.asset) else {
+                found.push(refusal(
+                    "UNKNOWN_BOUND_ASSET",
+                    name,
+                    format!(
+                        "parameter {parameter} is bound to asset {}, which declares no structure \
+                         in this plan",
+                        binding.asset
+                    ),
+                ));
+                continue;
+            };
+            if binding.uses.is_empty() != (binding.uses_origin == UsesOrigin::None) {
+                found.push(refusal(
+                    "INVALID_ASSET_BINDING",
+                    name,
+                    format!(
+                        "parameter {parameter}: uses_origin none goes with no uses, and only \
+                         with none"
+                    ),
+                ));
+            }
+            for (clause, roles) in &binding.uses {
+                if !USE_CLAUSES.contains(&clause.as_str()) {
+                    found.push(refusal(
+                        "INVALID_ASSET_BINDING",
+                        name,
+                        format!(
+                            "parameter {parameter}: {clause:?} is not one of {}",
+                            USE_CLAUSES.join(", ")
+                        ),
+                    ));
+                    continue;
+                }
+                if roles.is_empty() || roles.windows(2).any(|pair| pair[0] >= pair[1]) {
+                    found.push(refusal(
+                        "INVALID_ASSET_BINDING",
+                        name,
+                        format!(
+                            "parameter {parameter}: the roles of {clause} must be a nonempty, \
+                             unique, ascending list"
+                        ),
+                    ));
+                    continue;
+                }
+                for role in roles {
+                    if !asset.roles.contains_key(role) {
+                        found.push(refusal(
+                            "MISSING_STRUCTURAL_ROLE",
+                            name,
+                            format!(
+                                "parameter {parameter} uses role {role} ({clause}) of asset {}, \
+                                 which does not declare it; declared roles: {}",
+                                binding.asset,
+                                declared(asset)
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn declared(asset: &AssetStructure) -> String {
+    if asset.roles.is_empty() {
+        "none".to_owned()
+    } else {
+        asset
+            .roles
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dim() -> AssetStructure {
+        AssetStructure {
+            roles: BTreeMap::from([
+                ("key".to_owned(), vec!["customer_id".to_owned()]),
+                ("valid_from".to_owned(), vec!["valid_from".to_owned()]),
+            ]),
+        }
+    }
+
+    fn bound(uses: &[(&str, &[&str])], origin: UsesOrigin) -> Structure {
+        Structure {
+            assets: BTreeMap::from([("dw:dim_customer".to_owned(), dim())]),
+            bindings: BTreeMap::from([(
+                "load".to_owned(),
+                vec![AssetBinding {
+                    parameter: "target".to_owned(),
+                    asset: "dw:dim_customer".to_owned(),
+                    uses: uses
+                        .iter()
+                        .map(|(clause, roles)| {
+                            (
+                                (*clause).to_owned(),
+                                roles.iter().map(|role| (*role).to_owned()).collect(),
+                            )
+                        })
+                        .collect(),
+                    uses_origin: origin,
+                }],
+            )]),
+        }
+    }
+
+    fn codes(structure: &Structure) -> Vec<&'static str> {
+        validate(structure, ["load"])
+            .into_iter()
+            .map(|refusal| refusal.code)
+            .collect()
+    }
+
+    #[test]
+    fn declared_roles_are_admitted() {
+        assert!(codes(&bound(&[("match", &["key"])], UsesOrigin::Python)).is_empty());
+        assert!(codes(&bound(&[], UsesOrigin::None)).is_empty());
+    }
+
+    #[test]
+    fn a_used_role_the_asset_does_not_declare_is_refused_with_its_name() {
+        let structure = bound(&[("order", &["version"])], UsesOrigin::Python);
+        let found = validate(&structure, ["load"]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, "MISSING_STRUCTURAL_ROLE");
+        assert_eq!(found[0].task.as_deref(), Some("load"));
+        assert!(found[0].message.contains("role version"));
+        assert!(found[0].message.contains("dw:dim_customer"));
+    }
+
+    #[test]
+    fn unknown_asset_and_bad_shapes_are_refused() {
+        let mut structure = bound(&[], UsesOrigin::None);
+        structure.assets.clear();
+        assert_eq!(codes(&structure), ["UNKNOWN_BOUND_ASSET"]);
+        assert_eq!(
+            codes(&bound(
+                &[("match", &["valid_from", "key"])],
+                UsesOrigin::Python
+            )),
+            ["INVALID_ASSET_BINDING"]
+        );
+        assert_eq!(
+            codes(&bound(&[("sort", &["key"])], UsesOrigin::Yaml)),
+            ["INVALID_ASSET_BINDING"]
+        );
+        assert_eq!(
+            codes(&bound(&[("match", &["key"])], UsesOrigin::None)),
+            ["INVALID_ASSET_BINDING"]
+        );
+        let mut structure = bound(&[], UsesOrigin::None);
+        structure
+            .assets
+            .get_mut("dw:dim_customer")
+            .unwrap()
+            .roles
+            .insert("key".to_owned(), vec!["a\nb".to_owned()]);
+        assert_eq!(codes(&structure), ["INVALID_ASSET_STRUCTURE"]);
+        assert!(!valid_asset_key("dim_customer"));
+        assert!(valid_asset_key("dw:sales/dim_customer"));
+    }
+}

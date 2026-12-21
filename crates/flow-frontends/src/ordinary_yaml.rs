@@ -74,8 +74,12 @@ fn merge_fragments(root: &mut Node) -> Result<(), Error> {
     let Kind::Map(merged) = &mut producers.node.kind else {
         return Err(asset_authoring::at_key(producers, "YAML_EXPECTED_MAPPING"));
     };
+    let mut declared = Vec::new();
     for item in items {
-        let fragment = take_fragment(item)?;
+        let (fragment, assets) = take_fragment(item)?;
+        if let Some(assets) = assets {
+            declared.push(assets);
+        }
         let Kind::Map(entries) = fragment.node.kind else {
             return Err(asset_authoring::at_key(&fragment, "YAML_EXPECTED_MAPPING"));
         };
@@ -88,15 +92,36 @@ fn merge_fragments(root: &mut Node) -> Result<(), Error> {
             merged.insert(name, entry);
         }
     }
+    // Asset roles of fragments join the root `assets:`; a key declared twice
+    // anywhere is DUPLICATE_ASSET_STRUCTURE naming both places.
+    for assets in declared {
+        match fields.get_mut("assets") {
+            None => {
+                fields.insert("assets".into(), assets);
+            }
+            Some(root) => {
+                let Kind::Map(into) = &mut root.node.kind else {
+                    return Err(asset_authoring::at_key(root, "YAML_EXPECTED_MAPPING"));
+                };
+                let mut into = std::mem::take(into);
+                crate::structure_yaml::merge(&mut into, assets)?;
+                root.node.kind = Kind::Map(into);
+            }
+        }
+    }
     Ok(())
 }
 
-fn take_fragment(mut item: Node) -> Result<Entry, Error> {
-    asset_authoring::fields(&item, &["producers"], &["producers"])?;
+fn take_fragment(mut item: Node) -> Result<(Entry, Option<Entry>), Error> {
+    asset_authoring::fields(&item, &["producers", "assets"], &["producers"])?;
     let Kind::Map(ref mut fields) = item.kind else {
         unreachable!("fields accepted a non-mapping")
     };
-    Ok(fields.remove("producers").expect("checked required field"))
+    let assets = fields.remove("assets");
+    Ok((
+        fields.remove("producers").expect("checked required field"),
+        assets,
+    ))
 }
 
 fn validate(source: &str, projection: Projection<'_>) -> Result<String, Failure> {
@@ -445,15 +470,26 @@ pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
     Ok(Value::Object(slots))
 }
 
+/// Report members read from the document root beside the producers.
+pub(crate) struct Declared {
+    pub(crate) task_origins: Map<String, Value>,
+    /// The root `assets:` roles, if the document declares any.
+    pub(crate) assets: Option<Map<String, Value>>,
+}
+
 pub(crate) fn project(
     producers: &Node,
     dag: &str,
     source: &str,
     lowered: Vec<Value>,
-    task_origins: Map<String, Value>,
+    declared: Declared,
     budget: &mut Budget,
     bytes: usize,
 ) -> Result<String, Error> {
+    let Declared {
+        task_origins,
+        assets,
+    } = declared;
     let fail = |code| asset_authoring::fail(producers, code);
     let invalid = || fail("INVALID_FRONTEND_REPORT");
     let mut tasks = Vec::with_capacity(lowered.len());
@@ -512,6 +548,9 @@ pub(crate) fn project(
         if let Some(deferral) = producer.get("deferral") {
             task["deferral"] = deferral.clone();
         }
+        if let Some(bind) = producer.get("bind") {
+            task["bind"] = bind.clone();
+        }
         // Omit the established default, including explicit YAML all_success.
         if let Some(rule @ ("all_done" | "on_success" | "on_failure")) =
             producer["trigger_rule"].as_str()
@@ -558,8 +597,13 @@ pub(crate) fn project(
         ));
     }
     budget.charge(source.len()).map_err(fail)?;
-    let report = json!({"version":1,"dag_id":dag,"source_sha256":blob_digest(source.as_bytes()),
+    let mut report = json!({"version":1,"dag_id":dag,"source_sha256":blob_digest(source.as_bytes()),
         "tasks":tasks,"task_origins":{"coverage":"TASK_KEY_ANCHOR","paths":task_origins}});
+    // Present only when declared, so a DAG without asset roles reports the
+    // same bytes as before.
+    if let Some(assets) = assets.filter(|assets| !assets.is_empty()) {
+        report["assets"] = Value::Object(assets);
+    }
     let encoded = serde_json::to_string(&report).map_err(|_| invalid())?;
     if encoded.len() > bytes {
         return Err(fail("RESOURCE_LIMIT"));

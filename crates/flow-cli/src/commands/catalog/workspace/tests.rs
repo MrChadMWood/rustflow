@@ -116,6 +116,7 @@ fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
         triggers: Vec::new(),
         trigger_runs: BTreeMap::new(),
         plan_budgets: Vec::new(),
+        structures: Vec::new(),
     };
     for (n, w) in items.into_iter().enumerate() {
         let epoch = w.attempts.len() as i64;

@@ -253,6 +253,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "python/flow_sdk/_protected_recovery.py": PROTECTED_CLIENT.read_text(),
             "python/flow_sdk/_inbox_resolution.py": INBOX_CLIENT.read_text(),
             "python/flow_sdk/_dependency.py": "fixture = 'dependency markers'\n",
+            "python/flow_sdk/_structure.py": "fixture = 'asset structure'\n",
             "python/flow_sdk/py.typed": "",
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
@@ -380,7 +381,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "_local_deployment.py", "_local_engine_rerun.py", "_task_changes.py",
             "_engine_checkpoint_worker.py", "observations.py",
             "schedule_timer.py", "capture.py", "_protected_recovery.py", "_inbox_resolution.py",
-            "_dependency.py", "py.typed",
+            "_dependency.py", "_structure.py", "py.typed",
         )
         native = "flow_sdk/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'

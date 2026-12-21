@@ -188,7 +188,13 @@ pub(crate) fn render(
     let root_fields = fields(
         root,
         if matches!(projection, Some(Projection::Ordinary(_))) {
-            &["schema_version", "dag_id", "producers", "infer_inputs"]
+            &[
+                "schema_version",
+                "dag_id",
+                "producers",
+                "infer_inputs",
+                "assets",
+            ]
         } else if named {
             &["schema_version", "dag_id", "producers"]
         } else {
@@ -477,6 +483,7 @@ pub(crate) fn render(
                     "record_assets",
                     "subsettable",
                     "checks",
+                    "bind",
                 ]
             } else {
                 &[
@@ -821,6 +828,9 @@ pub(crate) fn render(
         if let Some(codec) = properties.get("output_codec") {
             producer["output_codec"] = crate::ordinary_yaml::output_codec(&codec.node)?;
         }
+        if let Some(bind) = properties.get("bind") {
+            producer["bind"] = crate::structure_yaml::bind(&bind.node)?;
+        }
         if let Some(recorded) = properties.get("record_assets") {
             let (assets, checks) = crate::ordinary_yaml::recorded_assets(
                 &recorded.node,
@@ -956,12 +966,19 @@ pub(crate) fn render(
         {
             return Err(fail(once, "YAML_INVALID_ONCE"));
         }
+        let assets = root_fields
+            .get("assets")
+            .map(|entry| crate::structure_yaml::assets(&entry.node))
+            .transpose()?;
         return crate::ordinary_yaml::project(
             node,
             dag,
             source,
             lowered,
-            task_origins,
+            crate::ordinary_yaml::Declared {
+                task_origins,
+                assets,
+            },
             budget,
             bytes,
         );

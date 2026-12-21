@@ -311,6 +311,28 @@ pub struct CatalogWorkspacePlanBudgets {
     pub staging_ms: u32,
 }
 
+/// The declared roles of one asset in one stored plan revision, and the
+/// task parameters of that plan bound to it (structural columns). Read from
+/// the plan document; nothing is inferred from task code.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceStructure {
+    pub asset: String,
+    pub revision: String,
+    /// Role to its columns, in declared order.
+    pub roles: BTreeMap<String, Vec<String>>,
+    pub bound: Vec<CatalogWorkspaceBinding>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogWorkspaceBinding {
+    pub task: String,
+    pub parameter: String,
+    /// Clause to roles; empty when no uses were declared.
+    pub uses: BTreeMap<String, Vec<String>>,
+    /// `python`, `yaml` or `none`.
+    pub uses_origin: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CatalogWorkspaceSource {
     pub deployment: Deployment,
@@ -342,6 +364,11 @@ pub struct CatalogWorkspaceSource {
     pub trigger_runs: BTreeMap<String, String>,
     /// Recorded plan budgets (at most one per run and revision).
     pub plan_budgets: Vec<CatalogWorkspacePlanBudgets>,
+    /// Declared asset roles per plan revision, sorted by (asset, revision).
+    /// Absent from the evidence cut when empty, so a source without
+    /// structure keeps its cut.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub structures: Vec<CatalogWorkspaceStructure>,
 }
 
 impl CatalogWorkspaceSource {
@@ -856,6 +883,7 @@ impl SqliteTaskStore {
             triggers: read_triggers(tx)?,
             trigger_runs,
             plan_budgets: read_plan_budgets(tx)?,
+            structures: Vec::new(),
         };
         require(source.validate())?;
         for n in bundled {

@@ -169,6 +169,7 @@ ordinary_yaml	8.54
 ordinary_dynamic_membership	8.445
 ordinary_all_mapping	8.396
 ordinary_keyed_children	8.295
+postgres-structural_columns	8.147
 postgres-ordered-reassignment	7.817
 postgres-ordered-empty-predicate	7.751
 sqlite-placed-custom-codec	7.453
@@ -193,6 +194,7 @@ postgres-ordinary_familiar_tasks	5.926
 ordinary_worker_registration	5.873
 asset_yaml_materialization	5.682
 ordinary-sensor-rounds	5.66
+structural_columns	5.654
 postgres-ordinary_ordered_reassignment	5.589
 ordinary_artifact_recompute	5.376
 competing_target_writers	5.309

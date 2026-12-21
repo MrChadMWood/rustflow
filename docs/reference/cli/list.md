@@ -5,7 +5,7 @@
 List tasks and direct dependencies from source.
 
 ```text
-usage: flow list [-h] [--yaml DAG.yaml] [--json] SOURCE
+usage: flow list [-h] [--yaml DAG.yaml] [--assets FILE] [--json] SOURCE
 
 positional arguments:
   SOURCE           UTF-8 Python file
@@ -13,5 +13,7 @@ positional arguments:
 options:
   -h, --help       show this help message and exit
   --yaml DAG.yaml  YAML DAG
+  --assets FILE    asset roles to read with SOURCE: a YAML file with an
+                   assets: mapping
   --json           show the task list as JSON
 ```

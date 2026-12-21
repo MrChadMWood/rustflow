@@ -84,6 +84,14 @@ export interface Asset extends Resource {
   code?: { ref?: string; revision?: string | null } | null;
   /** Derived summary: newest rows of each relation and the asset's status. */
   summary?: Cursor | null;
+  /** Declared roles (structural columns) per deployment and plan revision. */
+  structure?: AssetStructure[];
+}
+
+export interface AssetStructure {
+  deployment: Ref; revision: string;
+  roles: Record<string, string[]>;
+  bound: { task: Ref; parameter: string; uses: Record<string, string[]>; uses_origin: "python" | "yaml" | "none" }[];
 }
 
 /** Derived `asset_summary`: the head of each asset relation, never authority. */

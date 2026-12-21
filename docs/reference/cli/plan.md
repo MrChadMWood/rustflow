@@ -5,7 +5,7 @@
 Show the static DAG without running it.
 
 ```text
-usage: flow plan [-h] [--yaml DAG.yaml] [--json] SOURCE
+usage: flow plan [-h] [--yaml DAG.yaml] [--assets FILE] [--json] SOURCE
 
 positional arguments:
   SOURCE           trusted UTF-8 Python file
@@ -13,5 +13,7 @@ positional arguments:
 options:
   -h, --help       show this help message and exit
   --yaml DAG.yaml  YAML DAG
+  --assets FILE    asset roles to read with SOURCE: a YAML file with an
+                   assets: mapping
   --json           show the YAML DAG plan as JSON
 ```
