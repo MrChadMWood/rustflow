@@ -985,13 +985,27 @@ fn mapping_and_window_rows_keep_their_in_place_refusals() {
     }
 }
 
+/// A committed copy of `text` under the checkout; with
+/// `RUSTFLOW_WRITE_GENERATED=1`, first rewrite it.
+fn generated_reference(root: &std::path::Path, relative: &str, text: &str) -> String {
+    let path = root.join(relative);
+    if std::env::var_os("RUSTFLOW_WRITE_GENERATED").is_some_and(|value| value == "1") {
+        std::fs::write(&path, text).unwrap();
+    }
+    std::fs::read_to_string(path).unwrap()
+}
+
 #[test]
 fn refusal_ledger_and_sdk_limits_are_generated_from_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ledger = std::fs::read_to_string(root.join("docs/reference/refusals.tsv")).unwrap();
+    let ledger = generated_reference(
+        &root,
+        "docs/reference/refusals.tsv",
+        &rules::ledger_with(false),
+    );
     assert!(
         ledger == rules::ledger_with(false),
-        "docs/reference/refusals.tsv is stale: regenerate it with `flow-local plan rules --tsv`"
+        "docs/reference/refusals.tsv is stale: rerun this test with RUSTFLOW_WRITE_GENERATED=1"
     );
     let sdk = std::fs::read_to_string(root.join("python/flow_sdk/local.py")).unwrap();
     let start = sdk

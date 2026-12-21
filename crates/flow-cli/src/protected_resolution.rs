@@ -611,6 +611,30 @@ pub(crate) fn details(hold: &HoldDetails) -> Value {
     json!({"summary":summary(&hold.summary),"namespace":hold.writes.namespace().as_str(),"scopes":scopes})
 }
 
+/// `flow recovery --help`. `docs/reference/recovery-help.txt` is a copy that the
+/// test below keeps current for the command-line reference.
+#[allow(dead_code, reason = "used by the installed adapter and a test")]
+pub(crate) const RECOVERY_HELP: &str = concat!(
+    "flow recovery authority NATIVE_DB [--json]\n",
+    "flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
+    "flow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]\n",
+    "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
+    "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+    "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+    "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+    "flow recovery repeat-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
+    "flow recovery repeat-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
+    "flow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
+    "flow recovery reconcile-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
+    "flow recovery once-reconciliation NATIVE_DB RUN REVISION TASK [--json]\n",
+    "flow recovery reconcile-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
+    "flow recovery once-reconciliation --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+    "flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+    "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
+    "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
+    "flow recovery reconcile-inbox|seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION [--json]"
+);
+
 #[cfg(all(target_os = "linux", not(test)))]
 #[allow(dead_code, reason = "installed adapter is used only by flow-local")]
 pub(crate) fn installed(
@@ -629,26 +653,7 @@ pub(crate) fn installed(
         args.pop();
     }
     let result = match args.as_slice() {
-        [help] if help == "--help" || help == "-h" => Ok(json!({"text": concat!(
-            "flow recovery authority NATIVE_DB [--json]\n",
-            "flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
-            "flow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]\n",
-            "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
-            "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
-            "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
-            "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
-            "flow recovery repeat-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
-            "flow recovery repeat-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
-            "flow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
-            "flow recovery reconcile-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
-            "flow recovery once-reconciliation NATIVE_DB RUN REVISION TASK [--json]\n",
-            "flow recovery reconcile-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
-            "flow recovery once-reconciliation --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
-            "flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
-            "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
-            "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
-            "flow recovery reconcile-inbox|seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION [--json]"
-        )})),
+        [help] if help == "--help" || help == "-h" => Ok(json!({"text": RECOVERY_HELP})),
         [verb, rest @ ..]
             if matches!(
                 verb.to_str(),
@@ -814,4 +819,23 @@ pub(crate) fn installed(
         }
     };
     ExitCode::from(if written.is_ok() { code } else { 1 })
+}
+
+#[cfg(test)]
+mod help_tests {
+    /// `docs/reference/recovery-help.txt` for the command-line reference;
+    /// rerun with `RUSTFLOW_WRITE_GENERATED=1` to rewrite it.
+    #[test]
+    fn native_recovery_help_is_committed_for_the_cli_reference() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/reference/recovery-help.txt");
+        let help = format!("{}\n", super::RECOVERY_HELP);
+        if std::env::var_os("RUSTFLOW_WRITE_GENERATED").is_some_and(|value| value == "1") {
+            std::fs::write(&path, &help).unwrap();
+        }
+        assert!(
+            std::fs::read_to_string(path).unwrap() == help,
+            "docs/reference/recovery-help.txt is stale: rerun this test with RUSTFLOW_WRITE_GENERATED=1"
+        );
+    }
 }
