@@ -25,7 +25,7 @@ external systems.
 its own exact batch membership from the same outbox. Delivery acknowledgement
 does not remove the event from the history sink.
 
-The [installed dedicated PostgreSQL history operator](../runbooks/local-preview.md#export-outcome-history-from-dedicated-local-postgresql)
+The [installed dedicated PostgreSQL history operator](../runbooks/local-history.md#export-outcome-history-from-dedicated-local-postgresql)
 uses those same reservation and acknowledgement transactions and the same
 Parquet publisher. Its opt-in SQL binding is checked under the history lock
 before reserve, final file links, and ACK. After enrollment the raw

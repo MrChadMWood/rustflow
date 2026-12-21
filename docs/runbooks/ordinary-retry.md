@@ -154,7 +154,7 @@ Deadline-bearing plans cannot use configured placement, artifact mode,
 declared assets, materialization, linked rerun or linked resume. A scalar
 plan cannot also declare `all_done`; an unconfigured managed-object plan with
 `--artifact-root` can combine cutoffs with
-[`all_done` joins](local-preview.md#run-a-control-join-after-a-known-failure)
+[`all_done` joins](local-python-tasks.md#run-a-control-join-after-a-known-failure)
 and retries, and its cutoffs apply to managed object acceptance as well. This does not add a run-wide deadline, remote cancellation, or a
 relative task timeout.
 

@@ -27,7 +27,7 @@ or a packaged custom codec.
 
 ## Daily backfill: 1,000 historical partitions
 
-Use the normal installed [`flow backfill` campaign](../docs/runbooks/local-preview.md#run-a-fixed-utc-daily-backfill-campaign)
+Use the normal installed [`flow backfill` campaign](../docs/runbooks/local-backfills.md#run-a-fixed-utc-daily-backfill-campaign)
 for the local [automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
 Each treatment uses one fresh 1,000-day campaign, the same immutable source,
 and the same durability settings: native SQLite WAL with `synchronous=FULL`

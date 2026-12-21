@@ -16,7 +16,7 @@ task keys and carries an optional `RetryPolicy`.
 - A plan has 1–100,000 tasks (`MAX_PLAN_TASKS`, the hard ceiling of one
   whole-plan transaction) in topological order; task keys are valid and
   unique. Runners apply a lower configurable limit (default 10,000; see
-  [graph size](../runbooks/local-preview.md#graph-size-and-execution-budgets)).
+  [graph size](../runbooks/local-limits.md#graph-size-and-execution-budgets)).
   Each task keeps at most 64 predecessors.
 - Invocations have valid immutable pins and `LossPolicy::Hold`. They share a
   run, revision and output contract, and each definition equals that revision.

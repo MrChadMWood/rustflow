@@ -41,6 +41,22 @@ PUBLIC_PAGES = {
     "Configure local task placement": "runbooks/ordinary-placement.md",
     "Shared deployments and workers": "runbooks/shared-deployments.md",
     "Local workflow guide": "runbooks/local-preview.md",
+    "Write and inspect Python tasks": "runbooks/local-python-tasks.md",
+    "Place tasks on local workers": "runbooks/local-placement.md",
+    "Materialize assets": "runbooks/local-materialize.md",
+    "Record, restore and select assets": "runbooks/local-asset-records.md",
+    "Capture source data": "runbooks/local-captures.md",
+    "Supply captured data and assess freshness": "runbooks/local-capture-freshness.md",
+    "Poll source snapshots": "runbooks/local-polls.md",
+    "Bind partition windows": "runbooks/local-windows.md",
+    "Run backfill campaigns": "runbooks/local-backfills.md",
+    "Schedule tasks": "runbooks/local-schedules.md",
+    "Replay OpenLineage segments": "runbooks/local-openlineage.md",
+    "Browse catalogs": "runbooks/local-catalogs.md",
+    "Trace inputs and ancestry": "runbooks/local-ancestry.md",
+    "Export run history": "runbooks/local-history.md",
+    "Pack and inspect history batches": "runbooks/local-history-packs.md",
+    "Limits, environment and verification": "runbooks/local-limits.md",
     "Static catalog screenshots": "screenshots/README.md",
     "Glossary": "reference/glossary.md",
     "Compare with other tools": "compare.md",
@@ -89,8 +105,29 @@ NAV_SECTIONS = {
         "runbooks/postgres-preview.md",
         "runbooks/ordinary-placement.md",
         "runbooks/shared-deployments.md",
-        "runbooks/local-preview.md",
         "screenshots/README.md",
+        (
+            "Local workflows",
+            [
+                "runbooks/local-preview.md",
+                "runbooks/local-python-tasks.md",
+                "runbooks/local-placement.md",
+                "runbooks/local-materialize.md",
+                "runbooks/local-asset-records.md",
+                "runbooks/local-captures.md",
+                "runbooks/local-capture-freshness.md",
+                "runbooks/local-polls.md",
+                "runbooks/local-windows.md",
+                "runbooks/local-backfills.md",
+                "runbooks/local-schedules.md",
+                "runbooks/local-openlineage.md",
+                "runbooks/local-catalogs.md",
+                "runbooks/local-ancestry.md",
+                "runbooks/local-history.md",
+                "runbooks/local-history-packs.md",
+                "runbooks/local-limits.md",
+            ],
+        ),
     ],
     "Reference": [GENERATED, "reference/glossary.md"],
     "Project": [
@@ -1182,7 +1219,13 @@ def toml_nav(items, indent="  "):
 def site_nav(reference_nav):
     """The navigation tabs: each section's titled pages, in NAV_SECTIONS order."""
     titles = {page: title for title, page in PUBLIC_PAGES.items()}
-    placed = [page for pages in NAV_SECTIONS.values() for page in pages if page]
+    placed = []
+    for pages in NAV_SECTIONS.values():
+        for page in pages:
+            if isinstance(page, tuple):
+                placed.extend(page[1])
+            elif page:
+                placed.append(page)
     if sorted(placed) != sorted(titles):
         raise ValueError("NAV_SECTIONS must place every public page exactly once")
     nav = []
@@ -1191,6 +1234,9 @@ def site_nav(reference_nav):
         for page in pages:
             if page is GENERATED:
                 items.extend(reference_nav)
+            elif isinstance(page, tuple):
+                group, members = page
+                items.append((group, [(titles[member], member) for member in members]))
             else:
                 items.append((titles[page], page))
         # A section of one page, such as Home, is a plain tab.

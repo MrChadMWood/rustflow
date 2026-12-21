@@ -16,7 +16,7 @@ periods not yet accepted, but neither policy revises accepted pages or discards
 pending requests. `inspect-day` and `inspect-hour` expose these decisions.
 The registration pins the policy, so changing it requires a new trigger.
 
-The installed [sparse ordinary daily backfill](../runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
+The installed [sparse ordinary daily backfill](../runbooks/local-schedules.md#backfill-exact-retained-daily-occurrences)
 seals up to four exact request members in an owner-retained selection file.
 It uses the existing schedule registration, evaluation and intent records.
 Admission and execution reuse the ordinary native queue and worker claim;
@@ -69,7 +69,7 @@ readback. The profile calendar uses the bounded TZif compiler with support
 for POSIX footer rules; v1 and empty-footer calendars retain their exact
 explicit-transition identity.
 
-The installed [monthly cadence](../runbooks/local-preview.md#schedule-one-calendar-day-per-month-for-a-sqlite-task)
+The installed [monthly cadence](../runbooks/local-schedules.md#schedule-one-calendar-day-per-month-for-a-sqlite-task)
 uses the same bounded evaluation and selection path. With `INSTALLED_FLOW`
 from a fresh install of the exact wheel (see below), run the leap and short
 month, original receipt/skip, competing claim, gap, fold and cutoff checks:
@@ -79,10 +79,10 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_monthly -- --ignored
 ```
 
-The [UTC hourly route](../runbooks/local-preview.md#schedule-a-sqlite-task-hourly-in-utc)
+The [UTC hourly route](../runbooks/local-schedules.md#schedule-a-sqlite-task-hourly-in-utc)
 retains the `rustflow/hourly-utc-schedule/v1` pin domain and requires pinned
 zero-offset rules even outside the selected horizon. The
-[civil hourly route](../runbooks/local-preview.md#schedule-a-sqlite-task-by-civil-hour)
+[civil hourly route](../runbooks/local-schedules.md#schedule-a-sqlite-task-by-civil-hour)
 uses a separate versioned pin domain binding the explicit `first` fold policy.
 It reuses the page encoding: a header identifies the first civil epoch hour,
 and the position of each decision identifies the following hour. With at most

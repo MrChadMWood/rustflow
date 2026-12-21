@@ -392,7 +392,7 @@ before workers register. Accepted, cancelled and held work is not reset; only
 the pending frontier and eligible declared retries can run. Loss of a runner
 does not prove that an earlier task body physically stopped.
 
-For an [artifact-enabled source](local-preview.md#bounded-local-bytes-on-sqlite),
+For an [artifact-enabled source](local-materialize.md#bounded-local-bytes-on-sqlite),
 pass the same trusted `--artifact-root` to dry-run, rerun and resume commands.
 The engine checks exact retained byte inputs before linked target creation or worker
 registration. An unavailable or corrupt retained object is a refusal, not a
@@ -443,14 +443,14 @@ root. For PostgreSQL use `--postgres` instead of
 acknowledgement uses `object` containing the exact `artifact` and `codec`
 fields from `inspect`. Restore needs no source, placement file, or Python class
 definitions and does not decode the backup or change placement. To
-[resume the placed DAG](local-preview.md#place-a-python-json-object-graph),
+[resume the placed DAG](local-placement.md#place-a-python-json-object-graph),
 supply the exact original authoring files, a placement policy with the current
 expected revision, and a compatible worker environment. Only that worker
 decodes the trusted pickle for the consumer.
 
 #### Restore one named output slot
 
-For an [Python or YAML named pair](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
+For an [Python or YAML named pair](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 name the accepted producer and pass its exact slot:
 
 ```sh

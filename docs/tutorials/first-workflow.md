@@ -112,7 +112,7 @@ resume work; keep the original workflow source for exact resume.
 - [Fetch real data from the World Bank API and write a CSV](world-bank-etl.md).
 - [Resume after runner exit](../runbooks/ordinary-resume.md), including the
   distinction between pending work and an uncertain attempt.
-- [Pass other Python objects between tasks](../runbooks/local-preview.md#pass-a-python-object-between-tasks).
+- [Pass other Python objects between tasks](../runbooks/local-python-tasks.md#pass-a-python-object-between-tasks).
 - [Declare the workflow in YAML](../runbooks/ordinary-yaml.md).
 - [Try the local PostgreSQL preview](../runbooks/postgres-preview.md).
 - Look up a function in the [Python SDK reference](../reference/python-sdk.md)

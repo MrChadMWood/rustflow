@@ -813,7 +813,7 @@ release history, or retention authority.
 
 ### Publish a managed SQLite catalog
 
-On Linux, first [export retained SQLite history](../../docs/runbooks/local-preview.md#export-retained-sqlite-history).
+On Linux, first [export retained SQLite history](../../docs/runbooks/local-history.md#export-retained-sqlite-history).
 Use the same enrolled history profile and keep the `batch_id` from each
 acknowledged manifest you want to publish.
 
@@ -859,7 +859,7 @@ completeness. The publisher will not replace different reader bytes.
 #### Browse supplied execution inputs for one materialization
 
 The owner-managed form selects the same exact scalar chain with ACKed outcomes,
-using [`publish-managed`](../../docs/runbooks/local-preview.md#publish-the-same-selection-with-acknowledged-history).
+using [`publish-managed`](../../docs/runbooks/local-catalogs.md#publish-the-same-selection-with-acknowledged-history).
 Run the installed `dependent_materialization_browser_test.py "$INSTALLED_FLOW"
 --managed` to verify retained replay, a browser pinned across HEAD turnover,
 and manifest-backed stopped GET-only inspection.
@@ -882,7 +882,7 @@ the other native browser checks:
 
 #### Include a stock observation source in an ordinary managed generation
 
-Add the [exact observation selector](../../docs/runbooks/local-preview.md#include-observed-lineage-in-a-managed-catalog-generation)
+Add the [exact observation selector](../../docs/runbooks/local-history.md#include-observed-lineage-in-a-managed-catalog-generation)
 to the ordinary managed generation request. This uses the stock local
 journal profile and the ordinary same-run ACKed archive selection. The
 generation records the native cut and a separately acquired observation cut,
@@ -917,7 +917,7 @@ flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
 Set `run` in the generation request to the confirmed consumer run named in
 the delivery pins. Keep `assets` empty. The selected acknowledged batches
 must belong to that run and include its exact confirmation commit. Use
-[`flow history export-next … --run "$RUN"`](../../docs/runbooks/local-preview.md#export-retained-sqlite-history)
+[`flow history export-next … --run "$RUN"`](../../docs/runbooks/local-history.md#export-retained-sqlite-history)
 to reserve only that run's outcomes in a multi-run workspace. An existing
 batch spanning runs cannot be split by the publisher.
 
@@ -950,7 +950,7 @@ in place of `--checked-ordered-static`. Browse the detached result with:
 The stock Linux SQLite publisher can seal one initial ordered delivery or
 its accepted correction when its admission required the deployment owner's
 exact same-version PASS.
-See the [ordered PASS request format](../../docs/runbooks/local-preview.md#publish-a-settled-owner-pass-delivery-for-stopped-inspection).
+See the [ordered PASS request format](../../docs/runbooks/local-history.md#publish-a-settled-owner-pass-delivery-for-stopped-inspection).
 
 The native read verifies the confirmation and archive membership, the
 owner-bound check and its exact subject, and the original sensor request and
@@ -1070,7 +1070,7 @@ cargo test --offline --locked -p flow-store-postgres --lib \
 
 ### Export exact SQLite capture-linked ancestry (Linux)
 
-Follow the [capture-linked runbook](../../docs/runbooks/local-preview.md#publish-exact-ancestry-from-a-sqlite-capture-linked-dag)
+Follow the [capture-linked runbook](../../docs/runbooks/local-ancestry.md#publish-exact-ancestry-from-a-sqlite-capture-linked-dag)
 to select one accepted downstream attempt using `--ordinary-ancestry`.
 The sealed `ordinary_ancestry` detail uses `target` edges for accepted task
 results in the selected graph and `retained-parent` edges for its capture
@@ -1085,7 +1085,7 @@ No source workspace, payload, or live service is needed.
 ```
 
 To follow an exact supplied receipt into a retained generation, use
-[`--retained-upstream`](../../docs/runbooks/local-preview.md#follow-a-supplied-input-into-an-exact-retained-publication).
+[`--retained-upstream`](../../docs/runbooks/local-ancestry.md#follow-a-supplied-input-into-an-exact-retained-publication).
 The link in the ancestry detail pins one root and one input parameter.
 The browser reads that root and its run index and detail only when followed.
 
@@ -1150,7 +1150,7 @@ flow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
   --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 
-Use the [exact pins from `ordinary-upstream`](../../docs/runbooks/local-preview.md#publish-one-exact-sqlite-named-output-consumers-ancestry).
+Use the [exact pins from `ordinary-upstream`](../../docs/runbooks/local-ancestry.md#publish-one-exact-sqlite-named-output-consumers-ancestry).
 The accepted run and named ancestry proof share a read-only SQLite snapshot.
 The v1 run detail seals `ordinary_ancestry`, with `upstream_slot` on the one
 named edge from the exact producer to the selected consumer. A linked view
@@ -1316,7 +1316,7 @@ reads, asset-to-asset lineage, or any archive or observation join.
 
 #### Include one exact ordinary ancestry root
 
-Use the [owner profile](../../docs/runbooks/local-preview.md#publish-one-exact-postgresql-data-ancestry-root)
+Use the [owner profile](../../docs/runbooks/local-catalogs.md#publish-one-exact-postgresql-data-ancestry-root)
 with one `ordinary_ancestry` object naming the exact run, revision, task and
 attempt. The accepted run and the shared ordinary DATA verifier run in the
 same read-only repeatable-read transaction. Each DATA receipt must match
@@ -1401,7 +1401,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 
 #### Attach acknowledged native history batches
 
-Follow the [owner runbook](../../docs/runbooks/local-preview.md#attach-acknowledged-batches-to-a-postgresql-run-catalog)
+Follow the [owner runbook](../../docs/runbooks/local-catalogs.md#attach-acknowledged-batches-to-a-postgresql-run-catalog)
 for the `archive` selection and original ACK pins. This selection is for
 an active, unlinked dedicated PostgreSQL task preview with `assets: []`;
 it can include exact invocation points with their additional SELECT grants.
@@ -1431,7 +1431,7 @@ The writer binds the immediately previous archive-bearing root from the same
 deployment and enrolled archive while holding the destination switch lock.
 The link is sealed in the successor root, with no separate publication marker
 to reconcile. Use
-[`flow history inspect-retention-postgres`](../../docs/runbooks/local-preview.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
+[`flow history inspect-retention-postgres`](../../docs/runbooks/local-history-packs.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
 with the head's profile to check both sets of selected objects and their live
 ACKs in one SQL snapshot. With `--include-older`, the same inspector follows
 one more sealed pin and reports `older` alongside the pair. The owner-side
@@ -1441,14 +1441,14 @@ It grants no removal authority, and the owner-side report is not served by
 the browser. The browser verifies the generation-local manifest copies.
 
 For a compact PostgreSQL generation, pack the exact originals with
-[`flow history pack-postgres`](../../docs/runbooks/local-preview.md#pack-acknowledged-postgresql-history)
+[`flow history pack-postgres`](../../docs/runbooks/local-history-packs.md#pack-acknowledged-postgresql-history)
 and add `archive.packed_layout` to the catalog export profile. Its selected
 cut binds the archive enrollment, layout, exact ACKs, and typed packed
 detail. The same `packed_history` run-detail protocol serves SQLite and
 PostgreSQL; PostgreSQL also retains the exact predecessor pin. Original and
 compact generations keep their separate immutable dependencies.
 
-The [frozen ACK continuation](../../docs/runbooks/local-preview.md#compact-a-larger-frozen-ack-selection-over-multiple-pages)
+The [frozen ACK continuation](../../docs/runbooks/local-history-packs.md#compact-a-larger-frozen-ack-selection-over-multiple-pages)
 can produce many independently inspectable packs. With the installed wheel
 and prepared Chromium, exercise exact ACKs across pack boundaries and reopen
 the original and compact views with PostgreSQL stopped:
@@ -1920,7 +1920,7 @@ M5 task.
 
 ## Focused checks
 
-- [Original owner-attested capture](../../docs/runbooks/local-preview.md#publish-the-original-attested-assessment-for-stopped-catalog-inspection):
+- [Original owner-attested capture](../../docs/runbooks/local-capture-freshness.md#publish-the-original-attested-assessment-for-stopped-catalog-inspection):
   the managed SQLite exporter seals one original receipt and the existing passive
   event-time report as `attested_capture.event_time`, alongside the separate
   `attested_capture.acceptance_clock.accepted_ms` sample. The ordinary v1 run
@@ -1941,7 +1941,7 @@ M5 task.
   reports and missing or corrupt holds leave the published head unchanged.
   Only sealed files leave the temporary installed fixture; Chromium inspects
   the selected run via GET after the native workspace is gone.
-- [Inactive owner-attested capture copy](../../docs/runbooks/local-preview.md#copy-the-attested-capture-for-stopped-inspection):
+- [Inactive owner-attested capture copy](../../docs/runbooks/local-capture-freshness.md#copy-the-attested-capture-for-stopped-inspection):
   the metadata-only SQLite exporter uses the same run detail with a verified
   inactive deployment. The installed fixture moves the original workspace and
   the copy's landing CAS offline before export; it verifies that crossed

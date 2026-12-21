@@ -54,7 +54,7 @@ required dependents are blocked, but independent tasks can still succeed.
 Effects already made by a failing task are not rolled back.
 
 An unconfigured scalar Python task can use
-[`@task(after=[...], trigger_rule="all_done")`](local-preview.md#run-a-control-join-after-a-known-failure)
+[`@task(after=[...], trigger_rule="all_done")`](local-python-tasks.md#run-a-control-join-after-a-known-failure)
 to run once every named parent has committed a scalar success or a definitive
 failure. The join takes no inputs. An unfinished retry, a hold, a
 cancellation, or a blocked parent cannot satisfy it. Use `flow resume
@@ -193,7 +193,7 @@ linked execution, stock named returns, configured checkpoints and one-shot
 materialization use a renewable 35-second lease, refreshed about every 10
 seconds while the same attempt prepares and executes. The child exchange,
 artifact staging and supervision have independent limits described
-under [Linux process controls](local-preview.md#linux-process-and-resource-controls).
+under [Linux process controls](local-limits.md#linux-process-and-resource-controls).
 An explicit retry remains a separate, fenced decision after a known task
 failure. An unknown claim or retry reply does not authorize a new dispatch.
 
@@ -471,7 +471,7 @@ SQLite ([placement rules](ordinary-placement.md)). Pickle and custom decoding
 execute trusted code; use them only with trusted producers, packages and
 artifact storage. Unconfigured PostgreSQL objects accept the same codecs
 without placement; linked PostgreSQL objects remain built-in JSON. Use a dedicated database and the same private CAS for run and
-exact resume. See [placed JSON](local-preview.md#place-a-python-json-object-graph)
+exact resume. See [placed JSON](local-placement.md#place-a-python-json-object-graph)
 for the command and replacement contract. The replacement verifies required
 accepted input bytes outside SQL and rechecks the exact task cut in the
 policy transaction before registering workers. A previously admitted worker
@@ -592,7 +592,7 @@ MinIO and PostgreSQL 16.
 ## Pass named JSON outputs to a task
 
 An unconfigured Python or YAML DAG can use [two required JSON v1 slots and
-one or two scalar consumers](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+one or two scalar consumers](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 Each consumer binds one argument to an exact producer slot.
 Use a fresh dedicated database and an existing private local artifact root.
 To stop after the producer accepts both slots, run with `--max-attempts 1`
@@ -742,7 +742,7 @@ database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 For an accepted output of a standalone whole batch or subset, the
 materialized output of a mixed pair, or the sole required output of the
 closed dependent scalar chain, use
-[`artifact-restore-materialization`](local-preview.md#restore-missing-bytes-for-one-materialization)
+[`artifact-restore-materialization`](local-asset-records.md#restore-missing-bytes-for-one-materialization)
 with `--postgres` on the same trusted local socket. This is a separate command
 from the task artifact restore above. For a one-of-two subset or a
 selected pair from three or four declared outputs, it verifies the complete
@@ -753,7 +753,7 @@ selected receipt and repairs only the specified selected output.
 Use a fresh dedicated PostgreSQL database over the trusted local Unix socket.
 The stock capture command provisions its native store and a private
 same-host artifact directory. Use the returned deployment identity in the
-[owner plan](local-preview.md#run-an-owner-issued-orders-poll).
+[owner plan](local-captures.md#run-an-owner-issued-orders-poll).
 
 ```sh
 flow capture init ./orders-capture --postgres
@@ -765,7 +765,7 @@ flow capture ordinary-receipt ./orders-capture --postgres --plan poll.json
 The owner pins the exact sealed snapshot, source predecessor revision and
 cursor, schema, and either `batch` or `empty` coverage. The stock task reads
 the source only after the native claim. A
-[version-2 plan](local-preview.md#declare-the-owner-issued-poll-in-python)
+[version-2 plan](local-captures.md#declare-the-owner-issued-poll-in-python)
 also pins the stock Python declaration supplied with `--declaration`. The
 declaration selects the reader and cannot attest a source read.
 
@@ -1331,7 +1331,7 @@ different predecessor. A worker missing from the current revision gets
 
 ## Record completed-empty coverage
 
-Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)
+Reuse the [standalone no-input producer](local-materialize.md#record-completed-empty-coverage)
 that declares one unpartitioned asset and returns `COMPLETED_EMPTY`. Point
 `RUSTFLOW_POSTGRES_DSN` at a new, precreated empty dedicated database on the
 [trusted local Unix socket](#install-run-and-inspect). Do not pass
@@ -1355,7 +1355,7 @@ or authorize another attempt.
 
 ## Materialize one asset and record completed-empty coverage for its sibling
 
-Reuse [`daily.py` from the SQLite walkthrough](local-preview.md#materialize-one-asset-and-record-completed-empty-coverage-for-its-sibling).
+Reuse [`daily.py` from the SQLite walkthrough](local-materialize.md#materialize-one-asset-and-record-completed-empty-coverage-for-its-sibling).
 Point `RUSTFLOW_POSTGRES_DSN` at a precreated empty dedicated database on the
 [trusted local Unix socket](#install-run-and-inspect). Use an existing private
 artifact store on the same host:
@@ -1395,7 +1395,7 @@ protected operation in this mode.
 ## Materialize assets from committed scalars
 
 Use `flow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
-with a fresh dedicated database. The [bounded materialization graphs](local-preview.md#materialize-declared-assets-from-one-task)
+with a fresh dedicated database. The [bounded materialization graphs](local-materialize.md#materialize-declared-assets-from-one-task)
 include a single producer that binds two named inputs to two distinct
 roots. Both roots must commit scalar results (`None`, booleans, or signed
 64-bit integers) before the producer can be claimed or reserve its assets.
@@ -1407,7 +1407,7 @@ of its keys without the source or artifact root.
 
 ## Materialize one selected asset
 
-Use the [same subsettable producer as on SQLite](local-preview.md#select-one-declared-key).
+Use the [same subsettable producer as on SQLite](local-asset-records.md#select-one-declared-key).
 Point `RUSTFLOW_POSTGRES_DSN` at a fresh dedicated database on the trusted local
 Unix socket, and use an existing private artifact store on the runner host:
 
@@ -1434,7 +1434,7 @@ than retrying; the read is not permission to repeat the task.
 
 ## Materialize two selected assets
 
-Use the [same pair producer as on SQLite](local-preview.md#select-two-declared-keys)
+Use the [same pair producer as on SQLite](local-asset-records.md#select-two-declared-keys)
 with a fresh dedicated database on the trusted local Unix socket and an existing
 private CAS directory on the runner host:
 

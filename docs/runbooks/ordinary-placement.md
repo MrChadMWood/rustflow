@@ -37,12 +37,12 @@ configuration as a dictionary: `flow_sdk.run("dag.py", "run.sqlite",
 placement=config)` or `flow_sdk.resume("dag.py", "run.sqlite", placement=config)`.
 The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
-[Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph),
+[Python built-in JSON object graph](local-placement.md#place-a-python-json-object-graph),
 trusted pickle v1 handoff, or a packaged custom codec with a pinned installed
 origin. On dedicated PostgreSQL, the same placed object graph can also use
 [owned domains](postgres-preview.md#own-fixed-scheduling-domains).
 Local SQLite and dedicated Unix-socket PostgreSQL also support placement on a fresh
-[stock named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite)
+[stock named-output graph](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 with two required JSON v1 slots and one or two scalar consumers. If two
 consumers are present, they select distinct slots. Use a private local artifact
 root; mixed named codecs, shared workers, and versioned S3 are outside this route.
@@ -171,7 +171,7 @@ publishes every output atomically, exactly as without placement. A partial or
 failed bundle publishes none of them.
 
 A producer of two to four assets may also declare the one fixed
-[staging retry](local-preview.md#retry-one-classified-staging-failure). The
+[staging retry](local-materialize.md#retry-one-classified-staging-failure). The
 retried attempt is claimed by the same admitted slot under revision 1, with a
 new fence and the original reservation; it is not a placement replacement.
 
@@ -192,7 +192,7 @@ python3 -B tests/installed/ordinary_placed_materialization.py "$wheel" --postgre
 ### Evaluate a check against an exact accepted version
 
 Use an owner-approved UTF-8 text check on one accepted
-[scheduled orders landing](local-preview.md#schedule-one-nonempty-orders-batch)
+[scheduled orders landing](local-polls.md#schedule-one-nonempty-orders-batch)
 in a source-only Linux SQLite workspace. Keep the original producer commit,
 materialization ID, and a stable evaluation commit. Read the prospective
 subject using the exact selectors:
@@ -237,7 +237,7 @@ original version does not apply to a correction.
   original key and prepared scalar callable. Evaluation alone does not run
   the target. A crossed target is refused; exact dispatch replay returns the
   original task result.
-- For [one daily task](local-preview.md#run-a-daily-task),
+- For [one daily task](local-schedules.md#run-a-daily-task),
   install the approved scalar root with `flow schedule provision-task PROFILE`.
   To evaluate without admitting a task, pin the provisioned `definition`,
   `inputs`, and `output_contract`, and run `flow schedule wake-once PROFILE
@@ -245,7 +245,7 @@ original version does not apply to a correction.
   resolve PROFILE` on that same profile after a lost wake reply. The evaluation
   can be retained while no target invocation exists and even while the plan
   and inputs are offline. With the original files available, use the
-  [exact retained-day selection and launch](local-preview.md#backfill-exact-retained-daily-occurrences).
+  [exact retained-day selection and launch](local-schedules.md#backfill-exact-retained-daily-occurrences).
   The compatible Python worker runs the single selected root; the
   calendar evaluation itself is a native control command.
 

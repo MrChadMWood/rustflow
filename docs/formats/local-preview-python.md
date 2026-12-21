@@ -107,7 +107,7 @@ Many runs share one deployment. `slots` bounds concurrent task bodies
 trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
 hooks keep their `after`-only shape. A data input of a join whose rule
 tolerates a failed predecessor must be declared `x: T | None = None` (or,
-with a [dependency default](../runbooks/local-preview.md#declare-an-input-with-a-parameter-default),
+with a [dependency default](../runbooks/local-python-tasks.md#declare-an-input-with-a-parameter-default),
 `x: T | None = producer.output`) and then receives None. `submit(source, db,
 run_id=None)` submits without executing. `runs(db)` (`flow runs list`),
 `inspect_run(run_id, db)` (`flow inspect --run-id`), `explain_run(run_id,
@@ -314,7 +314,7 @@ report without source or CAS access.
   standard library, unaliased imports of `task` and `RetryTask` from
   `flow_sdk.local`, synchronous function definitions, the literal
   `infer_inputs` Boolean and one literal `budgets` dictionary (see
-  [execution budgets](../runbooks/local-preview.md#graph-size-and-execution-budgets)).
+  [execution budgets](../runbooks/local-limits.md#graph-size-and-execution-budgets)).
   No relative or wildcard imports, other module assignments, classes, dynamic declarations, duplicate
   bindings, or aliasing those SDK imports. Imports execute in the worker, not
   the planner. The planner does not test that a standard library import is

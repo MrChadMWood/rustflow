@@ -1,0 +1,346 @@
+# Browse catalogs
+
+Export static catalogs of runs, assets and lineage that work with the engine stopped. Install the preview and run a first DAG with the
+[local workflow guide](local-preview.md).
+
+## Browse several runs, partitions and lineage in one catalog
+
+Every stock local database holds one run under a reused run ID. To search runs,
+tasks and assets, inspect partitions and follow lineage across several of them,
+publish one workspace catalog from up to eight owner-private native SQLite
+databases of the same workspace into a dedicated directory:
+
+```sh
+flow catalog export-workspace "$SNAPSHOT" week.sqlite chain.sqlite dag.sqlite
+```
+
+The export is the versioned `rustflow.read/2` read model, served with the
+RustFlow web app as its `index.html`: canonical paged collections, resources
+and relations (deployments, runs with their invocations and attempts, tasks,
+workers, assets, materializations, holds, checks, automations, lineage edges)
+plus derived indexes, stored in content-addressed gzip packs. Each database is
+read in one read-only snapshot; refs carry the deployment incarnation where a
+native ID such as a stock run ID is only unique within one deployment, and
+looking up one old run reads one index leaf and the run's pack. The contract, bounds and limitations are
+in
+the repository's `web/catalog/README.md` (section `export-a-multi-run-workspace-catalog`).
+Dedicated PostgreSQL databases use
+`flow catalog export-workspace-postgres "$SNAPSHOT" PROFILE [PROFILE ...]`.
+
+Runs of the execution engine (`flow run --slots N --run-id NAME`) are read by
+one shared reader over its store, on SQLite or PostgreSQL, and export into the
+same read model and web app:
+
+```sh
+mkdir "$SNAPSHOT" "$HISTORY"
+flow catalog export-engine "$SNAPSHOT" --db engine.db      # or --postgres
+flow history export-engine "$HISTORY" --db engine.db       # Parquet batches
+flow catalog openlineage-engine --db engine.db --run-id etl > etl.openlineage.json
+flow inspect --run-id etl --attempts --db engine.db
+```
+
+`history export-engine` resumes a batch whose acknowledgement was lost and
+can run while engines commit; OpenLineage events replay byte-identically.
+Commands and replies are in the repository's
+`docs/formats/local-preview-native.md` (engine read verbs).
+
+## Browse native metadata and observed lineage with the engine stopped
+
+Use an owner-private native SQLite database and a dedicated, existing
+catalog directory outside the database, artifact, and task source trees.
+Select one retained run and up to four accepted native asset keys. Add the
+optional observation selector to include one registered source from the
+[local OpenLineage journal](local-openlineage.md#replay-local-openlineage-segments):
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" sales:Daily \
+  --observation "$OBS_WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
+```
+
+The stock command opens the observation workspace with its installed profile
+on the same Btrfs/SQLite boundary as ingestion. It does not open producer
+files. Native and observation cuts are independent. **Observed endpoints**
+shows attributed claims and their original times; identical labels do not
+link observed endpoints to native assets. The page distinguishes the last
+applied receipt from the latest diagnostic turn. A poison turn contributes
+no edges, and a crossed selection leaves the prior generation in place.
+
+Serve the dedicated directory over static HTTP after the command exits.
+Both databases and the artifact store can be offline. Omit `--observation`
+for a native-only generation.
+
+### Include exact SQLite invocation and hold evidence
+
+For a native run with at least one accepted task, select 1–64
+distinct revision/task pairs in one `--invocations` section:
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" \
+  --invocations "$REVISION/$TASK"
+```
+
+The run page shows the accepted receipt and unresolved hold independently
+at that cut. An exact miss means no retained invocation matched the run,
+revision and task together; points you did not select remain unknown.
+A new export after a separate native resolution can show the same receipt
+without a visible hold while an open view keeps its original generation.
+The absence of a visible hold does not establish physical stop or external
+settlement and does not authorize retry or resolution.
+
+### Browse a dedicated PostgreSQL run with the engine stopped
+
+From the stock Linux wheel, export one exact accepted native run and, for
+`local-materialization-v1`, up to four selected accepted asset keys:
+
+```sh
+flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"
+```
+
+Use an absolute path to an owner-private profile file (mode `0600`) with
+trusted, symlink-free parents. The profile pins the active deployment and
+the complete selection:
+
+```json
+{
+  "version": 1,
+  "socket_dir": "/absolute/private/postgres-socket",
+  "socket_owner_uid": 999,
+  "port": 5432,
+  "database": "catalog_db",
+  "reader_role": "catalog_reader",
+  "namespace": "EXACT_NATIVE_NAMESPACE",
+  "deployment_incarnation": "EXACT_ACTIVE_INCARNATION",
+  "run": "local-materialization-v1",
+  "assets": ["sales:Daily"]
+}
+```
+
+The database owner provisions a separate SELECT-only login through a
+database- and role-specific Unix peer map. Give it `CONNECT`, native schema
+`USAGE`, and only the `SELECT` grants needed by the selection. The repository's
+`web/catalog/README.md` documents the socket modes and the grant sets for
+run, materialization, and invocation reads. The export does not use
+`RUSTFLOW_POSTGRES_DSN` or the execution role. Serve only the dedicated
+output directory after the export exits; the source database and artifact
+store can both be offline while browsing.
+
+For a non-materialization run with at least one accepted task, the profile
+can also select exact invocation triples under `invocations` (up to 64
+distinct `{ "run": "...", "revision": "...", "task": "..." }` objects, all for
+that run). The run page distinguishes the accepted receipt from the unresolved
+hold at that cut. A new export after an independent native resolution can show
+the same receipt with no visible hold; an open view stays on its original
+generation while its published files remain available. The absence of a
+visible hold does not establish physical stop or external settlement and
+does not authorize retry or resolution.
+
+### Publish one exact PostgreSQL DATA ancestry root
+
+Use the same SELECT-only PostgreSQL catalog profile. Set `run` to
+`local-preview-v1`, set `assets` to `[]`, and omit `invocations`,
+`supplied_inputs` and `archive`. From the exact successful attempt returned
+by `flow catalog ordinary-upstream`, pin its root and attempt:
+
+```json
+"ordinary_ancestry": {
+  "run": "local-preview-v1",
+  "revision": "sha256:EXACT_REVISION",
+  "task": "EXACT_TASK",
+  "attempt": "EXACT_ATTEMPT"
+}
+```
+
+Use the ancestry SELECT grants listed in the repository's
+`web/catalog/README.md` and publish with
+`flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"`.
+The selected run, accepted receipts, historical worker policies, any
+classified retry prefix, and sealed inputs are verified in the same SQL snapshot. A compatible
+worker replacement does not replace a previously accepted producer receipt.
+Wrong pins, an absent proof, or inadequate or writable grants leave the
+serving head unchanged.
+
+On the stopped run page, **Supplied DATA ancestry** shows named arguments,
+their upstream receipts and separate control-only predecessors. It does
+not prove code read an argument. The browser needs only the sealed static
+files; neither project source nor CAS access is required even at export.
+This selection covers one configured local JSON root with supplied inputs
+(including a successful accepted retry), or the exact successful consumer of
+a stock unconfigured PostgreSQL named JSON graph with one or two scalar
+consumers. The named edge shows the selected consumer's slot and original
+producer receipt. A producer attempt cannot
+select the named view.
+
+Settled configured stock named JSON uses the same exact profile. The view
+includes each selected receipt's historical placement revision, even if the
+consumer and its producer were admitted under different revisions. Export
+requires the active target and rechecks the original admissions under their
+recorded policies. It does not establish current worker liveness or replay
+authority.
+
+For a settled configured named target after
+[passive validation](ordinary-recovery.md#passive-validation-of-configured-postgresql-json),
+point the same SELECT-only profile at the inactive database. Keep the
+original `deployment_incarnation`, put `"inactive_placed_named": true`
+inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
+`inactive_linked`. Export rechecks inactive metadata and historical
+placement only. An epoch-zero cancelled consumer has no attempt to select;
+its accepted sibling can still be selected.
+
+For the exact stock JSON [selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
+point the profile at the **active target** database and pin its incarnation,
+revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
+the linked-target SELECT permissions listed in `web/catalog/README.md`.
+Publication opens only the target; parent SQL access and CAS are unnecessary.
+The stopped page lists only the target attempt and separately shows the
+retained parent producer, its selected slot and the original `input_read`
+failure under the parent identity. The supplied-input evidence does not prove
+an actual read or authorize a retry. Archive joins and general lineage are
+outside this selection.
+
+To publish the settled named rerun after [passive validation](ordinary-recovery.md#passive-validation-of-linked-postgresql-json),
+point the same profile at the inactive target or its validated copy. Put
+`"inactive_linked": true` inside `ordinary_ancestry`, keep the original
+target `deployment_incarnation`, and omit `receipt_origin_incarnation`.
+Use the dedicated reader grants in `web/catalog/README.md`. The exporter
+checks settled metadata with the parent and original target inaccessible
+when reading a copy. The inactive source and copy share the same target
+incarnation and receipt. The resulting view does not attest to prior backup
+validation, object availability or actual reads.
+
+For a [verified passive named JSON copy](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json),
+point the SELECT-only profile at the copy database. Set `deployment_incarnation`
+to the fresh inactive copy's incarnation and add `"receipt_origin_incarnation":
+"ORIGINAL_INCARNATION"` inside `ordinary_ancestry`, alongside the original run,
+revision, consumer task and accepted attempt. Use the `source_incarnation`
+reported by `recovery-copy` for the original incarnation. Keep `assets` empty
+and omit other evidence selectors. The closed-copy verification needs the
+additional SELECT grants described in `web/catalog/README.md`.
+
+Use the same private profile to print the exact ancestry or publish it:
+
+```sh
+flow catalog ordinary-upstream --postgres-profile /private/catalog-copy.json TASK ATTEMPT
+flow catalog export-postgres /private/catalog-copy.json /srv/rustflow/catalog
+```
+
+Both commands recheck the copy's closed settled history and original slot
+receipts in one read-only transaction. The original database, authoring files
+and CAS can be offline. The snapshot header identifies the inactive copy; the
+ancestry identifies the original receipt incarnation separately. A source that
+has merely been deactivated, an active database or a different recovery route
+cannot be read with these passive pins. This inspection grants no activation
+or replay authority.
+
+### Attach acknowledged batches to a PostgreSQL run catalog
+
+For a run on an active, unlinked dedicated PostgreSQL deployment,
+set `assets` to `[]`, omit `supplied_inputs`, and add this selection to the
+same SELECT-only catalog profile. You can also include exact `invocations`
+for that run using the read permissions above.
+
+```json
+"archive": {
+  "root": "/srv/rustflow/pg-history",
+  "batches": [
+    {
+      "batch_id": "sha256:EXACT_BATCH_ID",
+      "manifest": {"path": "batch-EXACT_BATCH_ID.json", "sha256": "sha256:EXACT_MANIFEST_DIGEST", "size": 512}
+    }
+  ]
+}
+```
+
+Select one to eight distinct batches. Use the exact IDs and pins from
+[history ACK readback](local-history-packs.md#read-back-one-exact-postgresql-history-ack)
+or retain the pin from the original successful export. Run `flow catalog
+export-postgres` as the trusted OS owner of the enrolled archive. Keep the
+catalog profile on its separate SELECT-only SQL role; the history writer
+profile and credentials are not inputs. Keep the archive and all profiles
+outside the directory you serve. The repository's `web/catalog/README.md`
+lists the additional read permissions.
+
+In one SQL snapshot the exporter checks the archive binding, all acknowledged
+manifest pins, every member against the selected run's accepted receipts,
+and any exact invocation points. A receipt cannot appear in two selected
+batches. The exporter verifies each exact manifest and its typed Parquet rows
+locally before publishing and again before switching the serving head.
+Crossed, mixed-run, duplicate, pending, missing, or damaged selections leave
+the head unchanged.
+
+The stopped catalog lists the manifest references under **Accepted archive
+manifest references** and shows any exact invocation evidence on the run
+page. It serves sealed manifest copies, with partial archive coverage and no
+watermark or completeness claim. Repeating the same selection, even in a
+different order, preserves the original pins in a new generation. Exact
+invocation evidence records the time of each snapshot.
+
+### Publish the supplied inputs of one exact PostgreSQL materialization
+
+For the dedicated PostgreSQL three-task scalar chain, use the same owner
+profile as `flow catalog export-postgres`. Set `run` to
+`local-materialization-v1`, list exactly one asset under `assets`, and add
+the `id` and `commit` from the accepted `materialization` report:
+
+```json
+"supplied_inputs": {"materialization": "MATERIALIZATION_ID", "commit": "COMMIT"}
+```
+
+Omit `invocations`. The SELECT-only materialization grants also cover this
+projection. The exporter checks the exact materialization and both named
+input receipts in the same read-only snapshot as the accepted run. Source
+and CAS can already be offline. Wrong pins or insufficient grants leave the
+serving head unchanged. Omit `supplied_inputs` for asset browsing.
+
+Expand **Supplied execution inputs** on the stopped asset page to see the
+original task, argument, attempt and commit pins. The page shows supplied
+inputs; it does not prove that code read them or establish asset-to-asset
+lineage. This profile does not join archive or observation evidence.
+
+### Publish the supplied inputs of one exact SQLite materialization
+
+For the three-task scalar materialization chain, take `id` and `commit` from
+the accepted `materialization` report (or `flow inspect-materialization`).
+Select the asset, materialization ID, and commit together:
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" local-materialization-v1 \
+  --supplied-inputs "$ASSET" "$MATERIALIZATION_ID" "$COMMIT"
+```
+
+Export needs the private SQLite database. Source and CAS can already be
+offline. The chosen asset, its required-output acceptance, and both named
+input receipts are verified at one native read cut. A crossed or missing
+selection refuses before switching the serving root. This selector accepts
+one asset and is used on its own; omit positional assets and `--observation`.
+
+In the stopped browser, select the asset and expand either row under
+**Supplied execution inputs** to see the native task, argument, attempt
+and commit pins. These rows describe supplied execution inputs. They do
+not prove that user code read them or establish asset-to-asset links or
+scheduling authority.
+
+### Publish the same selection with acknowledged history
+
+Enroll this materialization's SQLite database with the
+[history profile](local-history.md#export-retained-sqlite-history). Export its run with
+`flow history export-next PROFILE --limit 64 --run local-materialization-v1`.
+Retain the acknowledged batch IDs. In a mode-`0600` request for
+`flow catalog publish-managed PROFILE REQUEST`, use the `generation`
+and `expected` fields, set `run` to `local-materialization-v1`, and list the
+single asset under `assets`. Add the exact accepted materialization and commit:
+
+```json
+"supplied_inputs": {"materialization": "MATERIALIZATION_ID", "commit": "COMMIT"}
+```
+
+Set `batches` to a sorted list of 1–8 acknowledged same-run batch IDs
+containing that commit. The managed publisher checks the exact supplied edges,
+materialization, and ACKed outcomes in one native read snapshot. Omit
+`observation`, `packed_layout`, and `--capture-pins` for this selection.
+
+Retain the original request for exact replay against the enrolled database and
+archive, even after a successor is served. `flow history inspect-retention`
+verifies the two consecutive roots, their pages, and archive references. For
+stopped browsing, serve the sealed catalog tree: the browser verifies its
+generation-local manifest copies before showing supplied inputs, without the
+source, CAS, SQLite workspace, or original archive.

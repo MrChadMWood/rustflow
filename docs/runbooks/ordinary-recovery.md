@@ -189,7 +189,7 @@ Native fencing does not stop an old process or prove its effects.
 ### Once scopes on a scheduled root
 
 The same declaration is accepted on the scalar root of a
-[scheduled task](local-preview.md#run-a-daily-task)
+[scheduled task](local-schedules.md#run-a-daily-task)
 (daily, weekly, monthly or hourly cadence). There, a partition key may
 contain the literal token `occurrence.period`. Each occurrence replaces it with
 its period on the schedule clock: the epoch day, or the epoch hour on an hourly
@@ -386,7 +386,7 @@ reconcile an original that the inbox applied, or seal a reservation that was
 never authorized. A seal request for an attempt whose dispatch was authorized
 is refused with `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED` before anything is
 written. See
-[settling a held inbox delivery](local-preview.md#settle-a-held-inbox-delivery).
+[settling a held inbox delivery](local-captures.md#settle-a-held-inbox-delivery).
 
 ## SQLite
 
@@ -440,7 +440,7 @@ original CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
 
-An [named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
+An [named-output graph](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 authored in Python or [YAML](ordinary-yaml.md#pass-one-slot-from-two-required-outputs),
 can be retained after the producer has succeeded and each of its one or two
 scalar consumers has succeeded or is still queued and never dispatched.
@@ -516,7 +516,7 @@ managed-object links are outside this SQLite passive route.
 
 ### Passive copy of settled manual orders polls
 
-For [`capture poll` on `sample-orders-v1`](local-preview.md#poll-a-sealed-orders-snapshot),
+For [`capture poll` on `sample-orders-v1`](local-polls.md#poll-a-sealed-orders-snapshot),
 this route validates the entire history from revision 1 through the current
 checkpoint, with no gaps. It accepts 2–32 settled windows, counting both
 nonempty batches and completed-empty polls against the existing 32-entry
@@ -548,7 +548,7 @@ readable with the CAS offline. The copy grants no activation, check admission,
 or consumer replay.
 
 If a landing is missing from the workspace's CAS, use
-[`capture repair-landing`](local-preview.md#repair-a-missing-orders-landing)
+[`capture repair-landing`](local-polls.md#repair-a-missing-orders-landing)
 with the original exact selector and backup before retrying verified recovery.
 An inactive workspace can be repaired without reactivating it.
 

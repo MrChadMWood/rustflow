@@ -70,7 +70,7 @@ select acknowledged archive pins for their versioned generation independently.
 
 ## Detached batch inspection
 
-[`flow history inspect-batch`](../runbooks/local-preview.md#inspect-one-detached-history-batch)
+[`flow history inspect-batch`](../runbooks/local-history-packs.md#inspect-one-detached-history-batch)
 reads one exact manifest and its Parquet object using a retained,
 operator-supplied ACK pin. `HistoryArchive::read_pinned_batch` checks names,
 sizes and hashes, then gives the existing native row decoder the same
@@ -270,7 +270,7 @@ owner configuration. Enrollment does not adopt existing publications, migrate
 a scope or re-enroll a marked native file, archive or destination. This is
 not a global enrollment or copied-database detection service.
 
-See [Export retained SQLite history](../runbooks/local-preview.md#export-retained-sqlite-history)
+See [Export retained SQLite history](../runbooks/local-history.md#export-retained-sqlite-history)
 for installed provisioning, commands, and lost-reply behavior.
 
 The maintained `tests/installed/incremental_capture.py` journey enrolls the
@@ -425,7 +425,7 @@ The installed detached fixture accepts the wheel's `bin/flow`:
 
 #### Passive archive-root inventory
 
-[`flow history inspect-roots`](../runbooks/local-preview.md#inspect-managed-sqlite-archive-roots)
+[`flow history inspect-roots`](../runbooks/local-history.md#inspect-managed-sqlite-archive-roots)
 uses `read_archive_root_inventory` to verify a managed SQLite cut under the
 existing destination lock. The passive entry point shares the writer's root
 verifier, opens both databases read-only, and rechecks the enrollment endpoints
@@ -448,7 +448,7 @@ wheel's installed `flow` console.
 
 #### Offline retention evidence after a managed switch
 
-The installed [`flow history inspect-retention` command](../runbooks/local-preview.md#inspect-retained-history-after-a-catalog-switch)
+The installed [`flow history inspect-retention` command](../runbooks/local-history.md#inspect-retained-history-after-a-catalog-switch)
 reuses the enrolled history profile and an owner-private file containing
 the previous root pin. Its bounded `rustflow.history-retention-report/1`
 projection includes only relative object pins, selected batch IDs, and
@@ -508,7 +508,7 @@ outside this check.
 
 #### Installed bounded archive compaction (R32-H, R32-P19)
 
-[`flow history pack` and `inspect-pack`](../runbooks/local-preview.md#pack-and-inspect-acknowledged-history-batches)
+[`flow history pack` and `inspect-pack`](../runbooks/local-history-packs.md#pack-and-inspect-acknowledged-history-batches)
 use the stock `rustflow.native-history-layout.v1` marker for 2–4 groups in
 batch-ID order. `pack-two` retains its two-pin limit and produces the same
 objects as `pack` for the same two ACKs. `ScopeGuard` resolves and verifies
@@ -579,7 +579,7 @@ from packs that also contain independently ACKed batches for other runs.
 
 #### Installed managed packed serving (R32-H, R32-P19)
 
-The [managed packed request](../runbooks/local-preview.md#serve-packed-history-in-the-managed-catalog)
+The [managed packed request](../runbooks/local-history-packs.md#serve-packed-history-in-the-managed-catalog)
 binds all 2–4 batches to one exact same-run SQLite read, bounded by the
 existing 64-outcome run limit. The enrolled publisher reads the stock pack
 and checks its typed rows against the selected ACKed SQL batches before taking

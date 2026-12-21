@@ -256,7 +256,7 @@ YAML does not support body repair.
 A producer can record declared asset keys as its outputs on `run` and
 `resume`, beside JSON results passed by name. Use the same key strings, checks
 and subset rule as the Python
-[`record_assets=True` declaration](local-preview.md#record-declared-assets-in-a-run):
+[`record_assets=True` declaration](local-asset-records.md#record-declared-assets-in-a-run):
 
 ```yaml
   publish:
@@ -354,7 +354,7 @@ tasks or edges, assets, linked rerun, and recovery activation are outside this
 route. Once the producer and all consumers succeed with a built-in pair, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 See also the equivalent
-[Python declarations](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+[Python declarations](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 
 ### Pass a trusted managed result
 
@@ -388,7 +388,7 @@ without loading either source file, the codec package, or object bytes.
 ### Explain and configure placement
 
 The required-success scalar/control DAG supports [configured task
-placement](local-preview.md#configure-task-placement) on SQLite and trusted
+placement](local-placement.md#configure-task-placement) on SQLite and trusted
 local Unix-socket PostgreSQL. Define groups, recursive selections, exclusions
 and capabilities in the same placement JSON used for Python DAGs. The task
 names are the YAML producer names.

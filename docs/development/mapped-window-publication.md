@@ -8,7 +8,7 @@ scalar-only and single-output profiles with unchanged pins and receipt
 projections. `flow materialize` is not a substitute for the mapped civil
 output coordinate.
 
-The [registered sparse time×region input](../runbooks/local-preview.md#bind-a-registered-hourly-week-for-one-renamed-region)
+The [registered sparse time×region input](../runbooks/local-windows.md#bind-a-registered-hourly-week-for-one-renamed-region)
 composes native sparse TimeWindow selection with an exact registered
 singleton static rename. It can run without publication or feed the existing
 v3 slots with the independent publication month below. It does not open

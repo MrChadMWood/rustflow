@@ -692,7 +692,7 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   poll_observation::ordinary_binding::admitted_ordinary_attempt_accepts_exact_observation -- --exact
 ```
 
-The [installed owner-issued orders poll](../../runbooks/local-preview.md#run-an-owner-issued-orders-poll)
+The [installed owner-issued orders poll](../../runbooks/local-captures.md#run-an-owner-issued-orders-poll)
 retains the original plan under a stable invocation identity for this
 workspace and source predecessor. Only the trusted stock reader runs under
 that ordinary claim. Native completion requires the exact issued observation
@@ -708,7 +708,7 @@ produce all four capture windows, then reuses the existing two ordered
 consumers and detached static inspection. The initial and corrected landings
 retain exact inputs across empty polls, producer restart and independent
 consumer progress. The existing scheduled variant remains a separate control.
-For the [standalone Python declaration](../../runbooks/local-preview.md#declare-the-owner-issued-poll-in-python),
+For the [standalone Python declaration](../../runbooks/local-captures.md#declare-the-owner-issued-poll-in-python),
 the installed CLI lowers exactly the stock reader marker. The version-2
 private plan binds the declaration bytes into the native definition while
 retaining the original source-position invocation identity and capture inputs.
@@ -722,7 +722,7 @@ source and refuses declaration replacement or a version-1 downgrade.
 python3 -B tests/installed/ordinary_capture_declaration.py "$wheel"
 ```
 
-On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-preview.md#supply-an-accepted-landing-to-a-dag)
+On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-capture-freshness.md#supply-an-accepted-landing-to-a-dag)
 using the owner plan and exact materialization. It seals the native capture
 bundle and original receipt in the existing linked DATA record, stages the
 verified bytes under the target CAS namespace, and runs only the downstream
@@ -731,7 +731,7 @@ installed `tests/installed/ordinary_capture_link.py` checks stopped inspection,
 missing exact bytes, and empty or crossed source evidence. Reading a DATA
 input here does not confirm a protected destination.
 
-The [sealed JSON rows declaration](../../runbooks/local-preview.md#capture-a-sealed-json-rows-file-under-an-owner-plan)
+The [sealed JSON rows declaration](../../runbooks/local-captures.md#capture-a-sealed-json-rows-file-under-an-owner-plan)
 uses the same native one-shot capture lifecycle for a separate owner-issued
 SQLite source. The reader verifies the file and checks the declared row types
 before publishing the original bytes or explicit empty coverage. The
@@ -742,7 +742,7 @@ separately across an empty poll. The wheel-installed variant is
 `sealed_json::wheel_installed_sealed_json_capture_feeds_exact_inbox` in
 `flow-cli`'s `local_capture_inbox` integration test.
 
-The [explicit schedule route](../../runbooks/local-preview.md#schedule-one-sealed-json-capture)
+The [explicit schedule route](../../runbooks/local-captures.md#schedule-one-sealed-json-capture)
 joins an immutable canonical occurrence to the same file reader and capture
 recorder. Manual submission and scheduled admission arbitrate the source
 position in native SQLite writes; an admitted but unclaimed scheduled root

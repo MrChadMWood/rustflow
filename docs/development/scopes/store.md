@@ -151,7 +151,7 @@ reads, retained link and retry proofs, and native claims also check that the
 marker and attachment agree in their own transactions, so an already-open store
 cannot fall back to the ordinary route when either witness is lost. The
 ordinary preview format is unchanged. The
-[installed keyed route](../../runbooks/local-preview.md#run-keyed-children-from-one-json-result)
+[installed keyed route](../../runbooks/local-python-tasks.md#run-keyed-children-from-one-json-result)
 does not include selected rerun, inactive restore, configured placement, or
 PostgreSQL.
 
@@ -456,7 +456,7 @@ Control-only followers on other materialization shapes do not extend DATA lineag
 
 The stock SQLite catalog selects the materialization version from that store
 by retained acceptance. Its bounded
-[supplied-input selector](../../runbooks/local-preview.md#publish-the-supplied-inputs-of-one-exact-sqlite-materialization)
+[supplied-input selector](../../runbooks/local-catalogs.md#publish-the-supplied-inputs-of-one-exact-sqlite-materialization)
 checks the exact asset, materialization and commit while verifying the
 closed graph inside the accepted-run snapshot. It seals both named inputs on
 the existing asset page, independently of passive observation, and includes
@@ -482,7 +482,7 @@ python3 -B tests/installed/dependent_materialization.py "$PREVIEW_WHEEL" --postg
 ```
 
 For ordinary tasks, the stock
-[ancestry command](../../runbooks/local-preview.md#trace-supplied-inputs-of-an-accepted-task)
+[ancestry command](../../runbooks/local-ancestry.md#trace-supplied-inputs-of-an-accepted-task)
 uses the existing read-only ordinary snapshot and reconstructs the native
 admission predecessor from the unique acceptance for the original
 `(run, revision, task)` key. Stock SQLite seals one canonical map for the
@@ -880,7 +880,7 @@ are `tests/installed/grouped_inbox_delivery.py` and
 `tests/installed/grouped_postgres_inbox.py`.
 
 The public installed routes expose the contract explicitly; see
-[grouped delivery](../../runbooks/local-preview.md#deliver-an-explicitly-declared-source-order-group)
+[grouped delivery](../../runbooks/local-captures.md#deliver-an-explicitly-declared-source-order-group)
 for SQLite and
 [grouped ordered delivery](../../runbooks/postgres-preview.md#deliver-an-explicitly-declared-ordered-group)
 for PostgreSQL.
@@ -930,7 +930,7 @@ The [source-built `asset freshness` candidate](../../formats/local-event-time-fr
 authenticates a genesis grant, an exact publication acceptance and member,
 and the retained prepared-Python producer. The stock wheel runs `flow-local`
 against the native task store. Stock SQLite admits the bounded
-[`timestamped-sample-orders-v1` first-window route](../../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
+[`timestamped-sample-orders-v1` first-window route](../../runbooks/local-capture-freshness.md#assess-one-owner-attested-event-time-prefix)
 with both independent owner pins. The source snapshot and attestation go to a
 source hold; the pinned policy goes to a separate hold. Both use the normal
 local immutable CAS in owner-private roots excluded from reclamation. A held
@@ -965,7 +965,7 @@ have one. The capture envelope, receipt, and checkpoint retain their original
 identity and encoding. Private test formats 76 and 77 keep their prior schemas;
 formats 84 through 86 are refused by the stock opener.
 
-[`flow capture freshness`](../../runbooks/local-preview.md#assess-one-exact-capture-landings-recency)
+[`flow capture freshness`](../../runbooks/local-capture-freshness.md#assess-one-exact-capture-landings-recency)
 selects the landing and clock in a single read-only native snapshot and shares
 the catalog's exact capture receipt verification. It never substitutes an
 attempt deadline, scheduled occurrence, later empty receipt, archive time, or
@@ -1654,7 +1654,7 @@ nor verifies those bytes. Old handles and worker authority cannot start or
 accept new work. Keep the original database inactive; native authority is
 local to each file, and deactivation does not stop a process or fence an
 independent copy. The installed [scheduled capture recovery
-route](../../runbooks/local-preview.md#restore-a-settled-scheduled-capture-workspace)
+route](../../runbooks/local-schedules.md#restore-a-settled-scheduled-capture-workspace)
 shares the inactive snapshot and activation logic. The source-only route
 retains accepted stock scheduled captures and validated terminal cancellations.
 Copy, validation, and activation verify every retained landing reference
@@ -2236,7 +2236,7 @@ the separate held-resolution and deliberate-repeat decisions address it.
 
 The installed wheel's `flow recovery` console exposes the reconciliation and
 seal services and reads unchanged, and `flow_sdk` ships the matching calls
-(see [settling a held inbox delivery](../../runbooks/local-preview.md#settle-a-held-inbox-delivery)).
+(see [settling a held inbox delivery](../../runbooks/local-captures.md#settle-a-held-inbox-delivery)).
 `append-inbox-init` and a `held` `append-inbox-recover` report include the
 `destination_scope` that a grant pins. `tests/installed/protected_once_inbox.py`
 kills a second delivery after its inbox append commits but before native

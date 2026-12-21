@@ -40,7 +40,7 @@ from ordinary_rerun import check_effects
 from ordinary_retry import install_sqlite_venv
 
 # Fixed product budgets of the unconfigured renewable SQLite route (see
-# docs/runbooks/local-preview.md, "Linux process and resource controls").
+# docs/runbooks/local-limits.md, "Linux process and resource controls").
 LEASE_MS = 35_000
 EXCHANGE_MS = 5_000
 STAGING_MS = 30_000

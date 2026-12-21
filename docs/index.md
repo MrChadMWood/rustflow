@@ -66,7 +66,7 @@ machine with SQLite, without running a separate orchestration service.
 
 | I want to… | Guide |
 | --- | --- |
-| Pass structured data from one Python task to another | [Pass Python objects between tasks](runbooks/local-preview.md#pass-a-python-object-between-tasks) |
+| Pass structured data from one Python task to another | [Pass Python objects between tasks](runbooks/local-python-tasks.md#pass-a-python-object-between-tasks) |
 | Define the workflow in YAML | [Author a DAG in YAML](runbooks/ordinary-yaml.md) |
 | See and control the order of tasks | [Plan a DAG and declare control-only dependencies](runbooks/control-dag.md) |
 | Resume pending work after the runner exits | [Resume a DAG](runbooks/ordinary-resume.md) |

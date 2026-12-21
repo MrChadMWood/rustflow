@@ -99,7 +99,7 @@ input and removed authoring source, keeps the first receipt and allocation
 unchanged, and runs only the remaining children before collecting the results.
 The test checks the exact bindings and receipts, one attempt per task, and
 passive replay without a worker. This fixture exercises a separate native
-Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-preview.md#run-keyed-children-from-one-json-result)
+Definition route. The [installed SQLite `--keyed-child` route](../../runbooks/local-python-tasks.md#run-keyed-children-from-one-json-result)
 uses the stock JSON return path and supports one producer and one plain leaf.
 The worker receives one sealed read-only descriptor for the original row and
 binds the exact declared keywords to that callable. For the focused installed
@@ -263,7 +263,7 @@ runner reports the retained frontier without claiming another task. It does not
 change the retained plan, receipt protocol, or recovery rules. See the
 [operator commands](../../runbooks/postgres-preview.md#stop-and-resume-a-json-graph).
 
-[Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
+[Configured placement](../../runbooks/local-placement.md#place-a-python-json-object-graph)
 uses the same tagged JSON plan and CAS with a complete placement file in place
 of `--workers`. SQLite also accepts the ordinary bounded fixed or exponential
 retry policy on this route. Replacement checks queued and retry-waiting input
@@ -755,7 +755,7 @@ installation. The stock local preview wheel ships `reconcile_inbox`,
 `seal_non_start`, `inbox_reconciliation_history`, `dispatch_seal_history` and
 `InboxHoldSelector` from `flow_sdk`; its `flow` console provides the matching
 SQLite services and reads (see
-[settling a held inbox delivery](../../runbooks/local-preview.md#settle-a-held-inbox-delivery)). A definitive service refusal raises `NativeCommandError`.
+[settling a held inbox delivery](../../runbooks/local-captures.md#settle-a-held-inbox-delivery)). A definitive service refusal raises `NativeCommandError`.
 Transport failures after possible submission, timeouts, and unusable mutation
 responses raise `ReconciliationUnknown`; the SDK does not resubmit. History is
 a separate read-only call and does not provide mutation or repeat authority.

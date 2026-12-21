@@ -95,7 +95,7 @@ contains accepted scalar results; do not return secrets as results.
 The runner bounds both pipe directions and attempts process-group cleanup when
 the exchange ends. Unconfigured ordinary SQLite scalar and managed-object
 execution renews the native lease independently of the exchange, subject to the
-retained cutoff where supported. See the [runner limits and scope](../runbooks/local-preview.md#linux-process-and-resource-controls).
+retained cutoff where supported. See the [runner limits and scope](../runbooks/local-limits.md#linux-process-and-resource-controls).
 A missing, oversized, malformed, timed-out, or otherwise unusable reply is not a confirmed
 task failure: the claim is held, not executed again. An interrupted runner may
 leave an unresolved dispatch which is treated as held after lease expiry; a hold

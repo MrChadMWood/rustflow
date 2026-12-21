@@ -7,7 +7,7 @@ URLs, extension data and raw events are retained, not redacted.
 
 ## Publish, ingest and inspect
 
-1. Use the [stock wheel runbook](../runbooks/local-preview.md#replay-local-openlineage-segments)
+1. Use the [stock wheel runbook](../runbooks/local-openlineage.md#replay-local-openlineage-segments)
    to initialize a private workspace and select one or two owner-registered
    local producer directories, in turn order. A stock pair must use distinct
    registered directories, source IDs and producer registration IDs.
@@ -361,7 +361,7 @@ HTTP/1.1 with AWS Signature Version 4, HTTPS through rustls with the
 configured CA or system bundle, one connection per request, and a 30 second
 deadline per sealed read. Two sealed sources in a catalog must name different
 exact objects and registrations. See the
-[runbook](../runbooks/local-preview.md#read-sealed-objects-from-a-versioned-s3-compatible-bucket).
+[runbook](../runbooks/local-openlineage.md#read-sealed-objects-from-a-versioned-s3-compatible-bucket).
 
 `tests/installed/s3_observation.py WHEEL` verifies this route with only the
 installed wheel against a disposable versioned MinIO (cached image
@@ -570,13 +570,13 @@ input report, live image check, receipt evidence and terminal
 
 For a stock local workspace, use `flow observation lineage-snapshot WORKSPACE
 CATALOG_INTENT SOURCE_INTENT` to read the handoff directly. Use
-[`flow catalog export-sqlite --observation`](../runbooks/local-preview.md#browse-native-metadata-and-observed-lineage-with-the-engine-stopped)
+[`flow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-native-metadata-and-observed-lineage-with-the-engine-stopped)
 to publish that source's lineage alongside one native run for stopped
 inspection. Both use the same fixed local profile. The development
 `indexed-lineage-snapshot` command still takes an explicit workspace/profile
 for the candidate reader fixtures.
 
-The [owner-managed catalog path](../runbooks/local-preview.md#include-observed-lineage-in-a-managed-catalog-generation)
+The [owner-managed catalog path](../runbooks/local-history.md#include-observed-lineage-in-a-managed-catalog-generation)
 also accepts one exact stock observation selection in the ordinary generation
 request. The catalog binds the selected workspace, incarnation and registered
 source to the independently acquired observation cut and its sealed pages.
