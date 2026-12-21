@@ -123,7 +123,7 @@ Add a `retry` policy under a task whose code is safe to repeat:
 ```
 
 The function raises `flow_sdk.local.RetryTask` to ask for the retry. See
-[Retry failed tasks](retry.md) for how the retry waits and resumes.
+[Retry failed tasks](retry.md) for how the run waits for the retry.
 
 ## Split a large manifest into fragments
 

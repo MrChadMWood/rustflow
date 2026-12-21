@@ -5,6 +5,7 @@ backend_parity	579.974
 ordinary_artifact_input_materialization	262.247
 postgres-ordinary_subset_materialization	250.012
 ordinary_deferral	211.719
+guide_examples	160.000
 postgres-ordinary_scalar_batch_materialization	153.225
 ordinary_daily_schedule	151.732
 postgres-ordinary_mixed_materialization	143.822

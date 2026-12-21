@@ -6,35 +6,52 @@ so check what a cancelled task may already have done.
 
 ## Cancel one task
 
-Use the database of the run and the exact task name that `flow inspect` shows.
-Neither command needs the source file or a running runner:
+This `dag.py` runs `extract`, then `transform`, then `load`:
+
+```python title="dag.py"
+--8<-- "examples/guides/cancel/dag.py"
+```
+
+Start it, and while `extract` is still running, use a second terminal in the
+same directory. Name the task exactly as `flow inspect` shows it. Neither
+command needs the source file:
+
+```sh
+flow run dag.py --db run.sqlite
+```
 
 ```sh
 flow inspect --db run.sqlite
 flow cancel transform --db run.sqlite
-flow inspect --db run.sqlite
 ```
 
 On PostgreSQL, use `--postgres` in place of `--db run.sqlite`. From Python,
-call `flow_sdk.local.cancel("transform", db="run.sqlite")`. An unknown task or
-a missing run is refused; the command never creates a database.
+call `flow_sdk.local.cancel("transform", db="run.sqlite")`; it returns the
+same answer as a dictionary. When the database holds several runs, add
+`--run-id RUN` (`run_id=` in Python) to name one.
 
 ## Read the answer
 
 The command prints what the database decided:
 
 ```json
-{"version":1,"task":"transform","disposition":"held"}
+{"found":true,"outcome":"cancelled_before_dispatch","route":"engine","run":"run-6e3848d081f8bd63913fe097565d4bd5","task":"transform","version":1}
 ```
 
-| Disposition | What happened |
+| Outcome | What happened |
 | --- | --- |
-| `cancelled_before_dispatch` | The task had not started and never will. `inspect` reports `cancelled`. |
-| `held` | The task had already started. `inspect` reports `held`. A late result is not accepted, and `resume` does not start it again. See [Resolve a held task](held-task.md). |
+| `cancelled_before_dispatch` | The task had not started and never will. `inspect` reports it as `cancelled`. |
+| `held_for_recovery` | The task had already started. `inspect` reports it as `held`. A late result is not accepted, and `resume` does not start it again. See [Resolve a held task](held-task.md). |
 | `already_accepted` | The task had already finished. Its result is unchanged. |
 
-Tasks that need the cancelled or held task to succeed are reported as
-`blocked`. Other tasks can still finish.
+When `extract` finishes, the run ends and exits `1`. `transform` is
+`cancelled`, and `load`, which needs its result, is `upstream_failed`. Tasks
+that do not depend on a cancelled task still run. Tasks that wait for a held
+task stay `waiting` until the hold is resolved.
+
+Cancelling the same task again returns the same answer. An unknown task name
+prints `"found":false` with the outcome `not_found` and exits `1`. A database
+that does not exist is refused with exit `2`; the command never creates one.
 
 If the command fails, or you do not see its answer, inspect the database
 before doing anything else. A missing answer does not mean the cancellation
@@ -52,7 +69,7 @@ every running task is held. After that, no task in the run can start. The
 answer lists each task's outcome:
 
 ```json
-{"version":1,"scope":"run","outcome":"partially_completed","tasks":{"extract":"already_accepted","load":"cancelled_before_dispatch","transform":"cancelled_before_dispatch"}}
+{"found":true,"outcome":"partially_completed","route":"engine","run":"run-9d7d9851f760b82c8101bcee19365b5a","tasks":{"extract":"already_accepted","load":"cancelled_before_dispatch","transform":"cancelled_before_dispatch"},"version":1}
 ```
 
 | Outcome | Meaning |
@@ -62,5 +79,5 @@ answer lists each task's outcome:
 | `already_completed` | Every task had already finished. |
 | `unresolved` | At least one task was running and is now held. Its code may still be running or may already have had effects. |
 
-`flow inspect` shows the same `cancellation` object beside the task report.
-Repeating the command returns the same answer and changes nothing.
+`flow inspect` then reports `"cancel_requested":true` for the run. Repeating
+the command returns the same answer and changes nothing.

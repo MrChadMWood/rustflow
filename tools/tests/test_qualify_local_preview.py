@@ -54,6 +54,7 @@ class QualificationTests(unittest.TestCase):
             self.assertIn(qualify.journey(project), journeys)
             self.assertIn(qualify.postgres(project), journeys)
         self.assertIn(qualify.journey("tutorial_examples"), journeys)
+        self.assertIn(qualify.journey("guide_examples"), journeys)
         self.assertIn(qualify.journey("ordinary_named_outputs"), journeys)
         self.assertIn(qualify.journey("ordinary_named_fanout"), journeys)
         self.assertIn(qualify.journey("manual_orders_capture_recovery"), journeys)

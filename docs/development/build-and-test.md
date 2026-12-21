@@ -523,6 +523,20 @@ wheel built from the same source. Run them from the matching checkout and
 pass the wheel from outside it. These blocks were moved here from the guides,
 so the guides stay about what a user does.
 
+`tests/installed/guide_examples.py` runs the documented commands of the
+control task order, resume, retry, held task, rerun and cancel guides, on the
+workflow files those guides include from `examples/guides/`. Like
+`tests/installed/tutorial_examples.py`, it requires every command it runs as
+a reader to appear verbatim in the guide, and every documented command to run
+unless `EXPECTED_UNRUN` names it with a reason. It compares the JSON the
+guides show with what the wheel prints, apart from run names, revisions and
+times. `--guide NAME` runs one guide; the held task guide takes about 90
+seconds because it waits for lost leases to end:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/guide_examples.py /absolute/path/to/preview.whl
+```
+
 ### Control task order
 
 For the [control task order guide](../runbooks/control-dag.md):

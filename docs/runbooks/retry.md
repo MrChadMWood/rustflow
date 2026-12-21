@@ -1,75 +1,84 @@
 # Retry failed tasks
 
-A task can ask RustFlow to try it again later by raising `RetryTask`, when it
-hits a condition that is safe to retry, such as a source that is not ready yet.
-The retry waits in the database, so no process has to stay running while it
-waits.
+A task can ask RustFlow to try it again by raising `RetryTask`, when it hits a
+condition that is safe to retry, such as a source that is not ready yet. The
+run waits out the delay and then runs the retry itself. The waiting retry is
+saved in the database, so if the runner stops during the wait, `flow resume`
+picks it up.
 
 ## Opt in on the task
 
 Create `dag.py` in a fresh working directory:
 
-```python
-from pathlib import Path
-
-from flow_sdk.local import RetryTask, task
-
-
-@task
-def flag():
-    return False
-
-
-@task(inputs={"flag": "flag"}, retry={"delay_ms": 250})
-def finish(flag):
-    if not Path("ready").exists():
-        raise RetryTask()
-    if flag is not False:
-        raise AssertionError("wrong input")
-    return 42
+```python title="dag.py"
+--8<-- "examples/guides/retry/dag.py"
 ```
 
-`retry={"delay_ms": 250}` allows one retry, at least 250 ms after a failure
-that raised `RetryTask`. Other exceptions are final failures. Raise
+`retry={"delay_ms": 5000}` allows one retry, at least 5 seconds after a
+failure that raised `RetryTask`. Other exceptions are final failures. Raise
 `RetryTask` only when running the task again is safe: a retry does not undo
 anything the failed attempt already did.
 
-A retry is not a recovery from a lost runner. If the worker disappears while
+A retry is not a recovery from a lost runner. If the runner disappears while
 the task runs, the task is [held](held-task.md), even with a retry policy.
 
-## Run, inspect and resume
+## Run it
 
-With no `ready` file and no `run.sqlite`:
+With no `ready` file and no `run.sqlite`, start the run:
 
 ```sh
-flow run dag.py --db run.sqlite --workers 2
-flow inspect --db run.sqlite
+flow run dag.py --db run.sqlite
 ```
 
-The run exits `1` and does not wait for the delay. `finish` reports
-`retry_waiting` with `eligible_at_ms`, the time the retry becomes eligible in
-milliseconds since the Unix epoch. `flag` has succeeded with value `false`.
-
-Once that time has passed, make the condition ready and resume with the same
-source and database:
+`flag` succeeds, and the first attempt of `finish` raises `RetryTask`. The run
+keeps going and waits 5 seconds before it tries `finish` again. Make the
+condition ready during that wait, from a second terminal in the same
+directory:
 
 ```sh
 touch ready
-flow resume dag.py --db run.sqlite --workers 1
+```
+
+The retry receives the stored `False` without running `flag` again and
+returns `42`. The run exits `0`. `flow inspect` prints the same report, and
+its `finish` entry shows the two attempts:
+
+```sh
 flow inspect --db run.sqlite
 ```
 
-The retry receives the stored `False` without running `flag` again, returns
-`42`, and the command exits `0`. A resume before the eligible time exits `1`
-and does not use up the retry. If the retry raises `RetryTask` again, the task
-fails and nothing more is scheduled.
+```json
+{"attempts":2,"failure":"retryable","retries_used":1,"state":"succeeded","trigger_rule":"all_success","value":42}
+```
 
-From Python, use `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`.
-It raises `LocalRunIncomplete`, with the report in `.report`, while the retry
-is still waiting or after a final failure.
+`failure` names how the earlier attempt failed; `state` is the outcome. If
+the retry raises `RetryTask` again, nothing more is scheduled: `finish` is
+`failed` with `"failure":"retryable"`, and the run exits `1`.
 
-In YAML, put the same `retry:` mapping under the task's entry in the manifest
-and pass `--yaml dag.yaml` on run and resume.
+From Python, `flow_sdk.local.run("dag.py", db="run.sqlite")` returns the
+report once the task has succeeded. It raises `LocalRunIncomplete`, with the
+report in `.report`, after a final failure.
+
+In YAML, put the same `retry:` mapping under the task's entry in the manifest.
+
+## If the runner stops while a retry waits
+
+The waiting retry stays in the database. `flow inspect` reports the task as
+`retry_wait`, with `eligible_at_ms`, the time the retry may start in
+milliseconds since the Unix epoch. Its `finish` entry looks like this:
+
+```json
+{"attempts":1,"eligible_at_ms":1797842756336,"failure":"retryable","failure_class":"retryable","failure_message":"flow_sdk.local.RetryTask: flow_sdk.local.RetryTask","retries_used":1,"state":"retry_wait","trigger_rule":"all_success"}
+```
+
+Resume the run with the same source and database:
+
+```sh
+flow resume dag.py --db run.sqlite
+```
+
+`flow resume` waits until `eligible_at_ms` if that time has not come yet,
+then runs the retry. Resuming does not use up a retry or move its time.
 
 ## Allow more than one retry
 
@@ -85,13 +94,13 @@ def load():
 `max_retries` counts the retries after the first attempt (1 to 3, default 1).
 `backoff` is `"fixed"` (the default) or `"exponential"`, which doubles the
 delay for each retry, up to 60 seconds. The database records each failure and
-its next eligible time; resuming early does not use up a retry or move that
-time. Once the retries are used up, another `RetryTask` is a final failure.
+when the next retry may start. Once the retries are used up, another
+`RetryTask` is a final failure.
 
 ## Set a deadline on a task
 
 `deadline_at_ms` sets an absolute cutoff, in milliseconds since the Unix
-epoch, after which the task may not start or be accepted:
+epoch, after which the task may not start or finish:
 
 ```python
 @task(deadline_at_ms=1_800_000_000_000)
@@ -99,12 +108,19 @@ def finish():
     return 42
 ```
 
-After the cutoff, `flow inspect` reports `deadline_expired` for a task that had
-not started, including one waiting for a retry, and tasks that need it stay
-blocked. A task that had already started but has no accepted result is
-[held](held-task.md): the cutoff does not prove that its effects did not
-happen. Resuming does not move the cutoff. On SQLite the same task can also
-declare `retry`; the cutoff then applies to every attempt.
+A task that reaches its cutoff fails with `"failure":"deadline"`, and the
+tasks that need it are `upstream_failed`:
+
+- A task that has not started by the cutoff never starts.
+- A task that is still running at the cutoff is stopped just before it. As
+  with any failure, this does not undo what the task already did.
+- A retry that could only start after the cutoff is not scheduled; the
+  failure is final at once.
+
+If no runner is active when the cutoff passes, `flow inspect` keeps showing
+the task as it was; the next `flow resume` records the deadline failure.
+Resuming does not move the cutoff. On SQLite the same task can also declare
+`retry`; the cutoff then applies to every attempt.
 
 Some feature combinations are refused with a deadline; the
 [diagnostics reference](../reference/diagnostics.md) lists them.

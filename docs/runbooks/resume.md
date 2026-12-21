@@ -7,45 +7,62 @@ file the run started with.
 
 ## Inspect, then resume
 
-Start a run with a fresh database:
+Create `dag.py` in a fresh working directory:
 
-```sh
-flow run dag.py --db run.sqlite
+```python title="dag.py"
+--8<-- "examples/guides/resume/dag.py"
 ```
 
-After the runner has exited, read what the database holds:
+Start a run that stops after one task attempt, as if the runner had been
+stopped:
+
+```sh
+flow run dag.py --db run.sqlite --max-attempts 1
+```
+
+The command exits `1`. Read what the database holds:
 
 ```sh
 flow inspect --db run.sqlite
 ```
 
-`flow inspect` does not need `dag.py`, import your code or start any task. A
-`pending` task has not been accepted yet. That does not prove its code never
-started, so do not use `inspect` to decide whether an external effect
-happened.
+`flow inspect` does not need `dag.py`, import your code or start any task.
+`extract` has `succeeded` with value `21`; `double` and `unrelated` are
+`ready` and have no attempt yet. A task whose attempt had started when the
+runner stopped shows `running` until RustFlow decides that the attempt was
+lost. Neither proves whether its code ran, so do not use `inspect` to decide
+whether an external effect happened.
 
 Continue the same run with the exact original source:
 
 ```sh
-flow resume dag.py --db run.sqlite --workers 1
+flow resume dag.py --db run.sqlite
 flow inspect --db run.sqlite
 ```
 
-- Queued tasks run, including branches unrelated to a failure or hold. Each
-  consumer receives the results its predecessors already returned, with the
-  same values and types. Tasks that succeeded do not run again.
-- Failed and [held](held-task.md) tasks do not run again, and tasks that need
-  their success stay blocked.
+- Tasks that are ready run, including branches unrelated to a failure or
+  hold. Each consumer receives the results its predecessors already returned,
+  with the same values and types. Tasks that succeeded do not run again: here
+  `double` receives the stored `21` and returns `42`.
+- Failed and [held](held-task.md) tasks do not run again. Tasks that need a
+  failed task are `upstream_failed`; tasks that need a held task stay
+  `waiting`.
 - `flow resume` exits `0` when every task has succeeded, `1` when the run is
   still incomplete (the report can still include new successes), and `2` when
   the command is refused.
 - A changed source file is refused before any task starts, even if the task
-  declarations look the same. To run changed code, start a new run with a
-  fresh database, or [rerun selected tasks](rerun.md) with a body-only repair.
+  declarations look the same. To run changed code, start a new run with
+  `flow run`; the database keeps the earlier run beside it. You can also
+  [rerun selected tasks](rerun.md) as a new run that reuses earlier results.
 
-From Python, `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
-returns the report on success. It raises `LocalRunIncomplete`, with the report
-in `.report`, when work remains, and `LocalCommandError` when the command is
+If the database holds several runs of the same source, `flow resume` needs
+`--run-id RUN` to know which one to continue; `flow runs list --db run.sqlite`
+lists them. `flow inspect` and `flow cancel` need `--run-id` as soon as the
+database holds more than one run.
+
+From Python, `flow_sdk.local.resume("dag.py", db="run.sqlite")` returns the
+report on success. It raises `LocalRunIncomplete`, with the report in
+`.report`, when work remains, and `LocalCommandError` when the command is
 refused.
 
 For a workflow written in YAML, keep both original files and pass the manifest
@@ -64,17 +81,19 @@ every option.
 ## Add workers to a running DAG
 
 To add capacity while the original `flow run` is still going, start
-`flow resume` on the same database with the same source:
+`flow resume` on the same database and run with the same source. Naming the
+run with `--run-id` lets the second command find it:
 
 ```sh
-flow run dag.py --db run.sqlite --workers 1 &
-flow resume dag.py --db run.sqlite --workers 1
+flow run dag.py --db shared.sqlite --run-id nightly --workers 1 &
+flow resume dag.py --db shared.sqlite --run-id nightly --workers 1
 ```
 
-Each command registers its own worker, and both take ready tasks from the
-same queue. A task already started by one is not started again by the other.
-Both wait for the whole run and print the same final report. If the run
-already succeeded, `resume` prints the stored report and starts nothing.
+Start `flow resume` after `flow run` has created the run. Each command
+registers its own worker, and both take ready tasks from the same queue. A
+task already started by one is not started again by the other. Both wait for
+the whole run and print the same final report. If the run already succeeded,
+`resume` prints the stored report and starts nothing.
 
 ## What a runner crash cannot lose
 
@@ -83,11 +102,11 @@ starts only after its claim is saved, and a result counts only once the
 database has accepted it.
 
 - Ready tasks that were waiting behind a running task have no attempt yet.
-  After a crash they are still `pending`, and `resume` runs each of them once.
+  After a crash they are still `ready`, and `resume` runs each of them once.
 - Accepted results are kept as they were.
 - A result that the task had returned but the database had not yet accepted
   is lost with the runner. It is never reported or passed on. By default the
-  task is then [held](held-task.md) and its consumers stay blocked. Declare
+  task is then [held](held-task.md) and its consumers keep waiting. Declare
   `loss_policy="retry_safe"` on a task whose code is safe to repeat, and it
   runs again instead.
 
@@ -96,21 +115,8 @@ database has accepted it.
 A task can return a checkpoint and ask to be called again later, for example
 to poll an external system without keeping a worker busy:
 
-```python
-from flow_sdk.local import defer, task
-
-
-@task(deferral="checkpoint_v1")
-def poll(*, checkpoint):
-    if checkpoint is None:
-        return defer(delay_ms=3000, checkpoint=b'{"cursor":7}')
-    assert checkpoint == b'{"cursor":7}'
-    return 42
-
-
-@task(inputs={"value": "poll"})
-def downstream(value):
-    return value + 1
+```python title="poll.py"
+--8<-- "examples/guides/resume/poll.py"
 ```
 
 ```sh
@@ -135,7 +141,9 @@ task.
 
 ## What resume does not do
 
-- It does not apply a code change. Use [rerun](rerun.md) for that.
+- It does not apply a code change. Start a new run with `flow run`, or
+  [rerun](rerun.md) selected tasks.
 - It does not repeat a held task. See [Resolve a held task](held-task.md).
-- It does not continue a linked run made by `flow rerun`; use
-  `flow resume-linked` for that.
+- It does not continue a run with a different source. A run made by
+  `flow rerun` is continued like any other run, with its own source and
+  `--run-id`.

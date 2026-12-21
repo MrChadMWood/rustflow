@@ -9,33 +9,8 @@ to add tasks that run after a parent succeeds or fails.
 
 Create `dag.py` in a fresh working directory:
 
-```python
-from flow_sdk.local import task
-
-
-@task
-def seed():
-    return 41
-
-
-@task(after=["seed"])
-def check_ready():
-    return False
-
-
-@task(inputs={"value": "seed"})
-def add_one(value):
-    return value + 1
-
-
-@task(after=["check_ready"], inputs={"param": "add_one"})
-def finish(param):
-    return param
-
-
-@task
-def independent():
-    return None
+```python title="dag.py"
+--8<-- "examples/guides/control-dag/dag.py"
 ```
 
 - `inputs` passes a predecessor's result as a keyword argument. `finish`
@@ -72,32 +47,26 @@ flow run dag.py --db run.sqlite --workers 2
 flow inspect --db run.sqlite
 ```
 
-If a task fails, the tasks that need its success are reported as `blocked` and
-do not run. Independent tasks still finish. Changing a dependency and then
-resuming the same run is refused; start a new run instead.
+If a task fails, the tasks that need its success are reported as
+`upstream_failed` and do not run. Independent tasks still finish. Resuming a
+run after changing a dependency, or anything else in `dag.py`, is refused. Run
+`flow run` again instead: it starts a new run in the same database and keeps
+the earlier one.
 
 ## Run a task after a parent succeeds or fails
 
 Add a follow-up task with a `trigger_rule`:
 
-```python
-from flow_sdk.local import task
-
-
-@task
-def load():
-    return False
-
-
-@task(after=["load"], trigger_rule="on_success")
-def notify_loaded():
-    print("Load succeeded")
-
-
-@task(after=["load"], trigger_rule="on_failure")
-def notify_failed():
-    print("Load failed")
+```python title="follow_up.py"
+--8<-- "examples/guides/control-dag/follow_up.py"
 ```
+
+```sh
+flow run follow_up.py --db follow-up.sqlite
+```
+
+`load` succeeds, so `notify_loaded` runs and `notify_failed` is
+`not_applicable`.
 
 - A follow-up waits until every parent has a final outcome. A retry that is
   still waiting, a held parent or a parent that never started is not a final
@@ -117,22 +86,15 @@ failed, use `trigger_rule="all_done"`.
 Use `@resource` on a function that returns a context manager, and bind it to
 a task with `resources`:
 
-```python
-from contextlib import closing
-from io import StringIO
-
-from flow_sdk.local import resource, task
-
-
-@resource
-def buffer():
-    return closing(StringIO("one\ntwo\n"))
-
-
-@task(resources={"stream": "buffer"})
-def count_rows(stream):
-    return len(stream.readlines())
+```python title="resource.py"
+--8<-- "examples/guides/control-dag/resource.py"
 ```
+
+```sh
+flow run resource.py --db resource.sqlite
+```
+
+`count_rows` returns `2`.
 
 The worker opens the resource before the task runs and closes it afterwards,
 even if the task raises. Keep credentials out of source code and results.
