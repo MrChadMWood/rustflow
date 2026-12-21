@@ -1,4 +1,9 @@
-/* Identifiers in reference tables stay on one line; the table scrolls. */
+/* Identifiers in reference tables stay on one line; long words in prose
+   cells may break so the table fits the page. */
 .md-typeset td code {
   white-space: nowrap;
+}
+
+.md-typeset td {
+  overflow-wrap: anywhere;
 }
