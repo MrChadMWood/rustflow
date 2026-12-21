@@ -107,7 +107,7 @@ class SourceReferences(Fixture):
         self.assertEqual(list(run.iterdir()), [])
 
 
-class Site(Fixture):
+class SiteFixture(Fixture):
     def setUp(self):
         super().setUp()
         shutil.copytree(
@@ -124,6 +124,8 @@ class Site(Fixture):
         ):
             shutil.copyfile(public_docs.ROOT / relative, self.root / relative)
 
+
+class Site(SiteFixture):
     def test_strict_build_api_search_and_preview_scope(self):
         canonical_before = public_docs.public_sources(self.root)
         site = public_docs.build_site(self.root, self.run_dir("render"))
@@ -259,7 +261,7 @@ class Site(Fixture):
         self.assertIn("qualification/result.md", str(error.exception))
 
 
-class Generated(Site):
+class Generated(SiteFixture):
     def test_sdk_reference_does_not_execute_the_module(self):
         module = self.root / public_docs.SDK_MODULE
         module.write_bytes(

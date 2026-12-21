@@ -183,12 +183,14 @@ LIMIT_MEANINGS = {
     "wire_bytes": "Bytes of one message other than a whole plan: repair "
     "proposals, placement files and worker replies.",
 }
+# When the table is consulted: reading the plan, checking the command,
+# admitting the plan, selecting a window or expanding a mapped task.
 REFUSAL_PHASES = {
-    "admission": "When the plan is admitted",
-    "mapping": "When a mapped task expands",
-    "request": "When the command is checked",
-    "window": "When a window is selected",
-    "wire": "When the plan is read",
+    "admission": "Admission",
+    "mapping": "Mapping",
+    "request": "Command",
+    "window": "Window",
+    "wire": "Plan",
 }
 
 
@@ -502,7 +504,7 @@ def cli_python():
 
 def cli_help(root):
     """Capture every `--help` text of the `flow` argparse tree from the checkout."""
-    env = {"COLUMNS": "100", "LANG": "C.UTF-8", "NO_COLOR": "1"}
+    env = {"COLUMNS": "80", "LANG": "C.UTF-8", "NO_COLOR": "1"}
     result = subprocess.run(
         [cli_python(), "-I", "-B", "-c", CLI_CAPTURE, str(root / "python")],
         cwd=root,
@@ -536,7 +538,7 @@ def cli_reference(root):
     parts = [
         "# Command-line reference\n",
         GENERATED_NOTICE.format(source="the `flow` argparse tree in `python/flow_sdk`"),
-        "Each section is the exact `--help` output of one `flow` command, as "
+        "Each section is the exact `--help` output, at 80 columns, of one `flow` command, as "
         "printed by the installed package. Run `flow COMMAND --help` for the "
         "same text in a terminal. `flow --version` prints the package version.\n",
         "`flow recovery` is answered by the bundled native engine; run "
@@ -644,7 +646,10 @@ def diagnostics_reference(root):
             "`diagnostics`. `flow-local plan rules --tsv` prints the same "
             "table.\n",
             "Most rows are combinations of features that the current release "
-            "does not run together yet. Rows marked *By design* stay refused.\n",
+            "does not run together yet. Rows marked *By design* stay refused. "
+            "*Checked* names the step that refuses: reading the plan, checking "
+            "the command's options, admitting the plan, selecting a window or "
+            "expanding a mapped task.\n",
             "| Code | Checked | Message | Status |\n| --- | --- | --- | --- |\n"
             + "".join(rows),
         ]

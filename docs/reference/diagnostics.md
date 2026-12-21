@@ -4,102 +4,102 @@
 
 RustFlow checks each plan and command against one native table of refusals. A refused `flow` command exits with status 2 and prints each diagnostic as `WHERE: CODE: message`. From Python, the `PlanRefused` exception lists them in `codes` and `diagnostics`. `flow-local plan rules --tsv` prints the same table.
 
-Most rows are combinations of features that the current release does not run together yet. Rows marked *By design* stay refused.
+Most rows are combinations of features that the current release does not run together yet. Rows marked *By design* stay refused. *Checked* names the step that refuses: reading the plan, checking the command's options, admitting the plan, selecting a window or expanding a mapped task.
 
 | Code | Checked | Message | Status |
 | --- | --- | --- | --- |
-| `OBJECT_STORE_REQUEST_SCOPE` | When the command is checked | object_store requires PostgreSQL run or resume of an ordinary managed-object graph without artifact_root, config, keyed_child or expected_incarnation | Planned to be lifted |
-| `KEYED_CHILD_REQUEST_SCOPE` | When the command is checked | keyed_child requires unconfigured Python SQLite with an artifact root | Planned to be lifted |
-| `EXPECTED_INCARNATION_REQUEST_SCOPE` | When the command is checked | expected_incarnation requires an unconfigured PostgreSQL JSON first run with its provisioned artifact root | Planned to be lifted |
-| `CONFIG_WITH_PLACEMENT` | When the command is checked | config requires unconfigured Python SQLite run or resume with artifact_root | Planned to be lifted |
-| `PLACEMENT_WITH_MAX_ATTEMPTS` | When the command is checked | placement with an artifact root or object store does not accept max_attempts | Planned to be lifted |
-| `PLACEMENT_WITH_WORKERS` | When the command is checked | placement chooses the local workers; omit workers | Planned to be lifted |
-| `PLACEMENT_DOMAINS_REQUIRE_POSTGRES` | When the command is checked | placement domains require dedicated PostgreSQL scalar or managed-object execution | Planned to be lifted |
-| `CONFIG_REQUEST_SCOPE` | When the command is checked | config requires unconfigured Python SQLite run or resume with artifact_root | Planned to be lifted |
-| `YAML_WITH_REPAIR` | When the command is checked | YAML execution does not support repair | Planned to be lifted |
-| `DEFERRAL_REQUEST_SCOPE` | When the command is checked | deferral requires a supported scalar run or resume | Planned to be lifted |
-| `POSTGRES_DEFERRAL_WITH_RETRY` | When the command is checked | PostgreSQL checkpoint deferral does not support classified retry | Planned to be lifted |
-| `NAMED_PLACEMENT_REQUEST_SCOPE` | When the command is checked | configured named outputs require local SQLite or dedicated-socket PostgreSQL, two JSON slots, distinct consumer slots, and an artifact root without max_attempts | Planned to be lifted |
-| `NAMED_REQUEST_JSON_SLOTS` | When the command is checked | this named-output route requires two JSON slots | Planned to be lifted |
-| `NAMED_REQUEST_SCOPE` | When the command is checked | named outputs require a supported unconfigured route with an artifact root | Planned to be lifted |
-| `YAML_STORAGE_MISMATCH` | When the command is checked | YAML requires --artifact-root exactly when output_codec or record_assets is declared | Planned to be lifted |
-| `RECORD_ASSETS_REQUEST_SCOPE` | When the command is checked | record_assets requires a fresh unconfigured run or resume with --artifact-root | Planned to be lifted |
-| `PLACED_STORAGE_WITHOUT_OBJECTS` | When the command is checked | placement with an artifact root requires managed objects (built-in JSON v1, trusted pickle or a packaged custom codec) | Planned to be lifted |
-| `LINKED_OBJECTS_REQUEST_SCOPE` | When the command is checked | linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, without assets; pickle does not support body repair, and PostgreSQL linked JSON supports at most one repair task | Planned to be lifted |
-| `PLACED_POSTGRES_OBJECT_RETRY` | When the command is checked | placed PostgreSQL output_codec accepts only a fixed one-retry policy | Planned to be lifted |
-| `OBJECTS_REQUEST_SCOPE` | When the command is checked | output_codec requires a supported ordinary object run/resume with --artifact-root | Planned to be lifted |
-| `CHECKPOINT_REENTRY_REQUEST_SCOPE` | When the command is checked | loss_policy on a checkpoint task requires a scalar root without an artifact root, or a placed object consumer with --artifact-root | Planned to be lifted |
-| `LOSS_POLICY_REQUEST_SCOPE` | When the command is checked | loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume | Planned to be lifted |
-| `ONCE_REQUEST_SCOPE` | When the command is checked | once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs | Planned to be lifted |
-| `PLAN_LIMIT_INVALID` | When the plan is read | RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling | By design: LIMIT_EXCEEDED (invalid limit setting) |
-| `PLAN_TOO_LARGE` | When the plan is read | the plan has more tasks than the configured limit | By design: LIMIT_EXCEEDED |
-| `PLAN_TOO_LARGE_FOR_ROUTE` | When the plan is read | placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks | Planned to be lifted |
-| `BUDGETS_INVALID` | When the plan is read | budgets are outside their validated bounds | By design: invalid value |
-| `BUDGETS_UNSUPPORTED` | When the plan is read | configured budgets apply to unconfigured ordinary run and resume without placement, deferral, named returns or materialization | Planned to be lifted |
-| `MAPPING_REQUIRES_SQLITE_RUN` | When the plan is read | monthly windows and all-partition mappings require ordinary SQLite run or resume | Planned to be lifted |
-| `MONTHLY_WINDOW_WITH_ALL_MAPPING` | When the plan is read | a plan binds at most one of a monthly window and an all-partition mapping | Planned to be lifted |
-| `DEFERRAL_ROUTE` | When the plan is read | checkpoint deferral requires ordinary run or resume (on PostgreSQL without classified retry) | Planned to be lifted |
-| `DEFERRAL_WITH_INPUTS_OR_OBJECTS` | When the plan is read | a checkpoint root takes no data inputs and the plan no managed objects or artifacts, except a placed consumer of a custom-codec object | Planned to be lifted |
-| `DEFERRAL_ROOT_AFTER` | When the plan is read | a checkpoint root has no control predecessors | Planned to be lifted |
-| `DEFERRAL_MULTIPLE` | When the plan is read | at most one task in a plan declares deferral | Planned to be lifted |
-| `DEFERRAL_WITH_TRIGGER_RULE` | When the plan is read | a deferral plan declares no trigger rules | Planned to be lifted |
-| `DEFERRAL_WITH_REPAIR` | When the plan is read | a deferral plan cannot be repaired | Planned to be lifted |
-| `DEFERRAL_WITH_ASSETS` | When the plan is read | a deferral plan declares no assets | Planned to be lifted |
-| `DEFERRAL_WITH_LOSS_POLICY` | When the plan is read | in a deferral plan only the deferral root may declare loss_policy, without retry or deadline | Planned to be lifted |
-| `ONCE_OCCURRENCE_OUTSIDE_SCHEDULE` | When the plan is read | only a schedule-admitted root's once partition key may reference occurrence.period | By design: the occurrence period is defined only for a schedule-admitted root's partition key |
-| `ONCE_SCOPES_OVERLAP` | When the plan is read | once scopes of different tasks in one plan must not overlap | By design: overlapping once scopes in one plan could never both be admitted |
-| `ONCE_ROUTE` | When the plan is read | once requires an unconfigured scalar ordinary run, resume or linked rerun without artifacts, placement, repair, keyed children or mappings | Planned to be lifted |
-| `ONCE_WITH_LOSS_POLICY` | When the plan is read | a plan with once-only scopes declares no loss_policy | By design: LOSS_RETRY_SAFE_WITH_ONCE (stage 5 narrows it from the plan to the protected task) |
-| `ONCE_WITH_FACET` | When the plan is read | a plan with once-only scopes declares no trigger rules, managed objects, named outputs, deadlines, deferral, extended retry, assets or asset selections | Planned to be lifted |
-| `KEYED_CHILD_SHAPE` | When the plan is read | a keyed child template needs exactly one root producer task and a distinct leaf with sorted, bounded identifier inputs | Planned to be lifted |
-| `KEYED_CHILD_ROUTE` | When the plan is read | keyed children require ordinary SQLite run or resume with artifacts, without placement, mappings or repair | Planned to be lifted |
-| `KEYED_CHILD_PRODUCER` | When the plan is read | a keyed producer has no retry and returns bounded built-in JSON | Planned to be lifted |
-| `CHECKS_WITHOUT_RECORDED_ASSETS` | When the plan is read | asset checks require record_assets, and record_assets requires declared assets | Planned to be lifted |
-| `RECORDED_ASSETS_ROUTE` | When the plan is read | recorded assets require a fresh unconfigured ordinary run or resume with an artifact root and no other specialized facet | Planned to be lifted |
-| `RECORDED_ASSETS_TASK` | When the plan is read | a recording task returns no value, declares bounded assets and checks over them, and no retry, loss_policy, codec, deadline, trigger rule, semantic yield, once or named outputs; other tasks declare no assets | Planned to be lifted |
-| `NAMED_ROUTE` | When the plan is read | named outputs require ordinary run or resume (or a linked target) with artifacts, without repair or single-output codecs | Planned to be lifted |
-| `NAMED_WITH_FACET` | When the plan is read | a named-output plan declares no retry, deadline, loss_policy, trigger rule, deferral, after, subsettable task, assets or asset selections | Planned to be lifted |
-| `NAMED_GRAPH_SHAPE` | When the plan is read | named outputs require one producer and one or two scalar consumers each selecting one exact slot | Planned to be lifted |
-| `NAMED_PLACEMENT_SCOPE` | When the plan is read | configured named outputs require ordinary run or resume and distinct consumer slots | Planned to be lifted |
-| `NAMED_CODEC_ROUTE` | When the plan is read | placed, linked and PostgreSQL named outputs use built-in JSON slots; a linked named target has two consumers | Planned to be lifted |
-| `SEMANTIC_YIELD_OUTSIDE_MATERIALIZATION` | When the plan is read | semantic_yield applies only to materialization | Planned to be lifted |
-| `PLAN_VERSION` | When the plan is read | the plan version must be 1 | By design: invalid value |
-| `CODEC_ORIGINS` | When the plan is read | codec origins must pin exactly the custom codec modules this route verifies | Planned to be lifted |
-| `PLAN_SOURCE` | When the plan is read | the plan source (and any repair source) must be nonempty bounded text without NUL | Planned to be lifted |
-| `PLAN_EMPTY` | When the plan is read | the plan declares no tasks | By design: invalid value |
-| `REQUESTED_ASSET_AND_ASSETS` | When the plan is read | select one of requested_asset and requested_assets | Planned to be lifted |
-| `LOSS_POLICY_ROUTE` | When the plan is read | loss_policy requires unconfigured scalar ordinary run or resume (or placed scalar PostgreSQL), without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task | Planned to be lifted |
-| `OBJECTS_WITHOUT_ARTIFACTS` | When the plan is read | managed objects require artifact storage | Planned to be lifted |
-| `OBJECTS_IN_MATERIALIZATION` | When the plan is read | materialization does not take managed objects | Planned to be lifted |
-| `OBJECTS_PLACEMENT_SCOPE` | When the plan is read | placed managed objects use built-in JSON, trusted pickle or a pinned custom codec on ordinary run or resume, and built-in JSON elsewhere | Planned to be lifted |
-| `OBJECTS_WITH_TRIGGER_RULE_OR_DEADLINE` | When the plan is read | managed objects combine with trigger rules and deadlines only in an unconfigured ordinary object graph without hooks, assets, loss_policy, once, named outputs or deferral | Planned to be lifted |
-| `OBJECTS_WITH_REPAIR` | When the plan is read | a managed-object plan is repaired only through a linked rerun | Planned to be lifted |
-| `OBJECTS_WITH_UNRECORDED_ASSETS` | When the plan is read | a managed-object plan declares assets only on recording tasks | Planned to be lifted |
-| `DEADLINE_IN_MATERIALIZATION` | When the plan is read | materialization does not take deadlines | Planned to be lifted |
-| `DEADLINE_WITH_BYTE_ARTIFACTS` | When the plan is read | deadlines do not combine with byte artifacts | Planned to be lifted |
-| `DEADLINE_WITH_PLACEMENT` | When the plan is read | deadlines do not combine with placement | Planned to be lifted |
-| `DEADLINE_WITH_ASSETS` | When the plan is read | a plan with deadlines declares no assets | Planned to be lifted |
-| `ASSET_SELECTION_OUTSIDE_MATERIALIZATION` | When the plan is read | asset selections, empty completions and subsettable tasks require materialization | Planned to be lifted |
-| `TASK_NAME` | When the plan is read | task names and input names are ASCII identifiers | By design: invalid value |
-| `RESOURCES_INVALID` | When the plan is read | a task binds at most 16 resources by distinct identifier parameter and factory names that are not data inputs | By design: invalid value |
-| `HOOK_WITH_ASSETS` | When the plan is read | ordinary hooks do not combine with asset declarations | Planned to be lifted |
-| `TRIGGER_RULE_WITHOUT_AFTER` | When the plan is read | a trigger rule needs predecessors (after, or data inputs on the execution engine) | By design: a trigger rule decides over predecessors |
-| `OPTIONAL_INPUT_UNBOUND` | When the plan is read | optional_inputs names only parameters bound by inputs | By design: invalid value |
-| `ENGINE_TRIGGER_RULE_ON_OLD_ROUTE` | When the plan is read | all_success, one_success, none_failed and none_failed_min_one_success run only on the execution engine, not on an old route | Planned to be lifted |
-| `REQUIRED_INPUT_FROM_TOLERATED_FAILURE` | When the plan is read | the trigger rule can run this task after a predecessor that did not succeed, so each data input must be declared optional | By design: D6: a data input from a predecessor that may not succeed must be declared optional (`x: T | None = None`) |
-| `TRIGGER_RULE_WITH_ASSETS` | When the plan is read | a task with a trigger rule is not materialized, declares no assets and is not subsettable | Planned to be lifted |
-| `RETRY_INVALID` | When the plan is read | a retry policy has delay_ms from 1 to 60000 and max_retries from 1 to 3 | By design: invalid value |
-| `ASSETS_PER_TASK` | When the plan is read | a task declares at most 16 valid asset keys | By design: LIMIT_EXCEEDED (16 assets per task) and asset key grammar |
-| `ASSET_PRODUCERS` | When the plan is read | a plan declares at most 64 assets | Planned to be lifted |
-| `OVERLAPPING_PRODUCERS` | When the plan is read | two tasks (or one task twice) declare the same asset | By design: OVERLAPPING_PRODUCERS |
-| `ALL_MAPPING_WITH_ARTIFACT_ROOT` | When a mapped task expands | an all-partition mapping run takes no artifact root | Planned to be lifted |
-| `MONTHLY_WINDOW_WORKERS` | When a window is selected | a mapped monthly window sink runs with one worker | Planned to be lifted |
-| `MONTHLY_WINDOW_ARTIFACT_ROOT` | When a window is selected | a monthly window plan without a mapped sink takes no artifact root | Planned to be lifted |
-| `OBJECT_STORE_SCOPE` | When the plan is admitted | --object-store supports PostgreSQL run and resume of an ordinary managed-object graph | Planned to be lifted |
-| `EXPECTED_INCARNATION_SCOPE` | When the plan is admitted | --expect-incarnation applies to an unconfigured PostgreSQL managed-object run with artifacts | Planned to be lifted |
-| `OBJECTS_WITHOUT_STORAGE` | When the plan is admitted | managed objects and named outputs require an artifact root or object store | Planned to be lifted |
-| `POSTGRES_OBJECTS_SCOPE` | When the plan is admitted | PostgreSQL managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume; placed graphs pin one fixed retry; a pre-provisioned first run takes no trigger rules or deadlines | Planned to be lifted |
-| `DEADLINE_STORAGE_SCOPE` | When the plan is admitted | deadlines with storage require an unconfigured managed-object graph | Planned to be lifted |
-| `ENVIRONMENT_SCOPE` | When the plan is admitted | the launch environment report applies to unconfigured scalar, object and asset runs | Planned to be lifted |
-| `REPAIR_ON_RUN` | When the plan is admitted | repair applies only to a linked rerun | Planned to be lifted |
-| `OWNED_DOMAIN_SCOPE` | When the plan is admitted | owned domains require dedicated-socket PostgreSQL scalar or placed managed-object graphs | Planned to be lifted |
+| `OBJECT_STORE_REQUEST_SCOPE` | Command | object_store requires PostgreSQL run or resume of an ordinary managed-object graph without artifact_root, config, keyed_child or expected_incarnation | Planned to be lifted |
+| `KEYED_CHILD_REQUEST_SCOPE` | Command | keyed_child requires unconfigured Python SQLite with an artifact root | Planned to be lifted |
+| `EXPECTED_INCARNATION_REQUEST_SCOPE` | Command | expected_incarnation requires an unconfigured PostgreSQL JSON first run with its provisioned artifact root | Planned to be lifted |
+| `CONFIG_WITH_PLACEMENT` | Command | config requires unconfigured Python SQLite run or resume with artifact_root | Planned to be lifted |
+| `PLACEMENT_WITH_MAX_ATTEMPTS` | Command | placement with an artifact root or object store does not accept max_attempts | Planned to be lifted |
+| `PLACEMENT_WITH_WORKERS` | Command | placement chooses the local workers; omit workers | Planned to be lifted |
+| `PLACEMENT_DOMAINS_REQUIRE_POSTGRES` | Command | placement domains require dedicated PostgreSQL scalar or managed-object execution | Planned to be lifted |
+| `CONFIG_REQUEST_SCOPE` | Command | config requires unconfigured Python SQLite run or resume with artifact_root | Planned to be lifted |
+| `YAML_WITH_REPAIR` | Command | YAML execution does not support repair | Planned to be lifted |
+| `DEFERRAL_REQUEST_SCOPE` | Command | deferral requires a supported scalar run or resume | Planned to be lifted |
+| `POSTGRES_DEFERRAL_WITH_RETRY` | Command | PostgreSQL checkpoint deferral does not support classified retry | Planned to be lifted |
+| `NAMED_PLACEMENT_REQUEST_SCOPE` | Command | configured named outputs require local SQLite or dedicated-socket PostgreSQL, two JSON slots, distinct consumer slots, and an artifact root without max_attempts | Planned to be lifted |
+| `NAMED_REQUEST_JSON_SLOTS` | Command | this named-output route requires two JSON slots | Planned to be lifted |
+| `NAMED_REQUEST_SCOPE` | Command | named outputs require a supported unconfigured route with an artifact root | Planned to be lifted |
+| `YAML_STORAGE_MISMATCH` | Command | YAML requires --artifact-root exactly when output_codec or record_assets is declared | Planned to be lifted |
+| `RECORD_ASSETS_REQUEST_SCOPE` | Command | record_assets requires a fresh unconfigured run or resume with --artifact-root | Planned to be lifted |
+| `PLACED_STORAGE_WITHOUT_OBJECTS` | Command | placement with an artifact root requires managed objects (built-in JSON v1, trusted pickle or a packaged custom codec) | Planned to be lifted |
+| `LINKED_OBJECTS_REQUEST_SCOPE` | Command | linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, without assets; pickle does not support body repair, and PostgreSQL linked JSON supports at most one repair task | Planned to be lifted |
+| `PLACED_POSTGRES_OBJECT_RETRY` | Command | placed PostgreSQL output_codec accepts only a fixed one-retry policy | Planned to be lifted |
+| `OBJECTS_REQUEST_SCOPE` | Command | output_codec requires a supported ordinary object run/resume with --artifact-root | Planned to be lifted |
+| `CHECKPOINT_REENTRY_REQUEST_SCOPE` | Command | loss_policy on a checkpoint task requires a scalar root without an artifact root, or a placed object consumer with --artifact-root | Planned to be lifted |
+| `LOSS_POLICY_REQUEST_SCOPE` | Command | loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume | Planned to be lifted |
+| `ONCE_REQUEST_SCOPE` | Command | once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs | Planned to be lifted |
+| `PLAN_LIMIT_INVALID` | Plan | RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling | By design: LIMIT_EXCEEDED (invalid limit setting) |
+| `PLAN_TOO_LARGE` | Plan | the plan has more tasks than the configured limit | By design: LIMIT_EXCEEDED |
+| `PLAN_TOO_LARGE_FOR_ROUTE` | Plan | placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks | Planned to be lifted |
+| `BUDGETS_INVALID` | Plan | budgets are outside their validated bounds | By design: invalid value |
+| `BUDGETS_UNSUPPORTED` | Plan | configured budgets apply to unconfigured ordinary run and resume without placement, deferral, named returns or materialization | Planned to be lifted |
+| `MAPPING_REQUIRES_SQLITE_RUN` | Plan | monthly windows and all-partition mappings require ordinary SQLite run or resume | Planned to be lifted |
+| `MONTHLY_WINDOW_WITH_ALL_MAPPING` | Plan | a plan binds at most one of a monthly window and an all-partition mapping | Planned to be lifted |
+| `DEFERRAL_ROUTE` | Plan | checkpoint deferral requires ordinary run or resume (on PostgreSQL without classified retry) | Planned to be lifted |
+| `DEFERRAL_WITH_INPUTS_OR_OBJECTS` | Plan | a checkpoint root takes no data inputs and the plan no managed objects or artifacts, except a placed consumer of a custom-codec object | Planned to be lifted |
+| `DEFERRAL_ROOT_AFTER` | Plan | a checkpoint root has no control predecessors | Planned to be lifted |
+| `DEFERRAL_MULTIPLE` | Plan | at most one task in a plan declares deferral | Planned to be lifted |
+| `DEFERRAL_WITH_TRIGGER_RULE` | Plan | a deferral plan declares no trigger rules | Planned to be lifted |
+| `DEFERRAL_WITH_REPAIR` | Plan | a deferral plan cannot be repaired | Planned to be lifted |
+| `DEFERRAL_WITH_ASSETS` | Plan | a deferral plan declares no assets | Planned to be lifted |
+| `DEFERRAL_WITH_LOSS_POLICY` | Plan | in a deferral plan only the deferral root may declare loss_policy, without retry or deadline | Planned to be lifted |
+| `ONCE_OCCURRENCE_OUTSIDE_SCHEDULE` | Plan | only a schedule-admitted root's once partition key may reference occurrence.period | By design: the occurrence period is defined only for a schedule-admitted root's partition key |
+| `ONCE_SCOPES_OVERLAP` | Plan | once scopes of different tasks in one plan must not overlap | By design: overlapping once scopes in one plan could never both be admitted |
+| `ONCE_ROUTE` | Plan | once requires an unconfigured scalar ordinary run, resume or linked rerun without artifacts, placement, repair, keyed children or mappings | Planned to be lifted |
+| `ONCE_WITH_LOSS_POLICY` | Plan | a plan with once-only scopes declares no loss_policy | By design: LOSS_RETRY_SAFE_WITH_ONCE (stage 5 narrows it from the plan to the protected task) |
+| `ONCE_WITH_FACET` | Plan | a plan with once-only scopes declares no trigger rules, managed objects, named outputs, deadlines, deferral, extended retry, assets or asset selections | Planned to be lifted |
+| `KEYED_CHILD_SHAPE` | Plan | a keyed child template needs exactly one root producer task and a distinct leaf with sorted, bounded identifier inputs | Planned to be lifted |
+| `KEYED_CHILD_ROUTE` | Plan | keyed children require ordinary SQLite run or resume with artifacts, without placement, mappings or repair | Planned to be lifted |
+| `KEYED_CHILD_PRODUCER` | Plan | a keyed producer has no retry and returns bounded built-in JSON | Planned to be lifted |
+| `CHECKS_WITHOUT_RECORDED_ASSETS` | Plan | asset checks require record_assets, and record_assets requires declared assets | Planned to be lifted |
+| `RECORDED_ASSETS_ROUTE` | Plan | recorded assets require a fresh unconfigured ordinary run or resume with an artifact root and no other specialized facet | Planned to be lifted |
+| `RECORDED_ASSETS_TASK` | Plan | a recording task returns no value, declares bounded assets and checks over them, and no retry, loss_policy, codec, deadline, trigger rule, semantic yield, once or named outputs; other tasks declare no assets | Planned to be lifted |
+| `NAMED_ROUTE` | Plan | named outputs require ordinary run or resume (or a linked target) with artifacts, without repair or single-output codecs | Planned to be lifted |
+| `NAMED_WITH_FACET` | Plan | a named-output plan declares no retry, deadline, loss_policy, trigger rule, deferral, after, subsettable task, assets or asset selections | Planned to be lifted |
+| `NAMED_GRAPH_SHAPE` | Plan | named outputs require one producer and one or two scalar consumers each selecting one exact slot | Planned to be lifted |
+| `NAMED_PLACEMENT_SCOPE` | Plan | configured named outputs require ordinary run or resume and distinct consumer slots | Planned to be lifted |
+| `NAMED_CODEC_ROUTE` | Plan | placed, linked and PostgreSQL named outputs use built-in JSON slots; a linked named target has two consumers | Planned to be lifted |
+| `SEMANTIC_YIELD_OUTSIDE_MATERIALIZATION` | Plan | semantic_yield applies only to materialization | Planned to be lifted |
+| `PLAN_VERSION` | Plan | the plan version must be 1 | By design: invalid value |
+| `CODEC_ORIGINS` | Plan | codec origins must pin exactly the custom codec modules this route verifies | Planned to be lifted |
+| `PLAN_SOURCE` | Plan | the plan source (and any repair source) must be nonempty bounded text without NUL | Planned to be lifted |
+| `PLAN_EMPTY` | Plan | the plan declares no tasks | By design: invalid value |
+| `REQUESTED_ASSET_AND_ASSETS` | Plan | select one of requested_asset and requested_assets | Planned to be lifted |
+| `LOSS_POLICY_ROUTE` | Plan | loss_policy requires unconfigured scalar ordinary run or resume (or placed scalar PostgreSQL), without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task | Planned to be lifted |
+| `OBJECTS_WITHOUT_ARTIFACTS` | Plan | managed objects require artifact storage | Planned to be lifted |
+| `OBJECTS_IN_MATERIALIZATION` | Plan | materialization does not take managed objects | Planned to be lifted |
+| `OBJECTS_PLACEMENT_SCOPE` | Plan | placed managed objects use built-in JSON, trusted pickle or a pinned custom codec on ordinary run or resume, and built-in JSON elsewhere | Planned to be lifted |
+| `OBJECTS_WITH_TRIGGER_RULE_OR_DEADLINE` | Plan | managed objects combine with trigger rules and deadlines only in an unconfigured ordinary object graph without hooks, assets, loss_policy, once, named outputs or deferral | Planned to be lifted |
+| `OBJECTS_WITH_REPAIR` | Plan | a managed-object plan is repaired only through a linked rerun | Planned to be lifted |
+| `OBJECTS_WITH_UNRECORDED_ASSETS` | Plan | a managed-object plan declares assets only on recording tasks | Planned to be lifted |
+| `DEADLINE_IN_MATERIALIZATION` | Plan | materialization does not take deadlines | Planned to be lifted |
+| `DEADLINE_WITH_BYTE_ARTIFACTS` | Plan | deadlines do not combine with byte artifacts | Planned to be lifted |
+| `DEADLINE_WITH_PLACEMENT` | Plan | deadlines do not combine with placement | Planned to be lifted |
+| `DEADLINE_WITH_ASSETS` | Plan | a plan with deadlines declares no assets | Planned to be lifted |
+| `ASSET_SELECTION_OUTSIDE_MATERIALIZATION` | Plan | asset selections, empty completions and subsettable tasks require materialization | Planned to be lifted |
+| `TASK_NAME` | Plan | task names and input names are ASCII identifiers | By design: invalid value |
+| `RESOURCES_INVALID` | Plan | a task binds at most 16 resources by distinct identifier parameter and factory names that are not data inputs | By design: invalid value |
+| `HOOK_WITH_ASSETS` | Plan | ordinary hooks do not combine with asset declarations | Planned to be lifted |
+| `TRIGGER_RULE_WITHOUT_AFTER` | Plan | a trigger rule needs predecessors (after, or data inputs on the execution engine) | By design: a trigger rule decides over predecessors |
+| `OPTIONAL_INPUT_UNBOUND` | Plan | optional_inputs names only parameters bound by inputs | By design: invalid value |
+| `ENGINE_TRIGGER_RULE_ON_OLD_ROUTE` | Plan | all_success, one_success, none_failed and none_failed_min_one_success run only on the execution engine, not on an old route | Planned to be lifted |
+| `REQUIRED_INPUT_FROM_TOLERATED_FAILURE` | Plan | the trigger rule can run this task after a predecessor that did not succeed, so each data input must be declared optional | By design: D6: a data input from a predecessor that may not succeed must be declared optional (`x: T | None = None`) |
+| `TRIGGER_RULE_WITH_ASSETS` | Plan | a task with a trigger rule is not materialized, declares no assets and is not subsettable | Planned to be lifted |
+| `RETRY_INVALID` | Plan | a retry policy has delay_ms from 1 to 60000 and max_retries from 1 to 3 | By design: invalid value |
+| `ASSETS_PER_TASK` | Plan | a task declares at most 16 valid asset keys | By design: LIMIT_EXCEEDED (16 assets per task) and asset key grammar |
+| `ASSET_PRODUCERS` | Plan | a plan declares at most 64 assets | Planned to be lifted |
+| `OVERLAPPING_PRODUCERS` | Plan | two tasks (or one task twice) declare the same asset | By design: OVERLAPPING_PRODUCERS |
+| `ALL_MAPPING_WITH_ARTIFACT_ROOT` | Mapping | an all-partition mapping run takes no artifact root | Planned to be lifted |
+| `MONTHLY_WINDOW_WORKERS` | Window | a mapped monthly window sink runs with one worker | Planned to be lifted |
+| `MONTHLY_WINDOW_ARTIFACT_ROOT` | Window | a monthly window plan without a mapped sink takes no artifact root | Planned to be lifted |
+| `OBJECT_STORE_SCOPE` | Admission | --object-store supports PostgreSQL run and resume of an ordinary managed-object graph | Planned to be lifted |
+| `EXPECTED_INCARNATION_SCOPE` | Admission | --expect-incarnation applies to an unconfigured PostgreSQL managed-object run with artifacts | Planned to be lifted |
+| `OBJECTS_WITHOUT_STORAGE` | Admission | managed objects and named outputs require an artifact root or object store | Planned to be lifted |
+| `POSTGRES_OBJECTS_SCOPE` | Admission | PostgreSQL managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume; placed graphs pin one fixed retry; a pre-provisioned first run takes no trigger rules or deadlines | Planned to be lifted |
+| `DEADLINE_STORAGE_SCOPE` | Admission | deadlines with storage require an unconfigured managed-object graph | Planned to be lifted |
+| `ENVIRONMENT_SCOPE` | Admission | the launch environment report applies to unconfigured scalar, object and asset runs | Planned to be lifted |
+| `REPAIR_ON_RUN` | Admission | repair applies only to a linked rerun | Planned to be lifted |
+| `OWNED_DOMAIN_SCOPE` | Admission | owned domains require dedicated-socket PostgreSQL scalar or placed managed-object graphs | Planned to be lifted |

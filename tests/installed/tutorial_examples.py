@@ -104,7 +104,10 @@ def first_workflow(work, env):
     )
     report = tasks(page.run("flow inspect --db orders.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "pending"})
-    require("value" not in report["read_orders"], "the extract is an object reference")
+    require(
+        "object" in report["read_orders"] and "value" not in report["read_orders"],
+        f"the extract must be an object reference: {report}",
+    )
 
     page.run("mv orders.csv orders.csv.saved")
     report = tasks(
@@ -142,7 +145,10 @@ def world_bank(work, env, host):
     page = Tutorial("world-bank-etl.md", work, env)
     source = (EXAMPLES / "world-bank-etl/population.py").read_text(encoding="utf-8")
     require(source.count(API_HOST) == 1, "population.py must name the API host once")
-    require(f'"{API_PATH}"' in source and f'"?{API_QUERY}"' in source, "documented URL changed")
+    require(
+        f'"{API_HOST}{API_PATH}"' in source and f'"?{API_QUERY}"' in source,
+        "documented URL changed",
+    )
     (work / "population.py").write_text(source.replace(API_HOST, host), encoding="utf-8")
     _, records = json.loads(RECORDED.read_text(encoding="utf-8"))
     expected = [["year", "population"]] + [
