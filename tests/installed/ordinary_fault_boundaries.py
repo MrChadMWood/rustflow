@@ -602,10 +602,21 @@ def run_race_once(backend, index, offset):
     else:
         # The original runner never reports success once the intent won anywhere.
         require(run.returncode in (1, 2), f"cancelled run exited {run.returncode}")
+    # The settled run state follows from the acknowledged winners: a held
+    # dispatch keeps the run blocked; otherwise it is cancelled when the
+    # intent cancelled a task (even after other completions won, when the
+    # acknowledgement is partially_completed) and succeeded when it reached
+    # only accepted tasks.
+    if "held" in tasks.values():
+        settled_state = "blocked"
+    elif "cancelled_before_dispatch" in tasks.values():
+        settled_state = "cancelled"
+    else:
+        settled_state = "succeeded"
     if run_out.strip():
         report = json.loads(run_out)
-        require(report["route"] == "engine" and report["state"] != "cancelled",
-                "run report claimed a completed cancellation")
+        require(report["route"] == "engine" and report["state"] == settled_state,
+                f"run report state {report['state']} disagrees with winners {tasks}")
         for name, row in report["tasks"].items():
             require(not (tasks[name] != "cancelled_before_dispatch" and row["state"] == "cancelled"),
                     f"run report labelled dispatched {name} cancelled")
@@ -616,11 +627,11 @@ def run_race_once(backend, index, offset):
         stdout = store.invoke("inspect run cancellation", inspect, code=(0, 1))
         report = json.loads(stdout)
         # The engine report carries the durable run intent and each task's
-        # state; a completed cancellation is the run state `cancelled`.
+        # state, and the settled run state above.
         require(report.get("run") == ack["run"] and report["cancel_requested"] is True,
                 "inspection disagrees with the acknowledged run intent")
-        require(report["state"] != "cancelled" or ack["outcome"] == "cancelled",
-                f"inspected run state {report['state']} disagrees with {ack['outcome']}")
+        require(report["state"] == settled_state,
+                f"inspected run state {report['state']} disagrees with winners {tasks}")
         check_report(stdout, expected)
         return report
 
@@ -725,8 +736,11 @@ def paused_worker(backend, *, retry_safe):
             require(not (cwd / "release").exists(), "fixture released the held body early")
             (cwd / "release").touch()
         retained = store.snapshot()
-        # The original owner returns, with its body able (or already done) to
-        # return value 101 from the expired epoch.
+        # The stale body returns value 101 from the expired epoch while its
+        # owner is still stopped. Resuming the owner first would race it: a
+        # resumed owner stops a body whose lease has ended.
+        wait_until(lambda: (cwd / "producer.returned").exists(), "stale body return", 30)
+        # The original owner returns holding that result.
         signal.pidfd_send_signal(fd, signal.SIGCONT)
         stopped = False
         out, err = original.communicate(timeout=90)
@@ -748,7 +762,6 @@ def paused_worker(backend, *, retry_safe):
     if out.strip():
         # Any report is a projection of the current authority, not its own value.
         check_report(out, expected)
-    wait_until(lambda: (cwd / "producer.returned").exists(), "stale body return", 30)
     require(
         store.facts() == settled and store.snapshot() == retained,
         "the returned stale owner changed native state",

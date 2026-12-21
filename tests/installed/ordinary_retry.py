@@ -533,11 +533,15 @@ def check_native_policy_preflight(root, flow, env):
         "    Path('executed').touch()\n    return True\n"
     )
     # A frame whose retry does not match the source decorator is a malformed
-    # request; an exact extended budget on the artifact route is refused by
-    # its native admission-table row.
+    # request that every route, the execution engine included, refuses before
+    # anything is written; the exact frame runs on the engine. An exact
+    # extended budget on the artifact route is refused by its native
+    # admission-table row.
+    malformed = "invalid version-1 DAG request"
     for name, task, error in (
-        ("omitted", {}, None),
-        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}, None),
+        ("exact", {"retry": policy}, None),
+        ("omitted", {}, malformed),
+        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}, malformed),
         ("artifact", {"retry": policy},
          "EXTENDED_RETRY_SCOPE: an extended scalar retry budget runs unconfigured "
          "without artifacts (task work)"),
@@ -556,8 +560,6 @@ def check_native_policy_preflight(root, flow, env):
             check=False,
         )
         if error is None:
-            # The execution engine takes the frame's retry policy as the plan;
-            # it no longer compares it with the source decorator (stage 2).
             report = json.loads(result.stdout or "{}")
             require(
                 result.returncode == 0 and report.get("route") == "engine"

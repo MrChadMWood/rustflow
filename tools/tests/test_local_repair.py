@@ -88,6 +88,20 @@ class LocalRepair(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.refuse(json.dumps(invalid).encode())
 
+    def test_static_request_may_exceed_the_ordinary_wire_limit(self):
+        # A run's declaration check carries the whole plan, which may be far
+        # larger than an ordinary 512 KiB exchange frame.
+        padding = "# " + "x" * 1022 + "\n"
+        source = "from flow_sdk.local import task\n" + padding * 1024 + dedent("""\
+            @task
+            def produce():
+                return 1
+        """)
+        frame = json.dumps({"version": 1, "original": source,
+                            "tasks": [{"name": "produce", "inputs": {}}]}).encode()
+        self.assertGreater(len(frame), 1 << 20)
+        self.accept(frame)
+
     def test_static_pair_requires_exact_sorted_selection_and_plural_parameter(self):
         source = dedent("""\
             from math import missing_name

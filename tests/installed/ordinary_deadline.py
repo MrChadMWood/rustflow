@@ -16,6 +16,7 @@ from control_dag import (
     install_import_probe,
     native_probe,
     storage_for,
+    untouched_source,
     with_import_probe,
 )
 from local_preview import NO_VALUE, ROOT, check_report, require
@@ -475,7 +476,7 @@ def check_preflight(journey, site_packages, parent):
         )
         require(not stdout.strip(), f"{label}: refusal returned a report")
         require(
-            set(cwd.iterdir()) == {source, placement, cas} and not list(cas.iterdir()),
+            untouched_source(cwd, source, placement, cas) and not list(cas.iterdir()),
             f"{label}: imported source, launched native code or wrote files",
         )
         require(
