@@ -12,10 +12,12 @@ explains how they fit together.
 | Attempt | One execution of a task body in a fresh Python interpreter. A task can have several attempts. |
 | Cancel | Mark a task, or a whole run, as cancelled. A cancelled task's late result is not accepted. |
 | Catalog | A static, read-only export of runs, tasks, assets, materializations and lineage, served by any static web server. |
+| Classified retry, classified failure | A retry that applies only to the exceptions the task's `retry` policy names. An exception it names is a classified failure; any other exception fails the task. |
 | Codec | How a task's result is encoded for storage and passed to other tasks, for example `output_codec="json"`. |
 | DAG | Directed acyclic graph: the tasks of one source and their dependencies. |
 | Deployment | A PostgreSQL database prepared for RustFlow that workers on several machines share. |
 | Diagnostic | A refusal with a stable code, such as `YAML_DUPLICATE_KEY`, reported before or instead of running. The [diagnostics reference](diagnostics.md) lists them. |
+| Execution-engine run | A run started with `--run-id` or `--slots` (`run_id=` or `slots=` in Python). Several such runs share one database, and `flow runs`, `flow inspect --run-id` and `flow explain --run-id` read them. A run without these options is one run per database. |
 | Held attempt | An attempt whose outcome is unknown, for example because its runner was killed. It waits for an operator instead of running again. |
 | Input | A dependency that passes one task's result to a parameter of another task. |
 | Lineage | The record of where data came from: declared, execution (what ran and was accepted) and observed (reported by other tools through OpenLineage). |

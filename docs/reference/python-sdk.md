@@ -491,7 +491,7 @@ Select the same backend, database, and artifact root (if enabled) as for run.
 No retry policy is needed to dispatch queued tasks whose prerequisites
 succeeded. Accepted results are reused; held, failed, and cancelled tasks
 are not reset. A still-eligible declared retry can repeat an invocation
-after a classified failure. An unconfigured scalar Python task that declared
+after a failure its retry policy names. An unconfigured scalar Python task that declared
 `loss_policy="retry_safe"` can also get a new attempt after its lost
 dispatch lease expires.
 For a configured run pass the full placement dict, including the positive
