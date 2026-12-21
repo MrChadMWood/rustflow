@@ -1,13 +1,13 @@
 # SDK and integrations
 
-**Current decision, adopted r3.2.** The adopted scope (`docs/architecture/initial-release.md`)
-replaces the earlier prepared-only interpretation of RF-SDK-FIRST-002.
+**Current decision.** It replaces an earlier reading of this decision that
+allowed only prepared definitions.
 
 Python, CLI and declarative definitions use the same native tasks and semantic
 results. Packages, interpreters, venvs and optional containers are the
 default environment model. Immutable bundles/locks may strengthen reproducibility
 without becoming a gate for a simple function. Use standard packaging; do not
-preserve the exact candidate interpreter tree as product policy.
+require one exact interpreter tree as product policy.
 
 dbt, dlt, SQLMesh, Spark and other integrations normally use tasks and
 maintained packages. Let those tools own their graphs, cursor/interval state and

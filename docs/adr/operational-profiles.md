@@ -1,6 +1,6 @@
 # Local and shared deployment profiles
 
-**Current decision, adopted r3.2.** See the adopted scope (`docs/architecture/initial-release.md`).
+**Current decision.**
 
 SQLite provides local coordination, including several same-host workers.
 PostgreSQL provides shared persistent coordination across hosts. Both use the
@@ -19,5 +19,5 @@ SQL; analytical history uses bounded Parquet batches/manifests. Internal Iceberg
 and a separate raw-file control engine are outside the current target.
 
 Resource limits protect actual operations. Qualify documented OS facilities and
-measure real workloads with equal durability. The old candidate profiles and
-universal numeric campaigns are reference fixtures, not inherited release gates.
+measure real workloads with equal durability. Earlier numeric profiles and
+benchmark campaigns are reference material, not release gates.

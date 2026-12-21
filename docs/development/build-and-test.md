@@ -1,8 +1,7 @@
 # Build and test from source
 
-The adopted scope in `docs/architecture/initial-release.md` defines intended
-behavior; the source snapshot (`docs/reference/current-implementation.md`) still contains
-candidate mechanisms. Developer build pins are not a requirement for users to
+This page is for contributors who build RustFlow from a source checkout and
+run its tests. Developer build pins are not a requirement for users to
 run a custom interpreter or storage build in the initial release.
 
 ## Build
@@ -17,8 +16,8 @@ cargo fmt --all -- --check
 
 Add `--offline` when locked inputs are already present. Report a missing toolchain
 or dependency as a validation limit rather than changing the source pin to make
-a local check pass. Installation is an M2 product deliverable, not a
-claim established by this build procedure.
+a local check pass. A passing build does not show that the installed
+package works; the installed-package checks below do that.
 
 ## Web app
 
@@ -118,9 +117,9 @@ cargo test --workspace --all-targets --locked
 ```
 
 Run affected tests first and broader suites at an actual integration boundary.
-For M1, exercise real SQLite and PostgreSQL admission/completion races; SQLite
-logical tests do not establish PostgreSQL behavior. For M2, demonstrate
-installation/task success and durable retries. For later work, bind real tests to
+Exercise real SQLite and PostgreSQL admission and completion races; SQLite
+logical tests do not establish PostgreSQL behavior. Show installation, task
+success and durable retries with the installed package. Bind real tests to
 the acceptance catalogs rather than declaring a source-string or mock-only check
 to cover the whole journey. Missing/skipped cases remain unverified.
 

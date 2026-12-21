@@ -941,19 +941,51 @@ def check_generated(root):
 
 
 # Internal vocabulary kept out of published pages, the README and the CLI
-# help (which the generated CLI pages hold verbatim). A word joined to a
-# hyphen, underscore, slash or dot is an identifier, such as the command
-# `flow capture ordinary-poll`, the option `--ordinary-ancestry`, the file
-# `yaml-dag.md` or the code `ENGINE_TRIGGER_RULE_ON_OLD_ROUTE`; those are
-# not renamed and are not matched.
-BANNED_TERMS = re.compile(
-    r"(?<![\w/.-])(?:ordinary|legacy|old routes?|migration stages?)(?![\w-])"
-    r"|(?<![\w/.-])(?:R32|LF)-[A-Z0-9][\w-]*",
+# help (which the generated CLI pages hold verbatim), and out of the messages
+# the `flow` command and the SDK print (`check-literals`).
+#
+# PROSE_TERMS match a word on its own. A word joined to an underscore, slash
+# or dot is an identifier, such as the file `tests/installed/ordinary_yaml.py`
+# or the code `ORDINARY_ROUTE`, and is not matched.
+PROSE_TERMS = re.compile(
+    r"(?<![\w/.-])(?:ordinary|legacy|old routes?|migration stages?)(?![\w-])",
     re.IGNORECASE,
+)
+# Work-item and milestone IDs, such as `R32-M2-02`, `LF-T030` or `M2`.
+WORK_ITEM_IDS = re.compile(
+    r"(?<![\w/.-])(?:(?:R32|LF)-[A-Z0-9][A-Z0-9-]*|M[0-6](?:-[\w-]+)?)(?![\w])"
+)
+# Command and option names built from "ordinary", such as `ordinary-poll`.
+HYPHENATED_TERMS = re.compile(
+    r"(?<![\w/.])(?:--)?ordinary-[\w-]*[\w]|(?<![/.])\b[\w-]+-ordinary\b"
+)
+# Names that keep "ordinary" until the user decides whether the CLI names
+# change (decision 4 of the documentation study renamed the docs and help
+# text; renaming these commands and options is a separate, pending decision).
+PENDING_CLI_NAME_DECISION = (
+    "CLI name kept until the user decides whether to rename the "
+    "`ordinary-*` commands and options (pending decision)"
+)
+ALLOWED_IDENTIFIERS = {
+    "ordinary-poll": PENDING_CLI_NAME_DECISION,
+    "ordinary-receipt": PENDING_CLI_NAME_DECISION,
+    "ordinary-upstream": PENDING_CLI_NAME_DECISION,
+    "--ordinary-ancestry": PENDING_CLI_NAME_DECISION,
+}
+# Terms that are internal on user pages but are the subject of the
+# contributor build-and-test page: (name, pattern, pages allowed to use it).
+CONTRIBUTOR_TESTING = ("development/build-and-test.md",)
+PAGE_TERMS = (
+    ("candidate", re.compile(r"(?<![\w/.-])candidates?(?![\w-])", re.I), CONTRIBUTOR_TESTING),
+    ("fixture", re.compile(r"(?<![\w/.-])fixtures?(?![\w-])", re.I), CONTRIBUTOR_TESTING),
+    ("format NN", re.compile(r"(?<![\w/.-])format \d+", re.I), CONTRIBUTOR_TESTING),
+    ("tests/installed/", re.compile(r"tests/installed/"), CONTRIBUTOR_TESTING),
+    ("r3.2", re.compile(r"(?<![\w.])r3\.2(?![\w])", re.I), ()),
+    ("docs/architecture/", re.compile(r"docs/architecture/"), ()),
 )
 TERM_ADVICE = (
     "say 'task' (or 'task/DAG'); the protected class is 'protected operations'; "
-    "name what the reader can do, not the delivery plan"
+    "name what the reader can do, not the delivery plan, a design packet or a test"
 )
 # Pages that keep internal vocabulary on purpose, with the reason. Each entry
 # is a docs-relative page, or "README.md".
@@ -969,6 +1001,25 @@ TERM_ALLOWED_LINES = (
 )
 
 
+def line_problems(line, *, page=None):
+    """The internal terms in one line of published text or one message."""
+    found = [match[0] for match in PROSE_TERMS.finditer(line)]
+    found += [match[0] for match in WORK_ITEM_IDS.finditer(line)]
+    found += [
+        match[0]
+        for match in HYPHENATED_TERMS.finditer(line)
+        if match[0] not in ALLOWED_IDENTIFIERS
+    ]
+    if page is not None:
+        found += [
+            match[0]
+            for _, pattern, allowed in PAGE_TERMS
+            if page not in allowed
+            for match in pattern.finditer(line)
+        ]
+    return found
+
+
 def term_problems(texts):
     """Banned internal terms in published texts, as `page:line: term` strings."""
     problems = []
@@ -981,8 +1032,8 @@ def term_problems(texts):
                 for allowed, fragment, _ in TERM_ALLOWED_LINES
             ):
                 continue
-            for match in BANNED_TERMS.finditer(line):
-                problems.append(f"{page}:{number}: {match[0]!r}")
+            for term in line_problems(line, page=page):
+                problems.append(f"{page}:{number}: {term!r}")
     return problems
 
 
@@ -993,6 +1044,111 @@ def check_terms(root):
     if problems := term_problems(texts):
         raise ValueError(
             f"internal terms in published text ({TERM_ADVICE}):\n" + "\n".join(problems)
+        )
+
+
+# The messages users read come from string literals in the SDK and the
+# `flow` command line. Literals in tests and fixtures, byte strings, values
+# without spaces (protocol values such as a JSON phase tag or a scope ID),
+# Rust `.expect()` panics and lint `reason =` strings are not messages and are
+# not checked.
+LITERAL_SOURCES = ("python/flow_sdk", "crates/flow-cli/src")
+# Literals allowed to keep a banned term: (file, exact text in the literal,
+# reason). Fix the message instead where you can.
+LITERAL_ALLOWED = (
+    (
+        "crates/flow-cli/src/bin/local_preview/engine.rs",
+        "ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route",
+        "TODO: the engine owner rewords the ENGINE_* messages; another worker "
+        "owns engine.rs",
+    ),
+    (
+        "crates/flow-cli/src/bin/local_preview/engine.rs",
+        "ENGINE_NOT_LINKED: this build does not include",
+        "TODO: the engine owner rewords the ENGINE_* messages; another worker "
+        "owns engine.rs",
+    ),
+    (
+        "python/flow_sdk/_ordinary_definition.py",
+        "# RustFlow ordinary config Definition v1: ",
+        "format marker: the footer of stored Definition source, matched by "
+        "the native Definition reader",
+    ),
+    (
+        "crates/flow-cli/src/bin/local_preview/port_origin.rs",
+        "rustflow/admitted-local-scalar/v1\\0{ordinary}",
+        "format marker: a hashed revision domain; `{ordinary}` is an "
+        "interpolated value, not text",
+    ),
+)
+RUST_TOKEN = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?\*/"
+    r"|(?<![\w])(?P<raw>b?r(?P<hashes>#*)\"(?P<raw_text>.*?)\"(?P=hashes))"
+    r"|(?<![\w])(?P<plain>b?\"(?P<text>(?:[^\"\\]|\\.)*)\")"
+    r"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'(?![\w'])",
+    re.DOTALL,
+)
+
+
+def rust_messages(text):
+    """(line, text) of each Rust string literal that can reach a user."""
+    test_module = re.search(r"^#\[cfg\(test\)\]\s*\nmod \w+ \{", text, re.MULTILINE)
+    end = test_module.start() if test_module else len(text)
+    for match in RUST_TOKEN.finditer(text, 0, end):
+        literal = match["raw"] or match["plain"]
+        if literal is None or literal.startswith("b"):
+            continue
+        before = text[: match.start()].rstrip()
+        if before.endswith(("reason =", ".expect(")):
+            continue
+        body = match["raw_text"] if match["raw"] else match["text"]
+        yield text.count("\n", 0, match.start()) + 1, body
+
+
+def python_messages(text):
+    """(line, text) of each Python string literal, including docstrings."""
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield node.lineno, node.value
+
+
+def literal_files(root):
+    for base in LITERAL_SOURCES:
+        for path in sorted((root / base).rglob("*")):
+            relative = path.relative_to(root)
+            if path.suffix not in {".py", ".rs"} or "tests" in relative.parts[:-1]:
+                continue
+            if re.search(r"(^tests?|_tests?|fixture\w*)\.(rs|py)$", path.name):
+                continue
+            yield str(relative), path
+
+
+def literal_problems(root):
+    """Internal terms in user-facing string literals, as `file:line: term`."""
+    problems = []
+    for relative, path in literal_files(root):
+        text = path.read_text(encoding="utf-8")
+        messages = python_messages if path.suffix == ".py" else rust_messages
+        for line, message in messages(text):
+            if re.fullmatch(r"[\w:/.-]*", message):
+                continue
+            if any(
+                relative == allowed and fragment in message
+                for allowed, fragment, _ in LITERAL_ALLOWED
+            ):
+                continue
+            for term in line_problems(message):
+                problems.append(f"{relative}:{line}: {term!r}")
+    return problems
+
+
+def check_literals(root):
+    """Refuse internal vocabulary in the messages of the SDK and `flow`."""
+    if problems := literal_problems(root):
+        raise ValueError(
+            f"internal terms in user-facing messages ({TERM_ADVICE}):\n"
+            + "\n".join(problems)
         )
 
 
@@ -1341,6 +1497,10 @@ def main():
         help="fail if a published page or the README uses internal vocabulary",
     )
     commands.add_parser(
+        "check-literals",
+        help="fail if a message of the SDK or the flow command uses internal vocabulary",
+    )
+    commands.add_parser(
         "check-generated",
         help="fail if a committed generated reference page differs from its source",
     )
@@ -1357,6 +1517,8 @@ def main():
             check_generated(ROOT)
         elif args.command == "check-terms":
             check_terms(ROOT)
+        elif args.command == "check-literals":
+            check_literals(ROOT)
         elif args.command == "memory-search":
             search_memory(ROOT, output_path(args.index), args.query)
         else:

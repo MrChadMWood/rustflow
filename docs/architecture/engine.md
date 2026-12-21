@@ -1,6 +1,6 @@
 # Native engine boundaries
 
-The adopted scope (`docs/architecture/initial-release.md`) keeps one native state-transition model.
+RustFlow keeps one native state-transition model.
 Several processes can apply it concurrently through SQLite/PostgreSQL commit
 boundaries. “One authority” does not mean one process or a lock held for a run.
 
@@ -30,7 +30,7 @@ publish its provisional semantic yields. A multi-asset function remains one task
 Native at-most-one accepted outcome is distinct from exactly-once external work.
 Retries, reattachment and reconciliation use actual destination capabilities.
 Protected admission/holds survive expiry, new runs and grouping changes; safe
-independent work continues. See the r3.2 protocols in `docs/architecture/r3.2/PROTOCOLS.md`.
+independent work continues.
 
 ## Placement, storage and inspection
 
