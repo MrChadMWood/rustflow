@@ -332,7 +332,7 @@ resume. This does not require a backend, import the source, or run tasks.
 | [`explain_run`](#explain_run) | Why one task of an execution-engine run is or is not running. |
 | [`rerun`](#rerun) | Select tasks by name or asset key using a run's exact original source. |
 | [`resume_linked`](#resume_linked) | Continue eligible work in an existing linked rerun target. |
-| [`cancel`](#cancel) | Request cancellation of one exact task in an existing local preview run. |
+| [`cancel`](#cancel) | Request cancellation of one exact task in an existing local run. |
 | [`cancel_run`](#cancel_run) | Request run-wide cancellation of an existing local preview run. |
 
 ### run
@@ -722,7 +722,7 @@ inspect the target rather than assume that nothing ran.
 def cancel(task, db=None, *, postgres=False, run_id=None)
 ```
 
-Request cancellation of one exact task in an existing local preview run.
+Request cancellation of one exact task in an existing local run.
 
 Return the native acknowledgement without stopping a running task body,
 releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
@@ -1150,7 +1150,7 @@ backend or trusted pickle v1 on SQLite returns `object` containing its
 retained `artifact` and `codec`. The engine verifies and restores those
 bytes without decoding them or changing placement. For a stock named
 producer, pass the exact `slot`. PostgreSQL supports built-in JSON v1
-slots in its dedicated same-host preview. The report includes `slot`
+slots on a dedicated same-host PostgreSQL. The report includes `slot`
 and `object` for that slot; sibling bytes are not read or restored.
 LocalCommandError means no usable report was received, not that nothing
 changed. The SDK never automatically retries.

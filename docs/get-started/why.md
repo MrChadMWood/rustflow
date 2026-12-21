@@ -63,8 +63,8 @@ RustFlow is an Alpha Preview. Choose an established orchestrator instead if you
 need any of these today:
 
 - **A supported release.** Interfaces and stored formats can still change
-  between preview builds, and there is no upgrade path between them.
-- **Platforms other than Linux.** The preview runs on x86-64 Linux with glibc
+  between Alpha Preview builds, and there is no upgrade path between them.
+- **Platforms other than Linux.** The Alpha Preview runs on x86-64 Linux with glibc
   and CPython 3.13 or 3.14.
 - **A one-line install.** You build the wheel from source; a prebuilt download
   is coming.

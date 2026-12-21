@@ -310,6 +310,6 @@ authority over the whole deployment.
   change a running worker's capability (restart it with new flags instead).
 - `flow run` on a profile: submit with `flow deploy submit` and execute with
   workers.
-- Deployments created by earlier preview builds, before worker capabilities
-  were recorded, are refused; create a new deployment. Preview builds do not
-  upgrade existing deployments.
+- Deployments created by earlier Alpha Preview builds, before worker capabilities
+  were recorded, are refused; create a new deployment. Alpha Preview builds do
+  not upgrade existing deployments.

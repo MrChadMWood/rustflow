@@ -5297,7 +5297,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
 
 
 def cancel(task, db=None, *, postgres=False, run_id=None):
-    """Request cancellation of one exact task in an existing local preview run.
+    """Request cancellation of one exact task in an existing local run.
 
     Return the native acknowledgement without stopping a running task body,
     releasing a hold, or authorizing repeat. On LocalCommandError, inspect the
@@ -5376,7 +5376,7 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot
     retained ``artifact`` and ``codec``. The engine verifies and restores those
     bytes without decoding them or changing placement. For a stock named
     producer, pass the exact ``slot``. PostgreSQL supports built-in JSON v1
-    slots in its dedicated same-host preview. The report includes ``slot``
+    slots on a dedicated same-host PostgreSQL. The report includes ``slot``
     and ``object`` for that slot; sibling bytes are not read or restored.
     LocalCommandError means no usable report was received, not that nothing
     changed. The SDK never automatically retries.
