@@ -2,7 +2,7 @@
 
 This contract covers initial submission and exact-source continuation of one
 ordinary preview DAG on SQLite or local PostgreSQL. It applies with or without
-an [ordinary retry policy](ordinary-retry.md).
+an [ordinary retry policy](retry.md).
 
 ## Submission
 

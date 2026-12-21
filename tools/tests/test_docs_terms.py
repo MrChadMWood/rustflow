@@ -50,7 +50,7 @@ class TermMatching(unittest.TestCase):
         for line in (
             "flow capture ordinary-poll --plan FILE",
             "  --ordinary-ancestry REVISION TASK ATTEMPT",
-            "[guide](runbooks/ordinary-yaml.md)",
+            "[notes](internal/ordinary-notes.md)",
             "python3 tests/installed/ordinary_hooks.py",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
             "extraordinary results",

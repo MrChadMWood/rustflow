@@ -142,7 +142,7 @@ A sample counts only if all of the following hold:
 - A crash recovery may instead end with exit 1 and a **held** lost task: the
   engine died after the body returned and its completion was prepared, but
   before acceptance. `retry_safe` never repeats such an attempt (see
-  [ordinary recovery](../docs/runbooks/ordinary-recovery.md)). The driver then
+  [ordinary recovery](../docs/runbooks/recovery.md)). The driver then
   requires exact values for every succeeded task with one accepted epoch-1
   attempt and receipt, one held epoch-1 attempt with no receipt and at most
   one body for each held task, no attempt or body for each blocked task (each

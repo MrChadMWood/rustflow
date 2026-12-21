@@ -47,7 +47,7 @@ supplied by the source owner. Scheduling polls and executing destination loads
 are separate operations.
 
 A contiguous history of 2–32 settled typed manual windows supports
-[passive inactive copy](ordinary-recovery.md#passive-copy-of-settled-manual-orders-polls).
+[passive inactive copy](recovery.md#passive-copy-of-settled-manual-orders-polls).
 The copy verifies every original landing without the source snapshots.
 
 ### Repair a missing orders landing

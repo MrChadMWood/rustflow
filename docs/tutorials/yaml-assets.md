@@ -124,7 +124,7 @@ Validation prints the parsed manifest with `"status":"ASSET_MANIFEST_VALIDATED"`
 Materialize and inspect print the same report: status `succeeded`, a
 materialization ID and a 106-byte artifact. This route materializes one task
 with no inputs and up to 2 KiB of output. The
-[YAML guide](../runbooks/ordinary-yaml.md#materialize-one-required-asset-from-yaml-on-sqlite)
+[YAML guide](../runbooks/yaml-dag.md#materialize-one-required-asset-from-yaml-on-sqlite)
 describes its limits.
 
 ## Browse the catalog
@@ -150,7 +150,7 @@ database and none of your code; the
 
 ## Next steps
 
-- Read the [YAML guide](../runbooks/ordinary-yaml.md) for retries, `after`
+- Read the [YAML guide](../runbooks/yaml-dag.md) for retries, `after`
   dependencies, generated fragments and more.
 - Learn the vocabulary in [Concepts](../get-started/concepts.md).
 - Write the same tasks in Python with `@task` in the

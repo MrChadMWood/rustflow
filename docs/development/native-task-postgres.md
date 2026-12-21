@@ -946,7 +946,7 @@ commit and digest. Readback checks the ordinary bundles, receipts, one outbox
 event per acceptance, and unchanged held invocation and attempt rows.
 
 `ordinary_retry_exact_restart_fences_and_restore` also passes a delayed
-[ordinary preview retry](../formats/postgres-ordinary-retry.md) as a filtered
+[ordinary preview retry](../formats/postgres-retry.md) as a filtered
 candidate before it is due. After database-time eligibility, continuing from
 that token still skips the retry, but a fresh sweep on a reconnected session
 finds it without a hint. Two claimants get one epoch-2 admission and one

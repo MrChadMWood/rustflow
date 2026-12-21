@@ -54,7 +54,7 @@ parent by default. To run a required-success DAG on local PostgreSQL, use the
 `--postgres`. Inspection does not need either authoring file.
 
 After the original runner exits, use both exact original files to
-[continue the same run](ordinary-resume.md):
+[continue the same run](resume.md):
 
 ```sh
 flow resume tasks.py --yaml dag.yaml --db run.sqlite
@@ -208,13 +208,13 @@ function. `flow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
 at or after eligibility, resume with both exact original files as above.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
 
-This uses the [checkpoint contract](ordinary-resume.md#resume-an-authored-checkpoint),
+This uses the [checkpoint contract](resume.md#resume-an-authored-checkpoint),
 including configured placement replacement with the current `expected_revision`.
 It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
 object codecs, or an artifact store. PostgreSQL also refuses classified retry;
 configured scalar placement keeps its existing deadline and retry limits.
 Checkpoint DAGs cannot use repair or linked rerun; restore follows the
-[checkpoint recovery route](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
+[checkpoint recovery route](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 
 ### Pass a JSON result by name
 
@@ -352,7 +352,7 @@ A custom pair supports only unconfigured SQLite run, exact resume and
 metadata-only inspection. Placement, retries, deferral, deadlines, further
 tasks or edges, assets, linked rerun, and recovery activation are outside this
 route. Once the producer and all consumers succeed with a built-in pair, SQLite supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
+[passive copy and validation](recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 See also the equivalent
 [Python declarations](local-python-tasks.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 
@@ -371,7 +371,7 @@ Python environment. The codec exports `encode(value, file, version)` and
 `decode(file, version)`. Pickle and custom decoding can execute code; use
 them only with trusted producers, packages, and artifact storage. The explicit
 codec applies to `result`; there is no codec fallback. Unconfigured SQLite
-supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite).
+supports [linked trusted pickle](rerun.md#reuse-trusted-pickle-on-local-sqlite).
 Unconfigured PostgreSQL managed objects remain limited to built-in JSON;
 [configured PostgreSQL placement](postgres-preview.md#place-managed-objects-on-the-same-host)
 also accepts trusted pickle and packaged custom codecs.
@@ -429,7 +429,7 @@ flow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS" \
 On dedicated Unix-socket PostgreSQL use `--postgres` in place of `--db`.
 On SQLite these commands also work with explicit `output_codec: pickle` in
 the same compatible trusted Python and package environment. For an offline-only
-consumer, set [`retain_offline`](ordinary-placement.md#retain-work-for-offline-profiles)
+consumer, set [`retain_offline`](task-placement.md#retain-work-for-offline-profiles)
 on the fresh run and omit it from the replacement.
 Set `expected_revision` in the replacement policy to the active
 `placement_revision`. An admitted attempt keeps its original fence.
@@ -531,7 +531,7 @@ The run exits while the retry is waiting. Inspect `eligible_at_ms` and resume
 using the exact same manifest and Python bytes. Reopening early does not
 consume a retry or reset eligibility. The retry receives the original accepted
 predecessor value, not a fresh execution. See the
-[retry walkthrough](ordinary-retry.md) for exit statuses and timing.
+[retry walkthrough](retry.md) for exit statuses and timing.
 
 ### Opt in to recovery after losing a running task
 
@@ -547,7 +547,7 @@ safe even when the original process may still act:
     loss_policy: retry_safe
 ```
 
-This uses the same [runner-loss recovery](ordinary-recovery.md#resume-after-runner-loss)
+This uses the same [runner-loss recovery](recovery.md#resume-after-runner-loss)
 as Python authoring. After the lease expires, exact `flow resume` with both
 original files can take a fresh attempt of the same invocation. Omit the
 policy to keep the default hold. Do not combine the policy with `retry` or
@@ -569,7 +569,7 @@ producer's effect covers:
 
 Use one mapping or a list of up to eight non-overlapping mappings; omit
 `partition` for the whole asset. This uses the same
-[once-only recovery](ordinary-recovery.md#require-manual-recovery-for-a-once-only-scope)
+[once-only recovery](recovery.md#require-manual-recovery-for-a-once-only-scope)
 as Python authoring: a lost attempt stays held for `flow recovery`, and
 `retry`, resume and rerun never start the producer again. Do not combine
 `once` with `loss_policy`, `deadline_at_ms`, `output_codec`, `deferral` or
@@ -598,13 +598,13 @@ original eligibility. At or after the cutoff no new
 attempt can start and no late result can be accepted. `flow inspect` shows
 `deadline_expired` and the original cutoff for expired unclaimed work.
 Previously accepted results remain unchanged. See the
-[deadline behavior](ordinary-retry.md#set-an-absolute-cutoff-on-a-task)
+[deadline behavior](retry.md#set-an-absolute-cutoff-on-a-task)
 for cases where an already-dispatched attempt stays held. Linked routes do
 not support YAML deadlines.
 
 ### Select tasks in a separate run
 
-To create a separate [selected revision](ordinary-rerun.md) rather than
+To create a separate [selected revision](rerun.md) rather than
 continue the original, use the same two files from a run **without any retry,
 loss policy, deadline or `all_done` declarations**:
 
@@ -640,7 +640,7 @@ same CAS. Changed authoring or codec pins, or missing or corrupt required
 bytes, refuse before target creation or continuation dispatch.
 
 The same YAML JSON selection works on a dedicated PostgreSQL Unix socket:
-follow the [parent and target connection steps](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
+follow the [parent and target connection steps](rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
 and supply the same `--yaml` and `--artifact-root` arguments. Configured
 parents are outside this route. YAML linked execution does not support repair,
 materialization, assets, deferral, mapped inputs, or prepared projects.

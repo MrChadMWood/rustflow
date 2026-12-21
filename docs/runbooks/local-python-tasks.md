@@ -83,7 +83,7 @@ Longer text ends with ` [truncated]`. Redaction is a safeguard, not a
 guarantee: avoid putting secrets in exception messages.
 
 For a flat graph declared separately from its Python implementation,
-see [task YAML authoring](ordinary-yaml.md).
+see [task YAML authoring](yaml-dag.md).
 
 ### Bind tasks by reference or parameter name
 
@@ -211,13 +211,13 @@ never use them with untrusted producers or artifact stores. No codec falls
 back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 (up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
 The same descriptors are available in
-[task YAML](ordinary-yaml.md#pass-a-json-result-by-name); keep
+[task YAML](yaml-dag.md#pass-a-json-result-by-name); keep
 both original authoring files for exact resume. Pickle and packaged custom
 codecs use local SQLite with or without placement, or dedicated local
 PostgreSQL with placement (including owned domains). Use the same private
 artifact root for run and resume.
 
-On this SQLite route, add [an explicit retry policy](ordinary-retry.md) to
+On this SQLite route, add [an explicit retry policy](retry.md) to
 repeat a task body that raises `RetryTask`. Exact resume preserves the retry
 budget, eligibility time, and codec pins. Stage failures are not retryable,
 and an unknown worker outcome does not permit another attempt.
@@ -237,9 +237,9 @@ resume and named outputs keep refusing joins and cutoffs on object plans. The [P
 built-in JSON, trusted pickle and packaged custom codecs with local artifact
 storage on `run` and `resume`.
 Unconfigured built-in JSON plans, with or without classified retries, can use
-[linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql);
-see [retries inside a linked object rerun](ordinary-rerun.md#retry-tasks-inside-a-linked-object-rerun).
-SQLite also supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite)
+[linked rerun](rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql);
+see [retries inside a linked object rerun](rerun.md#retry-tasks-inside-a-linked-object-rerun).
+SQLite also supports [linked trusted pickle](rerun.md#reuse-trusted-pickle-on-local-sqlite)
 without body repair.
 Missing or corrupt object bytes do not cause automatic producer
 reexecution. The existing 2 KiB inline transport limit for the separate
@@ -327,7 +327,7 @@ join or any parent: a parent accepted before its cutoff settles the join,
 while a parent that reaches its cutoff unaccepted (`deadline_expired`, or a
 held dispatch) leaves the join blocked. PostgreSQL also excludes asset declarations and passive
 restore of these graphs. The same rule is available in
-[scalar YAML on SQLite](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
+[scalar YAML on SQLite](yaml-dag.md#run-a-control-only-join-after-a-definitive-failure).
 
 ### Pass one slot from two named outputs on SQLite
 
@@ -399,7 +399,7 @@ store. `resume` requires the original source and artifact root. Each pending
 consumer receives only its selected slot from the original producer receipt
 and has a separate consumer receipt. With two consumers, missing or corrupt
 bytes fail the affected consumer at `input_read` before its body runs.
-To use [configured placement](ordinary-placement.md#retain-work-for-offline-profiles),
+To use [configured placement](task-placement.md#retain-work-for-offline-profiles),
 start a fresh local SQLite run with two JSON v1 slots. Use distinct slots when
 both consumers are present.
 The other consumer can still succeed if its selected bytes verify.
@@ -409,13 +409,13 @@ For the original single-consumer shape, missing or corrupt selected bytes
 refuse resume before replacement workers register.
 Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
-explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
+explicit continuation. The [YAML form](yaml-dag.md#pass-one-slot-from-two-required-outputs)
 uses the same format and requires both exact original authoring files on resume.
 For built-in pairs, after the producer succeeds and each consumer has succeeded
 or was never dispatched, SQLite supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
-and [deliberate activation](ordinary-recovery.md#activate-a-restored-cut).
-Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
+[passive copy and validation](recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
+and [deliberate activation](recovery.md#activate-a-restored-cut).
+Use [`artifact-restore --slot`](rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 A pair containing a custom codec supports unconfigured SQLite run, exact
 resume and metadata-only inspection. Configured placement, PostgreSQL, linked
@@ -428,7 +428,7 @@ both consumers with `values` set to `[19, 23]`. PostgreSQL supports the same
 producer-only stop, selected-byte resume checks, exact named-slot repair, and
 metadata-only `inspect`. After the producer succeeds and each consumer has
 succeeded or was never dispatched, a pair or fanout supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json)
-and [deliberate activation](ordinary-recovery.md#activate-a-restored-cut).
+[passive copy and validation](recovery.md#passive-copy-of-settled-postgresql-named-json)
+and [deliberate activation](recovery.md#activate-a-restored-cut).
 Placement, linked selection, and shared workers or storage are outside this
 PostgreSQL route.

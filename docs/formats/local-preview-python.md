@@ -248,7 +248,7 @@ work can continue. Cancellation does not physically stop a task body or its
 subprocesses, undo effects, release a hold, or authorize repeat.
 `flow cancel --run` (SDK `cancel_run`) records one durable run-wide intent and
 applies the same per-task decision to every task; see
-[the runbook](../runbooks/ordinary-cancel.md#cancel-the-whole-run). If the command fails or its
+[the runbook](../runbooks/cancel.md#cancel-the-whole-run). If the command fails or its
 acknowledgement is unusable, inspect the stored report rather than assuming
 the request did not commit. The SDK raises `LocalCommandError` in that case
 and does not automatically retry.
@@ -297,7 +297,7 @@ the original database, exact source and CAS. The SDK accepts the same root as
 retries, cutoffs, `--max-attempts 1` and linked rerun (including retries
 inside the linked target) are described in the
 [PostgreSQL preview](../runbooks/postgres-preview.md) and
-[rerun](../runbooks/ordinary-rerun.md) runbooks. Missing or corrupt retained bytes needed by pending consumers
+[rerun](../runbooks/rerun.md) runbooks. Missing or corrupt retained bytes needed by pending consumers
 prevent continuation. `flow inspect --postgres` still reads the retained
 report without source or CAS access.
 
@@ -352,7 +352,7 @@ details are not returned. An interrupted worker or missing result is not an
 ordinary failure and does not establish that external effects stopped. Do not
 place secrets in source or returned values.
 
-SQLite supports an explicit [same-source selected rerun](../runbooks/ordinary-rerun.md)
+SQLite supports an explicit [same-source selected rerun](../runbooks/rerun.md)
 into a fresh database. The native runner checks the complete original plan in
 one read snapshot, then atomically records the selected graph and its link in
 the new database. The linked revision and task input pins bind the exact parent

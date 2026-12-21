@@ -143,7 +143,7 @@ TREATMENTS = {
     "postgres/shared+takeover": ("postgres", "shared", "takeover"),
     "postgres/owned+takeover": ("postgres", "owned", "takeover"),
     # Scalar only: retry-safe loss recovery admits scalar DAGs on PostgreSQL
-    # with placement (docs/runbooks/ordinary-recovery.md).
+    # with placement (docs/runbooks/recovery.md).
     "postgres/single+crash": ("postgres", "single", "crash"),
     "postgres/shared+crash": ("postgres", "shared", "crash"),
 }

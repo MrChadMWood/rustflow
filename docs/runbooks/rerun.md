@@ -133,7 +133,7 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
-For an [YAML DAG](ordinary-yaml.md#select-tasks-in-a-separate-run), add `--yaml dag.yaml`
+For an [YAML DAG](yaml-dag.md#select-tasks-in-a-separate-run), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to dry-run, execution and linked continuation.
 Pass the exact original manifest and Python implementation; editing either
 file is refused before the target is created or tasks are dispatched. Task
@@ -196,7 +196,7 @@ RERUN_DB` to execute in a precreated empty database at the same endpoint.
 For `resume-linked --postgres`, point the DSN at that target. The retained
 link supplies the original codec plan and parent receipts without opening
 the parent. A settled target also supports
-[passive validation of an inactive dump/load](ordinary-recovery.md#passive-validation-of-linked-postgresql-json);
+[passive validation of an inactive dump/load](recovery.md#passive-validation-of-linked-postgresql-json);
 it cannot acquire new deployment authority.
 
 This route also accepts `--yaml dag.yaml` (SDK `yaml="dag.yaml"`). Keep the
@@ -240,7 +240,7 @@ placement, deadlines, and `all_done`.
 ### Retry tasks inside a linked object rerun
 
 A linked object rerun keeps each selected task's exact
-[classified retry](ordinary-retry.md) policy from the original source, including
+[classified retry](retry.md) policy from the original source, including
 the bounded budget (`max_retries` and `backoff`) of an unconfigured object
 plan, on SQLite and dedicated PostgreSQL. The policy is part of the linked
 revision; resuming with a different policy is refused.
@@ -476,7 +476,7 @@ change receipts.
 Identical content shares the same CAS entry. An exact backup of the selected
 slot can unblock resume with the original authoring files. On SQLite,
 restoring a missing unselected slot can also make a
-[passive copy](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
+[passive copy](recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
 of a settled pair verifiable.
 
 The same command works for a configured stock JSON pair or fanout. Run it as
@@ -490,7 +490,7 @@ named slot repair even if its session defaults to read-only.
 
 Repair before admitting a pending consumer. The command leaves the accepted
 placement revision unchanged and creates no attempt. To run the pending
-consumer, separately [resume with a compatible replacement](ordinary-placement.md#retain-work-for-offline-profiles)
+consumer, separately [resume with a compatible replacement](task-placement.md#retain-work-for-offline-profiles)
 using the original authoring and current expected revision. A consumer that
 already recorded a definitive `input_read` failure stays failed after repair.
 
@@ -530,7 +530,7 @@ instead of mixing PostgreSQL and SQLite selectors.
 This path does not support general code changes, forcing all upstream tasks to
 rerun, chaining from a linked rerun, asset materializations, protected tasks,
 or cross-host execution. For continuing an original run, see
-[resume](ordinary-resume.md).
+[resume](resume.md).
 
 ## Verify the exact wheel
 

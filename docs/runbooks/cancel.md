@@ -34,7 +34,7 @@ CAS unavailable. Acknowledgements have the same meanings below. Cancellation
 preserves accepted predecessor receipts and bytes, as well as the original
 attempt's worker, placement revision, and any recorded retry time.
 
-To continue independent work, [replace the cohort](ordinary-placement.md#activate-placement)
+To continue independent work, [replace the cohort](task-placement.md#activate-placement)
 with the current `expected_revision`, exact source and task requirements, and
 the original CAS. Replacement verifies the accepted bytes required by
 remaining work and preserves the cancellation even after the old retry time
@@ -58,7 +58,7 @@ can still finish. The cancelled consumer stays cancelled, and accepted
 producer and sibling receipts are preserved. This pre-dispatch route makes
 no assertion about physical stop. Once the producer and independent sibling
 have succeeded, a configured fanout with exactly one epoch-zero cancellation
-qualifies for [passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+qualifies for [passive recovery](recovery.md#passive-recovery-of-configured-named-json).
 
 ## Interpret the acknowledgement
 

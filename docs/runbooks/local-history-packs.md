@@ -200,7 +200,7 @@ nor a pin generated from an arbitrary copy can establish acknowledgement.
 
 To also verify the original ACK in a quiescent, inactive SQLite database, pass
 its absolute owner-private path. For example, use a supported
-[SQLite recovery copy](ordinary-recovery.md#sqlite) before activation:
+[SQLite recovery copy](recovery.md#sqlite) before activation:
 
 ```sh
 flow history inspect-batch /srv/rustflow/history-archive /srv/rustflow/ack-pin.json \

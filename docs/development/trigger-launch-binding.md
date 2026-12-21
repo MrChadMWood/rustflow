@@ -76,7 +76,7 @@ An ordinary root whose plan declares once scopes is also checked before
 admission. `DAILY_TASK_ONCE_SCOPE_HELD` or `DAILY_TASK_ONCE_SCOPE_RETAINED`
 means another invocation holds or retains an overlapping once scope. Nothing
 was admitted and the request stays queued; see
-[once scopes on a scheduled ordinary root](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-root)
+[once scopes on a scheduled ordinary root](../runbooks/recovery.md#once-scopes-on-a-scheduled-root)
 for `skip-task` and `cancel-task`.
 
 A definitive refusal does not authorize a different request, window or
@@ -269,7 +269,7 @@ killed claim's lease runs. After the lease expires, the relaunch is refused with
 `DAILY_TASK_ONCE_SCOPE_HELD` and nothing runs the body again. It also checks that another
 schedule's backfill is refused for the held day while its other day proceeds,
 and that reconciliation and release without repeat work. See
-[once scopes on a scheduled ordinary root](../runbooks/ordinary-recovery.md#once-scopes-on-a-scheduled-root).
+[once scopes on a scheduled ordinary root](../runbooks/recovery.md#once-scopes-on-a-scheduled-root).
 
 ## Installed timer and ordinary root
 

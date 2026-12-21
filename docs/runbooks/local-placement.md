@@ -46,7 +46,7 @@ The SDK equivalents are `run(..., placement=config)` and
 `resume(..., placement=replacement)`, where both configurations are Python
 dicts with the same fields as the JSON. Leave `workers` at its default.
 Configured execution and inspection reports include `placement_revision`.
-For [required-success YAML DAGs](ordinary-yaml.md#explain-and-configure-placement),
+For [required-success YAML DAGs](yaml-dag.md#explain-and-configure-placement),
 add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
 `yaml=...`). Resume pins both original authoring files.
 
@@ -72,7 +72,7 @@ runner, worker processes, and private CAS on the same host.
 
 The runner adds object requirements derived from the codecs and artifact
 root to each task's placement, such as `decoder:json-v1` for a consumer; see
-[derived object requirements](ordinary-placement.md#configure-local-task-placement).
+[derived object requirements](task-placement.md#configure-local-task-placement).
 A profile can withhold them with `object_access`.
 
 Resume uses the exact source and retained codec descriptors and requires the
@@ -85,7 +85,7 @@ accepted object references and current policy revision without loading source
 or opening the artifact root.
 
 If an accepted JSON object or a trusted SQLite pickle object is missing, use
-[`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
+[`artifact-restore`](rerun.md#restore-missing-bytes-from-an-exact-backup)
 with an independent copy of the exact bytes, then retry the placed resume. The
 restore command needs no source, placement file, or Python class definitions,
 cannot overwrite a corrupt occupied slot, and does not rerun the producer or
@@ -101,11 +101,11 @@ Configured PostgreSQL JSON accepts `retry={"delay_ms": 1000}` for one
 fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 
 Configured JSON supports required-success graphs, including
-[task YAML declarations](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
+[task YAML declarations](yaml-dag.md#replace-the-cohort-of-a-placed-json-dag).
 On local SQLite, the same placement and replacement commands support explicit
 `output_codec="pickle"` for trusted protocol-5 handoff and custom codecs from
 trusted installed wheels. To let a producer
-settle while its consumer is offline, use [`retain_offline`](ordinary-placement.md#retain-work-for-offline-profiles)
+settle while its consumer is offline, use [`retain_offline`](task-placement.md#retain-work-for-offline-profiles)
 on the fresh run. Replacement must use the original files, compatible online
 profiles, and the same private artifact root. Use a compatible Python and the
 same compatible installed classes and packages on both commands. Every worker
@@ -122,9 +122,9 @@ or a decoder that fails during execution
 records a `decode` failure before the consumer body runs. The accepted
 producer receipt and bytes remain authoritative.
 Settled configured SQLite built-in objects, including pickle, support
-[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects),
+[passive database copy and validation](recovery.md#passive-copy-of-configured-sqlite-objects),
 and a copy whose remaining tasks were never dispatched can be
-[activated under a fresh incarnation](ordinary-recovery.md#activate-a-restored-cut).
+[activated under a fresh incarnation](recovery.md#activate-a-restored-cut).
 
 Configured managed object runs do not include `--max-attempts`, raw byte
 artifacts, prospective object `explain`, linked execution, or shared storage.
@@ -157,6 +157,6 @@ If a continuation's worker is lost, the consumer is held by default. With
 `deferral="checkpoint_v1", loss_policy="retry_safe"` on the consumer, a
 resume with a newer replacement policy waits out the lost lease, fences that
 attempt and
-[re-enters the same checkpoint](ordinary-resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
+[re-enters the same checkpoint](resume.md#re-enter-a-checkpoint-after-losing-its-continuation)
 with the input decoded from the original receipt on a new fence. The
 producer is not rerun and the consumer is accepted at most once.

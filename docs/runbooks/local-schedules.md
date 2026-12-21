@@ -31,7 +31,7 @@ relaunches, new schedules and backfills until an explicit `flow recovery`
 resolution. `wake-once` does not admit an occurrence whose scope another root
 already holds or retains. `flow schedule cancel-task` settles an admitted
 occurrence that lost its scope to another root before it was claimed. See
-[once scopes on a scheduled root](ordinary-recovery.md#once-scopes-on-a-scheduled-root).
+[once scopes on a scheduled root](recovery.md#once-scopes-on-a-scheduled-root).
 
 For catch-up, provision the full range once using inclusive `first_day` and
 `last_day`. The SQLite limit is 16 civil days, or 64 for monthly

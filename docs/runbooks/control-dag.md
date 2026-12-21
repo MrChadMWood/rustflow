@@ -129,7 +129,7 @@ With the original source, `control_task` succeeds, then `finish` succeeds with
 `42`; previously accepted tasks do not rerun. If instead `ready` is still
 absent at the eligible retry, the one retry is exhausted: the control task
 reports `failed` and `finish` reports `blocked` without executing. Raise
-`RetryTask` only if repeating the task is safe; see [retry](ordinary-retry.md).
+`RetryTask` only if repeating the task is safe; see [retry](retry.md).
 
 This preview supports static all-success dependencies, not tolerant joins,
 dynamic expansion, task-group selection, or arbitrary reprocessing.
@@ -167,7 +167,7 @@ def notify_failed():
 
 Each hook names one or more `after` parents. Hooks are control-only, with no inputs, asset
 declarations, or retry policy of their own. On SQLite, the same declaration
-can be written [in YAML](ordinary-yaml.md#run-a-follow-up).
+can be written [in YAML](yaml-dag.md#run-a-follow-up).
 
 `False` and `None` are successful parent returns. Every parent must have a
 definitive accepted outcome before a hook is eligible. A success hook runs

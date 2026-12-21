@@ -2,9 +2,9 @@
 
 Use the composed Linux CPython preview wheel with resume support.
 For a database copy rather than a runner restart, follow
-[local database recovery](ordinary-recovery.md).
+[local database recovery](recovery.md).
 For a run with configured task placement, use the
-[placement-specific resume procedure](ordinary-placement.md).
+[placement-specific resume procedure](task-placement.md).
 This runbook uses SQLite. For a dedicated local PostgreSQL database over a
 Unix socket, follow the [connection setup](postgres-preview.md#install-run-and-inspect)
 and use `--postgres` instead of `--db run.sqlite` on every command. Keep the
@@ -42,7 +42,7 @@ flow inspect --db run.sqlite
   do not rerun.
 - Held or terminally failed tasks do not rerun; tasks requiring their success
   stay blocked. A hold fences native acceptance, not physical execution or
-  external effects. See [named cancellation](ordinary-cancel.md).
+  external effects. See [named cancellation](cancel.md).
 - In an unconfigured scalar Python SQLite DAG, an authored
   [checkpoint deferral](#resume-an-authored-checkpoint) returns
   the exact checkpoint to a due continuation. An early resume returns
@@ -76,7 +76,7 @@ returns the retained report without registering a worker. On PostgreSQL,
 nodes on other hosts join the same way through a host-local socket relay
 (see the [PostgreSQL limits](postgres-preview.md#limits)).
 For a configured run, add a profile in a complete replacement placement
-instead (see [local placement](ordinary-placement.md#activate-placement)).
+instead (see [local placement](task-placement.md#activate-placement)).
 
 Installed verification:
 `python3 -B tests/installed/ordinary_shared_join.py WHEEL`, and again with
@@ -98,29 +98,29 @@ acceptance has been committed.
   had already returned it. It is never reported or passed to a consumer. By
   default its attempt is held after the lease expires, and its consumers are
   blocked; with an explicit
-  [`retry_safe` loss policy](ordinary-recovery.md#resume-after-runner-loss)
+  [`retry_safe` loss policy](recovery.md#resume-after-runner-loss)
   the task runs again under a new committed attempt.
 
 For a linked target created by `flow rerun`, use
-[`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
+[`flow resume-linked`](rerun.md#continue-a-linked-target-after-runner-exit)
 instead. `resume` deliberately refuses linked targets.
 
-For an [task YAML run](ordinary-yaml.md), keep the exact original
+For an [task YAML run](yaml-dag.md), keep the exact original
 implementation **and** manifest bytes. Use
 `flow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
 to the SDK call below. A change in either file is refused by the same native
 plan check before task dispatch, even if the displayed graph is unchanged.
-For a YAML DAG using [configured placement](ordinary-yaml.md#explain-and-configure-placement),
+For a YAML DAG using [configured placement](yaml-dag.md#explain-and-configure-placement),
 add the complete replacement `--placement FILE` with the current `expected_revision`.
-For [YAML JSON](ordinary-yaml.md#pass-a-json-result-by-name), also
+For [YAML JSON](yaml-dag.md#pass-a-json-result-by-name), also
 pass the original `--artifact-root`. YAML resume does not support linked repair.
 
 The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
 or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
 report on success, raises `LocalRunIncomplete` with `.report` on an incomplete
-run, and raises `LocalCommandError` on native refusal. A [classified retry](ordinary-retry.md)
+run, and raises `LocalCommandError` on native refusal. A [classified retry](retry.md)
 is a separate opt-in policy; this journey does not depend on it. SQLite
-[selected rerun](ordinary-rerun.md) is a separate command that creates a linked
+[selected rerun](rerun.md) is a separate command that creates a linked
 revision rather than changing this one. Hold resolution, protected operations,
 and cross-host continuation are out of scope.
 
@@ -154,7 +154,7 @@ flow inspect --db poll.sqlite
 flow resume poll.py --db poll.sqlite
 ```
 
-To [declare the same checkpoint in YAML](ordinary-yaml.md#defer-one-scalar-root),
+To [declare the same checkpoint in YAML](yaml-dag.md#defer-one-scalar-root),
 use `deferral: checkpoint_v1` with an unadorned `def poll(*, checkpoint)`
 and pass `--yaml dag.yaml` on run and resume.
 
@@ -178,7 +178,7 @@ or RetrySafe, typed configuration, or an artifact store. Cancellation can
 end a waiting continuation. Unconfigured scalar runs support one or
 two local workers, and any original absolute cutoff still applies.
 
-For [configured placement](ordinary-placement.md#activate-placement),
+For [configured placement](task-placement.md#activate-placement),
 pass `--placement placement.json` on run and a replacement with the current
 `expected_revision` on resume. Keep the exact source, any YAML manifest, and bound task
 requirements. Early replacement leaves the deferred task at its original wake;
@@ -189,7 +189,7 @@ continuation. On SQLite, deferral does not charge the one fixed retry available
 on the configured route. Absolute `deadline_at_ms` and extended retry remain
 unconfigured-only for scalar tasks. A run whose continuation is accepted or
 still waiting, with all other work settled or queued, can be
-[copied and, without an absolute cutoff, activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
+[copied and, without an absolute cutoff, activated](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 Live, held, cancelled and incomplete checkpoint histories do not qualify.
 
 If the SQLite run report was lost, use `flow inspect --db ...` to check
@@ -229,7 +229,7 @@ committed a checkpoint stays held. At most two re-entries follow the first
 continuation (epoch 4); a later loss is held. The declaration cannot be
 combined with `retry` or `deadline_at_ms`, and no other task in the plan may
 declare `loss_policy`. It is supported on SQLite for a scalar root, with or
-without [configured placement](ordinary-placement.md#activate-placement), for
+without [configured placement](task-placement.md#activate-placement), for
 a configured custom-object checkpoint consumer, and on dedicated PostgreSQL
 for a scalar root or a configured custom-object checkpoint consumer with a
 local artifact root. Each configured object re-entry needs a replacement
@@ -238,7 +238,7 @@ checkpoints on an S3 object store, refuse the declaration. A first segment is he
 than restarted because it has committed nothing to re-enter; put work that
 is safe to restart in a separate `retry_safe` task before the checkpoint
 task. A scalar history with re-entered continuations can be
-[copied, validated and activated](ordinary-recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
+[copied, validated and activated](recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
 like any other checkpoint cut, on both stores.
 
 ## Verify the exact wheel

@@ -5,8 +5,8 @@ What the local preview supports, which versions were tested, process and resourc
 
 ## Limits and verification
 
-This SQLite path supports [one opt-in retry](ordinary-retry.md) and
-[selected rerun of the same source into a linked revision](ordinary-rerun.md).
+This SQLite path supports [one opt-in retry](retry.md) and
+[selected rerun of the same source into a linked revision](rerun.md).
 It does not provide protected execution, general selection or reprocessing,
 general continuation, remote workers, general asset publication, partitions,
 automation, or catalog support. For the same task subset on a local
@@ -166,7 +166,7 @@ resolution. The supported PostgreSQL routes below retain their original
 prepared completion before sending final acceptance.
 Explicit `RetryTask` classification remains a separate durable retry decision.
 An unconfigured scalar task on SQLite or a scalar task on dedicated PostgreSQL
-can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-runner-loss).
+can explicitly opt into [retry-safe loss recovery](recovery.md#resume-after-runner-loss).
 This can permit a new attempt on the original invocation after lease expiry.
 A durable prepared PostgreSQL completion without a receipt still holds the
 original attempt.

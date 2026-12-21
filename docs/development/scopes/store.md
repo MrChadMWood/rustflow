@@ -1625,7 +1625,7 @@ outside this cut. Copy and validation stream-verify every retained object
 against the original CAS reference before accepting the inactive metadata.
 There is no decoder or package loading in this path. Both generic native restore and fresh
 activation refuse these configured workspaces. See
-[passive copy of configured SQLite objects](../../runbooks/ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
+[passive copy of configured SQLite objects](../../runbooks/recovery.md#passive-copy-of-configured-sqlite-objects).
 
 #### Settled scheduled captures (native Linux SQLite)
 

@@ -29,16 +29,16 @@ PUBLIC_PAGES = {
     "Run and resume your first workflow": "tutorials/first-workflow.md",
     "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
     "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
-    "Author a DAG in YAML": "runbooks/ordinary-yaml.md",
+    "Author a DAG in YAML": "runbooks/yaml-dag.md",
     "Static DAG planning and control edges": "runbooks/control-dag.md",
-    "Resume a DAG": "runbooks/ordinary-resume.md",
-    "Retry a task": "runbooks/ordinary-retry.md",
-    "Rerun selected tasks": "runbooks/ordinary-rerun.md",
-    "Cancel a task": "runbooks/ordinary-cancel.md",
-    "Recover a local database": "runbooks/ordinary-recovery.md",
+    "Resume a DAG": "runbooks/resume.md",
+    "Retry a task": "runbooks/retry.md",
+    "Rerun selected tasks": "runbooks/rerun.md",
+    "Cancel a task": "runbooks/cancel.md",
+    "Recover a local database": "runbooks/recovery.md",
     "Evaluate a local sensor": "runbooks/local-sensor-evaluation.md",
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
-    "Configure local task placement": "runbooks/ordinary-placement.md",
+    "Configure local task placement": "runbooks/task-placement.md",
     "Shared deployments and workers": "runbooks/shared-deployments.md",
     "Local workflow guide": "runbooks/local-preview.md",
     "Write and inspect Python tasks": "runbooks/local-python-tasks.md",
@@ -94,16 +94,16 @@ NAV_SECTIONS = {
         "tutorials/yaml-assets.md",
     ],
     "Guides": [
-        "runbooks/ordinary-yaml.md",
+        "runbooks/yaml-dag.md",
         "runbooks/control-dag.md",
-        "runbooks/ordinary-resume.md",
-        "runbooks/ordinary-retry.md",
-        "runbooks/ordinary-rerun.md",
-        "runbooks/ordinary-cancel.md",
-        "runbooks/ordinary-recovery.md",
+        "runbooks/resume.md",
+        "runbooks/retry.md",
+        "runbooks/rerun.md",
+        "runbooks/cancel.md",
+        "runbooks/recovery.md",
         "runbooks/local-sensor-evaluation.md",
         "runbooks/postgres-preview.md",
-        "runbooks/ordinary-placement.md",
+        "runbooks/task-placement.md",
         "runbooks/shared-deployments.md",
         "screenshots/README.md",
         (
@@ -989,7 +989,7 @@ def check_generated(root):
 # help (which the generated CLI pages hold verbatim). A word joined to a
 # hyphen, underscore, slash or dot is an identifier, such as the command
 # `flow capture ordinary-poll`, the option `--ordinary-ancestry`, the file
-# `ordinary-yaml.md` or the code `ENGINE_TRIGGER_RULE_ON_OLD_ROUTE`; those are
+# `yaml-dag.md` or the code `ENGINE_TRIGGER_RULE_ON_OLD_ROUTE`; those are
 # not renamed and are not matched.
 BANNED_TERMS = re.compile(
     r"(?<![\w/.-])(?:ordinary|legacy|old routes?|migration stages?)(?![\w-])"

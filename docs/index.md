@@ -67,12 +67,12 @@ machine with SQLite, without running a separate orchestration service.
 | I want to… | Guide |
 | --- | --- |
 | Pass structured data from one Python task to another | [Pass Python objects between tasks](runbooks/local-python-tasks.md#pass-a-python-object-between-tasks) |
-| Define the workflow in YAML | [Author a DAG in YAML](runbooks/ordinary-yaml.md) |
+| Define the workflow in YAML | [Author a DAG in YAML](runbooks/yaml-dag.md) |
 | See and control the order of tasks | [Plan a DAG and declare control-only dependencies](runbooks/control-dag.md) |
-| Resume pending work after the runner exits | [Resume a DAG](runbooks/ordinary-resume.md) |
-| Handle a classified failure or rerun selected work | [Retry a task](runbooks/ordinary-retry.md) · [Rerun selected tasks](runbooks/ordinary-rerun.md) |
-| Cancel work or recover the local database | [Cancel one task](runbooks/ordinary-cancel.md) · [Recover a local database](runbooks/ordinary-recovery.md) |
-| Run against a local PostgreSQL database or select eligible workers | [PostgreSQL over a Unix socket](runbooks/postgres-preview.md) · [Configure placement](runbooks/ordinary-placement.md) |
+| Resume pending work after the runner exits | [Resume a DAG](runbooks/resume.md) |
+| Handle a classified failure or rerun selected work | [Retry a task](runbooks/retry.md) · [Rerun selected tasks](runbooks/rerun.md) |
+| Cancel work or recover the local database | [Cancel one task](runbooks/cancel.md) · [Recover a local database](runbooks/recovery.md) |
+| Run against a local PostgreSQL database or select eligible workers | [PostgreSQL over a Unix socket](runbooks/postgres-preview.md) · [Configure placement](runbooks/task-placement.md) |
 | Run workers on several nodes against one PostgreSQL deployment over TLS | [Shared deployments and workers](runbooks/shared-deployments.md) |
 | See how the read-only catalog displays runs and capture evidence | [Static catalog screenshots](screenshots/README.md) |
 

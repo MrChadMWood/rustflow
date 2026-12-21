@@ -178,7 +178,7 @@ recorded policies. It does not establish current worker liveness or replay
 authority.
 
 For a settled configured named target after
-[passive validation](ordinary-recovery.md#passive-validation-of-configured-postgresql-json),
+[passive validation](recovery.md#passive-validation-of-configured-postgresql-json),
 point the same SELECT-only profile at the inactive database. Keep the
 original `deployment_incarnation`, put `"inactive_placed_named": true`
 inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
@@ -186,7 +186,7 @@ inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
 placement only. An epoch-zero cancelled consumer has no attempt to select;
 its accepted sibling can still be selected.
 
-For the exact stock JSON [selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
+For the exact stock JSON [selected rerun](rerun.md#recover-one-failed-named-slot-consumer),
 point the profile at the **active target** database and pin its incarnation,
 revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
 the linked-target SELECT permissions listed in `web/catalog/README.md`.
@@ -197,7 +197,7 @@ failure under the parent identity. The supplied-input evidence does not prove
 an actual read or authorize a retry. Archive joins and general lineage are
 outside this selection.
 
-To publish the settled named rerun after [passive validation](ordinary-recovery.md#passive-validation-of-linked-postgresql-json),
+To publish the settled named rerun after [passive validation](recovery.md#passive-validation-of-linked-postgresql-json),
 point the same profile at the inactive target or its validated copy. Put
 `"inactive_linked": true` inside `ordinary_ancestry`, keep the original
 target `deployment_incarnation`, and omit `receipt_origin_incarnation`.
@@ -207,7 +207,7 @@ when reading a copy. The inactive source and copy share the same target
 incarnation and receipt. The resulting view does not attest to prior backup
 validation, object availability or actual reads.
 
-For a [verified passive named JSON copy](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json),
+For a [verified passive named JSON copy](recovery.md#passive-copy-of-settled-postgresql-named-json),
 point the SELECT-only profile at the copy database. Set `deployment_incarnation`
 to the fresh inactive copy's incarnation and add `"receipt_origin_incarnation":
 "ORIGINAL_INCARNATION"` inside `ordinary_ancestry`, alongside the original run,

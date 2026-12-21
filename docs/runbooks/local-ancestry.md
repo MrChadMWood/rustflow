@@ -62,7 +62,7 @@ loss-recovery epochs are outside this reader. Supplied DATA ancestry confers
 no retry authority and establishes no external finality.
 
 The command also supports
-[selected SQLite linked reruns and dedicated PostgreSQL linked JSON with sealed input proof](ordinary-rerun.md#trace-a-linked-targets-supplied-inputs).
+[selected SQLite linked reruns and dedicated PostgreSQL linked JSON with sealed input proof](rerun.md#trace-a-linked-targets-supplied-inputs).
 The PostgreSQL preview marker must include the
 input-pin columns and immutability guard. It refuses
 crossed attempt IDs, missing or contradictory evidence and out-of-scope
@@ -153,7 +153,7 @@ changing the serving head. Select one consumer per export; asset, archive,
 observation and other exact selectors cannot be combined with this selection.
 This selector covers the stock named-output pair and fanout on the original
 active SQLite deployment, and the exact stock JSON named-consumer
-[selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer). For the rerun,
+[selected rerun](rerun.md#recover-one-failed-named-slot-consumer). For the rerun,
 use the **target** database and the **target** revision, task and accepted
 attempt from `ordinary-upstream`. The retained link authenticates the original
 producer and the original `input_read` failure with the parent offline.
@@ -183,7 +183,7 @@ parent producer and slot, and the original failed attempt under the parent
 identity. This is supplied-input evidence; it does not prove an actual read or
 authorize a retry.
 
-To publish from a [validated inactive linked SQLite copy](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-linked-named-consumer),
+To publish from a [validated inactive linked SQLite copy](recovery.md#passive-copy-of-a-settled-sqlite-linked-named-consumer),
 point `DB` at the copy and append `--inactive-linked-incarnation "$INCARNATION"`
 to the same selection. Pin the original target incarnation and use the same
 target revision, task and attempt. Only the settled named link is supported.

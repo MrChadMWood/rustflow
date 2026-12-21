@@ -76,12 +76,12 @@ report on success, raises `LocalRunIncomplete` with `.report` when work is still
 waiting or ends in reported failure, and raises `LocalCommandError` on native
 refusal.
 
-For an [scalar YAML DAG](ordinary-yaml.md#opt-in-to-retry),
+For an [scalar YAML DAG](yaml-dag.md#opt-in-to-retry),
 put the same literal policy under its producer instead of decorating the
 function. Pass `--yaml` on run and resume (or `yaml=` in the SDK); the original
 manifest bytes must match as well as the Python bytes. The policy is not
 supported on YAML selected rerun or linked resume.
-For YAML JSON, see [retry after replacing a placed cohort](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
+For YAML JSON, see [retry after replacing a placed cohort](yaml-dag.md#replace-the-cohort-of-a-placed-json-dag).
 
 ### Use a bounded retry budget on SQLite
 
@@ -99,7 +99,7 @@ Managed-object plans use the same scheduler. A retry can take already accepted
 objects as arguments or accept a new managed return using the retained codec.
 A failed input read, decode, encode, size check, or output write is a stage
 failure even if codec code raised `RetryTask`. A
-[linked object rerun](ordinary-rerun.md#retry-tasks-inside-a-linked-object-rerun)
+[linked object rerun](rerun.md#retry-tasks-inside-a-linked-object-rerun)
 keeps each selected task's exact policy and pins the accepted epoch of each
 retained producer. In an unconfigured object plan, retries
 also share the plan with `all_done` joins and `deadline_at_ms` cutoffs; the
@@ -128,7 +128,7 @@ def finish():
 
 Replace the example integer with your cutoff in Unix epoch milliseconds. Use
 a positive signed 64-bit integer literal. The
-[scalar YAML equivalent](ordinary-yaml.md#set-an-absolute-task-deadline)
+[scalar YAML equivalent](yaml-dag.md#set-an-absolute-task-deadline)
 puts the same `deadline_at_ms` field under a producer. On SQLite, the same task
 can declare `retry`, and the cutoff applies to the initial attempt and every
 retry. PostgreSQL does not combine the cutoff with classified retry on the

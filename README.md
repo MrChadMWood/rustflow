@@ -67,7 +67,7 @@ after the API request and finish from the saved response.
 
 - [Concepts](docs/get-started/concepts.md): tasks, DAGs, runs, assets, lineage,
   catalogs and store backends.
-- [YAML guide](docs/runbooks/ordinary-yaml.md) for declarative authoring.
+- [YAML guide](docs/runbooks/yaml-dag.md) for declarative authoring.
 - [Local workflow guide](docs/runbooks/local-preview.md) for task and artifact
   options.
 - [Local PostgreSQL guide](docs/runbooks/postgres-preview.md) for a dedicated
