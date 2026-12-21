@@ -196,7 +196,7 @@ python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" \
   --python313 /absolute/path/to/python3.13 \
   --python314 /absolute/path/to/python3.14 \
   --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" \
-  --tmp-dir "$FIXTURE_SCRATCH" --python-jobs 2 --installed-jobs 1 2>&1 | tee "$QUALIFICATION_LOG"
+  --tmp-dir "$FIXTURE_SCRATCH" --python-jobs 2 --installed-jobs 2 2>&1 | tee "$QUALIFICATION_LOG"
 ```
 
 The paths for evidence, native Cargo cache parent and short fixture scratch must be
@@ -218,10 +218,11 @@ on both wheel lanes, including concurrent first launch and original receipt
 recovery. It records one same-DAG timing pair without making latency a gate.
 
 For exact-wheel local H/I/J, add
-`--local-hij-browser /absolute/path/to/python3.14-with-playwright`. After the
-maintained matrix passes, the gate builds the ordered fixture and its native
-sidecar from the same cut, reinstalls both wheels offline, and checks their
-original hashes before and after. It exercises independently scoped consumers,
+`--local-hij-browser /absolute/path/to/python3.14-with-playwright`. When a
+lane's installed journeys finish and the native track has released the shared
+Cargo target, the gate builds the ordered fixture and its native sidecar from
+the same cut (once for both lanes), reinstalls that lane's wheel offline, and
+checks its original hashes before and after. It exercises independently scoped consumers,
 stock backfill, daily policy, lost replies, inactive restore, and stopped
 GET-only browsing of separate hold and confirmation evidence for two destinations.
 It also verifies capture recency at the sealed owner clock cut, including
@@ -231,12 +232,14 @@ GETs and refuses inconsistent edges or a crossed generation.
 The same wheels also verify original PostgreSQL archive
 acknowledgements and stopped catalog evidence; the 3.14 lane includes exact
 configured input ancestry. This option needs mapped Linux user namespaces,
-Chromium provisioned for Playwright and the cached `postgres:16.4` fixture
-image. Local H/I/J verifies the supported same-host subsets; it does not qualify
+Chromium provisioned for Playwright, the cached `postgres:16.4` fixture
+image, and the web app's locked npm packages in the npm cache (preflight runs
+`npm ci --offline` in `web/app`; run `npm ci` there once with network to fill it). Local H/I/J verifies the supported same-host subsets; it does not qualify
 independently provisioned workers or the full A–K release.
 
 Add `--installed-supplements` to that same exact-cut command to run the following
-checks after the maintained matrix and after local H/I/J if that is enabled:
+checks on each lane after its installed journeys and after its local H/I/J if
+that is enabled:
 
 - On both Python lanes, run the installed OpenLineage observation and indexed
   producer modules with the source-matched native test executable for the
@@ -269,9 +272,8 @@ Docker with preloaded `postgres:16.4` and
 `minio/minio:RELEASE.2024-08-17T01-24-54Z` images. No image pulls, prebuilt wheel,
 shared venv, live database DSN or existing object store are accepted. Installed
 PG journeys use dedicated socket-only clusters/stores. Installed PostgreSQL
-journeys from different interpreter lanes can overlap, but each owns its own
-cluster, socket, databases, and teardown. The native PostgreSQL and MinIO checks
-finish before the wheel lanes start.
+journeys can overlap each other and the native PostgreSQL and MinIO phases;
+each owns its own cluster, socket, databases, and teardown.
 
 ### Native PostgreSQL phases
 
@@ -323,21 +325,87 @@ The all-target workspace regression explicitly allows individual empty or
 ignored-only harnesses; it still requires executed tests and reports the
 top-level harness totals. Format and Clippy use their exit statuses.
 
-By default, the two interpreter lanes run concurrently. Each has its own
-artifact directory, private scratch, Cargo build directories, and fixture
-venvs and stores. Keep `--tmp-dir` short enough
-for the per-lane directory and the fixture sockets. Use `--python-jobs 1` to
-serialize the lanes on a resource-constrained host.
+#### Order, concurrency and failures
 
-Within a lane, only the 17 independent SQLite journeys can use a pool. The
-`--installed-jobs` default is 1 per parallel lane (2 in serial mode); the
-maximum is 2 per lane. Build jobs and native test threads remain
-capped at 2. A failed prerequisite stops its lane; pool and serial-tail failures
-are collected as before. The workspace suite runs once after both lanes pass.
-In parallel mode, a failed lane still lets the other finish and clean up; in
-serial mode, a failure stops before the next lane starts.
+1. Preflight checks each interpreter and, with `--local-hij-browser`, launches
+   and closes headless Chromium through that Playwright interpreter, so a
+   missing browser build fails in seconds, and installs the web app's locked
+   npm packages offline (its browser checks inject `axe-core`). Then format, workspace Clippy and
+   the feature/Clippy checks run first.
+   All of them run, and any failure ends the gate in minutes, before a long phase
+   starts.
+2. Then three things overlap:
+   - the **native track**: the focused native tests, the native PostgreSQL and
+     MinIO phases, and the all-target workspace regression, in that order, on
+     the cut's Cargo target;
+   - **one native build** for both lanes. `wheels/build` compiles the native
+     library once and packages it into the 3.13 and 3.14 wheels.
+     `wheels/native-identity` checks that both wheels carry the same native
+     digest, and `native.json` records it;
+   - after that build, the **two interpreter lanes** (`--python-jobs 1`
+     serializes them). Each lane has its own artifact directory, private
+     scratch, Cargo build directories, and fixture venvs and stores.
+3. Each lane's local H/I/J and supplements start when that lane's journeys
+   finish and the native track is done. They reuse binaries built once on the
+   cut's Cargo target. Only one lane's H/I/J runs at a time.
 
-Each installed lane runs `ordinary_postgres_json` once in the serial tail. It
+Keep `--tmp-dir` short enough for the per-lane directory and the fixture
+sockets.
+
+Within a lane, all installed journeys share one pool of `--installed-jobs`
+workers (`RUSTFLOW_INSTALLED_JOBS`). The default is 2 and the maximum is 8.
+Journeys start longest first, using `tools/qualify_journey_durations.tsv`.
+Journeys with no recorded duration start first. Each lane writes
+`journey-durations.tsv` so that table can be refreshed.
+
+No installed journey consumes another's output. Each journey:
+
+- installs into its own temporary root;
+- starts its PostgreSQL in a uniquely named, network-less container with a
+  private socket;
+- publishes MinIO on an ephemeral loopback port.
+
+The former serial prerequisite group was ordering for fail-fast and
+conservative load, not a data dependency.
+
+The gate pins itself, before it starts any thread, to the first `--cpus`
+(`RUSTFLOW_QUALIFY_CPUS`) CPUs it may use. The default is half of them: 16 on
+the 32-CPU development host. Every gate thread, build, test and journey process
+inherits that set, so concurrent builds and journeys share the gate's half and
+leave the other half to other work. Containers started through the Docker
+daemon are not pinned. The console header records the CPU set.
+
+`--cargo-jobs` (`RUSTFLOW_QUALIFY_CARGO_JOBS`, default `--cpus`) sets
+`CARGO_BUILD_JOBS` for every gate build. `--test-threads`
+(`RUSTFLOW_QUALIFY_TEST_THREADS`, default 4) sets libtest's default thread
+count. Tests that need one thread keep an explicit `--test-threads=1`:
+
+- `preview-materialization-postgres`;
+- `named-local-and-versioned-acceptance`;
+- the installed history cases;
+- the installed archive-root inspection;
+- the sealed JSON capture test.
+
+These pins protect shared fixture state, not load. Gate commands run at normal
+priority; `--reduced-priority` restores `nice 12` and idle I/O priority for long
+non-lint commands.
+
+A failed step does not stop independent later steps, including the other lane,
+the native track and each lane's H/I/J and supplements. A step that needs a
+failed one is reported as `BLOCKED` with its cause and is not run. Blocking
+dependencies include:
+
+- the wheel build, or a lane's `hash-before`, for that lane's steps;
+- a venv install, for the checks that use it;
+- a lost PostgreSQL server, or a failed seed, for the later cases that read its
+  databases;
+- a failed producer, for the browser check that reads it.
+
+The gate ends with one `qualification summary` listing every failed and
+blocked step. Its verdict is failed if any step failed or was blocked. Steps are
+never retried.
+
+Each installed lane runs `ordinary_postgres_json` once. It
 checks fresh CLI and SDK JSON exchange using local CAS, then exact CLI and SDK
 resume after killing the native runner. The original producer receipt and CAS
 identity survive, the never-dispatched consumer accepts once, and neither the
@@ -354,7 +422,7 @@ producer.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 
-The serial `postgres-independent-hosts` journey
+The `postgres-independent-hosts` journey
 (`ordinary_postgres_independent_hosts.py`) runs three installed nodes on
 root-free emulated hosts. Each node has its own namespaces, filesystem,
 installation and network address, and the nodes share only a declared
@@ -363,7 +431,7 @@ late stale completion refused by the native fence. It needs unprivileged user
 namespaces, `socat`, iproute2 and a C compiler. Its design is described in
 `docs/development/independent-host-emulation.md` in the source tree.
 
-The serial `ordinary_postgres_placed_json_retry` journey checks that configured
+The `ordinary_postgres_placed_json_retry` journey checks that configured
 Python JSON tasks may schedule one fixed-delay retry after raising `RetryTask`.
 It exercises replacement while an old worker holds an admitted attempt,
 refusal to dispatch before the retained eligibility time, exact input reuse,
@@ -424,9 +492,12 @@ and a coordinator crash with retry-safe recovery. Its unit tests run with
 `benchmarks/ordinary-placement-modes.md` for its oracle and measurement
 definitions.
 
-The fresh evidence directory contains native check logs, fixture diagnostics for
-MinIO, per-lane build and journey logs, and `SHA256SUMS` for each lane's wheel and
-exact Git source archive. The gate verifies the wheel's source provenance and
+The fresh evidence directory contains:
+
+- native check logs and MinIO fixture diagnostics;
+- `wheels-build.log` and `native.json` for the shared native build;
+- per-lane journey logs and `journey-durations.tsv`;
+- `SHA256SUMS` for each lane's wheel and exact Git source archive. The gate verifies the wheel's source provenance and
 rechecks both hashes even on installed failure. To verify retained files later,
 run `sha256sum --check SHA256SUMS` from each lane directory. Retain the console
 output for wall time by phase, check, lane and journey, with separate readiness,
@@ -443,7 +514,7 @@ Each build log spanned about 128s by file birth/mtime (a coarse estimate), with
 faults/PostgreSQL journey took 159.177s and 167.211s; these are whole-journey
 costs, not measures of server startup. The old output did not separately time
 venv/pip, PostgreSQL or MinIO readiness, or restore setup. These measurements
-are not results for the maintained runner, and do not justify raising its caps.
+are not results for the maintained runner.
 
 ## Verify the guides against a built wheel
 

@@ -458,14 +458,18 @@ fn pin_deployment(
     active: bool,
 ) -> Result<u64, Error> {
     check_format(tx)?;
+    // Active reads need effective authority: the stored flag on the physical
+    // database that installed it. Inactive reads need the stored flag cleared,
+    // as passive validation does. A logical reload that still stores `active`
+    // is neither until it is explicitly deactivated.
     if tx
         .query_opt(
             concat!(
                 "SELECT 1 FROM flow_native_v1.deployment
                  WHERE singleton AND namespace = $1 AND incarnation = $2
-                   AND (active AND physical_binding = ",
+                   AND CASE WHEN $3 THEN active AND physical_binding = ",
                 physical_binding!(),
-                ") = $3"
+                " ELSE NOT active END"
             ),
             &[&deployment.namespace, &deployment.incarnation, &active],
         )?

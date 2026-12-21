@@ -145,11 +145,14 @@ else:
 """
 
 
-def wait_for(marker, runner=None):
+def wait_for(marker, runner=None, log=None):
     deadline = monotonic() + 8
     while monotonic() < deadline:
-        if runner is not None:
-            require(runner.poll() is None, "runner exited before the barrier")
+        if runner is not None and runner.poll() is not None:
+            detail = log.read_text(errors="replace")[-4000:] if log is not None else ""
+            raise AssertionError(
+                f"runner exited before the barrier (status {runner.returncode}): {detail}"
+            )
         if marker.is_file() and marker.read_bytes() == b"once\n":
             return
         sleep(0.02)
@@ -159,11 +162,12 @@ def wait_for(marker, runner=None):
 def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held"):
     # With one worker, the live barrier keeps all later work queued.
     release = cwd / "release"
-    with subprocess.Popen(
-        run, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    log = cwd / "lost-runner.stderr"
+    with log.open("wb") as stderr, subprocess.Popen(
+        run, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=stderr
     ) as cli:
         try:
-            wait_for(cwd / f"{held_task}.effect", cli)
+            wait_for(cwd / f"{held_task}.effect", cli, log)
             hold()
 
             # Kill only this installed CLI's native engine, not the Python

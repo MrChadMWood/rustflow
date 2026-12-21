@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +33,15 @@ try:
 finally:
     sys.path.pop(0)
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
+# Opt-in only (--reduced-priority): a penalized gate loses timing races to
+# ordinary desktop and worker load.
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
+# Cheap source checks that end the run in minutes before any long phase starts.
+LINT = frozenset((
+    "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
+    "shared-worker-feature",
+))
+DEFAULT_TEST_THREADS = 4
 MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
     "--propagation", "private", "--pid", "--fork", "--kill-child", "--net", "--",
@@ -58,6 +67,11 @@ def stock_sqlite_format(root=ROOT):
 PAIRED_RESUME_ARGS = (
     "--sqlite-format", stock_sqlite_format(), "--json-objects", "--json-width", "4", "--smoke",
     "--exact-resume",
+)
+
+
+GATE_ERRORS = (
+    AssertionError, OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile,
 )
 
 
@@ -101,7 +115,7 @@ def cargo_test(
 
 INSTALLED_TIMER = tuple(
     cargo_test(case.rsplit("::", 1)[-1],
-               f"-j 2 -p flow-cli --test schedule_operator {case} -- --ignored --exact")
+               f"-p flow-cli --test schedule_operator {case} -- --ignored --exact")
     for case in (
         "wheel_installed_schedule_timer_restart",
         "wheel_installed_timer_launches_original_daily_root_once",
@@ -116,7 +130,7 @@ INSTALLED_TIMER = tuple(
     )
 )
 INSTALLED_CAPTURE = tuple(
-    cargo_test(case, f"-j 2 -p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact")
+    cargo_test(case, f"-p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact")
     for case in (
         "wheel_installed_sealed_json_capture_feeds_exact_inbox",
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
@@ -125,7 +139,7 @@ INSTALLED_CAPTURE = tuple(
 # R32-H: a native exporter or stock pack is killed at each link boundary;
 # the wheel-installed history commands resume without loss or duplicate rows.
 INSTALLED_HISTORY = tuple(
-    cargo_test(case, f"-j 2 -p flow-store --lib {case} -- --ignored --test-threads=1")
+    cargo_test(case, f"-p flow-store --lib {case} -- --ignored --test-threads=1")
     for case in (
         "wheel_installed_history_resumes_after_link_loss",
         "wheel_installed_stock_pack_resumes_after_link_loss",
@@ -133,7 +147,7 @@ INSTALLED_HISTORY = tuple(
 )
 INSTALLED_MAPPED_SENSOR = cargo_test(
     "wheel-installed-mapped-sensor",
-    "-j 2 -p flow-store --lib "
+    "-p flow-store --lib "
     "workspace::dependency_tests::sparse_port_planner_tests::"
     "sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut -- --exact",
 )
@@ -242,7 +256,7 @@ NATIVE = (
             ),
             cargo_test(
                 "preview-materialization",
-                "-p flow-store --lib native_task::preview_materialization::tests -- --test-threads=2",
+                "-p flow-store --lib native_task::preview_materialization::tests",
             ),
         ),
     ),
@@ -356,15 +370,15 @@ NATIVE = (
             ),
             cargo_test(
                 "materialization-scope",
-                "-p flow-store --lib native_task::materialization::tests::scope -- --test-threads=2",
+                "-p flow-store --lib native_task::materialization::tests::scope",
             ),
             cargo_test(
                 "worker-checkpoint",
-                "-p flow-store --lib native_task::worker_checkpoint::tests -- --test-threads=2",
+                "-p flow-store --lib native_task::worker_checkpoint::tests",
             ),
             cargo_test(
                 "native-worker-sqlite",
-                "-p flow-runtime --test native_worker_sqlite -- --test-threads=2",
+                "-p flow-runtime --test native_worker_sqlite",
             ),
             cargo_test(
                 "replacement-worker",
@@ -413,7 +427,7 @@ NATIVE = (
 )
 WORKSPACE = cargo_test(
     "workspace-regression",
-    "--workspace --all-targets --no-fail-fast -- --test-threads=2",
+    "--workspace --all-targets --no-fail-fast",
     allow_empty_harnesses=True,
 )
 
@@ -426,9 +440,13 @@ def postgres(script):
     return journey(script, "--postgres", name=f"postgres-{script}")
 
 
-JOURNEYS = (
+# Reading groups only. Each journey owns its temp root, HOME, venv, store,
+# PostgreSQL cluster (unique container name, socket-only, --network=none) and
+# MinIO (ephemeral loopback port), so a lane runs them in any order across its
+# --installed-jobs workers; see docs/development/build-and-test.md.
+_JOURNEY_GROUPS = (
     (
-        "serial-prerequisites",
+        "first-coverage",
         (
             journey("ordinary_deadline"),
             journey("ordinary_yaml"),
@@ -493,9 +511,8 @@ JOURNEYS = (
             ),
         ),
     ),
-    # Only these SQLite journeys may overlap; each owns its temp root, venv and store.
     (
-        "sqlite-pool",
+        "sqlite",
         tuple(
             map(
                 journey,
@@ -545,7 +562,7 @@ JOURNEYS = (
         ),
     ),
     (
-        "serial-regressions",
+        "regressions-and-postgres",
         (
             journey(
                 "ordinary_artifact_input_materialization", "--faults", "--postgres"
@@ -728,18 +745,111 @@ JOURNEYS = (
 )
 
 
+JOURNEYS = (("installed", tuple(spec for _, specs in _JOURNEY_GROUPS for spec in specs)),)
+# Recorded serial journey durations (seconds) for longest-first scheduling.
+# A journey missing from the table is scheduled first.
+JOURNEY_DURATIONS = Path(__file__).with_name("qualify_journey_durations.tsv")
+MAX_INSTALLED_JOBS = 8
+_PRINT = threading.Lock()
+
+
+def gate_cpus(count):
+    """The first ``count`` CPUs this process may use. The gate runs on them.
+
+    Pinning the gate process before it starts any thread confines every
+    gate thread and child to about half the host by default, so the rest of
+    the machine stays available to other work while timing-sensitive
+    journeys keep a fixed share. Docker daemons' containers are not pinned.
+    """
+    allowed = sorted(os.sched_getaffinity(0))
+    require(1 <= count <= len(allowed), f"--cpus must be 1 to {len(allowed)}")
+    return allowed[:count]
+
+
+def cpu_ranges(cpus):
+    ranges, start = [], None
+    for index, cpu in enumerate(cpus):
+        if start is None:
+            start = cpu
+        if index + 1 == len(cpus) or cpus[index + 1] != cpu + 1:
+            ranges.append(str(start) if start == cpu else f"{start}-{cpu}")
+            start = None
+    return ",".join(ranges)
+
+
+def emit(line, stream=None):
+    # One write per line: concurrent lanes and workers share the console log.
+    stream = sys.stdout if stream is None else stream
+    with _PRINT:
+        stream.write(f"{line}\n")
+        stream.flush()
+
+
 @contextmanager
-def timed(name):
+def timed(name, failed=None):
+    """Time a step; it is FAILED if it raises or ``failed()`` reports a recorded failure."""
     start = time.monotonic()
     verdict = "FAILED"
     try:
         yield
-        verdict = "passed"
+        verdict = "FAILED" if failed is not None and failed() else "passed"
     finally:
-        print(
-            f"{name} {verdict} elapsed_seconds={time.monotonic() - start:.3f}",
-            flush=True,
-        )
+        emit(f"{name} {verdict} elapsed_seconds={time.monotonic() - start:.3f}")
+
+
+def recorded_durations(path=JOURNEY_DURATIONS):
+    durations = {}
+    for line in path.read_text().splitlines()[1:]:
+        name, seconds = line.split("\t")
+        durations[name] = float(seconds)
+    return durations
+
+
+def longest_first(specs, durations):
+    """Order journeys for list scheduling: unknown durations first, then longest first."""
+    return sorted(specs, key=lambda spec: -durations.get(spec.name, float("inf")))
+
+
+class Outcomes:
+    """Every failed and blocked step of one gate, shared by all of its threads."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.failed = []
+        self.blocked = []
+
+    def fail(self, name, error):
+        if isinstance(error, subprocess.CalledProcessError):
+            detail = f"child exited with status {error.returncode}"
+        else:
+            detail = f"{type(error).__name__}: {error}"
+        with self.lock:
+            self.failed.append((name, detail))
+        emit(f"{name}: {detail}", sys.stderr)
+
+    def block(self, name, cause):
+        with self.lock:
+            self.blocked.append((name, cause))
+        emit(f"{name} BLOCKED by {cause}")
+
+    def under(self, prefix):
+        with self.lock:
+            return [name for name, _ in (*self.failed, *self.blocked) if name.startswith(prefix)]
+
+    def failed_names(self):
+        with self.lock:
+            return {name for name, _ in self.failed}
+
+    def __bool__(self):
+        with self.lock:
+            return bool(self.failed or self.blocked)
+
+    def summary(self):
+        with self.lock:
+            lines = [f"qualification summary: {len(self.failed)} failed, {len(self.blocked)} blocked"]
+            lines += [f"  FAILED {name}: {detail}" for name, detail in self.failed]
+            lines += [f"  BLOCKED {name} (needs {cause})" for name, cause in self.blocked]
+        return "\n".join(lines)
 
 
 def require(condition, message):
@@ -778,11 +888,47 @@ def outside(path):
 
 
 class Gate:
-    def __init__(self, args, out, env):
+    def __init__(self, args, out, env, parent=None):
         self.args = args
         self.out = out
         self.env = env
         self.docker = ("docker", "--host=unix:///var/run/docker.sock")
+        # A lane's Gate differs only in its private scratch and Cargo target;
+        # it shares the verdict, tail ordering and tail-native builds.
+        self.outcomes = parent.outcomes if parent else Outcomes()
+        self.native_done = parent.native_done if parent else threading.Event()
+        self.tail_lock = parent.tail_lock if parent else threading.Lock()
+        self.tail_builds = parent.tail_builds if parent else {}
+
+    def attempt(self, name, function, *args, **kwargs):
+        """Run one step; record a failure and continue instead of raising."""
+        try:
+            return True, function(*args, **kwargs)
+        except GATE_ERRORS as error:
+            self.outcomes.fail(name, error)
+            return False, None
+
+    def step(self, name, function, *args, **kwargs):
+        def run():
+            with timed(name):
+                return function(*args, **kwargs)
+        return self.attempt(name, run)
+
+    def chain(self, prefix, links, cause=None):
+        """Run dependent links in order. After a failure the rest are blocked, not run.
+
+        A link is (label, function) or (label, function, False) when the
+        function prints its own timing under the same name.
+        """
+        for label, function, *own_timing in links:
+            name = f"{prefix}/{label}"
+            if cause:
+                self.outcomes.block(name, cause)
+                continue
+            ok, _ = (self.attempt if own_timing == [False] else self.step)(name, function)
+            if not ok:
+                cause = name
+        return cause is None
 
     def command(
         self,
@@ -797,8 +943,9 @@ class Gate:
         cwd=None,
     ):
         with log.open("a") as output:
+            penalized = reduced and getattr(self.args, "reduced_priority", False)
             return subprocess.run(
-                (*REDUCED, *argv) if reduced else argv,
+                (*REDUCED, *argv) if penalized else argv,
                 cwd=ROOT if cwd is None else cwd,
                 env=self.env | (extra or {}),
                 stdout=subprocess.PIPE if capture else output,
@@ -820,6 +967,11 @@ class Gate:
                 return cargo_test_reports(log.read_text(), spec)
 
     def native_postgres(self, phase, checks, *, persistent=False, minio=False):
+        """Run one native PostgreSQL phase, continuing past independent failures.
+
+        A case is blocked, not run, when a case it continues or restores from
+        did not pass, or after a failed server restart.
+        """
         # Reuse the installed preview's socket-only server lifecycle, without
         # installing a wheel. The server runs as this Unix user behind a 0700
         # socket directory, as the owned control tests require.
@@ -837,41 +989,45 @@ class Gate:
         ):
             root = Path(root)
             fixture = Journey(root, shutil.which("docker"))
-            with timed(f"{phase}/server-ready"):
-                stack.enter_context(fixture.server(
-                    self.args.pg_image, expected_major=self.args.pg_major,
-                    persistent=persistent, owner_private=True,
+
+            def server():
+                with timed(f"{phase}/server-ready"):
+                    stack.enter_context(fixture.server(
+                        self.args.pg_image, expected_major=self.args.pg_major,
+                        persistent=persistent, owner_private=True,
+                    ))
+                # Preview completion refuses a server without durable commits.
+                for setting in ("fsync", "full_page_writes", "synchronous_commit"):
+                    require(fixture.sql("postgres", f"SHOW {setting}").strip() == "on",
+                            f"PostgreSQL fixture must run with {setting}=on")
+                restored = {spec.databases[0][1] for spec in checks if spec.restore_from}
+                databases = list(dict.fromkeys(
+                    db
+                    for spec in checks
+                    for db in (
+                        *(db for _, db in (*spec.databases, *spec.dsns)), *spec.extra_databases
+                    )
+                    if db not in restored and db != "postgres" and not spec.fresh_server
                 ))
-            # Preview completion refuses a server without durable commits.
-            for setting in ("fsync", "full_page_writes", "synchronous_commit"):
-                require(fixture.sql("postgres", f"SHOW {setting}").strip() == "on",
-                        f"PostgreSQL fixture must run with {setting}=on")
+                with timed(f"{phase}/database-setup"):
+                    for start in range(0, len(databases), 16):
+                        fixture.command("create databases", [
+                            *fixture.docker, "exec", fixture.name, "psql", "-XAq", "-h", "/run/rustflow",
+                            "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", *(
+                                arg for db in databases[start:start + 16]
+                                for arg in ("-c", f"CREATE DATABASE {db}")
+                            ),
+                        ], timeout=120)
+
+            ok, _ = self.attempt(f"{phase}/fixture", server)
+            lost = None if ok else f"{phase}/fixture"
             base = {"RUSTFLOW_TEST_POSTGRES_SOCKET": str(fixture.socket_file)}
             # The S3 tests each create the same bucket: every case gets a fresh
             # versioned MinIO, except that a restore reads its source's objects.
             store = stack.enter_context(ExitStack())
-            restored = {spec.databases[0][1] for spec in checks if spec.restore_from}
-            databases = list(dict.fromkeys(
-                db
-                for spec in checks
-                for db in (
-                    *(db for _, db in (*spec.databases, *spec.dsns)), *spec.extra_databases
-                )
-                if db not in restored and db != "postgres" and not spec.fresh_server
-            ))
-            with timed(f"{phase}/database-setup"):
-                for start in range(0, len(databases), 16):
-                    fixture.command("create databases", [
-                        *fixture.docker, "exec", fixture.name, "psql", "-XAq", "-h", "/run/rustflow",
-                        "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", *(
-                            arg for db in databases[start:start + 16]
-                            for arg in ("-c", f"CREATE DATABASE {db}")
-                        ),
-                    ], timeout=120)
-            for spec in checks:
-                if spec.restart:
-                    with timed(f"{phase}/{spec.name}/server-restart"):
-                        fixture.crash_and_reopen()
+            unavailable = []
+
+            def one(spec):
                 if minio and not spec.restore_from:
                     store.close()
                     with timed(f"{phase}/{spec.name}/minio-ready"):
@@ -916,6 +1072,22 @@ class Gate:
                         scratch = Path(tempfile.mkdtemp(prefix="scratch-", dir=root))
                         env[spec.scratch] = str(scratch)
                     self.check(phase, spec, env)
+
+            for spec in checks:
+                name = f"{phase}/{spec.name}"
+                needs = [earlier for earlier in unavailable if shares_state(earlier, spec)]
+                cause = lost or (needs and f"{phase}/{needs[0].name}")
+                if not cause and spec.restart:
+                    restarted, _ = self.step(f"{name}/server-restart", fixture.crash_and_reopen)
+                    if not restarted:
+                        lost = cause = f"{name}/server-restart"
+                if cause:
+                    self.outcomes.block(name, cause)
+                    unavailable.append(spec)
+                    continue
+                passed, _ = self.attempt(name, one, spec)
+                if not passed:
+                    unavailable.append(spec)
 
     def restore(self, fixture, source, target):
         # Logical copy of a quiescent source: it must come up inactive.
@@ -1026,59 +1198,79 @@ class Gate:
             self.command((interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
 
     def installed(self, interpreter, lane, wheel, wheel_digest):
-        def run(spec):
-            try:
-                self.installed_check(interpreter, lane, wheel, wheel_digest, spec)
-            except (OSError, subprocess.CalledProcessError) as error:
-                print(f"{lane.name}/{spec.name}: {error}", file=sys.stderr, flush=True)
-                return False
-            return True
+        """Run every journey of a lane across --installed-jobs workers, longest first.
 
-        ok = True
-        for group, cases in JOURNEYS:
-            if group == "serial-prerequisites":
-                if not all(run(spec) for spec in cases):
-                    return False
-            elif group == "sqlite-pool":
-                with ThreadPoolExecutor(max_workers=self.args.installed_jobs) as pool:
-                    # Drain all results even if one failed. The serial tail cannot overlap the pool.
-                    ok = all(list(pool.map(run, cases))) and ok
-            else:
-                for spec in cases:
-                    ok = run(spec) and ok
-        return ok
+        A failed journey never stops the others; each is recorded.
+        """
+        durations = {}
+
+        def run(spec):
+            start = time.monotonic()
+            ok, _ = self.attempt(
+                f"{lane.name}/{spec.name}", self.installed_check,
+                interpreter, lane, wheel, wheel_digest, spec,
+            )
+            durations[spec.name] = time.monotonic() - start
+            return ok
+
+        specs = [spec for _, cases in JOURNEYS for spec in cases]
+        ordered = longest_first(specs, recorded_durations())
+        # Workers take journeys in submission order: longest-first list scheduling.
+        with ThreadPoolExecutor(max_workers=self.args.installed_jobs) as pool:
+            results = list(pool.map(run, ordered))
+        # Diagnostic measurements; refresh tools/qualify_journey_durations.tsv from them.
+        (lane / "journey-durations.tsv").write_text("journey\telapsed_s\n" + "".join(
+            f"{name}\t{seconds:.3f}\n"
+            for name, seconds in sorted(durations.items(), key=lambda item: -item[1])
+        ))
+        return all(results)
 
     def installed_native_consumers(self, interpreter, lane, wheel):
         log = lane / "native-consumers-install.log"
+        checks = [
+            *((spec, "timer") for spec in INSTALLED_TIMER),
+            *((spec, "capture") for spec in INSTALLED_CAPTURE),
+            *((spec, "history") for spec in INSTALLED_HISTORY),
+            (INSTALLED_MAPPED_SENSOR, "mapped"),
+        ]
         with tempfile.TemporaryDirectory(prefix="rf-native-consumers-", dir=self.args.tmp_dir) as scratch:
             venv = Path(scratch) / "venv"
-            python = self.install_wheel(interpreter, venv, wheel, log)
-            engine = Path(self.command(
-                (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
-                log, capture=True,
-            ).stdout.strip()).resolve(strict=True)
-            require(engine.is_relative_to(venv), "expected the wheel-installed flow-local")
-            flow = str(venv / "bin/flow")
-            timer = {
-                "RF_M405_INSTALLED_FLOW": flow,
-                "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
-            }
-            for spec in INSTALLED_TIMER:
-                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), timer)
-            capture = {
-                "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": flow,
-                "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
-            }
-            for spec in INSTALLED_CAPTURE:
-                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
-            for spec in INSTALLED_HISTORY:
-                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"),
-                           {"RF_M503_INSTALLED_FLOW": flow})
-            spec = INSTALLED_MAPPED_SENSOR
-            self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), {
-                "RF_MAPPED_SENSOR_INSTALLED_PYTHON": str(python),
-                "RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL": str(engine),
-            })
+
+            def install():
+                python = self.install_wheel(interpreter, venv, wheel, log)
+                engine = Path(self.command(
+                    (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
+                    log, capture=True,
+                ).stdout.strip()).resolve(strict=True)
+                require(engine.is_relative_to(venv), "expected the wheel-installed flow-local")
+                return python, engine
+
+            ok, installed = self.attempt(f"{lane.name}/native-consumers-install", install)
+            if ok:
+                python, engine = installed
+                flow = str(venv / "bin/flow")
+                environments = {
+                    "timer": {
+                        "RF_M405_INSTALLED_FLOW": flow,
+                        "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
+                    },
+                    "capture": {
+                        "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": flow,
+                        "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+                    },
+                    "history": {"RF_M503_INSTALLED_FLOW": flow},
+                    "mapped": {
+                        "RF_MAPPED_SENSOR_INSTALLED_PYTHON": str(python),
+                        "RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL": str(engine),
+                    },
+                }
+            for spec, kind in checks:
+                spec = replace(spec, name=f"{lane.name}-{spec.name}")
+                name = f"{lane.name}/{spec.name}"
+                if not ok:
+                    self.outcomes.block(name, f"{lane.name}/native-consumers-install")
+                else:
+                    self.attempt(name, self.check, lane.name, spec, dict(environments[kind]))
 
     def install_wheel(self, interpreter, venv, wheel, log):
         python = venv / "bin/python"
@@ -1090,32 +1282,63 @@ class Gate:
         )
         return python
 
-    def wheel_lane(self, minor, interpreter):
-        lane = self.out / f"python{minor}"
-        lane.mkdir()
-        log = lane / "build.log"
-        clean_cut(self.args.commit)
-        release = (
+    def release(self):
+        return (
             build_local_preview.release_versions(ROOT, self.args.commit)
             if self.args.release else None
         )
-        with timed(f"{lane.name}/build ({log})"):
+
+    def build_wheels(self, interpreters):
+        """Build flow-local once at full width and package it into every lane's wheel."""
+        log = self.out / "wheels-build.log"
+        clean_cut(self.args.commit)
+        lanes = []
+        for minor, interpreter in interpreters:
+            lane = self.out / f"python{minor}"
+            lane.mkdir()
+            lanes.extend(("--lane", interpreter, lane))
+        with timed(f"wheels/build ({log})"):
             self.command(
                 (
-                    interpreter,
-                    "-E",
-                    "-s",
-                    "-B",
-                    ROOT / "tools/build_local_preview.py",
-                    "--offline",
-                    "--jobs",
-                    "2",
-                    *(("--release",) if release else ()),
-                    "--out-dir",
-                    lane,
+                    interpreters[-1][1], "-E", "-s", "-B", ROOT / "tools/build_local_preview.py",
+                    "--offline", "--jobs", str(self.args.cargo_jobs),
+                    *(("--release",) if self.args.release else ()), *lanes,
                 ),
                 log,
             )
+        record = self.out / "native.json"
+        with timed(f"wheels/native-identity ({record})"):
+            release = self.release()
+            natives = {}
+            for minor, _ in interpreters:
+                wheel, _ = wheel_artifacts(self.out / f"python{minor}", self.args.commit, minor, release)
+                with zipfile.ZipFile(wheel) as package:
+                    (source,) = [name for name in package.namelist()
+                                 if name.endswith(".dist-info/local-preview-source.json")]
+                    recorded = json.loads(package.read(source))["native_sha256"]
+                    packaged = hashlib.sha256(package.read(build_local_preview.NATIVE)).hexdigest()
+                require(recorded == packaged, f"{wheel.name}: native provenance differs from its payload")
+                natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
+                                  "native_sha256": packaged}
+            digests = {lane["native_sha256"] for lane in natives.values()}
+            require(len(digests) == 1, "lane wheels do not carry one native build")
+            record.write_text(json.dumps(
+                {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "lanes": natives},
+                indent=2, sort_keys=True,
+            ) + "\n")
+
+    def lane_steps(self, minor):
+        """Names a lane records when its wheel is unavailable."""
+        lane = f"python{minor}"
+        return [
+            *(f"{lane}/{spec.name}" for _, cases in JOURNEYS for spec in cases),
+            *(f"{lane}/{lane}-{spec.name}" for spec in (
+                *INSTALLED_TIMER, *INSTALLED_CAPTURE, *INSTALLED_HISTORY, INSTALLED_MAPPED_SENSOR,
+            )),
+        ]
+
+    def lane_hashes(self, minor, lane):
+        release = self.release()
         wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
         with timed(f"{lane.name}/hash-before"):
             expected = [(path, sha256(path)) for path in (wheel, archive)]
@@ -1140,7 +1363,7 @@ class Gate:
                     ),
                     "release wheel provenance does not match the exact source tree",
                 )
-            print(f"{lane.name}: Requires-Python={metadata['Requires-Python']}; wheel={wheel.name}", flush=True)
+            emit(f"{lane.name}: Requires-Python={metadata['Requires-Python']}; wheel={wheel.name}")
             require(
                 provenance["commit"] == self.args.commit
                 and provenance["source_archive"] == archive.name
@@ -1150,14 +1373,20 @@ class Gate:
             (lane / "SHA256SUMS").write_text(
                 "".join(f"{digest}  {path.name}\n" for path, digest in expected)
             )
-        try:
-            with timed(f"{lane.name}/installed"):
-                require(
-                    self.installed(interpreter, lane, wheel, expected[0][1]),
-                    f"installed journeys failed for {lane.name}",
-                )
-                self.installed_native_consumers(interpreter, lane, wheel)
-        finally:
+        return wheel, expected
+
+    def wheel_lane(self, minor, interpreter):
+        """Verify the lane's wheel, then run its journeys and native consumers."""
+        lane = self.out / f"python{minor}"
+        clean_cut(self.args.commit)
+        ok, verified = self.attempt(f"{lane.name}/hash-before", self.lane_hashes, minor, lane)
+        if not ok:
+            for name in self.lane_steps(minor):
+                self.outcomes.block(name, f"{lane.name}/hash-before")
+            return False
+        wheel, expected = verified
+
+        def unchanged():
             with timed(f"{lane.name}/hash-after"):
                 for path, digest in expected:
                     require(
@@ -1165,9 +1394,19 @@ class Gate:
                         f"artifact changed during qualification: {path}",
                     )
 
+        try:
+            with timed(f"{lane.name}/installed", failed=lambda: self.outcomes.under(f"{lane.name}/")):
+                self.installed(interpreter, lane, wheel, expected[0][1])
+                self.installed_native_consumers(interpreter, lane, wheel)
+        finally:
+            ok, _ = self.attempt(f"{lane.name}/hash-after", unchanged)
+        return ok
+
     def run_python_lane(self, minor, interpreter):
+        """Run one lane in private scratch; return whether its wheel stayed intact."""
+        prefix = f"python{minor}/"
         with (
-            timed(f"python{minor}"),
+            timed(f"python{minor}", failed=lambda: self.outcomes.under(prefix)),
             tempfile.TemporaryDirectory(prefix="abi-", dir=self.args.tmp_dir) as scratch,
         ):
             env = self.env | {
@@ -1175,36 +1414,49 @@ class Gate:
                 "CARGO_TARGET_DIR": str(Path(scratch) / "target"),
                 "CARGO_BUILD_BUILD_DIR": str(Path(scratch) / "build"),
             }
-            Gate(self.args, self.out, env).wheel_lane(minor, interpreter)
+            return Gate(self.args, self.out, env, parent=self).wheel_lane(minor, interpreter)
+
+    def sealed_json_links(self, fixture, flow, engine, browser, log):
+        stopped = {"RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE": str(fixture)}
+
+        def capture():
+            fixture.mkdir(mode=0o700)
+            self.command(
+                ("cargo", "test", "--offline", "--locked", "-p", "flow-cli",
+                 "--test", "local_capture_inbox", "--",
+                 "wheel_installed_sealed_json_capture_feeds_exact_inbox",
+                 "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
+                 "--ignored", "--test-threads=1"),
+                log,
+                extra=stopped | {
+                    "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": str(flow),
+                    "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+                },
+            )
+
+        def projection():
+            self.command(
+                ("cargo", "test", "--offline", "--locked", "-p", "flow-cli",
+                 "--bin", "flow", "--", "sealed_json_stopped_inbox_projection", "--ignored"),
+                log, extra=stopped,
+            )
+
+        def chromium():
+            self.command(
+                (browser, "-B", ROOT / "web/catalog/sealed_json_inbox_browser_test.py",
+                 fixture, "--installed-flow", flow),
+                log,
+            )
+
+        return [("sealed-json-capture", capture), ("sealed-json-stopped-projection", projection),
+                ("sealed-json-browser", chromium)]
 
     def sealed_json_stopped(self, fixture, flow, engine, browser, log):
-        fixture.mkdir(mode=0o700)
-        stopped = {"RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE": str(fixture)}
-        self.command(
-            ("cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-cli",
-             "--test", "local_capture_inbox", "--",
-             "wheel_installed_sealed_json_capture_feeds_exact_inbox",
-             "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
-             "--ignored", "--test-threads=1"),
-            log,
-            extra=stopped | {
-                "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": str(flow),
-                "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
-            },
-        )
-        self.command(
-            ("cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-cli",
-             "--bin", "flow", "--", "sealed_json_stopped_inbox_projection", "--ignored"),
-            log, extra=stopped,
-        )
-        self.command(
-            (browser, "-B", ROOT / "web/catalog/sealed_json_inbox_browser_test.py",
-             fixture, "--installed-flow", flow),
-            log,
-        )
+        for _, link in self.sealed_json_links(fixture, flow, engine, browser, log):
+            link()
 
-    def local_hij(self, interpreters):
-        """Run the stopped inspection and ordered recovery journey on the built wheels."""
+    def hij_natives(self):
+        """Build the source-side H/I/J fixtures once, for both lanes."""
         log = self.out / "local-hij-build.log"
         self.command(
             ("cargo", "build", "--offline", "--locked", "-p", "flow-cli", "-p", "flow-runtime",
@@ -1241,207 +1493,182 @@ class Gate:
         with log.open("a") as output:
             for binary in (fixture, sidecar, recovery_cli):
                 print(f"{sha256(binary)}  {binary}", file=output)
-        release = (
-            build_local_preview.release_versions(ROOT, self.args.commit)
-            if self.args.release else None
-        )
+        return fixture, sidecar, recovery_cli
+
+    def tail_native(self, kind):
+        """Build one tail fixture set once; call with tail_lock held. None if it failed."""
+        if kind not in self.tail_builds:
+            name, build = {
+                "hij": ("local-hij/build", self.hij_natives),
+                "observation": ("installed-supplements/observation-fixture", self.observation_store_test),
+            }[kind]
+            ok, value = self.step(name, build)
+            self.tail_builds[kind] = (value if ok else None, name)
+        return self.tail_builds[kind]
+
+    def local_hij_lane(self, minor, interpreter, natives):
+        """Exact-wheel H/I/J for one lane. Independent chains continue past a failure."""
+        fixture, sidecar, recovery_cli = natives
         browser = self.args.local_hij_browser
         catalog = ROOT / "web/catalog"
-        for minor, interpreter in interpreters:
-            lane = self.out / f"python{minor}"
-            wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
-            hashes = (lane / "SHA256SUMS").read_text()
-            log = lane / "local-hij.log"
-            verify_lane_hashes(wheel, archive, hashes)
-            try:
-                with (
-                    timed(f"{lane.name}/local-hij ({log})"),
-                    tempfile.TemporaryDirectory(prefix="rf-hij-", dir=self.args.tmp_dir) as scratch,
-                ):
-                    work = Path(scratch)
-                    # A regular venv is needed for system wrapper interpreters in mapped roles.
-                    python = self.install_wheel(interpreter, work / "venv", wheel, log)
-                    flow = python.with_name("flow")
-                    engine = Path(self.command(
-                        (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
-                        log, capture=True,
-                    ).stdout.strip()).resolve(strict=True)
-                    require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
-                    self.check(
-                        f"{lane.name}/local-hij",
-                        cargo_test(
-                            f"{lane.name}-installed-archive-roots",
-                            "-p flow-store --lib "
-                            "native_task::history_scope::tests::managed_catalog::retention::"
-                            "root_inventory::wheel_installed_history_inspects_archive_roots "
-                            "-- --ignored --exact --test-threads=1",
-                        ),
-                        {"RF_M503_INSTALLED_FLOW": str(flow)},
-                    )
-                    self.sealed_json_stopped(work / "sealed-json", flow, engine, browser, log)
-                    self.command(
-                        (browser, "-B", catalog / "stopped_transitive_browser_test.py", flow),
-                        log,
-                    )
-                    self.command(
-                        (browser, "-B", ROOT / "web/app/tests/workspace_sqlite_test.py", flow),
-                        log,
-                    )
-                    self.command(
-                        (browser, "-B", catalog / "installed_observed_transform_browser_test.py", flow),
-                        log,
-                    )
-                    mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
-                    ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
-                    self.command(
-                        (*ordered, "--sparse-associated", "--installed-capture", engine,
-                         "--registered-landing"),
-                        log,
-                    )
-                    self.command((*ordered, "--two-ordered-consumers", engine), log)
-                    self.command((*ordered, "--two-ordered-pass-sensors", flow), log)
-                    for verdict in ("pass", "fail"):
-                        correction = lane / f"ordered-{verdict}-correction"
-                        self.command(
-                            (*ordered, f"--two-ordered-{verdict}-correction-static", flow, correction),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "native_consumption_browser_test.py",
-                             "--published-ordered-correction", correction),
-                            log,
-                        )
-                    independent = lane / "independent-destinations"
-                    self.command((*ordered, "--two-ordered-consumers-static", flow, independent), log)
-                    self.command(
-                        (browser, "-B", catalog / "independent_delivery_browser_test.py",
-                         independent / "catalog"),
-                        log,
-                    )
-                    ordinary_capture = lane / "ordinary-capture-consumers"
-                    self.command(
-                        (*ordered, "--ordinary-capture-consumers-static", flow, ordinary_capture),
-                        log,
-                    )
-                    self.command(
-                        (browser, "-B", catalog / "independent_delivery_browser_test.py",
-                         ordinary_capture / "catalog"),
-                        log,
-                    )
-                    restored = lane / "independent-destinations-restored"
-                    self.command((*ordered, "--two-ordered-held-passive-static", flow, restored), log)
-                    self.command(
-                        (browser, "-B", catalog / "independent_delivery_browser_test.py",
-                         "--inactive-copy", restored / "catalog"),
-                        log,
-                    )
-                    for mode in ("--ordered-daily-policy", "--ordered-sensor-race"):
-                        self.command((*ordered, mode, engine, python), log)
-                    self.command(
-                        (*mapped, "tools.tests.ordered_hold_audit", "--restore",
-                         fixture, sidecar, engine, recovery_cli),
-                        log,
-                    )
-                    detached = lane / "ordered-detached"
-                    self.command((*ordered, "--exact-pass-static", flow, detached), log)
-                    self.command(
-                        (browser, "-B", catalog / "native_consumption_browser_test.py",
-                         "--published-exact-pass", detached / "catalog"),
-                        log,
-                    )
-                    recency = lane / "capture-recency"
-                    self.command((*ordered, "--capture-recency-static", flow, recency), log)
-                    self.command(
-                        (browser, "-B", catalog / "native_consumption_browser_test.py",
-                         "--published-capture-recency", recency / "catalog"),
-                        log,
-                    )
-                    for mode in ("checked-ordered", "checked-ordered-archive"):
-                        checked = lane / mode
-                        self.command((*ordered, f"--{mode}-static", engine, checked), log)
-                        self.command(
-                            (browser, "-B", catalog / "native_consumption_browser_test.py",
-                             f"--published-{mode}", checked / "catalog"),
-                            log,
-                        )
-                    for mode in ("attested-catalog", "inactive-attested-catalog"):
-                        attested = lane / mode / "catalog"
-                        attested.parent.mkdir()
-                        self.command(
-                            (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
-                             f"--{mode}-output", attested),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "managed_native_browser_test.py",
-                             f"--{mode}", attested),
-                            log,
-                        )
-                    env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
-                    self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
-                    self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
-                    if minor == "3.14":
-                        asset_catalogs = []
-                        for label in ("asset-edge-first", "asset-edge-second"):
-                            detached_path = lane / label
-                            self.command(
-                                (*ordered, "--cross-run-sensor-static", engine, detached_path),
-                                log,
-                            )
-                            asset_catalogs.append(detached_path / "catalog")
-                        self.command(
-                            (browser, "-B", catalog / "native_consumption_browser_test.py",
-                             "--published-asset-edges", *asset_catalogs),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "postgres_pack_pages_browser_test.py", wheel),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel, "--worked-case"),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", ROOT / "web/app/tests/workspace_postgres_test.py", wheel),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "ordinary_capture_ancestry_browser_test.py", wheel),
-                            log,
-                        )
-                        self.command(
-                            (browser, "-B", catalog / "retained_ancestry_browser_test.py", wheel),
-                            log,
-                        )
-                        for flags in (
-                            (),
-                            ("--linked",),
-                            ("--inactive-linked",),
-                            ("--placed",),
-                            ("--inactive-placed",),
-                            ("--postgres",),
-                            ("--postgres", "--linked"),
-                            ("--postgres", "--inactive-linked"),
-                            ("--postgres", "--placed"),
-                            ("--postgres", "--inactive-placed"),
-                            ("--postgres", "--passive-copy"),
-                        ):
-                            self.command(
-                                (browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py", wheel, *flags),
-                                log,
-                            )
-                        for flags in ((), ("--retry",)):
-                            self.command(
-                                (browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel, *flags),
-                                log,
-                            )
-            finally:
+        lane = self.out / f"python{minor}"
+        prefix = f"{lane.name}/local-hij"
+        wheel, archive = wheel_artifacts(lane, self.args.commit, minor, self.release())
+        hashes = (lane / "SHA256SUMS").read_text()
+        log = lane / "local-hij.log"
+        with (
+            timed(f"{prefix} ({log})", failed=lambda: self.outcomes.under(f"{prefix}/")),
+            tempfile.TemporaryDirectory(prefix="rf-hij-", dir=self.args.tmp_dir) as scratch,
+        ):
+            work = Path(scratch)
+            installed = {}
+
+            def install():
                 verify_lane_hashes(wheel, archive, hashes)
+                # A regular venv is needed for system wrapper interpreters in mapped roles.
+                python = self.install_wheel(interpreter, work / "venv", wheel, log)
+                engine = Path(self.command(
+                    (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
+                    log, capture=True,
+                ).stdout.strip()).resolve(strict=True)
+                require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
+                installed.update(python=python, flow=python.with_name("flow"), engine=engine)
+
+            ready = self.chain(prefix, [("install", install)])
+            cause = None if ready else f"{prefix}/install"
+            python, flow, engine = (installed.get(key) for key in ("python", "flow", "engine"))
+
+            def run(*argv, **options):
+                return lambda: self.command(argv, log, **options)
+
+            def chain(*links):
+                return self.chain(prefix, links, cause)
+
+            def published(label, produce, *viewer):
+                # A browser check reads the catalog its producer just wrote.
+                return chain((label, produce), (f"{label}/browser", run(browser, "-B", *viewer)))
+
+            spec = cargo_test(
+                f"{lane.name}-installed-archive-roots",
+                "-p flow-store --lib "
+                "native_task::history_scope::tests::managed_catalog::retention::"
+                "root_inventory::wheel_installed_history_inspects_archive_roots "
+                "-- --ignored --exact --test-threads=1",
+            )
+            chain((spec.name, lambda: self.check(prefix, spec, {"RF_M503_INSTALLED_FLOW": str(flow)}), False))
+            chain(*self.sealed_json_links(work / "sealed-json", flow, engine, browser, log))
+            chain(("stopped-transitive-browser",
+                   run(browser, "-B", catalog / "stopped_transitive_browser_test.py", flow)))
+            chain(("workspace-sqlite-browser",
+                   run(browser, "-B", ROOT / "web/app/tests/workspace_sqlite_test.py", flow)))
+            chain(("observed-transform-browser",
+                   run(browser, "-B", catalog / "installed_observed_transform_browser_test.py", flow)))
+            mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
+            ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
+            chain(("ordered-sparse-associated",
+                   run(*ordered, "--sparse-associated", "--installed-capture", engine, "--registered-landing")))
+            chain(("two-ordered-consumers", run(*ordered, "--two-ordered-consumers", engine)))
+            chain(("two-ordered-pass-sensors", run(*ordered, "--two-ordered-pass-sensors", flow)))
+            for verdict in ("pass", "fail"):
+                correction = lane / f"ordered-{verdict}-correction"
+                published(
+                    f"ordered-{verdict}-correction",
+                    run(*ordered, f"--two-ordered-{verdict}-correction-static", flow, correction),
+                    catalog / "native_consumption_browser_test.py",
+                    "--published-ordered-correction", correction,
+                )
+            independent = lane / "independent-destinations"
+            published("independent-destinations",
+                      run(*ordered, "--two-ordered-consumers-static", flow, independent),
+                      catalog / "independent_delivery_browser_test.py", independent / "catalog")
+            ordinary_capture = lane / "ordinary-capture-consumers"
+            published("ordinary-capture-consumers",
+                      run(*ordered, "--ordinary-capture-consumers-static", flow, ordinary_capture),
+                      catalog / "independent_delivery_browser_test.py", ordinary_capture / "catalog")
+            restored = lane / "independent-destinations-restored"
+            published("independent-destinations-restored",
+                      run(*ordered, "--two-ordered-held-passive-static", flow, restored),
+                      catalog / "independent_delivery_browser_test.py", "--inactive-copy",
+                      restored / "catalog")
+            for mode in ("--ordered-daily-policy", "--ordered-sensor-race"):
+                chain((mode.removeprefix("--"), run(*ordered, mode, engine, python)))
+            chain(("ordered-hold-audit",
+                   run(*mapped, "tools.tests.ordered_hold_audit", "--restore",
+                       fixture, sidecar, engine, recovery_cli)))
+            detached = lane / "ordered-detached"
+            published("ordered-detached", run(*ordered, "--exact-pass-static", flow, detached),
+                      catalog / "native_consumption_browser_test.py", "--published-exact-pass",
+                      detached / "catalog")
+            recency = lane / "capture-recency"
+            published("capture-recency", run(*ordered, "--capture-recency-static", flow, recency),
+                      catalog / "native_consumption_browser_test.py", "--published-capture-recency",
+                      recency / "catalog")
+            for mode in ("checked-ordered", "checked-ordered-archive"):
+                checked = lane / mode
+                published(mode, run(*ordered, f"--{mode}-static", engine, checked),
+                          catalog / "native_consumption_browser_test.py", f"--published-{mode}",
+                          checked / "catalog")
+            for mode in ("attested-catalog", "inactive-attested-catalog"):
+                attested = lane / mode / "catalog"
+
+                def produce(attested=attested, mode=mode):
+                    attested.parent.mkdir()
+                    self.command(
+                        (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
+                         f"--{mode}-output", attested),
+                        log,
+                    )
+
+                published(mode, produce, catalog / "managed_native_browser_test.py", f"--{mode}", attested)
+            env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
+            chain(("postgres-history", run("bash", INSTALLED / "postgres_history.sh", extra=env)))
+            chain(("postgres-operator-fixture",
+                   run("bash", catalog / "postgres_operator_fixture.sh", extra=env)))
+            if minor == "3.14":
+                asset_catalogs, missing = [], []
+                for label in ("asset-edge-first", "asset-edge-second"):
+                    detached_path = lane / label
+                    if not chain((label, run(*ordered, "--cross-run-sensor-static", engine, detached_path))):
+                        missing.append(f"{prefix}/{label}")
+                    asset_catalogs.append(detached_path / "catalog")
+                # The browser reads both catalogs.
+                self.chain(prefix, [("asset-edges/browser", run(
+                    browser, "-B", catalog / "native_consumption_browser_test.py",
+                    "--published-asset-edges", *asset_catalogs,
+                ))], cause or ", ".join(missing))
+                for label, script, *flags in (
+                    ("postgres-pack-pages-browser", "postgres_pack_pages_browser_test.py"),
+                    ("postgres-ordered-browser", "postgres_ordered_browser_test.py"),
+                    ("postgres-ordered-browser-worked-case", "postgres_ordered_browser_test.py",
+                     "--worked-case"),
+                ):
+                    chain((label, run(browser, "-B", catalog / script, wheel, *flags)))
+                chain(("workspace-postgres-browser",
+                       run(browser, "-B", ROOT / "web/app/tests/workspace_postgres_test.py", wheel)))
+                chain(("capture-ancestry-browser",
+                       run(browser, "-B", catalog / "ordinary_capture_ancestry_browser_test.py", wheel)))
+                chain(("retained-ancestry-browser",
+                       run(browser, "-B", catalog / "retained_ancestry_browser_test.py", wheel)))
+                for flags in (
+                    (),
+                    ("--linked",),
+                    ("--inactive-linked",),
+                    ("--placed",),
+                    ("--inactive-placed",),
+                    ("--postgres",),
+                    ("--postgres", "--linked"),
+                    ("--postgres", "--inactive-linked"),
+                    ("--postgres", "--placed"),
+                    ("--postgres", "--inactive-placed"),
+                    ("--postgres", "--passive-copy"),
+                ):
+                    chain(("named-ancestry-browser" + "".join(flags),
+                           run(browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py",
+                               wheel, *flags)))
+                for flags in ((), ("--retry",)):
+                    chain(("ancestry-browser" + "".join(flags),
+                           run(browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel, *flags)))
+            self.step(f"{prefix}/hash-after", verify_lane_hashes, wheel, archive, hashes)
 
     def observation_store_test(self):
         log = self.out / "observation-store-test-build.log"
@@ -1469,115 +1696,181 @@ class Gate:
             print(f"{sha256(fixture)}  {fixture}", file=output)
         return fixture
 
-    def installed_supplements(self, interpreters):
-        observation_fixture = self.observation_store_test()
-        release = (
-            build_local_preview.release_versions(ROOT, self.args.commit)
-            if self.args.release else None
-        )
-        for minor, interpreter in interpreters:
-            lane = self.out / f"python{minor}"
-            wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
-            hashes = (lane / "SHA256SUMS").read_text()
-            with timed(f"{lane.name}/supplements/hash-before"):
-                verify_lane_hashes(wheel, archive, hashes)
-            try:
-                with tempfile.TemporaryDirectory(prefix="rf-sup-", dir=self.args.tmp_dir) as scratch:
-                    self.supplement_checks(
-                        minor, interpreter, lane, wheel, hashes.split()[0], Path(scratch),
-                        observation_fixture,
+    def installed_supplements(self, minor, interpreter, observation_fixture):
+        """Same-wheel supplements for one lane; independent checks continue past a failure."""
+        lane = self.out / f"python{minor}"
+        prefix = f"{lane.name}/supplements"
+        wheel, archive = wheel_artifacts(lane, self.args.commit, minor, self.release())
+        hashes = (lane / "SHA256SUMS").read_text()
+        wheel_digest = hashes.split()[0]
+        intact = self.chain(prefix, [("hash-before", lambda: verify_lane_hashes(wheel, archive, hashes))])
+        cause = None if intact else f"{prefix}/hash-before"
+        try:
+            with tempfile.TemporaryDirectory(prefix="rf-sup-", dir=self.args.tmp_dir) as scratch:
+                scratch = Path(scratch)
+                env = {"TMPDIR": str(scratch)}
+                installed = {}
+
+                def install():
+                    log = lane / "supplements-install.log"
+                    installed["python"] = self.install_wheel(interpreter, scratch / "venv", wheel, log)
+
+                def observation():
+                    log = lane / "observation.log"
+                    python = installed["python"]
+                    self.command(
+                        (python, "-IB", "-c",
+                         'import sys, unittest; sys.path.insert(0, "."); unittest.main(module=None)',
+                         "-v", *OBSERVATION_MODULES),
+                        log, extra=env | {
+                            "FLOW_INSTALLED_OBSERVATION": str(python.with_name("flow")),
+                            "OBSERVATION_STORE_TEST": str(observation_fixture),
+                        },
+                        cwd=ROOT,
                     )
-            except subprocess.CalledProcessError as error:
-                # Keep the child status visible even if the final hash check fails too.
-                print(f"{lane.name}/supplements: child exited with status {error.returncode}",
-                      file=sys.stderr, flush=True)
-                raise
-            finally:
-                with timed(f"{lane.name}/supplements/hash-after"):
-                    verify_lane_hashes(wheel, archive, hashes)
 
-    def supplement_checks(
-        self, minor, interpreter, lane, wheel, wheel_digest, scratch, observation_fixture,
-    ):
-        log = lane / "supplements-install.log"
-        with timed(f"{lane.name}/supplements/install ({log})"):
-            python = self.install_wheel(interpreter, scratch / "venv", wheel, log)
+                def observation_skips():
+                    log = lane / "observation.log"
+                    skipped = re.findall(r"^.* \.\.\. skipped .*$", log.read_text(), flags=re.M)
+                    require(
+                        len(skipped) == 1
+                        and skipped[0].startswith("test_pinned_snapshot_excludes_late_ingestion_and_poison ")
+                        and skipped[0].endswith("'requires the staged native snapshot fixture'"),
+                        f"expected only the staged native snapshot skip; see {log}",
+                    )
 
-        log = lane / "observation.log"
-        env = {"TMPDIR": str(scratch)}
-        with timed(f"{lane.name}/supplements/observation ({log})"):
-            self.command(
-                (python, "-IB", "-c",
-                 'import sys, unittest; sys.path.insert(0, "."); unittest.main(module=None)',
-                 "-v", *OBSERVATION_MODULES),
-                log, extra=env | {
-                    "FLOW_INSTALLED_OBSERVATION": str(python.with_name("flow")),
-                    "OBSERVATION_STORE_TEST": str(observation_fixture),
-                },
-                cwd=ROOT,
-            )
-        with timed(f"{lane.name}/supplements/observation-skips ({log})"):
-            skipped = re.findall(r"^.* \.\.\. skipped .*$", log.read_text(), flags=re.M)
-            require(
-                len(skipped) == 1
-                and skipped[0].startswith("test_pinned_snapshot_excludes_late_ingestion_and_poison ")
-                and skipped[0].endswith("'requires the staged native snapshot fixture'"),
-                f"expected only the staged native snapshot skip; see {log}",
-            )
+                def deferral():
+                    self.command(
+                        (installed["python"], "-IB", ROOT / DEFERRAL_LIFECYCLE, "-v"),
+                        lane / "deferral-lifecycle.log",
+                        extra=env | {"RF_DEFERRAL_WHEEL": str(wheel)}, cwd=scratch,
+                    )
 
-        log = lane / "deferral-lifecycle.log"
-        with timed(f"{lane.name}/supplements/deferral-lifecycle ({log})"):
-            self.command(
-                (python, "-IB", ROOT / DEFERRAL_LIFECYCLE, "-v"),
-                log, extra=env | {"RF_DEFERRAL_WHEEL": str(wheel)}, cwd=scratch,
-            )
+                report = {}
 
-        if minor == "3.14":
-            log = lane / "paired-exact-resume.log"
-            with timed(f"{lane.name}/supplements/paired-exact-resume ({log})"):
-                report = self.command(
-                    (interpreter, "-EsB", ROOT / PAIRED_RESUME,
-                     "--wheel", wheel, "--wheel-sha256", wheel_digest,
-                     "--source-commit", self.args.commit, "--temp-parent", scratch,
-                     *PAIRED_RESUME_ARGS),
-                    log, capture=True, extra=env,
-                ).stdout
-            evidence = lane / "paired-exact-resume.json"
-            with timed(f"{lane.name}/supplements/paired-exact-resume-evidence ({evidence})"):
-                json.loads(report)
-                evidence.write_text(report)
+                def paired():
+                    report["json"] = self.command(
+                        (interpreter, "-EsB", ROOT / PAIRED_RESUME,
+                         "--wheel", wheel, "--wheel-sha256", wheel_digest,
+                         "--source-commit", self.args.commit, "--temp-parent", scratch,
+                         *PAIRED_RESUME_ARGS),
+                        lane / "paired-exact-resume.log", capture=True, extra=env,
+                    ).stdout
+
+                def paired_evidence():
+                    json.loads(report["json"])
+                    (lane / "paired-exact-resume.json").write_text(report["json"])
+
+                ready = self.chain(prefix, [("install", install)], cause)
+                needs = cause or (None if ready else f"{prefix}/install")
+                self.chain(prefix, [("observation", observation), ("observation-skips", observation_skips)],
+                           needs or (None if observation_fixture else
+                                     "installed-supplements/observation-fixture"))
+                self.chain(prefix, [("deferral-lifecycle", deferral)], needs)
+                if minor == "3.14":
+                    self.chain(prefix, [("paired-exact-resume", paired),
+                                        ("paired-exact-resume-evidence", paired_evidence)], cause)
+        finally:
+            self.step(f"{prefix}/hash-after", verify_lane_hashes, wheel, archive, hashes)
+
+    def lane_tail(self, minor, interpreter):
+        """Run a lane's H/I/J and supplements once its journeys are done.
+
+        They share the gate's Cargo target with the native track, so they wait
+        for it, and one lane's H/I/J at a time uses the binaries built there.
+        """
+        lane = f"python{minor}"
+        wanted = [*(("local-hij",) if self.args.local_hij_browser else ()),
+                  *(("supplements",) if self.args.installed_supplements else ())]
+        if not wanted:
+            return
+        broken = [name for name in self.outcomes.failed_names()
+                  if name in (f"{lane}/hash-before", f"{lane}/hash-after")]
+        if broken or not (self.out / lane / "SHA256SUMS").is_file():
+            for part in wanted:
+                self.outcomes.block(f"{lane}/{part}", broken[0] if broken else "wheels/build")
+            return
+        self.native_done.wait()
+        if self.args.local_hij_browser:
+            with self.tail_lock:
+                natives, name = self.tail_native("hij")
+                if natives is None:
+                    self.outcomes.block(f"{lane}/local-hij", name)
+                else:
+                    self.local_hij_lane(minor, interpreter, natives)
+        if self.args.installed_supplements:
+            with self.tail_lock:
+                fixture, _ = self.tail_native("observation")
+            self.installed_supplements(minor, interpreter, fixture)
+
+    def lint(self):
+        """Run every cheap source check; stop before any long phase if one failed."""
+        failed = []
+        with timed("native"):
+            for spec in dict(NATIVE).get("native", ()):
+                if spec.name not in LINT:
+                    continue
+                try:
+                    self.check("native", spec)
+                except GATE_ERRORS as error:
+                    print(f"native/{spec.name}: {error}", file=sys.stderr, flush=True)
+                    failed.append(f"native/{spec.name}")
+            require(not failed, f"preflight source checks failed: {', '.join(failed)}")
+
+    def native_track(self):
+        """Native PostgreSQL/MinIO phases, focused checks and the workspace regression.
+
+        Runs alongside the wheel lanes on the gate's Cargo target.
+        """
+        try:
+            for phase, checks in NATIVE:
+                if phase == "native":
+                    for spec in checks:
+                        if spec.name not in LINT:
+                            self.attempt(f"{phase}/{spec.name}", self.check, phase, spec)
+                    continue
+                with timed(phase, failed=lambda phase=phase: self.outcomes.under(f"{phase}/")):
+                    if phase in POSTGRES_PHASES:
+                        persistent, minio = POSTGRES_PHASES[phase]
+                        self.native_postgres(phase, checks, persistent=persistent, minio=minio)
+                    else:
+                        for spec in checks:
+                            self.attempt(f"{phase}/{spec.name}", self.check, phase, spec)
+            ok, reports = self.attempt(f"workspace/{WORKSPACE.name}", self.check, "workspace", WORKSPACE)
+            if ok:
+                emit(workspace_summary(reports))
+        finally:
+            self.native_done.set()
+
+    def python_lane(self, minor, interpreter, built, slots):
+        if not built:
+            for name in self.lane_steps(minor):
+                self.outcomes.block(name, "wheels/build")
+        else:
+            with slots:
+                self.run_python_lane(minor, interpreter)
+        self.lane_tail(minor, interpreter)
 
     def run(self, interpreters):
-        for phase, checks in NATIVE:
-            with timed(phase):
-                if phase in POSTGRES_PHASES:
-                    persistent, minio = POSTGRES_PHASES[phase]
-                    self.native_postgres(phase, checks, persistent=persistent, minio=minio)
-                else:
-                    for spec in checks:
-                        self.check(phase, spec)
-        if self.args.python_jobs == 1:
-            for minor, interpreter in interpreters:
-                self.run_python_lane(minor, interpreter)
-        else:
-            with ThreadPoolExecutor(max_workers=self.args.python_jobs) as pool:
-                lanes = [
-                    pool.submit(self.run_python_lane, minor, interpreter)
-                    for minor, interpreter in interpreters
-                ]
-                for lane in lanes:
-                    lane.result()
-        clean_cut(self.args.commit)
-        reports = self.check("workspace", WORKSPACE)
-        print(workspace_summary(reports), flush=True)
-        clean_cut(self.args.commit)
-        if self.args.local_hij_browser:
-            self.local_hij(interpreters)
-            clean_cut(self.args.commit)
-        if self.args.installed_supplements:
-            with timed("installed-supplements"):
-                self.installed_supplements(interpreters)
-                clean_cut(self.args.commit)
+        """Lint, then overlap the native track with one wheel build and both lanes.
+
+        Every independent step runs even after another fails; the verdict is
+        failed if any step failed or was blocked by a failed dependency.
+        """
+        self.lint()
+        slots = threading.Semaphore(self.args.python_jobs)
+        with ThreadPoolExecutor(max_workers=1 + len(interpreters)) as pool:
+            native = pool.submit(self.native_track)
+            built, _ = self.attempt("wheels/build", self.build_wheels, interpreters)
+            lanes = [
+                pool.submit(self.python_lane, minor, interpreter, built, slots)
+                for minor, interpreter in interpreters
+            ]
+            for future in (native, *lanes):
+                future.result()
+        self.attempt("source/clean-cut", clean_cut, self.args.commit)
+        emit(self.outcomes.summary())
+        require(not self.outcomes, "one or more qualification steps failed or were blocked")
 
 
 def sha256(path):
@@ -1674,6 +1967,13 @@ def inventory(installed_supplements=False):
         print(f"rehearsal/{spec.name}:", *spec.args)
 
 
+def shares_state(earlier, spec):
+    """Whether ``spec`` continues or restores a database ``earlier`` wrote."""
+    written = {db for _, db in (*earlier.databases, *earlier.dsns)} - {"postgres"}
+    read = {db for _, db in (*spec.databases, *spec.dsns)} | {spec.restore_from}
+    return bool(written & read)
+
+
 def postgres_rehearsal(selector):
     """Return the native PostgreSQL phase and the checks a selector needs.
 
@@ -1734,6 +2034,7 @@ def rehearse(args, env, spec):
             record["checks"] = [check.name for check in checks]
             persistent, minio = POSTGRES_PHASES[phase]
             gate.native_postgres(phase, checks, persistent=persistent, minio=minio)
+            require(not gate.outcomes, gate.outcomes.summary())
         else:
             gate.check("rehearsal", spec)
         clean_cut(args.commit)
@@ -1746,6 +2047,110 @@ def rehearse(args, env, spec):
         temporary = manifest.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, indent=2) + "\n")
         temporary.replace(manifest)
+
+
+def soak(args, env, specs):
+    """Diagnostic only: run installed journeys repeatedly and concurrently under CPU load.
+
+    Each run gets its own evidence and scratch directory. The result is a
+    failure rate for diagnosing timing-sensitive journeys; it is never
+    qualification evidence and never changes a gate verdict.
+    """
+    clean_cut(args.commit)
+    wheel = outside(args.wheel)
+    require(sha256(wheel) == args.wheel_sha256, "soak wheel digest differs")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=f"soak-{args.commit[:8]}-", dir=args.out_dir))
+    print(f"Soak evidence (diagnostic, not qualification evidence): {out}", flush=True)
+    record = {
+        "schema_version": 1,
+        "scope": "soak-diagnostic",
+        "qualification_evidence": False,
+        "source": args.commit,
+        "wheel": wheel.name,
+        "wheel_sha256": args.wheel_sha256,
+        "runs_per_selector": args.soak_runs,
+        "concurrent_runs": args.soak_jobs,
+        "cpu_load_processes": args.soak_load,
+        "selectors": {},
+        "status": "incomplete",
+    }
+    manifest = out / "soak.json"
+
+    def save():
+        temporary = manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=2) + "\n")
+        temporary.replace(manifest)
+
+    save()
+    results = {spec.name: [] for spec in specs}
+    lock = threading.Lock()
+
+    def one(spec, index):
+        run = out / f"{spec.name}-{index:03d}"
+        run.mkdir()
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="rf-soak-", dir=args.tmp_dir) as scratch:
+            gate = Gate(args, run, env | {"TMPDIR": scratch})
+            try:
+                gate.installed_check(args.rehearsal_python, run, wheel, args.wheel_sha256, spec)
+                error = None
+            except subprocess.CalledProcessError as failure:
+                error = f"child exited with status {failure.returncode}"
+            except GATE_ERRORS as failure:
+                error = f"{type(failure).__name__}: {failure}"
+        with lock:
+            results[spec.name].append({
+                "run": index, "passed": error is None, "error": error,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "log": str(run / f"{spec.name}.log"),
+            })
+
+    burners = [
+        subprocess.Popen((sys.executable, "-I", "-c", "while True: pass"),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(args.soak_load)
+    ]
+    try:
+        with ThreadPoolExecutor(max_workers=args.soak_jobs) as pool:
+            for future in [pool.submit(one, spec, index)
+                           for index in range(1, args.soak_runs + 1) for spec in specs]:
+                future.result()
+    finally:
+        for burner in burners:
+            burner.kill()
+        for burner in burners:
+            burner.wait()
+        for name, runs in results.items():
+            runs.sort(key=lambda run: run["run"])
+            failed = sum(not run["passed"] for run in runs)
+            record["selectors"][name] = {
+                "runs": len(runs), "failed": failed,
+                "failure_rate": round(failed / len(runs), 4) if runs else None, "results": runs,
+            }
+        record["wheel_unchanged"] = sha256(wheel) == args.wheel_sha256
+        record["status"] = "complete"
+        save()
+    for name, summary in record["selectors"].items():
+        emit(f"soak {name}: {summary['failed']}/{summary['runs']} failed "
+             f"(failure rate {summary['failure_rate']:.2%}) with {args.soak_jobs} concurrent runs "
+             f"and {args.soak_load} CPU burners")
+    require(record["wheel_unchanged"], "wheel changed during soak")
+    return 1 if any(summary["failed"] for summary in record["selectors"].values()) else 0
+
+
+BROWSER_PROBE = (
+    "import os, sys\n"
+    "assert sys.version_info[:2] == (3, 14)\n"
+    "from playwright.sync_api import sync_playwright\n"
+    "with sync_playwright() as playwright:\n"
+    "    browser = playwright.chromium.launch(\n"
+    "        executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE'))\n"
+    "    page = browser.new_page()\n"
+    "    page.set_content('<p>ready</p>')\n"
+    "    assert page.inner_text('p') == 'ready'\n"
+    "    browser.close()\n"
+)
 
 
 def preflight(args, env):
@@ -1787,12 +2192,18 @@ def preflight(args, env):
         )
     if args.local_hij_browser:
         require(args.local_hij_browser.is_absolute(), "provide an absolute Playwright interpreter")
+        # Launch the browser the H/I/J checks use, so a missing Playwright
+        # browser build fails here in seconds rather than hours later.
+        subprocess.run([args.local_hij_browser, "-I", "-c", BROWSER_PROBE], env=env, check=True)
+        # The web app's browser checks inject axe-core from web/app/node_modules,
+        # which a clean cut does not carry. Install the locked packages from the
+        # npm cache (no network, no install scripts); node_modules is ignored.
         subprocess.run(
-            [args.local_hij_browser, "-I", "-c",
-             "import sys; import playwright.sync_api; assert sys.version_info[:2] == (3, 14)"],
-            env=env,
-            check=True,
+            ["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
+            cwd=ROOT / "web/app", env=env, check=True,
         )
+        require((ROOT / "web/app/node_modules/axe-core/axe.min.js").is_file(),
+                "npm ci did not provide axe-core for the web app browser checks")
         subprocess.run([*MAPPED_ROLES, "true"], env=env, check=True)
     return interpreters
 
@@ -1839,10 +2250,30 @@ def main(argv=None):
     )
     parser.add_argument(
         "--installed-jobs",
-        choices=(1, 2),
         type=int,
-        default=os.environ.get("RUSTFLOW_INSTALLED_JOBS"),
-        help="SQLite pool limit per lane (default: 1 with parallel lanes, 2 with serial lanes)",
+        default=os.environ.get("RUSTFLOW_INSTALLED_JOBS", 2),
+        help=f"journey workers per lane, 1 to {MAX_INSTALLED_JOBS} (default: 2)",
+    )
+    parser.add_argument(
+        "--cpus", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_CPUS", max(1, len(os.sched_getaffinity(0)) // 2))),
+        help="pin the gate and its children to this many CPUs (default: half of those available)",
+    )
+    parser.add_argument(
+        "--cargo-jobs", type=int,
+        default=int(os.environ["RUSTFLOW_QUALIFY_CARGO_JOBS"]) if "RUSTFLOW_QUALIFY_CARGO_JOBS" in os.environ
+        else None,
+        help="Cargo build jobs for every gate build (default: --cpus)",
+    )
+    parser.add_argument(
+        "--test-threads", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_TEST_THREADS", DEFAULT_TEST_THREADS)),
+        help="default libtest threads where a check does not pin its own "
+             f"(default: {DEFAULT_TEST_THREADS})",
+    )
+    parser.add_argument(
+        "--reduced-priority", action="store_true",
+        help="run gate commands under nice 12 and idle I/O priority (off by default)",
     )
     installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
     native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE} | {
@@ -1851,14 +2282,37 @@ def main(argv=None):
     selectors = installed_selectors | native_selectors
     parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
                         help="run one selector from --list; yields focused evidence only")
-    parser.add_argument("--wheel", type=Path, help="retained external wheel for an installed rehearsal")
+    parser.add_argument(
+        "--soak", metavar="JOURNEY[,JOURNEY...]",
+        help="diagnostic only: run installed journeys repeatedly and concurrently under CPU "
+             "load against --wheel and report each failure rate; never qualification evidence",
+    )
+    parser.add_argument("--soak-runs", type=int, default=20, help="runs per soaked journey (default: 20)")
+    parser.add_argument("--soak-jobs", type=int, default=4,
+                        help=f"concurrent soak runs, 1 to {MAX_INSTALLED_JOBS} (default: 4)")
+    parser.add_argument("--soak-load", type=int, default=(os.cpu_count() or 2) // 2,
+                        help="busy-loop CPU burner processes during the soak (default: half the CPUs)")
+    parser.add_argument("--wheel", type=Path, help="retained external wheel for an installed rehearsal or soak")
     parser.add_argument("--wheel-sha256")
     parser.add_argument("--rehearsal-python", default=sys.executable)
     args = parser.parse_args(argv)
     if args.list:
         inventory(args.installed_supplements)
         return 0
-    if args.rehearse:
+    soaked = []
+    if args.soak:
+        soaked = args.soak.split(",")
+        unknown = [name for name in soaked if name not in installed_selectors]
+        if unknown or len(set(soaked)) != len(soaked):
+            parser.error(f"--soak takes distinct installed journeys from --list: {', '.join(unknown)}")
+        if args.rehearse or args.release or args.local_hij_browser or args.installed_supplements:
+            parser.error("a soak cannot be combined with a rehearsal or qualification options")
+        if not args.wheel or not re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256 or ""):
+            parser.error("a soak requires --wheel and its full --wheel-sha256")
+        if args.soak_runs < 1 or args.soak_load < 0 or not 1 <= args.soak_jobs <= MAX_INSTALLED_JOBS:
+            parser.error(f"--soak-runs must be positive, --soak-load non-negative "
+                         f"and --soak-jobs 1 to {MAX_INSTALLED_JOBS}")
+    elif args.rehearse:
         if args.release or args.local_hij_browser or args.installed_supplements:
             parser.error("a rehearsal cannot be combined with qualification options")
         if args.rehearse in installed_selectors:
@@ -1867,17 +2321,26 @@ def main(argv=None):
         elif args.wheel or args.wheel_sha256:
             parser.error("native rehearsal builds the exact checkout and takes no wheel")
     elif args.wheel or args.wheel_sha256:
-        parser.error("--wheel and --wheel-sha256 are only for an installed rehearsal")
-    builds_native = args.rehearse not in installed_selectors
+        parser.error("--wheel and --wheel-sha256 are only for an installed rehearsal or soak")
+    builds_native = not soaked and args.rehearse not in installed_selectors
     if not args.commit or not args.out_dir or (builds_native and not args.cargo_target_dir):
         parser.error(
             "commit, --out-dir and --cargo-target-dir are required (unless --list)"
         )
-    # argparse does not check choices for string defaults passed via environment variables.
-    if args.installed_jobs is None:
-        args.installed_jobs = 1 if args.python_jobs == 2 else 2
-    elif args.installed_jobs not in (1, 2):
-        parser.error("--installed-jobs must be 1 or 2")
+    # argparse does not convert string defaults passed via environment variables.
+    try:
+        args.installed_jobs = int(args.installed_jobs)
+    except ValueError:
+        args.installed_jobs = 0
+    if not 1 <= args.installed_jobs <= MAX_INSTALLED_JOBS:
+        parser.error(f"--installed-jobs must be 1 to {MAX_INSTALLED_JOBS}")
+    available = len(os.sched_getaffinity(0))
+    if not 1 <= args.cpus <= available:
+        parser.error(f"--cpus must be 1 to {available}")
+    if args.cargo_jobs is None:
+        args.cargo_jobs = args.cpus
+    if args.cargo_jobs < 1 or args.test_threads < 1:
+        parser.error("--cargo-jobs and --test-threads must be positive")
     if args.pg_major < POSTGRES_MAJOR:
         parser.error(f"--pg-major must be at least {POSTGRES_MAJOR}")
     try:
@@ -1902,12 +2365,12 @@ def main(argv=None):
             }
             env.update(
                 TMPDIR=str(args.tmp_dir),
-                CARGO_BUILD_JOBS="2",
+                CARGO_BUILD_JOBS=str(args.cargo_jobs),
                 CARGO_INCREMENTAL="0",
-                RUST_TEST_THREADS="2",
+                RUST_TEST_THREADS=str(args.test_threads),
                 RUSTFLOW_QUALIFY_PG_MAJOR=str(args.pg_major),
             )
-            if not args.rehearse:
+            if not (args.rehearse or soaked):
                 interpreters = preflight(args, env)
         # A reused Cargo target can retain newer fixtures when an older
         # checkout has earlier source mtimes. Keep cache reuse within one cut.
@@ -1917,9 +2380,14 @@ def main(argv=None):
                 CARGO_TARGET_DIR=str(target),
                 CARGO_BUILD_BUILD_DIR=str(target / "build"),
             )
+        if soaked:
+            return soak(args, env, [installed_selectors[name] for name in soaked])
         if args.rehearse:
             rehearse(args, env, selectors[args.rehearse])
             return 0
+        # Before any gate thread starts: threads and children inherit it.
+        cpus = gate_cpus(args.cpus)
+        os.sched_setaffinity(0, cpus)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         out = Path(
             tempfile.mkdtemp(
@@ -1929,19 +2397,15 @@ def main(argv=None):
         print(
             f"Exact cut: {args.commit}\nEvidence: {out}\n"
             f"Native build cache: {target}\n"
-            f"Python lane limit: {args.python_jobs}\nSQLite pool limit per lane: {args.installed_jobs}",
+            f"Python lane limit: {args.python_jobs}\nJourney workers per lane: {args.installed_jobs}\n"
+            f"Gate CPUs: {len(cpus)} ({cpu_ranges(cpus)}); "
+            f"Cargo jobs: {args.cargo_jobs}; default test threads: {args.test_threads}; "
+            f"reduced priority: {'on' if args.reduced_priority else 'off'}",
             flush=True,
         )
         with timed("qualification"):
             Gate(args, out, env).run(interpreters)
-    except (
-        AssertionError,
-        OSError,
-        ValueError,
-        KeyError,
-        subprocess.SubprocessError,
-        zipfile.BadZipFile,
-    ) as error:
+    except GATE_ERRORS as error:
         print(f"qualification failed: {error}", file=sys.stderr)
         return 1
     return 0
