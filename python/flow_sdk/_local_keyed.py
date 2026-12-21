@@ -16,7 +16,7 @@ def declaration(source, tasks, leaf):
     if not _identifier(leaf):
         raise ValueError("keyed_child must name a plain Python leaf function")
     if len(tasks) != 1:
-        raise ValueError("keyed_child requires one ordinary JSON producer")
+        raise ValueError("keyed_child requires one plain JSON producer")
     producer = next(iter(tasks))
     codec = producer.get("output_codec", {})
     if (

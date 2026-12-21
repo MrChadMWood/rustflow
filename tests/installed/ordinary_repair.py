@@ -285,7 +285,7 @@ assert seed.returncode == 1
 assert json.loads(seed.stdout)['tasks']['D']['status'] == 'succeeded'
 before = Path('source-imports').read_bytes()
 next(task for task in frame['tasks'] if task['name'] == 'D')['after'] = ['A']
-invalid = b'invalid version-1 ordinary DAG request'
+invalid = b'invalid version-1 DAG request'
 refused = native(['run', '--db', target])
 assert refused.returncode == 2 and not refused.stdout and invalid in refused.stderr
 frame['repair_source'] = edit.read_text(encoding='utf-8')

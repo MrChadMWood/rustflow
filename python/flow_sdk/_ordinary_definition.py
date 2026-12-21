@@ -19,7 +19,7 @@ def _digest(data):
 
 def _candidate(source, snapshot):
     if type(source) is not str or len(source) > local._SOURCE_LIMIT or _FOOTER in source:
-        raise ValueError("expected original ordinary config implementation source")
+        raise ValueError("expected original config implementation source")
     lowered = _lower(snapshot, source)
     code, tasks = local._plan(lowered, allow_assets=False)
     json_v1 = descriptor("json")
@@ -52,7 +52,7 @@ def _prepare(source, snapshot, proposal_json):
     """Check the entire passive proposal and return canonical Definition and worker source bytes.
 
     No import/evaluation of the implementation and no recovery or store access.
-    The ordinary run must use the returned source as-is, without another config
+    The run must use the returned source as-is, without another config
     lowering. Preserve these bytes for exact resume, not the factory invocation.
     """
     lowered, code, tasks = _candidate(source, snapshot)
@@ -76,14 +76,14 @@ def _prepare(source, snapshot, proposal_json):
     except (ValueError, RecursionError):
         matches = False
     if not matches:
-        raise ValueError("Definition does not match the ordinary config plan")
+        raise ValueError("Definition does not match the config plan")
 
     # Native retains the ordinary plan revision, which covers this marker as
     # part of the exact worker source. This is not a native Definition record.
     worker_source = f"{lowered}\n{_FOOTER}{_digest(_DOMAIN + canonical)}\n"
     _, worker_tasks = local._plan(worker_source, allow_assets=False)
     if worker_tasks != tasks:
-        raise ValueError("Definition provenance changed the ordinary plan declarations")
+        raise ValueError("Definition provenance changed the plan declarations")
     local._encode({
         "version": 1, "source": worker_source,
         "tasks": local._task_entries(tasks), "artifacts": True,

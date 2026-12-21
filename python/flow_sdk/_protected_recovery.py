@@ -371,7 +371,7 @@ def reconcile_once(
     reason: str,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any]:
-    """Record the confirmed result of a held ordinary once-only task without running it.
+    """Record the confirmed result of a held once-only task without running it.
 
     ``native_db`` is the owner-private Linux SQLite path or a
     ``PostgresRecoverySocket``. ``value`` (None, a
@@ -421,7 +421,7 @@ def once_reconciliation_history(
     incarnation: str | None = None,
     native_executable: str | os.PathLike[str] = "flow",
 ) -> dict[str, Any] | None:
-    """Read how a held ordinary once task was completed without re-execution.
+    """Read how a held once-only task was completed without re-execution.
 
     The record is an operator reconciliation, or the original's adoption of
     its deliberate replacement's accepted result. It grants nothing. A

@@ -348,7 +348,7 @@ producers:
         original = self.source.read_text(encoding="utf-8")
         self.source.write_text(original.replace("return 42", "return 91"), encoding="utf-8")
         before_mismatch = self.authority()
-        self.assertIn(b"resume plan does not match the retained ordinary DAG", self.cli("resume", 2))
+        self.assertIn(b"resume plan does not match the retained DAG", self.cli("resume", 2))
         self.assertEqual(self.authority(), before_mismatch)
         self.source.write_text(original, encoding="utf-8")
 

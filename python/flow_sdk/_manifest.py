@@ -1,4 +1,4 @@
-"""Adapt a passive native manifest to the ordinary declaration model.
+"""Adapt a passive native manifest to the task declaration model.
 
 The public adapter supplies module loading; this module controls when it is used.
 """

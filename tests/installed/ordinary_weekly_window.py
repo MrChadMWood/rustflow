@@ -42,7 +42,7 @@ def total(opening, early, late, reference):
     return early + late + reference
 """
 BINDING = "ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH"
-RETAINED = "resume plan does not match the retained ordinary DAG"
+RETAINED = "resume plan does not match the retained DAG"
 PUBLICATION_SOURCE = SOURCE.replace(
     '@task(inputs={"opening"', '@task(assets=["daily:total", "summary:total"], inputs={"opening"'
 ).replace(

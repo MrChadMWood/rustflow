@@ -119,7 +119,7 @@ def journey(cwd, python, env):
     require(receipts.keys() == {"configuration"}, "wrong initial receipts")
     before = db_snapshot(db, ignore_empty_wal=True)
     refuse("resume", dict(VALUES, count=VALUES["count"] - 1),
-           b"resume plan does not match the retained ordinary DAG")
+           b"resume plan does not match the retained DAG")
     require(not effect.exists() and db_snapshot(db, ignore_empty_wal=True) == before
             and blob.read_bytes() == data and source.read_bytes() == CONSUMER.encode(),
             "changed snapshot ran work or altered the original plan, CAS or DB")

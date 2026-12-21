@@ -188,7 +188,7 @@ def publish_indexed_segment(directory, registration, events, *, locator,
                             previous_head=None, seal=False, maximum_bytes=1024):
     """Publish bounded frames, immutable Manifest, then conditional owned head.
 
-    This is ordinary producer-side code, not a receipt or native projector.
+    This is plain producer-side code, not a receipt or native projector.
     Each events member is (exact_event_bytes, optional_event_id, optional_u64_order).
     A crashed publisher releases the kernel lock; retry from the exact retained
     head, using a fresh locator for unpublished work. Corrections after closure

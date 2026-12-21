@@ -832,7 +832,7 @@ class RequiredInputWindow:
 class PredecessorGroup:
     """Assert a finite mapped DAG's native predecessor completeness.
 
-    Paths reference ordinary tasks; this declaration creates no tasks or seeds.
+    Paths reference tasks; this declaration creates no tasks or seeds.
     Native admission independently proves the pinned relation at the original cut.
     Construction alone proves neither registered roots nor execution authority.
     """
@@ -1471,7 +1471,7 @@ class _DeclaredAsset:
 def external_asset(
     *, key: AssetKey, reference: dict[str, Any], scope: dict[str, Any] | None = None
 ) -> _DeclaredAsset:
-    """Declare external metadata; ordinary authorized task code performs any read."""
+    """Declare external metadata; authorized task code performs any read."""
     fields = {
         "namespace",
         "account_scope",
@@ -1868,7 +1868,7 @@ def graph_asset(
     inputs=None,
     scope=None,
 ):
-    """Declare one asset produced by a finite ordinary task graph.
+    """Declare one asset produced by a finite task graph.
 
     Return an OutputRef owned by the new graph. Multiple terminal task ports
     retain their complete native footprint; this export names only one asset.

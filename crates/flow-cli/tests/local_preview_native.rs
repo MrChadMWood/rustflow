@@ -334,7 +334,7 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         output.stderr,
-        b"flow-local: invalid version-1 ordinary DAG request\n"
+        b"flow-local: invalid version-1 DAG request\n"
     );
     let incarnation = store.deployment().incarnation.clone();
     assert!(store.local_preview_recovery_status().is_err());
@@ -1208,7 +1208,7 @@ fn postgres_validates_manifest_before_connecting_and_bounds_startup() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         output.stderr,
-        b"flow-local: invalid version-1 ordinary DAG request\n"
+        b"flow-local: invalid version-1 DAG request\n"
     );
     assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
 

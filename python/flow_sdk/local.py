@@ -4766,10 +4766,10 @@ def _materialization_report(
 # Fixed engine refusals that precede any store or artifact store write, or
 # whose single create-only transaction wrote nothing.
 _PLACEMENT_REFUSALS = (
-    "invalid ordinary placement configuration",
+    "invalid placement configuration",
     "could not confirm placement activation; inspect the current revision and check "
     "the exact source and capability requirements",
-    "configured placement supports ordinary scalar/control, managed objects (built-in JSON, "
+    "configured placement supports scalar/control tasks, managed objects (built-in JSON, "
     "trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or "
     "dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone "
     "producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
@@ -4779,7 +4779,7 @@ _PLACEMENT_CAPACITY = (
     "offline capacity: no online compatible profile for ",
 )
 _PLACEMENT_EXPLAINED = (
-    "invalid ordinary placement configuration: ",
+    "invalid placement configuration: ",
     "impossible configuration: owned domain ",
 )
 _PLACEMENT_EXPLANATION_LIMIT = 1 << 16

@@ -516,7 +516,7 @@ def check_owned_domain(journey):
     del mixed["domains"]["ingest"]
     check_refused_before_store(
         case, "mixed shared and owned tasks", mixed,
-        "invalid ordinary placement configuration: owned domains must assign every task to "
+        "invalid placement configuration: owned domains must assign every task to "
         "exactly one domain: task extract is in no domain; owned mode has no shared tasks, so "
         "add each task to one domain or omit domains for shared mode")
     doubled = owned_configuration()

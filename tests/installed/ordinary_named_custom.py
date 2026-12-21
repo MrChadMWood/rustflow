@@ -250,7 +250,7 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
     if not yaml and failure is None:
         invoke("native refusal of a substituted origin pin",
                [python, "-I", "-c", BYPASS, source, db, cas], code=2,
-               error="invalid version-1 ordinary DAG request")
+               error="invalid version-1 DAG request")
         policy = root / "placement.json"
         policy.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
         invoke("configured custom named refusal",

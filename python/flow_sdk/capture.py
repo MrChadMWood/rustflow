@@ -25,24 +25,24 @@ def orders_snapshot():
     """Select the stock orders reader in ``flow capture ordinary-poll``.
 
     Source access and completion are issued by a separate private owner plan.
-    Calling this marker as an ordinary Python function grants no authority.
+    Calling this marker as a plain Python function grants no authority.
     """
-    raise RuntimeError("orders_snapshot requires an owner-issued ordinary capture")
+    raise RuntimeError("orders_snapshot requires an owner-issued capture")
 
 
 def sealed_json_rows():
     """Select the sealed local JSON rows reader under a private owner plan."""
-    raise RuntimeError("sealed_json_rows requires an owner-issued ordinary capture")
+    raise RuntimeError("sealed_json_rows requires an owner-issued capture")
 
 
 def _read_declaration(path):
     from .local import _SOURCE_LIMIT, _read_regular_file
 
-    source = _read_regular_file(path, _SOURCE_LIMIT, "ordinary capture declaration")
+    source = _read_regular_file(path, _SOURCE_LIMIT, "capture declaration")
     try:
         actual = ast.dump(ast.parse(source.decode("utf-8")))
     except (ValueError, SyntaxError, RecursionError):
-        raise ValueError("invalid ordinary capture declaration") from None
+        raise ValueError("invalid capture declaration") from None
     for marker, declaration in (
         ("python-declaration", _ORDERS_DECLARATION),
         ("sealed-json-declaration", _SEALED_JSON_DECLARATION),
@@ -50,4 +50,4 @@ def _read_declaration(path):
         if actual == ast.dump(ast.parse(declaration)):
             # Pass the checked bytes, not a path to reopen after claim.
             return marker, source
-    raise ValueError("ordinary capture requires a standalone stock orders or sealed JSON rows declaration")
+    raise ValueError("capture requires a standalone stock orders or sealed JSON rows declaration")

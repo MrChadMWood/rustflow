@@ -253,7 +253,7 @@ record("late_return")
     graph.write()
     require(not graph.command(
         "reject changed hook on resume", [graph.flow, "resume", *graph.source_args, *graph.storage],
-        code=2, error="resume plan does not match the retained ordinary DAG",
+        code=2, error="resume plan does not match the retained DAG",
     ).strip(), "changed hook returned a report")
     require(graph.read() == retained, "changed hook modified accepted history")
     graph.python, graph.yaml = exact, exact_manifest

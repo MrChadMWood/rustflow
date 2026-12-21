@@ -136,7 +136,7 @@ def journey(cwd, flow, env, prepared):
     for alternative in alternatives:
         substitute.write_bytes(alternative)
         refuse(flow, cwd, env, ["resume", substitute, *storage],
-               b"resume plan does not match the retained ordinary DAG")
+               b"resume plan does not match the retained DAG")
         require(not effect.exists() and db_snapshot(db, ignore_empty_wal=True) == before
                 and set(cas.rglob("*")) == paths and blob.read_bytes() == data,
                 "plan refusal changed the store or ran the consumer")

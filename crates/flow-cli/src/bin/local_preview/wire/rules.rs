@@ -734,7 +734,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "YAML trigger rules require ordinary run or resume",
+        message: "YAML trigger rules require flow run or resume",
         hint: "run or resume the YAML DAG",
         check: |i| {
             let s = sdk(i)?;
@@ -749,7 +749,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "YAML retry policy requires ordinary run or resume",
+        message: "YAML retry policy requires flow run or resume",
         hint: "run or resume the YAML DAG",
         check: |i| {
             let s = sdk(i)?;
@@ -1059,7 +1059,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "all_done and ordinary hooks require unconfigured scalar run or resume on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)",
+        message: "all_done and on_success/on_failure hooks require unconfigured scalar run or resume on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)",
         hint: "run without placement or an artifact root, or remove the trigger rule",
         check: |i| {
             let s = sdk(i)?;
@@ -2480,7 +2480,7 @@ pub fn malformed() -> Diagnostic {
         code: "PLAN_MALFORMED",
         task: None,
         path: String::new(),
-        message: "the request is not one bounded version-1 ordinary plan object",
+        message: "the request is not one bounded version-1 plan object",
         hint: "rebuild the plan with the installed SDK",
         kind: Kind::Contract,
     }

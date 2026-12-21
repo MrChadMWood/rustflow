@@ -372,7 +372,7 @@ def check_placed_parent(case):
              "--artifact-root", case.cas]
     for target_args in (["--dry-run"], ["--db", target]):
         assert not case.cli("placed YAML parent refuses selection", *rerun, *target_args,
-                            code=2, error="configured placement supports ordinary scalar/control").strip()
+                            code=2, error="configured placement supports scalar/control tasks").strip()
         assert case.snapshot() == before and not list(case.cwd.glob("linked.sqlite*"))
         case.effects("a_producer", "b_held", "late_return", "z_consumer", "zz_independent")
 

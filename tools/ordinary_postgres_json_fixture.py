@@ -140,7 +140,7 @@ def pre_endpoint_controls(journey, native, python, source, cas):
         execution = ["--python", python, "--workers", "1"]
         # Admission-table refusals report their diagnostic code; the linked
         # repair preflight keeps the contract message.
-        contract = "invalid version-1 ordinary DAG request"
+        contract = "invalid version-1 DAG request"
         for cmd, args, fields, update, error in (
             ("run", ["--postgres"], {}, {}, "OBJECTS_WITHOUT_STORAGE"),
             ("resume", ["--postgres"], {}, {}, "OBJECTS_WITHOUT_STORAGE"),

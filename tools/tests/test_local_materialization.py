@@ -943,7 +943,7 @@ class LocalMaterialization(unittest.TestCase):
             for diagnostic in (
                 "impossible configuration: no compatible profile for produce",
                 "offline capacity: no online compatible profile for produce",
-                "invalid ordinary placement configuration",
+                "invalid placement configuration",
             ):
                 run.return_value = subprocess.CompletedProcess(
                     [], 2, b"", f"flow-local: {diagnostic}\n".encode()

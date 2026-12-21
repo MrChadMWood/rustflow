@@ -105,7 +105,7 @@ def resolved():
 
 
 CONTRADICTION = (
-    "invalid ordinary placement configuration: contradictory routes: "
+    "invalid placement configuration: contradictory routes: "
     "task extract: group ingestion routes it to [extractor] and group pipeline routes it to "
     "[extractor, loader]; task load: group loading routes it to [loader] and group pipeline "
     "routes it to [extractor, loader]; task report: group loading routes it to [loader] and "
@@ -113,7 +113,7 @@ CONTRADICTION = (
     "task to resolve the overlap explicitly"
 )
 STRICT = (
-    "invalid ordinary placement configuration: missing strict route coverage: no task or "
+    "invalid placement configuration: missing strict route coverage: no task or "
     "group route for load, report; add task_routes or group_routes entries, or omit "
     "strict_routes for shared mode"
 )

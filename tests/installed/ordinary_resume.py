@@ -307,7 +307,7 @@ def check_resume(root, flow, storage, env, invoke, snapshot, *, route):
         )
         refuse(
             f"refuse changed {path.name}", resume,
-            "resume plan does not match the retained ordinary DAG",
+            "resume plan does not match the retained DAG",
         )
         if route == "yaml_sdk":
             refuse(f"SDK refuses changed {path.name}", continuation)

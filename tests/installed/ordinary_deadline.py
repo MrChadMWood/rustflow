@@ -580,7 +580,7 @@ def check_preflight(journey, site_packages, parent):
         )
         require(
             result.returncode == 2 and not result.stdout
-            and result.stderr == "flow-local: invalid version-1 ordinary DAG request\n",
+            and result.stderr == "flow-local: invalid version-1 DAG request\n",
             "native deadline mismatch was not refused",
         )
         require(

@@ -166,7 +166,7 @@ def check_journey(root, flow, python, env, pg=None):
     source.write_bytes(drifted)
     refuse_rerun(
         "sibling declaration drift with requested key still present", single,
-        "rerun source does not match the retained ordinary DAG",
+        "rerun source does not match the retained DAG",
     )
     source.write_bytes(exact)
     repair = cwd / "repair.py"

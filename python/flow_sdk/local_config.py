@@ -1,4 +1,4 @@
-"""Checked nonsecret configuration for ordinary local SQLite execution."""
+"""Checked nonsecret configuration for local SQLite execution."""
 
 from dataclasses import dataclass
 from hashlib import sha256

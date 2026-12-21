@@ -158,7 +158,7 @@ def exercise(root, flow, environment):
     require(inline["graph_revision"] == original["graph_revision"], inline)
     require(inline["window_pin"] != original["window_pin"], inline)
     wrong = run("resume-window", original_db, graph, inline, status=None)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong.stderr)
     require(state(original_db) == (identity, initial_attempts, accepted), "inline profile reached a claim")
     write(profile, old_profile)
 
@@ -179,7 +179,7 @@ def exercise(root, flow, environment):
     require({row["utc_seconds"] for row in fresh["required_inputs"]} ==
             {row["utc_seconds"] for row in new_members}, fresh)
     wrong = run("resume-window", original_db, fresh_graph, fresh, status=None)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong.stderr)
     require(state(original_db) == (identity, initial_attempts, accepted), "successor reached an old run claim")
 
     run("run-window", fresh_db, fresh_graph, fresh)
@@ -252,7 +252,7 @@ def exercise(root, flow, environment):
     for field in ("source_space_revision", "mapping_relation_revision", "window_pin", "plan_revision"):
         require(reintroduced[field] != fresh[field], (field, reintroduced))
     wrong = run("resume-window", fresh_db, fresh_graph, reintroduced, status=None)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong.stderr)
     require(state(fresh_db) == fresh_state, "reintroduction reached a claim on the additive run")
     reintroduced_db = root / "reintroduced.sqlite"
     run("run-window", reintroduced_db, fresh_graph, reintroduced)

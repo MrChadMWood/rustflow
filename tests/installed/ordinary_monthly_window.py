@@ -212,7 +212,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     run(success, status=None)
     write(alternate)
     wrong = resume(success, status=None, expected=alternate_binding)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong.stderr)
     require(state(success) == (incarnation, receipts) and attempts(success) == initial_attempts,
             "refused resume changed the original run or claimed a task")
     write(declaration)
@@ -385,7 +385,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     for profile_revision, alternate in ((changed_exact, exact_alternate), (changed_window, window_alternate)):
         write(profile_revision)
         wrong = mixed_run("resume-window", db, status=None, expected=alternate)
-        require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+        require("resume plan does not match the retained DAG" in wrong.stderr, wrong.stderr)
         require(state(db) == (incarnation, accepted) and attempts(db) == initial_attempts,
                 "a newly valid pin reached a claim")
     write(mixed_profile)
@@ -498,7 +498,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
     write(mapped_profile)
     wrong = mixed_run("resume-window", db, status=None, expected=mapped)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong.stderr)
     require(state(db) == (incarnation, accepted) and attempts(db) == initial_attempts, wrong.stderr)
     write(side_profile)
     mixed_run("resume-window", db, expected=side_binding)
@@ -635,12 +635,12 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     require(alternate_day["plan_revision"] != publication["plan_revision"], alternate_day)
     wrong = publish("resume-window", civil, "--incarnation", civil_incarnation,
                     expected=alternate_day, status=None)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong)
     wrong = inspect(civil, civil_incarnation, expected=alternate_day, status=None)
     require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong)
     write(publication_profile)
     wrong = publish("resume-window", civil, "--incarnation", incarnation, status=None)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong)
     require(attempts(civil) == root_attempts, "crossed resume changed attempts")
     require(json.loads(inspect(civil, civil_incarnation, expected=publication).stdout) == stopped, stopped)
 
@@ -710,7 +710,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     failed_attempts = attempts(failed_civil)
     require([row[0] for row in failed_attempts] == ["first_hour", "second_hour", "side"], failed_cut)
     wrong = publish("resume-window", failed_civil, "--incarnation", civil_incarnation, status=None)
-    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong)
+    require("resume plan does not match the retained DAG" in wrong.stderr, wrong)
     failed_resume = publish("resume-window", failed_civil, "--incarnation", failed_incarnation, status=1)
     require(failed_resume.stdout == failed_run.stdout and attempts(failed_civil) == failed_attempts,
             "resume changed the original failed-input disposition")
@@ -1078,7 +1078,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
                 # the correct newer pins to the wrong retained database.
                 for expected, diagnostic in (
                     (triple, "ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH"),
-                    (fresh, "resume plan does not match the retained ordinary DAG"),
+                    (fresh, "resume plan does not match the retained DAG"),
                 ):
                     response = paired_run("resume-window", target, store, "--incarnation", identity,
                                           expected=expected, status=None)

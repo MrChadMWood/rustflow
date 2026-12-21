@@ -1071,9 +1071,9 @@ fn project_with_invocations(
         } else if supplied_inputs.is_some() {
             "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
         } else if exact_receipt_lineage {
-            "Exact accepted task receipts and supplied DATA bindings for one ordinary revision. Actual reads, asset-version lineage, checks and schemas not evaluated."
+            "Exact accepted task receipts and supplied DATA bindings for one revision. Actual reads, asset-version lineage, checks and schemas not evaluated."
         } else if exact_ancestry {
-            "Supplied DATA ancestry for one exact ordinary attempt. Actual reads, general lineage, checks and schemas not evaluated."
+            "Supplied DATA ancestry for one exact attempt. Actual reads, general lineage, checks and schemas not evaluated."
         } else {
             "Native lineage, checks and schemas not evaluated."
         },

@@ -229,7 +229,7 @@ def exercise(journey, postgres):
     source.write_text(SOURCE.replace("limit: int = 12", "limit: int = 13"), encoding="utf-8")
     before = snapshot()
     flow("reject changed resource config", "resume", source, *storage, code=2,
-         error="resume plan does not match the retained ordinary DAG")
+         error="resume plan does not match the retained DAG")
     require(snapshot() == before and (cwd / "events").read_text().splitlines() == events,
             "changed resource config affected the retained run")
     source.write_text(SOURCE, encoding="utf-8")

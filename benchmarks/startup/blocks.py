@@ -103,7 +103,7 @@ def _validate_primary(row):
                     '\nflow help|version --json --startup-observation'))
                 or not text.endswith((
                     'current health NOT_EVALUATED.\n',
-                    'HTTP plan pages remain ordinary-workflow archives, not saved-plan inspection. '
+                    'HTTP plan pages remain workflow archives, not saved-plan inspection. '
                     'See docs/formats/bound-workflow-plans.md.\n',
                 ))):
             raise ValueError('INVALID_PRIMARY_HELP')

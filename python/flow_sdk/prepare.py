@@ -709,7 +709,7 @@ def prepare_yaml(
     source_locations=False,
     blueprint_registry=None,
 ):
-    """Prepare native-parsed YAML plus explicit ordinary task implementations.
+    """Prepare native-parsed YAML plus explicit task implementations.
 
     Original YAML is retained as entry data. Explicit source_locations also retains
     a known-source resource and native task-key anchors, spending the same quota.

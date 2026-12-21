@@ -1,4 +1,4 @@
-"""Local blueprint declarations; construction is ordinary SDK graph building.
+"""Local blueprint declarations; construction is plain SDK graph building.
 
 Registries contain data, never discovered entry points. Inspection does not import
 implementations. Native captured-source binding is required before proposals can
@@ -116,7 +116,7 @@ def _json_copy(value, budget):
 
 
 class _ExpansionGraph(a.DAG):
-    """Private preparation for one expansion, using ordinary DAG operations.
+    """Private preparation for one expansion, using plain DAG operations.
 
     Only mutable graph containers are detached. Tokens, task declarations and
     existing public references keep their identities. New references are tracked

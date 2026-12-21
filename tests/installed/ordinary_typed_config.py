@@ -167,7 +167,7 @@ def journey(cwd, flow, env):
     )
     require(
         rejection.returncode == 2 and not rejection.stdout
-        and b"resume plan does not match the retained ordinary DAG" in rejection.stderr,
+        and b"resume plan does not match the retained DAG" in rejection.stderr,
         "changed config did not reach the retained-plan comparison",
     )
     require(

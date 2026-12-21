@@ -1082,7 +1082,7 @@ raise SystemExit(result.returncode)
     require_placed_refusal(
         exact, "crossed digest sent directly to the native engine",
         [python, "-I", "-c", bypass, exact.source, exact.db, exact.cas],
-        b"invalid version-1 ordinary DAG request",
+        b"invalid version-1 DAG request",
     )
     require_fresh_placement(exact, None)
     require(not exact.probes(), "native origin verification imported a package or dispatched work")

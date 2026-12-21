@@ -358,7 +358,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             "refuse eligible resume with edited source",
             *resume,
             code=2,
-            error="resume plan does not match the retained ordinary DAG",
+            error="resume plan does not match the retained DAG",
         )
         require(not refused.strip(), "edited source unexpectedly returned a report")
         require(snapshot() == before, "changed-source refusal mutated the store")
@@ -378,7 +378,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             )
             require(not invoke(
                 "refuse eligible resume with edited rule", *resume, code=2,
-                error="resume plan does not match the retained ordinary DAG",
+                error="resume plan does not match the retained DAG",
             ).strip(), "edited rule unexpectedly returned a report")
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)
@@ -395,7 +395,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             )
             require(not invoke(
                 "refuse eligible PostgreSQL resume with a success-only join",
-                *resume, code=2, error="resume plan does not match the retained ordinary DAG",
+                *resume, code=2, error="resume plan does not match the retained DAG",
             ).strip(), "changed-rule refusal returned a report")
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)

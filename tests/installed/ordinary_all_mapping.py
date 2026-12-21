@@ -13,7 +13,7 @@ from local_preview import check_report, db_snapshot, require
 from ordinary_retry import install_sqlite_venv
 
 BINDING = "ORDINARY_ALL_MAPPING_BINDING_MISMATCH"
-MISMATCH = "resume plan does not match the retained ordinary DAG"
+MISMATCH = "resume plan does not match the retained DAG"
 
 
 def text(value):

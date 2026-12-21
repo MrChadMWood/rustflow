@@ -239,10 +239,10 @@ impl Error {
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) | Self::AllMapping(error) => {
                 return error.to_string().into();
             }
-            Self::Contract => "invalid version-1 ordinary DAG request",
+            Self::Contract => "invalid version-1 DAG request",
             Self::Plan(diagnostics) => {
                 let Some(first) = diagnostics.first() else {
-                    return "invalid version-1 ordinary DAG request".into();
+                    return "invalid version-1 DAG request".into();
                 };
                 return match diagnostics.len() - 1 {
                     0 => first.line(),
@@ -258,11 +258,11 @@ impl Error {
             Self::KeyedExpansion(error) => return format!("keyed child expansion refused: {error}").into(),
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
-            Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
+            Self::ResumeMismatch => "resume plan does not match the retained DAG",
             Self::NotApproved => "run has no current approval for this exact plan; no attempt was created",
             Self::ApprovalConflict => "plan does not match the retained run, its approval, or the approved-run database",
             Self::LinkedResumeMismatch => "linked resume requires the retained target and exact original and pinned repair source",
-            Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
+            Self::RerunMismatch => "rerun source does not match the retained DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
             Self::AssetSelection(key) => return format!("no declared producer for asset {key}").into(),
             Self::RerunOnceOnly(task) => return format!("selected task {task} declares a once-only scope; its retained admission forbids another execution, so resolve it on the original database with flow recovery").into(),
@@ -296,17 +296,17 @@ impl Error {
             Self::ObjectStoreUnsupported => "--object-store supports PostgreSQL run and resume of a managed-object graph (unconfigured built-in JSON, or configured placement with built-in JSON, trusted pickle or a pinned custom codec); it excludes owned domains, named outputs, byte artifacts, preprovisioned first runs, max-attempts, linked execution, restore and passive copy",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::MaterializationStaging => "materialization output staging failed in the local artifact store",
-            Self::PlacementConfig => "invalid ordinary placement configuration",
-            Self::PlacementRoutes(detail) => return format!("invalid ordinary placement configuration: {detail}").into(),
+            Self::PlacementConfig => "invalid placement configuration",
+            Self::PlacementRoutes(detail) => return format!("invalid placement configuration: {detail}").into(),
             Self::PlacementDomainCoverage(detail) => return format!("impossible configuration: {detail}").into(),
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
-            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run, or an exact configured resume of non-owned scalar work (SQLite or dedicated local PostgreSQL) or stock named JSON (SQLite only); checkpoints and assets are unsupported",
+            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured scalar or supported local object run, or an exact configured resume of non-owned scalar work (SQLite or dedicated local PostgreSQL) or stock named JSON (SQLite only); checkpoints and assets are unsupported",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, managed objects (built-in JSON, trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
-            Self::PlacementNotConfigured => "no installed ordinary placement policy",
+            Self::PlacementUnsupported => "configured placement supports scalar/control tasks, managed objects (built-in JSON, trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
+            Self::PlacementNotConfigured => "no installed placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
             Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",

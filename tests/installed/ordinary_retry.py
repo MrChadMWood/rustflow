@@ -531,7 +531,7 @@ def check_native_policy_preflight(root, flow, env):
     # A frame whose retry does not match the source decorator is a malformed
     # request; an exact extended budget on the artifact route is refused by
     # its native admission-table row.
-    contract = "invalid version-1 ordinary DAG request"
+    contract = "invalid version-1 DAG request"
     for name, task, error in (
         ("omitted", {}, contract),
         ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}, contract),

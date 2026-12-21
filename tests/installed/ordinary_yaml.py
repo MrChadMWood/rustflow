@@ -315,7 +315,7 @@ def check_python_substitute_refusal(case, retained):
     )
     refused = case.cli(
         "refuse Python substitute", "resume", substitute, *case.storage,
-        code=2, error="resume plan does not match the retained ordinary DAG",
+        code=2, error="resume plan does not match the retained DAG",
     )
     require(not refused, "Python substitute returned a resume report")
     require(case.snapshot() == retained, "Python substitute changed the store")

@@ -554,7 +554,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
                 raise ValueError("semantic yield requires exact admitted batch slots")
             collect_yields = True
         elif artifacts or materialization_assets is not None:
-            raise ValueError("semantic yield followers require ordinary scalar requests")
+            raise ValueError("semantic yield followers require plain scalar requests")
     if recorded is not None or any("record_assets" in options for options in tasks.values()):
         recorded = _recorded_request(recorded, tasks, name, parameter, materialization_assets)
     if _has_objects(tasks.values()):

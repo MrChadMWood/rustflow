@@ -16,7 +16,7 @@ _FIELDS = {
 
 
 def _lower(source):
-    """Return ordinary task code and exact reference metadata, without reading env."""
+    """Return task code and exact reference metadata, without reading env."""
     invalid = ValueError("invalid typed config declaration")
     try:
         tree, code = _parse_source(source)

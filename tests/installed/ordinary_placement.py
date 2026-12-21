@@ -758,7 +758,7 @@ def check_selector_refusals(case, revision=None):
             codes=(2,),
             error="invalid placement profiles"
             if shape_error
-            else "invalid ordinary placement configuration",
+            else "invalid placement configuration",
         )
         require(case.snapshot() == before, f"{label} changed durable storage")
         require(
