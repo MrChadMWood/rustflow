@@ -249,6 +249,7 @@ class LocalPlanning(unittest.TestCase):
                     plan = json.loads(frame)
                     self.assertEqual(plan["code"], {"module": "pipeline", "open_scope": True})
                     self.assertEqual([task["name"] for task in plan["tasks"]], ["source"])
+                    self.assertEqual(local.plan(path), {"version": 1, "tasks": plan["tasks"]})
             self.assertFalse(marker.exists())
             path.write_text(_VALID, encoding="utf-8")
             _, frame = local._run_request(path, Path(folder) / "db", 1)

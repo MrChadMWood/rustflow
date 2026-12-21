@@ -260,7 +260,9 @@ def plan(source, *, yaml=None)
 Return the static plan for a UTF-8 source file without running it.
 
 The version 1 result contains only task declarations, sorted by name.
-No source imports run and no database is needed. With `yaml=PATH`, the
+No source imports run and no database is needed. Module-level code other
+than imports and functions is accepted, as `run` on the execution
+engine accepts it, and is not run. With `yaml=PATH`, the
 bundled parser reads a YAML DAG whose `tasks.NAME`
 callables name unadorned top-level functions in the Python source.
 Use preview_materialization() to inspect a subsettable declaration.

@@ -194,7 +194,7 @@ def check_preflight(journey, postgres):
             "missing control predecessor",
             DAG.replace('after=["finish"]', 'after=["missing"]'),
         ),
-        ("unsupported module scope", DAG + 'Path("module.effect").touch()\n'),
+        ("relative import", DAG + "from . import helpers\n"),
     ):
         require(invalid != DAG, f"{label}: fixture mutation did not apply")
         source.write_text(with_import_probe(invalid), encoding="utf-8")
@@ -209,6 +209,52 @@ def check_preflight(journey, postgres):
                 snapshot() == untouched,
                 f"{label}: preflight initialized or changed the store",
             )
+
+
+# Module-level code other than imports and functions: a constant, a helper
+# built at import time and an effect. Planning reads it without running it;
+# each attempt imports the module in a fresh interpreter, so it runs once per
+# attempt.
+MODULE_SCOPE = """
+ANSWER = 41
+OFFSET = {"value": ANSWER + 1}
+record("module")
+
+
+@task(inputs={"value": "seed"})
+def uses_scope(value):
+    return OFFSET["value"] + value - ANSWER
+"""
+
+
+def check_module_scope(journey, postgres):
+    cwd, source = case(journey, "module_scope")
+    source.write_text(DAG + MODULE_SCOPE, encoding="utf-8")
+    storage, env, _ = storage_for(journey, cwd, postgres)
+    (cwd / "ready").touch()
+    planned = json.loads(journey.command(
+        "module scope plan", [journey.flow, "plan", source], cwd=cwd, env=env,
+    ))
+    require(
+        planned == {**PLAN, "tasks": sorted(
+            PLAN["tasks"] + [{"name": "uses_scope", "inputs": {"value": "seed"}}],
+            key=lambda row: row["name"],
+        )},
+        "module scope: unexpected plan",
+    )
+    require(not (cwd / "module.effect").exists(), "module scope: planning ran module code")
+    report = json.loads(journey.command(
+        "module scope run", [journey.flow, "run", source, *storage, "--workers", "2"],
+        cwd=cwd, env=env,
+    ))
+    tasks = report["tasks"]
+    require(report["state"] == "succeeded", f"module scope: run {report['state']}")
+    require(tasks["uses_scope"]["value"] == 42, "module scope: wrong helper value")
+    attempts = sum(entry["attempts"] for entry in tasks.values())
+    require(
+        (cwd / "module.effect").read_text() == "module\n" * attempts,
+        "module scope: module code did not run once per attempt",
+    )
 
 
 def check_effects(cwd, attempts, *, succeeded=False):
@@ -372,6 +418,7 @@ def check_installed(root, wheel, postgres, image):
     check_plan(journey, site_packages)
     with journey.server(image) if postgres else nullcontext():
         check_preflight(journey, postgres)
+        check_module_scope(journey, postgres)
         check_retry(journey, postgres, succeed=True)
         check_retry(journey, postgres, succeed=False)
 
