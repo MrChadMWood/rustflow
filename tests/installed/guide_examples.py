@@ -487,7 +487,7 @@ def held_task(root, env):
 
     repeat = ('flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" '
               "--action authorise-repeat --risk possible_overlap_and_duplicate_effects "
-              "--actor alice --explanation load-checked")
+              '--actor alice --explanation "Checked the target table: the first load wrote nothing."')
     first = json.loads(page.run(work, repeat))
     require(not first["replayed"] and first["after"]["hold"]["state"] == "closed", f"{first}")
     value = report(page.run(work, "flow resume dag.py --db run.sqlite"))
@@ -496,7 +496,7 @@ def held_task(root, env):
     again = json.loads(page.run(work, repeat))
     require(again["replayed"] and again["resolution"] == first["resolution"], f"{again}")
     abandon = ('flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" '
-               "--action abandon --actor alice --explanation not-needed")
+               '--action abandon --actor alice --explanation "The report no longer needs this load."')
     refused = shell(work, env, abandon)
     require(refused.returncode == 2 and "ENGINE_RESOLUTION_REFUSED" in refused.stderr,
             f"a second decision must be refused: {refused}")

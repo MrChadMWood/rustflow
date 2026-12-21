@@ -91,9 +91,10 @@ On PostgreSQL, use `--postgres` in place of `--db run.sqlite` on every
 ## Decide what to do
 
 Check the system the task writes to, then record one decision with
-`flow recovery resolve`. `--actor` and `--explanation` are labels you choose,
-made of letters, digits and `_-.:` (no spaces). They are stored with the
-decision so that others can see who resolved the hold and why.
+`flow recovery resolve`. `--actor` is your name, without spaces (for example
+`alice` or `ops@example.com`). `--explanation` is a sentence on one line that
+says why the decision is safe. Both are stored with the decision so that
+others can see who resolved the hold and why.
 
 | The task's effect… | Do this |
 | --- | --- |
@@ -110,7 +111,7 @@ the effect, then start a new run with a new database.
 ```sh
 flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
   --action authorise-repeat --risk possible_overlap_and_duplicate_effects \
-  --actor alice --explanation load-checked
+  --actor alice --explanation "Checked the target table: the first load wrote nothing."
 flow resume dag.py --db run.sqlite
 ```
 
@@ -126,7 +127,7 @@ A hold that comes from a cancellation cannot be repeated; abandon it instead.
 
 ```sh
 flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
-  --action abandon --actor alice --explanation not-needed
+  --action abandon --actor alice --explanation "The report no longer needs this load."
 flow resume dag.py --db run.sqlite
 ```
 
