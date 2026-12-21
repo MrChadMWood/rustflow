@@ -129,15 +129,30 @@ block, and an unbalanced backtick is refused.
 `python3 -B tools/public_docs.py check-terms` fails when a published page,
 the README or the CLI help uses internal vocabulary: "ordinary" (say "task",
 or "task/DAG"; the protected class is "protected operations"), "legacy",
-"old route", "migration stage", or a work-item ID such as `R32-M2-02`. The
-CLI help is checked through the generated command pages, which hold it
-verbatim. A word joined to a hyphen, underscore, slash or dot is an
-identifier and is not matched, so command names such as
-`flow capture ordinary-poll`, file names and diagnostic codes keep their
-names. `TERM_EXEMPT_PAGES` and `TERM_ALLOWED_LINES` in `tools/public_docs.py`
-list the few pages and lines that keep a term, each with its reason; prefer
-fixing the source. The site build and `python3 tools/project.py test-tools`
-(`tools/tests/test_docs_terms.py`) run the same check.
+"old route", "migration stage", a work-item or milestone ID such as
+`R32-M2-02` or `M2`, "r3.2" or a `docs/architecture/` path. Outside the
+contributor page `development/build-and-test.md` it also refuses "candidate",
+"fixture", "format NN" and `tests/installed/` paths. The CLI help is checked
+through the generated command pages, which hold it verbatim. A word joined to
+an underscore, slash or dot is an identifier and is not matched, so file names
+and diagnostic codes keep their names. A command or option name built from
+"ordinary" is refused unless `ALLOWED_IDENTIFIERS` lists it; the four
+`ordinary-*` capture and catalog names stay listed until the pending decision
+on renaming them. `TERM_EXEMPT_PAGES` and `TERM_ALLOWED_LINES` in
+`tools/public_docs.py` list the few pages and lines that keep a term, each with
+its reason; prefer fixing the source.
+
+`python3 -B tools/public_docs.py check-literals` applies the same terms to the
+messages users read: the string literals and docstrings under
+`python/flow_sdk` and `crates/flow-cli/src`. Tests, fixtures, byte strings,
+values without spaces (protocol values), Rust `.expect()` panics and lint
+`reason =` strings are skipped. `LITERAL_ALLOWED` lists the few literals that
+keep a term, each with its reason (a format marker matched by stored data, or
+a message another owner will reword). When you reword a message, change any
+test or format marker that matches it in the same commit.
+
+The site build and `python3 tools/project.py test-tools`
+(`tools/tests/test_docs_terms.py`) run both checks.
 
 ## Included example files
 

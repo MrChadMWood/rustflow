@@ -1358,6 +1358,7 @@ def site_nav(reference_nav):
 def build_site(root, run):
     _, reference_nav = check_generated(root)
     check_terms(root)
+    check_literals(root)
     sources = site_sources(root)
     check_public_source_references(sources)
     staged = run / "pages"
