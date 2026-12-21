@@ -517,6 +517,7 @@ class QualificationTests(unittest.TestCase):
                     patch.object(qualify, "clean_cut"),
                     patch.object(qualify, "workspace_summary"),
                     patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
+                    patch.object(self.gate, "build_wheels"),
                     patch.object(self.gate, "check", side_effect=workspace) as check,
                     patch.object(self.gate, "local_hij", side_effect=local_hij) as hij,
                     patch.object(self.gate, "installed_supplements",
@@ -578,23 +579,62 @@ class QualificationTests(unittest.TestCase):
                 self.gate.sealed_json_stopped(fixture, flow, engine, browser, log)
             command.assert_not_called()
 
-    def fake_build(self, argv, log):
-        lane = argv[-1]
-        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
-        archive.write_bytes(b"tracked source")
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp313-none-linux_x86_64.whl"
-        with zipfile.ZipFile(wheel, "w") as file:
-            file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.13\n\n")
-            file.writestr(
-                "preview.dist-info/local-preview-source.json",
-                json.dumps(
-                    {
-                        "commit": self.cut,
-                        "source_archive": archive.name,
-                        "source_archive_sha256": qualify.sha256(archive),
-                    }
-                ),
-            )
+    def lanes_of(self, argv):
+        return [argv[index + 2] for index, arg in enumerate(argv) if arg == "--lane"]
+
+    def fake_build(self, argv, log, native=b"one native build"):
+        for lane in self.lanes_of(argv):
+            tag = f"cp{lane.name.removeprefix('python').replace('.', '')}-none-linux_x86_64"
+            archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+            archive.write_bytes(b"tracked source")
+            wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-{tag}.whl"
+            with zipfile.ZipFile(wheel, "w") as file:
+                file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.13\n\n")
+                file.writestr(qualify.build_local_preview.NATIVE, native)
+                file.writestr(
+                    "preview.dist-info/local-preview-source.json",
+                    json.dumps(
+                        {
+                            "commit": self.cut,
+                            "source_archive": archive.name,
+                            "source_archive_sha256": qualify.sha256(archive),
+                            "native_sha256": qualify.hashlib.sha256(native).hexdigest(),
+                        }
+                    ),
+                )
+
+    def test_one_native_build_is_packaged_into_both_lane_wheels(self):
+        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=self.fake_build) as command,
+        ):
+            self.gate.build_wheels(interpreters)
+        (call,) = command.call_args_list
+        argv = call.args[0]
+        self.assertEqual(argv[0], "/mock/python314")
+        self.assertEqual(argv[argv.index("--jobs") + 1], "16")
+        self.assertEqual(self.lanes_of(argv), [self.root / "python3.13", self.root / "python3.14"])
+        self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--lane"],
+                         ["/mock/python313", "/mock/python314"])
+        record = json.loads((self.root / "native.json").read_text())
+        digest = qualify.hashlib.sha256(b"one native build").hexdigest()
+        self.assertEqual(record["native_sha256"], digest)
+        self.assertEqual({lane["native_sha256"] for lane in record["lanes"].values()}, {digest})
+        self.assertEqual(set(record["lanes"]), {"3.13", "3.14"})
+
+        def two_builds(argv, log):
+            for lane in self.lanes_of(argv):
+                self.fake_build([*argv[:3], "--lane", "python", lane], log, native=lane.name.encode())
+
+        for lane in ("python3.13", "python3.14"):
+            qualify.shutil.rmtree(self.root / lane)
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=two_builds),
+            self.assertRaisesRegex(ValueError, "do not carry one native build"),
+        ):
+            self.gate.build_wheels(interpreters)
 
     def test_hashes_retained_and_rechecked_on_installed_failure(self):
         def mutate(interpreter, lane, wheel, wheel_digest):
@@ -608,6 +648,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "command", side_effect=self.fake_build),
             patch.object(self.gate, "installed", side_effect=mutate),
         ):
+            self.gate.build_wheels((("3.13", "/mock/cpython"),))
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 self.gate.wheel_lane("3.13", "/mock/cpython")
 
@@ -688,7 +729,7 @@ class QualificationTests(unittest.TestCase):
 
         def build_release(argv, log):
             self.assertIn("--release", argv)
-            lane = argv[-1]
+            (lane,) = self.lanes_of(argv)
             archive = lane / "rustflow-source-0.0.1-alpha.1.tar.gz"
             archive.write_bytes(b"tracked source")
             wheel = lane / "rustflow_local_preview-0.0.1a1-cp313-none-linux_x86_64.whl"
@@ -703,6 +744,9 @@ class QualificationTests(unittest.TestCase):
                          return_value=("0.0.1-alpha.1", "0.0.1a1")),
             patch.object(self.gate, "command", side_effect=build_release),
         ):
+            # Without a native payload the shared-build identity check refuses first.
+            with self.assertRaises(KeyError):
+                self.gate.build_wheels((("3.13", "/mock/cpython"),))
             with self.assertRaisesRegex(ValueError, "Python release version"):
                 self.gate.wheel_lane("3.13", "/mock/cpython")
 

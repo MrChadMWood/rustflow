@@ -501,6 +501,82 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     self.assertNotEqual(refused.returncode, 0)
                     self.assertIn(b"expected an exact pip-installed stock wheel", refused.stderr)
 
+    def test_one_native_build_is_packaged_into_every_lane_wheel(self):
+        repo = self.root / "source"
+        for name, data in {
+            **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in preview.PYTHON_MODULES},
+            preview.PREVIEW_INIT: (SOURCE / preview.PREVIEW_INIT).read_text(),
+            **{name: "fixture license\n" for name in preview.REPO_NOTICES},
+            "Cargo.lock": '[[package]]\nname = "flow-cli"\nversion = "0.0.0"\n',
+            "crates/flow-cli/Cargo.toml": '[package]\nname = "flow-cli"\nversion = "0.0.0"\n',
+        }.items():
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data)
+        preview.git(repo, "init", "-q")
+        preview.git(repo, "add", ".")
+        preview.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic source")
+        header = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\x3e\x00" + bytes(44)
+        builds = []
+        run = subprocess.run
+
+        def fixture_run(args, **kwargs):
+            if args[0] == "rustc":
+                return subprocess.CompletedProcess(args, 0, stdout=f"fixture rustc\nhost: {preview.TARGET}\n")
+            if args[:2] == ["cargo", "--version"]:
+                return subprocess.CompletedProcess(args, 0, stdout="fixture cargo\n")
+            if args[0] != "cargo":
+                return run(args, **kwargs)
+            builds.append(args)
+            exe = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / preview.TARGET / "release/flow-local"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            # A second build would not reproduce these bytes.
+            exe.write_bytes(header + f"build {len(builds)}".encode())
+            exe.chmod(0o755)
+            output = {"reason": "compiler-artifact", "executable": str(exe),
+                      "manifest_path": str(kwargs["cwd"] / "crates/flow-cli/Cargo.toml"),
+                      "target": {"name": "flow-local", "kind": ["bin"]}}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(output))
+
+        policies = {"/py313": ("cp313-none-linux_x86_64", "3.13.15"),
+                    "/py314": ("cp314-none-linux_x86_64", "3.14.7")}
+        lanes = [(Path(interpreter), self.root / f"lane-{tag}") for interpreter, (tag, _) in policies.items()]
+        with mock.patch.object(preview, "platform_policy", return_value=("host", ">=3.13", "glibc fixture")), \
+                mock.patch.object(preview, "interpreter_policy", side_effect=lambda path: policies[str(path)]), \
+                mock.patch.object(subprocess, "run", side_effect=fixture_run), \
+                mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
+            wheels = preview.build(repo, None, offline=True, jobs=16, lanes=lanes)
+            with self.assertRaisesRegex(ValueError, "output already exists"):
+                preview.build(repo, None, offline=True, jobs=16, lanes=lanes)
+            with self.assertRaisesRegex(ValueError, "its own interpreter minor"):
+                preview.build(repo, None, offline=True, jobs=16, lanes=[lanes[0], (lanes[0][0], self.root / "x")])
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0][builds[0].index("--jobs") + 1], "16")
+        natives, archives = set(), set()
+        for wheel, (interpreter, out), (tag, cpython) in zip(wheels, lanes, policies.values(), strict=True):
+            self.assertEqual(wheel.parent, out)
+            self.assertTrue(wheel.name.endswith(f"-{tag}.whl"))
+            with zipfile.ZipFile(wheel) as archive:
+                info = next(n.rpartition("/")[0] for n in archive.namelist() if n.endswith("/WHEEL"))
+                prov = json.loads(archive.read(f"{info}/local-preview-source.json"))
+                native = archive.read(preview.NATIVE)
+                self.assertIn(f"\nTag: {tag}\n".encode(), archive.read(f"{info}/WHEEL"))
+            self.assertEqual((prov["wheel_tag"], prov["cpython"]), (tag, cpython))
+            self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
+            source_archive = out / prov["source_archive"]
+            self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
+            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted((wheel.name, source_archive.name)))
+            natives.add(native)
+            archives.add(source_archive.read_bytes())
+        self.assertEqual(natives, {header + b"build 1"})
+        self.assertEqual(len(archives), 1)
+
+    def test_lane_policy_reads_the_target_interpreter(self):
+        tag, version = preview.interpreter_policy(Path(sys.executable))
+        self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-linux_x86_64")
+        self.assertEqual(version, preview.platform.python_version())
+
 
 if __name__ == "__main__":
     unittest.main()

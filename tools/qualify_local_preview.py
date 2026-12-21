@@ -1098,32 +1098,55 @@ class Gate:
         )
         return python
 
-    def wheel_lane(self, minor, interpreter):
-        lane = self.out / f"python{minor}"
-        lane.mkdir()
-        log = lane / "build.log"
-        clean_cut(self.args.commit)
-        release = (
+    def release(self):
+        return (
             build_local_preview.release_versions(ROOT, self.args.commit)
             if self.args.release else None
         )
-        with timed(f"{lane.name}/build ({log})"):
+
+    def build_wheels(self, interpreters):
+        """Build flow-local once at full width and package it into every lane's wheel."""
+        log = self.out / "wheels-build.log"
+        clean_cut(self.args.commit)
+        lanes = []
+        for minor, interpreter in interpreters:
+            lane = self.out / f"python{minor}"
+            lane.mkdir()
+            lanes.extend(("--lane", interpreter, lane))
+        with timed(f"wheels/build ({log})"):
             self.command(
                 (
-                    interpreter,
-                    "-E",
-                    "-s",
-                    "-B",
-                    ROOT / "tools/build_local_preview.py",
-                    "--offline",
-                    "--jobs",
-                    str(self.args.cargo_jobs),
-                    *(("--release",) if release else ()),
-                    "--out-dir",
-                    lane,
+                    interpreters[-1][1], "-E", "-s", "-B", ROOT / "tools/build_local_preview.py",
+                    "--offline", "--jobs", str(self.args.cargo_jobs),
+                    *(("--release",) if self.args.release else ()), *lanes,
                 ),
                 log,
             )
+        record = self.out / "native.json"
+        with timed(f"wheels/native-identity ({record})"):
+            release = self.release()
+            natives = {}
+            for minor, _ in interpreters:
+                wheel, _ = wheel_artifacts(self.out / f"python{minor}", self.args.commit, minor, release)
+                with zipfile.ZipFile(wheel) as package:
+                    (source,) = [name for name in package.namelist()
+                                 if name.endswith(".dist-info/local-preview-source.json")]
+                    recorded = json.loads(package.read(source))["native_sha256"]
+                    packaged = hashlib.sha256(package.read(build_local_preview.NATIVE)).hexdigest()
+                require(recorded == packaged, f"{wheel.name}: native provenance differs from its payload")
+                natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
+                                  "native_sha256": packaged}
+            digests = {lane["native_sha256"] for lane in natives.values()}
+            require(len(digests) == 1, "lane wheels do not carry one native build")
+            record.write_text(json.dumps(
+                {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "lanes": natives},
+                indent=2, sort_keys=True,
+            ) + "\n")
+
+    def wheel_lane(self, minor, interpreter):
+        lane = self.out / f"python{minor}"
+        clean_cut(self.args.commit)
+        release = self.release()
         wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
         with timed(f"{lane.name}/hash-before"):
             expected = [(path, sha256(path)) for path in (wheel, archive)]
@@ -1580,6 +1603,7 @@ class Gate:
                     for spec in checks:
                         if spec.name not in LINT:
                             self.check(phase, spec)
+        self.build_wheels(interpreters)
         if self.args.python_jobs == 1:
             for minor, interpreter in interpreters:
                 self.run_python_lane(minor, interpreter)
