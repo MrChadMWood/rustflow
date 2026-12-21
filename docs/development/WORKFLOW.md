@@ -58,5 +58,13 @@ time. A fixture revision can rehearse against an older exact wheel; retain both
 identities. Rehearsals are focused development evidence, not qualification or
 promotion evidence.
 
+To measure how often a timing-sensitive installed journey fails, add
+`--soak <journey>[,<journey>...]` with the same retained `--wheel` and
+`--wheel-sha256`. The soak runs each journey `--soak-runs` times (default 20).
+Up to `--soak-jobs` runs (default 4, maximum 8) run at once, while
+`--soak-load` busy-loop processes (default: half the CPUs) compete for the CPU.
+`soak.json` records each journey's failure rate. A soak is a diagnostic only.
+It is never qualification evidence and never changes a gate verdict.
+
 For build commands see [build and test](build-and-test.md). For the strict bounded
 documentation corpus and optional retrieval see [public docs](public-docs.md).
