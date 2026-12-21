@@ -1,6 +1,6 @@
 # SDK and integrations
 
-**Current decision, adopted r3.2.** The [scope](../architecture/initial-release.md)
+**Current decision, adopted r3.2.** The adopted scope (`docs/architecture/initial-release.md`)
 replaces the earlier prepared-only interpretation of RF-SDK-FIRST-002.
 
 Python, CLI and declarative definitions use the same native tasks and semantic

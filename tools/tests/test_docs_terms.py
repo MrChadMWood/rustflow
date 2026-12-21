@@ -5,6 +5,7 @@ verbatim; `test_generated_docs` keeps those pages current.
 """
 
 import unittest
+from unittest.mock import patch
 
 from tools import public_docs
 
@@ -58,8 +59,8 @@ class TermMatching(unittest.TestCase):
                 self.assertEqual(self.problems(line), [])
 
     def test_exempt_pages_are_skipped(self):
-        page = next(iter(public_docs.TERM_EXEMPT_PAGES))
-        self.assertEqual(public_docs.term_problems({page: "ordinary"}), [])
+        with patch.dict(public_docs.TERM_EXEMPT_PAGES, {"status.md": "a reason"}):
+            self.assertEqual(public_docs.term_problems({"status.md": "ordinary"}), [])
 
 
 if __name__ == "__main__":

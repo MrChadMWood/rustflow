@@ -1,6 +1,6 @@
 # Lifecycle and authority
 
-**Current decision, adopted r3.2.** See [protocols](../architecture/r3.2/PROTOCOLS.md).
+**Current decision, adopted r3.2.** See the r3.2 protocols (`docs/architecture/r3.2/PROTOCOLS.md`).
 
 Authority is one set of native transition rules, applied concurrently in short
 SQLite/PostgreSQL transactions. Claims identify invocation, attempt, worker

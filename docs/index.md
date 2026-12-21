@@ -15,10 +15,8 @@ in a new runner without rereading the CSV.
 fetch population estimates from a public API, normalize the rows, and write a
 local report. Try stopping after the API request and resuming from the saved data.
 
-The Alpha Preview is for evaluation on Linux. The
-[current implementation](reference/current-implementation.md) describes the
-available routes. The [initial beta scope](architecture/initial-release.md)
-describes the work still being delivered.
+The Alpha Preview is for evaluation on Linux. The [roadmap](roadmap.md)
+says what works today and what the first beta adds.
 
 ## Do a specific task
 
@@ -39,28 +37,9 @@ options and operational limits in more detail.
 
 ## Reference and contributing
 
-- [Current implementation and gaps](reference/current-implementation.md)
-- [Acceptance and delivery overview](reference/acceptance-overview.md)
+- [Roadmap](roadmap.md)
 - [Build and test from source](development/build-and-test.md)
 - [Native engine boundaries](architecture/engine.md)
-
-## Authoritative design detail
-
-| Document | Purpose |
-| --- | --- |
-| [Revised plan](architecture/r3.2/REVISED-PLAN.md) | Product scope, storage, execution, data semantics and M0–M6 |
-| [Protocols](architecture/r3.2/PROTOCOLS.md) | Atomic backend boundaries, recovery, ordering and failure cases |
-| [Extract/load case](architecture/r3.2/WORKFLOW-CASE-STUDY.md) | Empty polls, schemas, sparse batches, consumption and manual holds |
-| [Worker policies](architecture/r3.2/WORKER-PLACEMENT.md) | Tasks, named groups, compatibility, placement and reassignment |
-| [Semantic detail](architecture/r3.2/SEMANTIC-DETAILS.md) | Retained concept refinements under the current-revision reading note |
-| [OpenLineage and transforms](architecture/r3.2/OPENLINEAGE-TRANSFORMS.md) | Standards-based interchange and optional transform metadata |
-| [Source register](architecture/r3.2/SOURCES.md) | Research grounding supplied with the adopted review |
-
-The review is retained byte-for-byte for provenance. Its “proposed” labels describe
-the source review; [the scope](architecture/initial-release.md) records adoption
-and the user's initial-release exclusions. Its examples are intended API shapes,
-not current commands. Earlier decisions and candidate runbooks are implementation
-history and are excluded from the maintained public/retrieval corpus.
 
 ## Current architecture decisions
 

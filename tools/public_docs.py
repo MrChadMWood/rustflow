@@ -38,23 +38,14 @@ PUBLIC_PAGES = {
     "Shared deployments and workers": "runbooks/shared-deployments.md",
     "Local workflow guide": "runbooks/local-preview.md",
     "Static catalog screenshots": "screenshots/README.md",
-    "Current implementation": "reference/current-implementation.md",
-    "Acceptance and delivery": "reference/acceptance-overview.md",
+    "Roadmap": "roadmap.md",
     "Build and test from source": "development/build-and-test.md",
-    "Adopted initial-release scope": "architecture/initial-release.md",
     "Native engine boundaries": "architecture/engine.md",
     "SDK-first integration decision": "adr/sdk-first.md",
     "Native acceptance decision": "adr/native-acceptance.md",
     "Operational profiles decision": "adr/operational-profiles.md",
     "Lifecycle authority decision": "adr/lifecycle-authority.md",
     "Identity and first-release formats": "adr/identity-and-compatibility.md",
-    "r3.2 revised plan": "architecture/r3.2/REVISED-PLAN.md",
-    "r3.2 protocols": "architecture/r3.2/PROTOCOLS.md",
-    "r3.2 extract/load case": "architecture/r3.2/WORKFLOW-CASE-STUDY.md",
-    "r3.2 worker task/group policies": "architecture/r3.2/WORKER-PLACEMENT.md",
-    "r3.2 semantic detail": "architecture/r3.2/SEMANTIC-DETAILS.md",
-    "r3.2 OpenLineage and transforms": "architecture/r3.2/OPENLINEAGE-TRANSFORMS.md",
-    "r3.2 source register": "architecture/r3.2/SOURCES.md",
 }
 PUBLIC_ASSETS = (
     "screenshots/catalog-run-discovery.png",
@@ -68,21 +59,6 @@ MEMORY_PROJECT = "rustflow-public-docs"
 # The generated reference group follows the tutorials in the navigation.
 NAV_REFERENCE_AFTER = "tutorials/world-bank-etl.md"
 SNIPPET = re.compile(r'^[ \t]*-+8<-+[ \t]+"([^"\n]+)"[ \t]*$', re.MULTILINE)
-
-# Presentation fixes are for these exact installed review pages, not a Markdown
-# dialect for new sources. A changed page gets the ordinary strict renderer.
-REVIEW_RENDER_HASHES = {
-    "OPENLINEAGE-TRANSFORMS.md": "962dbe49a69fc0320c41070c279ecd562614fdc58718af0bd6664da49ba89bd4",
-    "PROTOCOLS.md": "89552aea971d129587deaf878755b4f3f5cfb0ce09360a673b3b22b933a69961",
-    "REVISED-PLAN.md": "4a96b058eedcb78642a1efbed38013ba0a753b9ee4bdb7c8d905c30c09dda801",
-    "SEMANTIC-DETAILS.md": "115f53aaaee15cd31bceb3b62b6a52967eab83475dd96fe02629883c76857527",
-    "WORKER-PLACEMENT.md": "fb349b3888491bca2532cf1926dc39e89f3b7b41d28c18f6102f677b18885629",
-    "WORKFLOW-CASE-STUDY.md": "3bf6d34cb257519981812f912e296fa9abd9a0399ed6c0c5b911eba0448bacc6",
-}
-REVIEW_YAML_EXAMPLES = {
-    "WORKER-PLACEMENT.md": "task_groups:",
-    "WORKFLOW-CASE-STUDY.md": "ordering:",
-}
 
 
 def read_source(root, relative):
@@ -106,35 +82,6 @@ def source_hashes(sources):
 def fenced(text, language=""):
     fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
     return f"{fence}{language}\n{text}\n{fence}\n"
-
-
-def stage_review_page(page, data):
-    directory, _, name = page.rpartition("/")
-    if (
-        directory != "architecture/r3.2"
-        or REVIEW_RENDER_HASHES.get(name) != hashlib.sha256(data).hexdigest()
-    ):
-        return data
-
-    # These citation labels are plain text, not Markdown reference links.
-    text = re.sub(
-        r"(?<= )\[(?:[SADLO]\d+(?:[-–,; ]+[SADLO]\d+)*|P[123][^\]\n]*)\]"
-        r"(?=$|\. )",
-        lambda match: "\\" + match[0],
-        data.decode(),
-        flags=re.MULTILINE,
-    )
-    if start := REVIEW_YAML_EXAMPLES.get(name):
-        # Fence only the identified indented example, not arbitrary paragraphs.
-        text = re.sub(
-            rf"(?m)^    {re.escape(start)}\n(?:^    .*\n)+",
-            lambda match: fenced(
-                "\n".join(line[4:] for line in match[0].splitlines()), "yaml"
-            ),
-            text,
-            count=1,
-        )
-    return text.encode()
 
 
 # Generated reference pages. Each is committed under docs/ and rebuilt by
@@ -972,17 +919,7 @@ TERM_ADVICE = (
 )
 # Pages that keep internal vocabulary on purpose, with the reason. Each entry
 # is a docs-relative page, or "README.md".
-TERM_EXEMPT_PAGES = {
-    "architecture/initial-release.md": "the adopted scope authority, quoted as written",
-    "reference/acceptance-overview.md": "acceptance bookkeeping by case ID",
-    "reference/current-implementation.md": "the implementation status page, "
-    "which names delivery milestones and cases",
-    **{
-        page: "the byte-exact r3.2 design packet"
-        for page in PUBLIC_PAGES.values()
-        if page.startswith("architecture/r3.2/")
-    },
-}
+TERM_EXEMPT_PAGES = {}
 # Single lines allowed to keep a banned term: (page, exact text in the line,
 # reason). Keep this short; fix the source instead where you can.
 TERM_ALLOWED_LINES = (
@@ -1207,7 +1144,7 @@ def build_site(root, run):
     for page, data in sources.items():
         target = staged / page
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(stage_review_page(page, data))
+        target.write_bytes(data)
     for asset in PUBLIC_ASSETS:
         target = staged / asset
         target.parent.mkdir(parents=True, exist_ok=True)

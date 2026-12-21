@@ -1,6 +1,6 @@
 # Native engine boundaries
 
-The [adopted scope](initial-release.md) keeps one native state-transition model.
+The adopted scope (`docs/architecture/initial-release.md`) keeps one native state-transition model.
 Several processes can apply it concurrently through SQLite/PostgreSQL commit
 boundaries. “One authority” does not mean one process or a lock held for a run.
 
@@ -30,7 +30,7 @@ publish its provisional semantic yields. A multi-asset function remains one task
 Native at-most-one accepted outcome is distinct from exactly-once external work.
 Retries, reattachment and reconciliation use actual destination capabilities.
 Protected admission/holds survive expiry, new runs and grouping changes; safe
-independent work continues. See [protocols](r3.2/PROTOCOLS.md).
+independent work continues. See the r3.2 protocols in `docs/architecture/r3.2/PROTOCOLS.md`.
 
 ## Placement, storage and inspection
 
@@ -43,6 +43,6 @@ analytical history uses suitable batched Parquet with exact publication manifest
 Static exports pin a coherent database/archive cut. Source annotations, imports,
 caches and read models cannot authorize execution or accepted publication.
 
-The [current implementation](../reference/current-implementation.md) still has
+The current implementation (`docs/reference/current-implementation.md`) still has
 older mechanisms. Their replacement is scheduled in the current task catalog;
 this architectural page describes the adopted destination.

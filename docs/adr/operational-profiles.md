@@ -1,6 +1,6 @@
 # Local and shared deployment profiles
 
-**Current decision, adopted r3.2.** See [scope](../architecture/initial-release.md).
+**Current decision, adopted r3.2.** See the adopted scope (`docs/architecture/initial-release.md`).
 
 SQLite provides local coordination, including several same-host workers.
 PostgreSQL provides shared persistent coordination across hosts. Both use the

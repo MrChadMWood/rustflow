@@ -18,5 +18,5 @@ not a gate for implementing the adopted scope.
 This does not waive integrity or lifecycle safety. Preserve accepted immutable
 history, reachable references, scoped retention, and inactive restore with a new
 incarnation when old workers may survive. No restore may reset protected admission
-or reuse an authority epoch. See [scope](../architecture/initial-release.md) and
-[protocols](../architecture/r3.2/PROTOCOLS.md).
+or reuse an authority epoch. See the adopted scope (`docs/architecture/initial-release.md`) and
+the r3.2 protocols (`docs/architecture/r3.2/PROTOCOLS.md`).

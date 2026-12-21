@@ -1,7 +1,7 @@
 # Native acceptance and task success
 
-**Current decision, adopted r3.2.** See [scope](../architecture/initial-release.md)
-and [protocols](../architecture/r3.2/PROTOCOLS.md).
+**Current decision, adopted r3.2.** See the adopted scope (`docs/architecture/initial-release.md`)
+and the r3.2 protocols (`docs/architecture/r3.2/PROTOCOLS.md`).
 
 Function return means execution success unless a different completion
 contract is declared. `False`/`None` are results. An exception fails the

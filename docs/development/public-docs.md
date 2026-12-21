@@ -1,12 +1,15 @@
 # Build and search the public documentation site
 
-The current corpus is an explicit allowlist of user guides, current
-architecture/status and the adopted r3.2 design sources. Earlier candidate guides,
-decision trees, historical archives and private state are excluded. The review’s
-original proposal labels are interpreted through `docs/architecture/initial-release.md`.
-No generated site or retrieval hit can override that scope or establish product
-implementation. After this update, rebuild old derived indexes before using them;
-direct canonical-file search is sufficient to continue development.
+The published corpus is an explicit allowlist of user guides, tutorials, the
+roadmap, generated references and contributor pages. The adopted scope
+(`docs/architecture/initial-release.md`), the r3.2 design packet under
+`docs/architecture/r3.2/`, the acceptance overview and the implementation
+status page are internal sources: they stay in the repository and are not
+published. Earlier candidate guides, decision trees, historical archives and
+private state are excluded. No generated site or retrieval hit can override
+the adopted scope or establish product implementation. Rebuild old derived
+indexes before using them; direct canonical-file search is sufficient to
+continue development.
 
 These are contributor tools, not RustFlow runtime or installation requirements.
 Run from the product checkout with `uv` and an installed CPython 3.13.
@@ -54,15 +57,10 @@ anchors across all rendered pages and the search index. External reference
 links are not crawled. The build does not rewrite sources, start a service,
 install the SDK, or require Basic Memory, Node, or an LLM.
 
-For the byte-exact r3.2 review, the site builder escapes literal citation labels
-and fences two indented YAML examples in the staged copies only. These fixes
-apply only to the matching installed page hashes; changed or newly admitted
-pages receive no such rewrite. The canonical packet, its manifest and the
-retrieval input stay unchanged. Strict link and anchor checks still apply.
-
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
-and includes only the explicitly listed tutorial, guides, reference, architecture,
-review and ADR pages, plus the generated reference pages below.
+and includes only the explicitly listed tutorial, guide, roadmap, contributor and
+ADR pages, plus the generated reference pages below. Pages are staged
+unchanged.
 A clean site build does not qualify a runtime example.
 
 ## Generated reference pages

@@ -45,6 +45,8 @@ class Fixture(unittest.TestCase):
         self.root = self.tmp / "product"
         self.adr = self.root / "docs/adr/native-acceptance.md"
         self.engine = self.root / "docs/architecture/engine.md"
+        self.root.mkdir()
+        shutil.copyfile(public_docs.ROOT / "README.md", self.root / "README.md")
         for relative in (
             *public_docs.PUBLIC_PAGES.values(),
             *public_docs.PUBLIC_ASSETS,
@@ -79,9 +81,9 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 class SourceReferences(Fixture):
-    def test_scope_and_worker_group_contracts_are_in_public_corpus(self):
-        # Canonical current documents must be discoverable; retained candidates
-        # and history never become sources through directory traversal.
+    def test_design_authority_and_status_pages_stay_internal(self):
+        # The adopted scope, the r3.2 design packet and delivery bookkeeping are
+        # contributor sources, not published pages; the roadmap replaces them.
         for relative in (
             "architecture/initial-release.md",
             "reference/current-implementation.md",
@@ -89,15 +91,18 @@ class SourceReferences(Fixture):
             "architecture/r3.2/WORKER-PLACEMENT.md",
         ):
             file = self.root / "docs" / relative
-            if not file.exists():
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text("# Current contract\n")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("# Internal contract\n")
         sources = public_docs.public_sources(self.root)
-        self.assertIn("architecture/initial-release.md", set(sources))
-        self.assertIn("architecture/r3.2/WORKER-PLACEMENT.md", set(sources))
-        self.assertIn("reference/current-implementation.md", set(sources))
-        self.assertIn("reference/acceptance-overview.md", set(sources))
-        self.assertNotIn("runbooks/local-candidate-quickstart.md", set(sources))
+        self.assertIn("roadmap.md", set(sources))
+        for relative in (
+            "architecture/initial-release.md",
+            "reference/current-implementation.md",
+            "reference/acceptance-overview.md",
+            "architecture/r3.2/WORKER-PLACEMENT.md",
+            "runbooks/local-candidate-quickstart.md",
+        ):
+            self.assertNotIn(relative, set(sources))
         self.assertFalse(any(PRIVATE in data for data in sources.values()))
 
     def test_nested_private_markdown_asset_refuses_before_index(self):
@@ -136,31 +141,9 @@ class Site(SiteFixture):
             )
             self.assertTrue((site / rendered).is_file(), relative)
         home = (site / "index.html").read_text()
-        self.assertIn("architecture/initial-release.html", home)
-        self.assertIn("reference/current-implementation.html", home)
-
-        review = site / "architecture/r3.2"
-        plan = (review / "REVISED-PLAN.html").read_text()
-        self.assertIn("[S01]</p>", plan)
-        semantic = (review / "SEMANTIC-DETAILS.html").read_text()
-        self.assertIn("[P1 §§7–9; P2; P3 DEC23–DEC35]</p>", semantic)
-        for name, example in (
-            (
-                "WORKER-PLACEMENT",
-                "task_groups:\n  ingestion:\n    tasks: [pipeline.extract]",
-            ),
-            ("WORKFLOW-CASE-STUDY", "ordering:\n  group_by: [asset, region]"),
-        ):
-            with self.subTest(review_page=name):
-                rendered = (review / f"{name}.html").read_text()
-                blocks = re.findall(r"<pre\b[^>]*>(.*?)</pre>", rendered, re.DOTALL)
-                self.assertTrue(
-                    any(
-                        example in unescape(re.sub(r"<[^>]+>", "", block))
-                        for block in blocks
-                    ),
-                    f"missing rendered code example {example!r}",
-                )
+        self.assertIn("roadmap.html", home)
+        self.assertFalse((site / "architecture/r3.2").exists())
+        self.assertFalse((site / "architecture/initial-release.html").exists())
 
         self.assertFalse((site / "python-api.html").exists())
         text = (site / "reference/python-sdk.html").read_text()
@@ -238,17 +221,21 @@ class Site(SiteFixture):
             public_docs.build_site(self.root, run)
         self.assertFalse((run / "public-site").exists())
 
-    def test_unresolved_reference_in_review_still_fails_strict_build(self):
-        missing = b"\nMissing reference: [S01]\n"
-        plan = "architecture/r3.2/REVISED-PLAN.md"
-        changed = (self.root / "docs" / plan).read_bytes() + missing
-        self.assertEqual(public_docs.stage_review_page(plan, changed), changed)
-
-        register = self.root / "docs/architecture/r3.2/SOURCES.md"
-        with register.open("ab") as file:
-            file.write(missing)
+    def test_unresolved_reference_fails_strict_build(self):
+        roadmap = self.root / "docs/roadmap.md"
+        with roadmap.open("ab") as file:
+            file.write(b"\nMissing reference: [S01]\n")
         run = self.run_dir("strict-unresolved")
         with self.assertRaises(subprocess.CalledProcessError):
+            public_docs.build_site(self.root, run)
+        self.assertFalse((run / "public-site").exists())
+
+    def test_internal_vocabulary_fails_build(self):
+        roadmap = self.root / "docs/roadmap.md"
+        with roadmap.open("ab") as file:
+            file.write(b"\nResume an ordinary DAG.\n")
+        run = self.run_dir("terms-refusal")
+        with self.assertRaisesRegex(ValueError, "roadmap.md:.*'ordinary'"):
             public_docs.build_site(self.root, run)
         self.assertFalse((run / "public-site").exists())
 

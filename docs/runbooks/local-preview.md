@@ -2,8 +2,8 @@
 
 This Linux preview runs a static DAG of Python tasks on one machine
 using native SQLite and local workers (one or two without placement). Use a wheel that matches
-your Linux platform and CPython interpreter. This is a bounded preview,
-not the complete [r3.2 initial release](../architecture/initial-release.md).
+your Linux platform and CPython interpreter. This is a bounded preview;
+the [roadmap](../roadmap.md) says what the first beta adds.
 
 ## Install and run outside the checkout
 
@@ -2975,8 +2975,8 @@ pending request, even if each evaluation covers only one day. The four-member
 selection fixes the scope of inspect, launch, skip, and atomic cancellation.
 Neither limit is a general backfill policy or a measurement of platform
 capacity. The installed route has no campaign-level parallelism option.
-The [adopted campaign contract](../architecture/r3.2/SEMANTIC-DETAILS.md)
-calls for lazy paging and a declared maximum of active work.
+The first beta plans lazy paging and a declared maximum of active work for
+backfill campaigns.
 
 Use `flow schedule wake-once "$profile" --evaluate-only` to retain the
 next evaluation without admitting a run. Use a fresh private `commands_dir`

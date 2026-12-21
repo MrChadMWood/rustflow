@@ -1,7 +1,7 @@
 # Build and test from source
 
-The [adopted scope](../architecture/initial-release.md) defines intended behavior;
-the [source snapshot](../reference/current-implementation.md) still contains
+The adopted scope in `docs/architecture/initial-release.md` defines intended
+behavior; the source snapshot (`docs/reference/current-implementation.md`) still contains
 candidate mechanisms. Developer build pins are not a requirement for users to
 run a custom interpreter or storage build in the initial release.
 

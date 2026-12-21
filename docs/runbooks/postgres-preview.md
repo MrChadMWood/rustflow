@@ -3,8 +3,8 @@
 This Linux preview runs the same static Python DAG as the
 [SQLite preview](local-preview.md), with two local workers connected to
 native PostgreSQL over one Unix socket. Use a composed wheel that matches your
-Linux platform and CPython interpreter. This is not the full
-[r3.2 release](../architecture/initial-release.md).
+Linux platform and CPython interpreter. See the [roadmap](../roadmap.md)
+for what the first beta adds.
 
 ## Install, run, and inspect
 
@@ -1580,8 +1580,8 @@ renewal, `local worker authority could not be confirmed`) after at most the
 exchange budget (one seventh of the lease, 5 s for the stock 35 s lease).
 
 Accepted values, outcome digests, artifact digests, attempt epochs and states,
-and refusal codes must be equal. The only allowed differences are listed in
-[current implementation](../reference/current-implementation.md#sqlite-and-postgresql-parity).
+and refusal codes must be equal. Rerun revisions and materialization IDs differ,
+because each digests its own store's commit identities.
 Each scenario also checks its expected outcome. `--only NAME` selects one
 scenario, and `--dump FILE` keeps both normalized histories.
 
