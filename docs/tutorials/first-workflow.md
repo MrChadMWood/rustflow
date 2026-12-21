@@ -4,43 +4,16 @@ Read a small orders export, stop after RustFlow saves the rows, and finish the
 report in a new runner after the CSV is gone. This tutorial uses the installed
 Alpha Preview, SQLite, and local artifact files. It needs no server.
 
-## Install the preview
+## Before you start
 
-Use x86-64 Linux with glibc and a standard, GIL-enabled CPython 3.13 or 3.14 with
-`venv` and `pip`. Use the same Python minor version for the wheel and the
-installation. The commands below use `python3.13`; use `python3.14` throughout
-if that's your interpreter.
-
-If you already have a matching RustFlow preview wheel, set `wheel` to its
-absolute path and skip the build:
-
-```sh
-wheel=/absolute/path/to/rustflow_local_preview-...-cp313-none-linux_x86_64.whl
-```
-
-Otherwise, build a development preview wheel from a clean checkout. This
-requires Git, the pinned Rust toolchain, a C toolchain and linker, and access
-to the locked Cargo dependencies. Add `--offline` if they are already cached.
-If you have the repository locally, start at `build_dir=...` from its root.
-
-```sh
-git clone https://github.com/MrChadMWood/rustflow.git
-cd rustflow
-build_dir=$(mktemp -d)
-python3.13 -B tools/build_local_preview.py --out-dir "$build_dir" --jobs 2
-wheel=$(find "$build_dir" -maxdepth 1 -name '*.whl' -print)
-```
-
-Work in a fresh directory outside the source checkout, on persistent local
-storage. Create a new directory each time you start the tutorial.
+[Install](../get-started/install.md) RustFlow into a virtual environment and
+activate it. Then work in a new directory outside the source checkout, on
+persistent local storage. Create a new directory each time you start the
+tutorial.
 
 ```sh
 work=$(mktemp -d "$HOME/rustflow-orders.XXXXXX")
 cd "$work"
-unset PYTHONPATH PYTHONHOME
-python3.13 -m venv .venv
-. .venv/bin/activate
-python -m pip --isolated install --no-index --no-deps "$wheel"
 flow --version
 ```
 

@@ -23,21 +23,9 @@ not yet.
 
 RustFlow is an **Alpha Preview for evaluation** on x86-64 Linux with glibc and
 CPython 3.13 or 3.14. Today you build the wheel from source with the pinned Rust
-toolchain; a prebuilt wheel download is coming.
-
-```sh
-git clone https://github.com/MrChadMWood/rustflow.git
-cd rustflow
-build_dir=$(mktemp -d)
-python3.14 -B tools/build_local_preview.py --out-dir "$build_dir" --jobs 2
-python3.14 -m venv "$HOME/rustflow-venv"
-. "$HOME/rustflow-venv/bin/activate"
-python -m pip --isolated install --no-index --no-deps "$build_dir"/*.whl
-flow --version
-```
-
-The [install guide](docs/get-started/install.md) lists the requirements and
-checks.
+toolchain; a prebuilt wheel download is coming. The
+[install guide](docs/get-started/install.md) has the requirements, the build
+and install commands, and the checks.
 
 ## Try it: summarize a CSV and resume without rereading it
 

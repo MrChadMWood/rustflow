@@ -6,7 +6,7 @@ keep only the year and population, then write a CSV. The API is public and
 requires no key. The extract needs internet access; the other two tasks run
 locally.
 
-Use the [preview installation steps](first-workflow.md#install-the-preview),
+[Install](../get-started/install.md) RustFlow into a virtual environment,
 then work in a fresh directory with that virtual environment active. This
 example uses only the Python standard library and RustFlow.
 

@@ -35,23 +35,12 @@ API_HOST = "https://api.worldbank.org"
 API_PATH = "/v2/country/USA/indicator/SP.POP.TOTL"
 API_QUERY = "date=2020:2023&format=json&per_page=4"
 # Documented commands this journey does not run, by page. The harness builds
-# no wheel and installs the supplied one into its own venv (`install`).
-_SETUP = "the harness installs the supplied wheel into its own venv"
+# no wheel and installs the supplied one into its own venv (`install`), as the
+# Install page describes.
 EXPECTED_UNRUN = {
     "first-workflow.md": {
-        "wheel=/absolute/path/to/rustflow_local_preview-...-cp313-none-linux_x86_64.whl": _SETUP,
-        "git clone https://github.com/MrChadMWood/rustflow.git": "no wheel build or network",
-        "cd rustflow": "no wheel build",
-        "build_dir=$(mktemp -d)": "no wheel build",
-        'python3.13 -B tools/build_local_preview.py --out-dir "$build_dir" --jobs 2':
-            "no wheel build",
-        "wheel=$(find \"$build_dir\" -maxdepth 1 -name '*.whl' -print)": "no wheel build",
         'work=$(mktemp -d "$HOME/rustflow-orders.XXXXXX")': "the harness creates the directory",
         'cd "$work"': "the harness runs in the work directory",
-        "unset PYTHONPATH PYTHONHOME": "the harness passes a minimal environment",
-        "python3.13 -m venv .venv": _SETUP,
-        ". .venv/bin/activate": _SETUP,
-        'python -m pip --isolated install --no-index --no-deps "$wheel"': _SETUP,
     },
     "world-bank-etl.md": {},
     "yaml-assets.md": {
