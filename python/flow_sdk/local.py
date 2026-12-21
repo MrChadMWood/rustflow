@@ -32,6 +32,7 @@ from ._local_object import MAX_BYTES as _OBJECT_BYTES
 
 __all__ = [
     "AssetResult",
+    "AssetYamlError",
     "COMPLETED_EMPTY",
     "LocalCommandError",
     "LocalRunIncomplete",
@@ -59,6 +60,7 @@ __all__ = [
     "materialize",
     "plan",
     "preview_materialization",
+    "provision_postgres",
     "recovery_activate",
     "recovery_copy",
     "recovery_deactivate",
@@ -67,6 +69,7 @@ __all__ = [
     "submit",
     "recovery_validate",
     "rerun",
+    "resource",
     "restore_artifact",
     "restore_materialization_artifact",
     "resume",
@@ -197,7 +200,12 @@ class LocalCommandError(RuntimeError):
 
 
 class LocalRunIncomplete(LocalCommandError):
-    """A run reported work that has not succeeded, possibly awaiting a retry."""
+    """A run reported work that has not succeeded, possibly awaiting a retry.
+
+    ``report`` is the decoded run report, the value a successful call would
+    have returned, with every task's state. ``returncode`` is 1, the exit
+    status of the matching ``flow`` command.
+    """
 
     def __init__(self, report):
         self.report = report
@@ -396,6 +404,11 @@ def task(
     groups=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
+
+    Return the function itself with two markers for consumers:
+    ``function.output`` stands for its return value and
+    ``function.named_output("slot")`` for one named output (see the end of
+    this description). Calling the function still runs the plain body.
 
     ``requires`` lists capability facts every eligible worker must declare
     (``flow worker --capability gpu``; ``os:linux``, ``arch:x86_64`` and
@@ -2018,7 +2031,11 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False, locations_out=No
 
 
 class AssetYamlError(ValueError):
-    """A native AssetWorkflow authoring refusal for the supplied YAML bytes."""
+    """A native AssetWorkflow authoring refusal for the supplied YAML bytes.
+
+    ``diagnostic`` is the decoded native refusal; its ``error`` object holds
+    the stable ``code``, which is also the exception message.
+    """
 
     def __init__(self, diagnostic):
         self.diagnostic = diagnostic
@@ -2728,8 +2745,11 @@ def _probe_placed_codec_origins(modules):
 class PlanRefused(ValueError, LocalCommandError):
     """The native admission table refused this execution request.
 
-    ``diagnostics`` holds the native diagnostics (code, task, path, message,
-    hint) in table order; the message renders each at the author's source.
+    ``codes`` lists the diagnostic codes, and ``diagnostics`` the native
+    diagnostics (``code``, ``task``, ``path``, ``message`` and ``hint``), in
+    table order. The exception message has one line per diagnostic, in the
+    form ``WHERE: CODE: message (task T); hint``, where ``WHERE`` is the
+    task's location in the author's source or ``plan``.
     """
 
     def __init__(self, diagnostics, locations):
@@ -3044,9 +3064,9 @@ def _engine_report(result, *, running):
 def submit(source, db=None, *, postgres=False, run_id=None, yaml=None):
     """Submit a scalar DAG to the execution engine without executing it.
 
-    The plan must have no legacy facet (``flow-local plan route --json``);
-    otherwise PlanRefused or LocalCommandError names what keeps it on an old
-    route. Many runs share one deployment: ``run_id`` names the run (the
+    The plan must use only features the execution engine runs; otherwise
+    PlanRefused or LocalCommandError names the features that it does not run
+    yet. Many runs share one deployment: ``run_id`` names the run (the
     same name and plan replay the submission), and without it the engine
     generates one. Return the run report with every task's state.
     """
@@ -4188,7 +4208,8 @@ def run(
     combines with inputs, retry and ``deadline_at_ms``, and a join's input
     from a predecessor that may fail must be declared ``x: T | None = None``
     and then receives None. ``slots=0`` submits without executing (see
-    submit). Only plans without a legacy facet take this route.
+    submit). A plan that uses a feature the execution engine does not run
+    yet is refused with ``slots`` or ``run_id``.
     """
     request = _run_request(
         source,

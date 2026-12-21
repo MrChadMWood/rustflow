@@ -8,7 +8,8 @@ engine's (``flow_engine::link``); this module only compiles the plan frame
 exactly as ``flow run --slots`` does and passes the request to ``flow-local``.
 
 ``flow restore status|deactivate|copy|validate|activate`` passes through to
-``flow-local restore``. The route-based ``flow rerun --from-db`` is untouched.
+``flow-local restore``. ``flow rerun`` without ``--parent`` is parsed by
+``_local_cli``.
 """
 
 import argparse
@@ -17,14 +18,24 @@ import sys
 
 from . import local
 
-_USAGE = """usage:
-  flow rerun SOURCE --parent RUN (--run-id NEW | --dry-run) --from TASK [--from TASK ...]
-             [--downstream] [--upstream] (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]
+_RERUN_USAGE = """flow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
+                  --from TASK [--from TASK ...] [--downstream] [--upstream]
+                  (--db PATH | --postgres) [--slots N] [--yaml DAG.yaml]"""
+
+_RESTORE_USAGE = """usage:
   flow restore status (--db PATH | --postgres)
   flow restore deactivate (--db PATH | --postgres) --expect-incarnation ID
   flow restore copy --db SOURCE --target-db NEW --expect-incarnation ID
   flow restore validate (--db PATH | --postgres) --expect-incarnation ID
   flow restore activate (--db PATH | --postgres) --expect-incarnation ID
+
+Check, copy and reactivate an execution-engine deployment:
+  status      read the deployment namespace, incarnation and active state
+  deactivate  deactivate the expected deployment
+  copy        copy the inactive SQLite deployment to a new database
+  validate    validate the expected inactive deployment
+  activate    activate the expected inactive deployment under a fresh
+              incarnation
 """
 
 
@@ -107,22 +118,41 @@ def _restore(argv):
 def main(argv):
     if argv[:1] == ["restore"]:
         if argv[1:2] in ([], ["--help"], ["-h"]):
-            print(_USAGE, end="")
+            print(_RESTORE_USAGE, end="")
             return 0 if argv[1:2] else 2
         return _restore(argv)
-    parser = argparse.ArgumentParser(prog="flow rerun", usage=_USAGE, allow_abbrev=False)
-    parser.add_argument("source", metavar="SOURCE")
-    parser.add_argument("--parent", required=True)
-    parser.add_argument("--run-id", dest="run")
-    parser.add_argument("--from", dest="tasks", action="append", required=True, metavar="TASK")
-    parser.add_argument("--downstream", action="store_true")
-    parser.add_argument("--upstream", action="store_true")
-    parser.add_argument("--dry-run", action="store_true")
+    parser = argparse.ArgumentParser(
+        prog="flow rerun", usage=_RERUN_USAGE, allow_abbrev=False,
+        description="Rerun selected tasks of an execution-engine run as a new linked run. "
+        "Unselected tasks whose declaration is unchanged and whose parent outcome is a "
+        "retained, intact success are bound by receipt instead of rerun. Print the "
+        "decision and, for a real rerun, the new run's report as JSON.",
+    )
+    parser.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file of the new run")
+    parser.add_argument("--parent", required=True, metavar="RUN", help="the run to rerun from")
+    parser.add_argument("--run-id", dest="run", metavar="NEW", help="name of the new linked run")
+    parser.add_argument(
+        "--from", dest="tasks", action="append", required=True, metavar="TASK",
+        help="a task to re-execute (repeat for more)",
+    )
+    parser.add_argument(
+        "--downstream", action="store_true", help="also re-execute the selected tasks' dependants",
+    )
+    parser.add_argument(
+        "--upstream", action="store_true", help="also re-execute the selected tasks' predecessors",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="print the decision without writing anything",
+    )
     backend = parser.add_mutually_exclusive_group(required=True)
-    backend.add_argument("--db")
-    backend.add_argument("--postgres", action="store_true")
-    parser.add_argument("--slots", type=int, default=1)
-    parser.add_argument("--yaml")
+    backend.add_argument("--db", metavar="PATH", help="execution-engine SQLite database")
+    backend.add_argument(
+        "--postgres", action="store_true", help="trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
+    )
+    parser.add_argument(
+        "--slots", type=int, default=1, metavar="N", help="concurrent task bodies (default 1)",
+    )
+    parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary YAML DAG used with SOURCE")
     options = parser.parse_args(argv[1:])
     try:
         report = rerun(

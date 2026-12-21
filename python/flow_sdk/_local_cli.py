@@ -1,6 +1,7 @@
 """Console entry point for the Linux local preview."""
 
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -18,6 +19,62 @@ _RECOVERY_HELP = {
     "recovery-validate": "validate the expected inactive deployment",
     "recovery-activate": "activate the expected inactive deployment under a fresh incarnation",
 }
+
+
+# Commands that the argparse tree does not parse: (command words, owner,
+# summary). The owner is a `flow_sdk` module whose `main` parses the command
+# (and whose `owns`, when present, may decline it), or "native" for the
+# bundled engine. `main` dispatches on the first word; the reference
+# generator reads the same table.
+DELEGATED = (
+    (("rerun", "--parent"), "_local_engine_rerun",
+     "rerun selected tasks of an execution-engine run as a new linked run"),
+    (("restore",), "_local_engine_rerun",
+     "check, deactivate, copy, validate or activate an execution-engine deployment"),
+    (("deploy",), "_local_deployment",
+     "initialize, inspect or submit runs to a shared deployment"),
+    (("worker",), "_local_deployment",
+     "run one shared-deployment worker until it is drained"),
+    (("workers",), "_local_deployment", "list, drain or inspect shared-deployment workers"),
+    (("tasks",), "_local_deployment", "explain which workers may run a task of a shared run"),
+    (("policy",), "_local_deployment", "publish or show a shared deployment's worker policy"),
+    (("domains",), "_local_deployment", "list, assign or release placement-domain owners"),
+    (("recovery",), "native", "inspect and resolve protected recovery holds"),
+)
+
+
+def _delegated_owner(argv):
+    for words, owner, _summary in DELEGATED:
+        if argv[:1] == [words[0]]:
+            return owner
+    return None
+
+
+def _subparser(parser, *path):
+    """The nested command parser at `path` of the argparse tree."""
+    for name in path:
+        (commands,) = (
+            action for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        parser = commands.choices[name]
+    return parser
+
+
+# `flow observation` verbs, their help and their native positional operands.
+_OBSERVATION_COMMANDS = (
+    ("init", "initialize an owner-private observation workspace", ("intent",)),
+    ("register", "enroll an exact local source generation", ("intent", "directory", "registration")),
+    ("register-s3", "seal one exact S3 object version as a source generation",
+     ("intent", "registration", "object")),
+    ("catalog", "select one or two registered generations in turn order",
+     ("intent", "source_intent", "second_source_intent")),
+    ("step", "apply one bounded turn or resolve its retained receipt", ("intent", "catalog", "directory")),
+    ("inspect", "read retained observations without the producer", ("catalog",)),
+    ("lineage-snapshot", "read exact source-scoped lineage without the producer", ("catalog", "source_intent")),
+    ("intent", "read an exact historical receipt without the producer", ("intent",)),
+)
+_OBSERVATION_OPERANDS = {verb: operands for verb, _, operands in _OBSERVATION_COMMANDS}
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -146,29 +203,8 @@ def _recover(options):
     )
 
 
-def main(argv=None):
-    argv = sys.argv[1:] if argv is None else list(argv)
-    if argv in (["--version"], ["version"]):
-        print(f"RustFlow {local._distribution_version()}")
-        return 0
-    if argv[:1] == ["recovery"]:
-        try:
-            status = local._native((argv, None), capture=False).returncode
-        except local.LocalCommandError as exc:
-            print(f"flow: {exc}", file=sys.stderr)
-            return 2
-        return status if status >= 0 else 128 - status
-    if argv[:1] in (["rerun"], ["restore"]):
-        from . import _local_engine_rerun
-
-        if _local_engine_rerun.owns(argv):
-            return _local_engine_rerun.main(argv)
-    if argv[:1] in (["deploy"], ["worker"], ["workers"], ["tasks"], ["policy"], ["domains"]):
-        from . import _local_deployment
-
-        return _local_deployment.main(argv)
-    if argv[:2] == ["local", "materialize"]:
-        argv = argv[1:]
+def build_parser():
+    """The `flow` argparse tree; delegated commands are in `DELEGATED`."""
     parser = _ArgumentParser(
         prog="flow",
         description=(
@@ -180,7 +216,7 @@ def main(argv=None):
         "shared deployments and workers, or 'flow --version' for the package version.",
         allow_abbrev=False,
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     runs = commands.add_parser(
         "runs",
         help="operator-approved ordinary runs in one local PostgreSQL database",
@@ -190,7 +226,7 @@ def main(argv=None):
         ),
         allow_abbrev=False,
     )
-    runs_commands = runs.add_subparsers(dest="operation", required=True)
+    runs_commands = runs.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
         ("submit", "submit one exact plan as a run without approving it"),
         ("approve", "submit if needed and approve one exact plan for a run"),
@@ -229,7 +265,7 @@ def main(argv=None):
     catalog = commands.add_parser(
         "catalog", help="inspect or publish exact retained catalog evidence", allow_abbrev=False
     )
-    catalog_commands = catalog.add_subparsers(dest="operation", required=True)
+    catalog_commands = catalog.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     ordinary_upstream = catalog_commands.add_parser(
         "ordinary-upstream", help="read supplied DATA ancestry for one accepted ordinary task attempt",
         allow_abbrev=False,
@@ -243,7 +279,7 @@ def main(argv=None):
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
     export_sqlite = catalog_commands.add_parser(
         "export-sqlite", help="publish a retained SQLite run with optional selected evidence",
-        allow_abbrev=False,
+        usage="%(prog)s [options] DB DIRECTORY RUN [ASSET ...]", allow_abbrev=False,
     )
     export_sqlite.add_argument("db", metavar="DB", help="owner-private native SQLite database")
     export_sqlite.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
@@ -368,7 +404,7 @@ def main(argv=None):
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
-    capture_commands = capture.add_subparsers(dest="operation", required=True)
+    capture_commands = capture.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
@@ -466,8 +502,9 @@ def main(argv=None):
                 help="root a strict plain-inbox target at this accepted explicitly empty poll plan",
             )
             operation.add_argument(
-                "--predicate", choices=("task-success", "materialization"),
-                help="with --after-empty: what the empty poll must satisfy before its successor",
+                "--predicate", choices=("task-success", "materialization"), metavar="PREDICATE",
+                help="with --after-empty: what the empty poll must satisfy before its successor "
+                "(task-success or materialization)",
             )
             operation.add_argument(
                 "--successor-plan", metavar="FILE",
@@ -714,13 +751,14 @@ def main(argv=None):
         )
         command.add_argument(
             "--max-attempts", type=int,
-            help="stop after this many attempts (old routes: 1, for unconfigured local object "
-            "plans with one worker)",
+            help="stop after this many attempts (without --slots or --run-id: 1, for "
+            "unconfigured local object plans with one worker)",
         )
         command.add_argument(
             "--slots", type=int, metavar="N",
             help="run a scalar DAG on the execution engine with N concurrent task bodies "
-            "(0 submits without executing); only plans without legacy facets",
+            "(0 submits without executing); refused for a plan that uses a feature the "
+            "execution engine does not run yet",
         )
         command.add_argument(
             "--run-id", metavar="RUN",
@@ -979,7 +1017,7 @@ def main(argv=None):
         "mapped", help="inspect mapped inputs or operate an owner-approved SQLite projection",
         allow_abbrev=False,
     )
-    mapped_commands = mapped.add_subparsers(dest="operation", required=True)
+    mapped_commands = mapped.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
         ("project", "project the exact selected text once"),
         ("inspect", "read the original operation without running its loader"),
@@ -1063,15 +1101,17 @@ def main(argv=None):
     check = commands.add_parser(
         "check", help="run one owner-approved SQLite text check", allow_abbrev=False
     )
-    check_commands = check.add_subparsers(dest="operation", required=True)
-    evaluate_check = check_commands.add_parser("evaluate", allow_abbrev=False)
+    check_commands = check.add_subparsers(dest="operation", required=True, metavar="COMMAND")
+    evaluate_check = check_commands.add_parser(
+        "evaluate", help="evaluate one owner-provisioned check by name", allow_abbrev=False
+    )
     evaluate_check.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
     restore_postgres = commands.add_parser(
         "restore-postgres",
         help="stage, verify or activate a quarantined private PostgreSQL copy",
         allow_abbrev=False,
     )
-    restore_commands = restore_postgres.add_subparsers(dest="operation", required=True)
+    restore_commands = restore_postgres.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
         ("stage", "validate and mark the exact copy inactive"),
         ("verify", "validate the history of the exact inactive copy"),
@@ -1087,7 +1127,7 @@ def main(argv=None):
     history = commands.add_parser(
         "history", help="enroll, export, or inspect local outcome history", allow_abbrev=False
     )
-    history_commands = history.add_subparsers(dest="operation", required=True)
+    history_commands = history.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
         ("enroll", "enroll a fresh history destination for an exact active deployment"),
         ("export-next", "resume or export one durable Parquet batch"),
@@ -1176,21 +1216,8 @@ def main(argv=None):
         "observation", help="record or inspect immutable OpenLineage segments and sealed S3 objects",
         allow_abbrev=False
     )
-    observation_commands = observation.add_subparsers(dest="operation", required=True)
-    observation_operands = {}
-    for verb, help_text, operands in (
-        ("init", "initialize an owner-private observation workspace", ("intent",)),
-        ("register", "enroll an exact local source generation", ("intent", "directory", "registration")),
-        ("register-s3", "seal one exact S3 object version as a source generation",
-         ("intent", "registration", "object")),
-        ("catalog", "select one or two registered generations in turn order",
-         ("intent", "source_intent", "second_source_intent")),
-        ("step", "apply one bounded turn or resolve its retained receipt", ("intent", "catalog", "directory")),
-        ("inspect", "read retained observations without the producer", ("catalog",)),
-        ("lineage-snapshot", "read exact source-scoped lineage without the producer", ("catalog", "source_intent")),
-        ("intent", "read an exact historical receipt without the producer", ("intent",)),
-    ):
-        observation_operands[verb] = operands
+    observation_commands = observation.add_subparsers(dest="operation", required=True, metavar="COMMAND")
+    for verb, help_text, operands in _OBSERVATION_COMMANDS:
         operation = observation_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("workspace", metavar="WORKSPACE", type=os.path.abspath)
         for operand in operands:
@@ -1213,10 +1240,20 @@ def main(argv=None):
     backfill = commands.add_parser(
         "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
     )
-    backfill_commands = backfill.add_subparsers(dest="operation", required=True)
-    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "repair",
-                 "cancel"):
-        operation = backfill_commands.add_parser(verb, allow_abbrev=False)
+    backfill_commands = backfill.add_subparsers(dest="operation", required=True, metavar="COMMAND")
+    for verb, help_text in (
+        ("init-target", "create a private destination database and print its identity"),
+        ("provision", "register the profile's campaign with the workspace"),
+        ("inspect", "read the campaign, or a page of its days from INDEX"),
+        ("queue", "advance the request frontier by one page"),
+        ("stage", "fetch, verify and accept one day's source slice"),
+        ("apply", "apply one staged day to the destination, in day order"),
+        ("hold", "hold one staged day's apply for an operator"),
+        ("recover", "settle a held or interrupted apply of one day"),
+        ("repair", "accept authorized corrected bytes for one failed day"),
+        ("cancel", "cancel the campaign with a reason"),
+    ):
+        operation = backfill_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
         if verb in ("stage", "apply", "hold", "recover"):
             operation.add_argument("index", type=int)
@@ -1231,7 +1268,7 @@ def main(argv=None):
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
-    schedule_commands = schedule.add_subparsers(dest="operation", required=True)
+    schedule_commands = schedule.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     for verb, help_text in (
         ("provision-empty", "register one exact typed empty orders occurrence"),
         ("provision-batch", "register one exact typed nonempty orders occurrence"),
@@ -1273,7 +1310,9 @@ def main(argv=None):
                 help="retain a pinned ordinary or stock orders evaluation without admitting a run",
             )
         elif verb == "backfill-select":
-            operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY_OR_HOUR", nargs="+")
+            operation.add_argument(
+                "members", metavar="MEMBER", nargs="+", help="EVALUATION_ID:EPOCH_DAY_OR_HOUR",
+            )
         elif verb in ("backfill-inspect", "backfill-launch", "backfill-skip", "backfill-cancel"):
             operation.add_argument("selection", metavar="SELECTION", type=os.path.abspath)
             operation.add_argument("pin", metavar="SELECTION_PIN")
@@ -1281,7 +1320,43 @@ def main(argv=None):
                 operation.add_argument("period", metavar="EPOCH_DAY_OR_HOUR", type=int)
         if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
+    return parser
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv in (["--version"], ["version"]):
+        print(f"RustFlow {local._distribution_version()}")
+        return 0
+    owner = _delegated_owner(argv)
+    if owner == "native":
+        try:
+            status = local._native((argv, None), capture=False).returncode
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        return status if status >= 0 else 128 - status
+    if owner is not None:
+        module = importlib.import_module(f".{owner}", __package__)
+        if getattr(module, "owns", lambda _argv: True)(argv):
+            return module.main(argv)
+    if argv[:2] == ["local", "materialize"]:
+        argv = argv[1:]
+    parser = build_parser()
     options = parser.parse_args(argv)
+    # Command parsers whose usage the checks below print with an error.
+    run, rerun, plan, explain, materialize, inspect, observation = (
+        _subparser(parser, name)
+        for name in ("run", "rerun", "plan", "explain", "materialize", "inspect", "observation")
+    )
+    ordinary_upstream, export_sqlite, export_workspace, export_workspace_postgres, export_engine = (
+        _subparser(parser, "catalog", name)
+        for name in (
+            "ordinary-upstream", "export-sqlite", "export-workspace",
+            "export-workspace-postgres", "export-engine",
+        )
+    )
+    export_engine_history = _subparser(parser, "history", "export-engine")
     if options.command == "cancel" and options.run_id is None and (options.task is None) != options.run:
         parser.error("select exactly one of TASK or --run")
     if options.command == "cancel" and options.run_id is not None and options.run:
@@ -1761,7 +1836,7 @@ def main(argv=None):
         elif options.command == "observation":
             args = [
                 "observation", options.operation, options.workspace,
-                *(value for name in observation_operands[options.operation]
+                *(value for name in _OBSERVATION_OPERANDS[options.operation]
                   if (value := getattr(options, name)) is not None),
             ]
             if options.operation == "step":
