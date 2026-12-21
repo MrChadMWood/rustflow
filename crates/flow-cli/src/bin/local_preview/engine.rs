@@ -424,13 +424,27 @@ struct WorkerLoop;
 
 impl Executor for WorkerLoop {
     fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
-        use flow_runtime::exec::{ExecOptions, python::PythonPrograms};
+        use flow_runtime::exec::{ExecOptions, StallHook, python::PythonPrograms};
+        use std::sync::Arc;
         let programs = PythonPrograms {
             python: job.python.to_owned(),
         };
         let options = ExecOptions {
             slots: job.slots,
             max_attempts: job.stop_after_attempts.map(u64::from),
+            // A store that stops answering (a frozen backend) blocks the
+            // coordinator in a call nothing can interrupt. Each body has
+            // stopped at its lease end; end the command as a failure without
+            // a report. The run stays resumable and its expired attempt goes
+            // to the loss policy.
+            on_stall: Some(StallHook(Arc::new(|| {
+                eprintln!(
+                    "flow-local: ENGINE_EXECUTION: the execution store did not answer while \
+                     this worker held a lease; its bodies were stopped (resume the run once \
+                     the store answers)"
+                );
+                std::process::exit(2);
+            }))),
             ..ExecOptions::default()
         };
         // The caller reads the outcome from the store afterwards.

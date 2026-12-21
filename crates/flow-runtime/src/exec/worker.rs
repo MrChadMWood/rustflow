@@ -4,7 +4,10 @@
 //! recovery and propagation cannot be starved by bodies.
 
 use super::program::{Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class};
-use super::{ExecError, ExecOptions, Exit, RunState, RunStatus, WorkerReport, worker_note};
+use super::{
+    ExecError, ExecOptions, Exit, RunState, RunStatus, STALL_GRACE, StallHook, WorkerReport,
+    worker_note,
+};
 use flow_artifacts::{ArtifactError, Stores, input_report, place};
 use flow_engine::{
     Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits, Output,
@@ -280,6 +283,41 @@ struct Worker<'a, S: Store> {
     /// Claim nothing new; return once nothing runs.
     draining: bool,
     report: WorkerReport,
+    /// Shared with the stall guard when the caller set `on_stall`.
+    watch: Option<Arc<Mutex<Watch>>>,
+}
+
+/// What the stall guard sees of the coordinator: when it last began a step
+/// and the earliest lease it held then.
+struct Watch {
+    beat: Instant,
+    held_until: Option<Instant>,
+}
+
+/// How often the stall guard looks.
+const GUARD_TICK: Duration = Duration::from_millis(250);
+
+/// Report a coordinator that stays inside one step (a store call that does
+/// not return) after a lease it held ended. Ends when `quit` is dropped.
+fn guard(watch: Arc<Mutex<Watch>>, lease: Duration, hook: StallHook, quit: mpsc::Receiver<()>) {
+    loop {
+        match quit.recv_timeout(GUARD_TICK) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            _ => return,
+        }
+        let now = Instant::now();
+        let stalled = {
+            let watch = watch.lock().unwrap_or_else(|poison| poison.into_inner());
+            now.saturating_duration_since(watch.beat) >= lease
+                && watch
+                    .held_until
+                    .is_some_and(|until| now >= until + STALL_GRACE)
+        };
+        if stalled {
+            (hook.0)();
+            return;
+        }
+    }
 }
 
 /// A store that is momentarily busy is not a failure of the command.
@@ -399,11 +437,31 @@ pub(super) fn run<S: Store>(
             incarnation,
             ..WorkerReport::default()
         },
+        watch: None,
     };
+    let mut quit_guard = None;
+    if let Some(hook) = options.on_stall.clone() {
+        let watch = Arc::new(Mutex::new(Watch {
+            beat: Instant::now(),
+            held_until: None,
+        }));
+        let (quit, quitting) = mpsc::channel();
+        let (shared, lease) = (watch.clone(), worker.lease());
+        if thread::Builder::new()
+            .name("flow-stall-guard".into())
+            .spawn(move || guard(shared, lease, hook, quitting))
+            .is_err()
+        {
+            return Err(ExecError::Options("the stall guard could not be started"));
+        }
+        worker.watch = Some(watch);
+        quit_guard = Some(quit);
+    }
     let result = worker.work();
     if result.is_err() {
         worker.abandon();
     }
+    drop(quit_guard);
     let (exit, status) = result?;
     Ok((exit, status, worker.report))
 }
@@ -425,6 +483,7 @@ impl<S: Store> Worker<'_, S> {
         // The followed run is settled: claim nothing more, finish what runs.
         let mut settled: Option<RunStatus> = None;
         loop {
+            self.beat();
             if !self.draining {
                 self.draining = self
                     .options
@@ -574,6 +633,22 @@ impl<S: Store> Worker<'_, S> {
         }
     }
 
+    /// Tell the stall guard that a step begins, and which lease it holds.
+    fn beat(&self) {
+        if let Some(watch) = &self.watch {
+            let held_until = self
+                .running
+                .values()
+                .map(|running| running.lease_until)
+                .min();
+            let mut watch = watch.lock().unwrap_or_else(|poison| poison.into_inner());
+            *watch = Watch {
+                beat: Instant::now(),
+                held_until,
+            };
+        }
+    }
+
     /// Whether a command of this worker is still without a known result.
     fn undecided(&self) -> bool {
         !self.pending.is_empty() || !self.pending_deferrals.is_empty()
@@ -705,6 +780,7 @@ impl<S: Store> Worker<'_, S> {
                     self.report.renewals += 1;
                     running.lease_until = before + lease;
                     running.renew_at = before + every;
+                    running.stop.lease_until(running.lease_until);
                 }
                 Err(Error::Rejected(Rejection::Stale | Rejection::Inactive)) => {
                     running.lost = true;
@@ -769,6 +845,7 @@ impl<S: Store> Worker<'_, S> {
                 lost: false,
             },
         );
+        stop.lease_until(before + self.lease());
         let refusal = match (&program, &inputs) {
             (Err(why), _) => Some((class::PROGRAM_UNAVAILABLE, why.as_str())),
             (_, Err(why)) => Some((class::INPUT_UNAVAILABLE, *why)),
@@ -1261,5 +1338,42 @@ fn encode_report(report: &AttemptReport, limit: usize) -> Vec<u8> {
     match serde_json::to_vec(report) {
         Ok(bytes) if bytes.len() <= limit => bytes,
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn watched(beat_ago: Duration, ended_ago: Option<Duration>) -> bool {
+        let now = Instant::now();
+        let watch = Arc::new(Mutex::new(Watch {
+            beat: now - beat_ago,
+            held_until: ended_ago.map(|ago| now - ago),
+        }));
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        let hook = StallHook(Arc::new(move || flag.store(true, Ordering::SeqCst)));
+        let (quit, quitting) = mpsc::channel();
+        let lease = Duration::from_secs(1);
+        let guard = thread::spawn(move || guard(watch, lease, hook, quitting));
+        thread::sleep(GUARD_TICK * 3);
+        drop(quit);
+        guard.join().unwrap();
+        called.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn the_stall_guard_reports_only_a_stuck_coordinator_past_a_held_lease() {
+        let long = STALL_GRACE + Duration::from_secs(2);
+        // Stuck for longer than a lease, after a held lease ended.
+        assert!(watched(long, Some(long)));
+        // A coordinator that began a step recently is not stalled.
+        assert!(!watched(Duration::ZERO, Some(long)));
+        // Holding no lease, nothing can outlive one.
+        assert!(!watched(long, None));
+        // The held lease ended less than the grace ago.
+        assert!(!watched(long, Some(Duration::from_millis(10))));
     }
 }
