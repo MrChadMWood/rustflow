@@ -116,4 +116,4 @@ resume work; keep the original workflow source for exact resume.
 - [Declare the workflow in YAML](../runbooks/ordinary-yaml.md).
 - [Try the local PostgreSQL preview](../runbooks/postgres-preview.md).
 - Look up a function in the [Python SDK reference](../reference/python-sdk.md)
-  or a command in the [command-line reference](../reference/cli.md).
+  or a command in the [command-line reference](../reference/cli/index.md).

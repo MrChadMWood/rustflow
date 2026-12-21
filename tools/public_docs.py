@@ -62,6 +62,7 @@ PUBLIC_ASSETS = (
     "screenshots/catalog-scheduled-empty.png",
     "screenshots/catalog-ordered-backlog.png",
     "screenshots/catalog-native-confirmation.png",
+    "stylesheets/extra.css",
 )
 MEMORY_PROJECT = "rustflow-public-docs"
 # The generated reference group follows the tutorials in the navigation.
@@ -183,14 +184,13 @@ LIMIT_MEANINGS = {
     "wire_bytes": "Bytes of one message other than a whole plan: repair "
     "proposals, placement files and worker replies.",
 }
-# When the table is consulted: reading the plan, checking the command,
-# admitting the plan, selecting a window or expanding a mapped task.
+# The step that consults each phase of the table, as a section title.
 REFUSAL_PHASES = {
-    "admission": "Admission",
-    "mapping": "Mapping",
-    "request": "Command",
-    "window": "Window",
-    "wire": "Plan",
+    "wire": "Reading the plan",
+    "request": "Checking the command's options",
+    "admission": "Admitting the plan",
+    "window": "Selecting a window",
+    "mapping": "Expanding a mapped task",
 }
 
 
@@ -201,23 +201,27 @@ def signature(node):
         return f"class {node.name}{suffix}"
     prefix = "async " if isinstance(node, ast.AsyncFunctionDef) else ""
     result = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-    line = f"{prefix}def {node.name}({ast.unparse(node.args)}){result}"
+    items = parameters(node.args)
+    line = f"{prefix}def {node.name}({', '.join(items)}){result}"
     if len(line) <= 88:
         return line
     return (
         f"{prefix}def {node.name}(\n"
-        + "".join(f"    {item},\n" for item in parameters(node.args))
+        + "".join(f"    {item},\n" for item in items)
         + f"){result}"
     )
 
 
-def parameters(args):
+def parameters(args, *, skip_self=False):
     """One source string per parameter, with the `/` and `*` markers."""
 
     def one(arg, default=None):
         text = arg.arg + (f": {ast.unparse(arg.annotation)}" if arg.annotation else "")
         if default is not None:
-            text += (" = " if arg.annotation else "=") + ast.unparse(default)
+            value = ast.unparse(default)
+            # A private sentinel means "not passed"; its name is not API.
+            value = "..." if value.startswith("_") else value
+            text += (" = " if arg.annotation else "=") + value
         return text
 
     positional = [*args.posonlyargs, *args.args]
@@ -225,6 +229,8 @@ def parameters(args):
     items = [one(arg, default) for arg, default in zip(positional, defaults)]
     if args.posonlyargs:
         items.insert(len(args.posonlyargs), "/")
+    if skip_self and positional and positional[0].arg in {"self", "cls"}:
+        items.pop(0)
     if args.vararg:
         items.append("*" + one(args.vararg))
     elif args.kwonlyargs:
@@ -243,47 +249,38 @@ def code(text):
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def docstring_markdown(text):
-    """Docstring prose as Markdown: code spans stay, other markup is literal."""
+def inline_markdown(text):
+    """Prose as Markdown: code spans stay, other markup is literal."""
     out = []
-    for piece in re.split(r"(``.+?``|`[^`\n]+`)", text):
-        if piece.startswith("`"):
-            out.append(code(piece.strip("`")))
+    # A ``literal`` may wrap across a docstring line; it renders on one line.
+    for piece in re.split(r"(``.+?``|`[^`\n]+`)", text, flags=re.DOTALL):
+        if piece.startswith("`") and piece.endswith("`") and len(piece) > 1:
+            out.append(code(re.sub(r"\s*\n\s*", " ", piece.strip("`"))))
+        elif "`" in piece:
+            raise ValueError(
+                f"unbalanced backtick in docstring text: {piece.strip()!r}"
+            )
         else:
             out.append(re.sub(r"([\\\[\]<>*|#])", r"\\\1", piece))
-    return "".join(out).strip() + "\n"
+    return "".join(out)
 
 
-def parameter_rows(node):
-    args = node.args
-    positional = [*args.posonlyargs, *args.args]
-    defaults = [None] * (len(positional) - len(args.defaults)) + args.defaults
-    rows = []
-    for index, (arg, default) in enumerate(zip(positional, defaults)):
-        if arg.arg in {"self", "cls"} and index == 0:
-            continue
-        kind = "positional only" if arg in args.posonlyargs else "positional or keyword"
-        rows.append((arg, kind, default))
-    if args.vararg:
-        rows.append((args.vararg, "variadic positional", None))
-    rows.extend(
-        (arg, "keyword only", default)
-        for arg, default in zip(args.kwonlyargs, args.kw_defaults)
-    )
-    if args.kwarg:
-        rows.append((args.kwarg, "variadic keyword", None))
-    if not rows:
-        return ""
-    lines = ["| Parameter | Kind | Default |", "| --- | --- | --- |"]
-    for arg, kind, default in rows:
-        if default is None:
-            value = "—" if kind.startswith("variadic") else "required"
+def docstring_markdown(text):
+    """Docstring prose as Markdown.
+
+    Paragraphs are prose. A paragraph of ``>>>`` examples and a paragraph
+    indented under its predecessor are code blocks, copied verbatim.
+    """
+    blocks = []
+    for paragraph in re.split(r"\n[ \t]*\n", text.strip("\n")):
+        lines = paragraph.splitlines()
+        if lines[0].lstrip().startswith(">>>"):
+            blocks.append(fenced(inspect.cleandoc(paragraph), "pycon").rstrip("\n"))
+        elif blocks and all(line.startswith("    ") for line in lines):
+            blocks.append(fenced(inspect.cleandoc(paragraph), "text").rstrip("\n"))
         else:
-            value = ast.unparse(default)
-            # Private sentinels mean "not passed"; their names are not API.
-            value = "omitted" if value.startswith("_") else code(value)
-        lines.append(f"| {code(arg.arg)} | {kind} | {value} |")
-    return "\n".join(lines) + "\n"
+            blocks.append(inline_markdown(paragraph).strip())
+    return "\n\n".join(blocks) + "\n"
 
 
 def attribute_docstrings(module):
@@ -304,7 +301,87 @@ def attribute_docstrings(module):
 
 def summary_line(text):
     first = (text or "").strip().split("\n\n")[0].replace("\n", " ")
-    return docstring_markdown(first).strip() if first else ""
+    return inline_markdown(first).strip() if first else ""
+
+
+# `flow_sdk.local.__all__` by purpose, in the order a workflow uses it. An
+# exported name not listed here appears under "Other exported names".
+SDK_GROUPS = (
+    (
+        "Author tasks",
+        (
+            "task",
+            "resource",
+            "defer",
+            "RetryTask",
+            "AssetResult",
+            "COMPLETED_EMPTY",
+        ),
+    ),
+    ("Check a plan", ("plan", "list_tasks", "limits", "environment", "explain")),
+    (
+        "Run and inspect",
+        (
+            "run",
+            "inspect",
+            "resume",
+            "submit",
+            "runs",
+            "inspect_run",
+            "explain_run",
+            "rerun",
+            "resume_linked",
+            "cancel",
+            "cancel_run",
+        ),
+    ),
+    (
+        "Materialize assets",
+        (
+            "materialize",
+            "preview_materialization",
+            "inspect_materialization",
+            "restore_materialization_artifact",
+        ),
+    ),
+    (
+        "Operate deployments",
+        (
+            "provision_postgres",
+            "submit_run",
+            "approve_run",
+            "revoke_run",
+            "approved_runs",
+            "work_approved_runs",
+            "discover_placement",
+            "discover_worker_placement",
+            "inspect_placement",
+            "inspect_placement_domain",
+            "drain_placement_domain",
+            "handoff_placement_domain",
+        ),
+    ),
+    (
+        "Recover",
+        (
+            "restore_artifact",
+            "recovery_status",
+            "recovery_deactivate",
+            "recovery_copy",
+            "recovery_validate",
+            "recovery_activate",
+        ),
+    ),
+    (
+        "Errors",
+        ("LocalCommandError", "LocalRunIncomplete", "PlanRefused", "AssetYamlError"),
+    ),
+)
+
+
+def heading_anchor(title):
+    """The default Markdown `toc` slug of a section heading."""
+    return re.sub(r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", title.lower())).strip("-")
 
 
 def sdk_reference(root):
@@ -344,12 +421,6 @@ def sdk_reference(root):
                 return True
         return False
 
-    def kind(name):
-        node = definitions[name]
-        if isinstance(node, ast.ClassDef):
-            return "class"
-        return "constant" if isinstance(node, ast.Assign) else "function"
-
     def entry(name):
         if name not in definitions:
             raise ValueError(
@@ -376,14 +447,13 @@ def sdk_reference(root):
                 None,
             )
             declaration = signature(node)
-            if is_exception(node):
-                init = None  # Raised by the SDK, not constructed by callers.
-            if init is not None:
-                declaration += f"\n{name}({ast.unparse(init.args).removeprefix('self, ').removeprefix('self')})"
+            if init is not None and not is_exception(node):
+                # Exceptions are raised by the SDK, not constructed by callers.
+                declaration += (
+                    f"\n{name}({', '.join(parameters(init.args, skip_self=True))})"
+                )
             parts.append(fenced(declaration, "python"))
             parts.append(docstring_markdown(doc))
-            if init is not None and (table := parameter_rows(init)):
-                parts.append(table)
             for member in node.body:
                 if isinstance(
                     member, (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -392,13 +462,9 @@ def sdk_reference(root):
                     parts.append(fenced(signature(member), "python"))
                     if member_doc := ast.get_docstring(member):
                         parts.append(docstring_markdown(member_doc))
-                    if table := parameter_rows(member):
-                        parts.append(table)
             return "\n".join(parts)
         parts.append(fenced(signature(node), "python"))
         parts.append(docstring_markdown(doc))
-        if table := parameter_rows(node):
-            parts.append(table)
         return "\n".join(parts)
 
     def doc_of(name):
@@ -407,56 +473,50 @@ def sdk_reference(root):
             return attributes.get(name)
         return ast.get_docstring(node) if node is not None else None
 
-    groups = (
-        ("Classes", "class"),
-        ("Constants", "constant"),
-        ("Functions", "function"),
-    )
+    grouped = {name for _, names in SDK_GROUPS for name in names}
+    if unknown := sorted(grouped - set(exports)):
+        raise ValueError(
+            f"SDK_GROUPS names what flow_sdk.local does not export: {unknown}"
+        )
+    groups = [(title, [name for name in names]) for title, names in SDK_GROUPS]
+    if rest := [name for name in exports if name not in grouped]:
+        groups.append(("Other exported names", rest))
+    if others:
+        groups.append(("Other public definitions", others))
+
+    def table(names):
+        return "| Name | Summary |\n| --- | --- |\n" + "".join(
+            f"| [{code(name)}](#{name.lower()}) | {summary_line(doc_of(name))} |\n"
+            for name in names
+        )
+
     parts = [
         "# Python SDK reference\n",
         GENERATED_NOTICE.format(source=f"`{SDK_MODULE}`"),
         "Workflows import from `flow_sdk.local`, for example "
         "`from flow_sdk.local import task`. This page lists the names in "
-        "`flow_sdk.local.__all__`, then the module's other public definitions. "
-        "It is generated from the module source; Python keeps each docstring, "
-        "so `help(flow_sdk.local.task)` shows the same text.\n",
-        "| Name | Kind | Summary |\n| --- | --- | --- |\n"
-        + "".join(
-            f"| [{code(name)}](#{name.lower()}) | {kind(name)} | {summary_line(doc_of(name))} |\n"
-            for name in [*exports, *others]
-        ),
+        "`flow_sdk.local.__all__` by purpose, then the module's other public "
+        "definitions. It is generated from the module source; Python keeps "
+        "each docstring, so `help(flow_sdk.local.task)` shows the same text.\n",
+        "".join(f"- [{title}](#{heading_anchor(title)})\n" for title, _ in groups),
     ]
-    for title, wanted in groups:
-        names = [name for name in exports if kind(name) == wanted]
-        if names:
-            parts.append(f"## {title}\n")
-            parts.extend(entry(name) for name in names)
-    if others:
-        parts.append(
-            "## Other public definitions\n\n"
-            "These names are importable from `flow_sdk.local` but are not in "
-            "its `__all__`.\n"
-        )
-        parts.extend(entry(name) for name in others)
+    for title, names in groups:
+        parts.append(f"## {title}\n")
+        if title == "Other public definitions":
+            parts.append(
+                "These names are importable from `flow_sdk.local` but are not in "
+                "its `__all__`.\n"
+            )
+        parts.append(table(names))
+        parts.extend(entry(name) for name in names)
     return "\n".join(parts)
 
 
 CLI_CAPTURE = r"""
-import argparse, contextlib, io, json, sys
+import argparse, contextlib, importlib, io, json, sys
 sys.path.insert(0, sys.argv[1])
-from flow_sdk import _local_cli, _local_deployment, _local_engine_rerun
+from flow_sdk import _local_cli
 
-class Captured(Exception):
-    pass
-
-def capture(parser, *_args, **_kwargs):
-    raise Captured(parser)
-
-_local_cli._ArgumentParser.parse_args = capture
-try:
-    _local_cli.main(["plan"])
-except Captured as found:
-    (root,) = found.args
 pages = []
 
 def walk(parser, path, summary):
@@ -476,19 +536,93 @@ def printed(main, argv):
             pass
     return out.getvalue()
 
-walk(root, [], None)
-delegated = [
-    (["rerun", "--parent"], "rerun selected tasks of an execution-engine run as a new linked run",
-     _local_engine_rerun.main, ["rerun", "SOURCE", "--parent", "RUN", "--help"]),
-    (["restore"], "check, deactivate, copy, validate or activate an execution-engine deployment",
-     _local_engine_rerun.main, ["restore", "--help"]),
-    (["deploy"], "shared deployments and workers: the deploy, worker, workers, tasks, policy "
-     "and domains commands", _local_deployment.main, ["deploy", "--help"]),
-]
-for path, summary, main, argv in delegated:
-    pages.append({"path": path, "summary": summary, "help": printed(main, argv)})
+walk(_local_cli.build_parser(), [], None)
+for words, owner, summary in _local_cli.DELEGATED:
+    page = {"path": list(words), "summary": summary, "delegated": True, "help": None}
+    if owner != "native":
+        main = importlib.import_module("flow_sdk." + owner).main
+        # A second word is an option, such as `rerun SOURCE --parent RUN`.
+        argv = [*words, "--help"] if len(words) == 1 else [
+            words[0], "SOURCE", words[1], "VALUE", "--help"
+        ]
+        page["help"] = printed(main, argv)
+    pages.append(page)
 json.dump(pages, sys.stdout)
 """
+# The help text of the commands the bundled native engine answers, kept
+# current by a flow-cli test.
+NATIVE_HELP = {"recovery": "docs/reference/recovery-help.txt"}
+CLI_DIR = "reference/cli"
+# Top-level commands by purpose, in the order a workflow uses them. A command
+# not listed here appears under "Other commands".
+CLI_GROUPS = (
+    (
+        "Run a workflow",
+        (
+            "plan",
+            "list",
+            "run",
+            "inspect",
+            "resume",
+            "rerun",
+            "rerun --parent",
+            "cancel",
+            "resume-linked",
+            "runs",
+        ),
+    ),
+    ("Check and explain", ("validate-asset-yaml", "limits", "environment", "explain")),
+    (
+        "Materialize assets",
+        (
+            "materialize",
+            "inspect-materialization",
+            "artifact-restore",
+            "artifact-restore-materialization",
+        ),
+    ),
+    (
+        "Shared deployments and workers",
+        (
+            "deploy",
+            "worker",
+            "workers",
+            "tasks",
+            "policy",
+            "domains",
+            "provision-postgres",
+            "discover-placement",
+            "inspect-placement",
+            "placement-domain",
+        ),
+    ),
+    (
+        "Recover",
+        (
+            "recovery",
+            "restore",
+            "recovery-status",
+            "recovery-deactivate",
+            "recovery-copy",
+            "recovery-validate",
+            "recovery-activate",
+            "restore-postgres",
+        ),
+    ),
+    (
+        "Data operations",
+        (
+            "capture",
+            "catalog",
+            "history",
+            "observation",
+            "mapped",
+            "check",
+            "backfill",
+            "schedule",
+        ),
+    ),
+)
 
 
 def cli_python():
@@ -497,13 +631,16 @@ def cli_python():
     found = shutil.which(CLI_PYTHON)
     if found is None:
         raise ValueError(
-            f"the CLI reference is generated with {CLI_PYTHON}; install it"
+            f"the CLI reference pages are generated with {CLI_PYTHON}, because "
+            "argparse lays out --help differently in each Python minor version; "
+            f"install {CLI_PYTHON} on PATH (the docs tools environment itself "
+            "uses an older Python)"
         )
     return found
 
 
 def cli_help(root):
-    """Capture every `--help` text of the `flow` argparse tree from the checkout."""
+    """Capture every `--help` text of the `flow` command line from the checkout."""
     env = {"COLUMNS": "80", "LANG": "C.UTF-8", "NO_COLOR": "1"}
     result = subprocess.run(
         [cli_python(), "-I", "-B", "-c", CLI_CAPTURE, str(root / "python")],
@@ -514,54 +651,141 @@ def cli_help(root):
     )
     if result.returncode != 0:
         raise ValueError(f"cannot read the flow argparse tree:\n{result.stderr}")
-    return json.loads(result.stdout)
+    pages = json.loads(result.stdout)
+    for page in pages:
+        if page.get("delegated") and page["help"] is None:
+            source = NATIVE_HELP.get(" ".join(page["path"]))
+            if source is None:
+                raise ValueError(
+                    f"name the native help of flow {page['path']} in NATIVE_HELP"
+                )
+            page["help"] = read_source(root, source).decode()
+            page["native"] = True
+    return pages
 
 
 def cli_reference(root):
-    pages = cli_help(root)
+    """One page per top-level `flow` command, and an index page by purpose."""
+    entries = cli_help(root)
 
-    def title(page):
-        return " ".join(["flow", *page["path"]])
+    def title(entry):
+        return " ".join(["flow", *entry["path"]])
 
-    def anchor(page):
-        # The default Markdown `toc` slug of the section heading.
-        return re.sub(
-            r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", title(page).lower())
-        ).strip("-")
+    def sentence(text):
+        return inline_markdown(text[0].upper() + text[1:] + ".") + "\n"
 
-    # Delegated parsers follow the argparse command they share a name with.
-    first = {}
-    for index, page in enumerate(pages):
-        first.setdefault(tuple(page["path"][:1]), index)
-    pages.sort(key=lambda page: first[tuple(page["path"][:1])])
-
-    parts = [
-        "# Command-line reference\n",
-        GENERATED_NOTICE.format(source="the `flow` argparse tree in `python/flow_sdk`"),
-        "Each section is the exact `--help` output, at 80 columns, of one `flow` command, as "
-        "printed by the installed package. Run `flow COMMAND --help` for the "
-        "same text in a terminal. `flow --version` prints the package version.\n",
-        "`flow recovery` is answered by the bundled native engine; run "
-        "`flow recovery --help` for its commands.\n",
-        "| Command | Summary |\n| --- | --- |\n"
-        + "".join(
-            f"| [{code(title(page))}](#{anchor(page)}) | "
-            f"{docstring_markdown(page['summary']).strip() if page['summary'] else ''} |\n"
-            for page in pages
-            if len(page["path"]) == 1
-        ),
-    ]
-    for page in pages:
-        depth = 2 if len(page["path"]) <= 1 else 3
-        parts.append(f"{'#' * depth} {title(page)}\n")
-        if page["summary"]:
+    def section(entry, depth):
+        parts = [f"{'#' * depth} {title(entry)}\n"]
+        if entry["summary"]:
+            parts.append(sentence(entry["summary"]))
+        if entry.get("native"):
             parts.append(
-                docstring_markdown(
-                    page["summary"][0].upper() + page["summary"][1:] + "."
-                )
+                "The bundled native engine prints this help; its lines are not "
+                "wrapped.\n"
             )
-        parts.append(fenced(page["help"].rstrip("\n"), "text"))
-    return "\n".join(parts)
+        parts.append(fenced(entry["help"].rstrip("\n"), "text"))
+        return parts
+
+    pages = {}
+    # The index row of each top-level command: (title, link, summary).
+    rows = {}
+    shared = {}
+    for entry in entries:
+        path = entry["path"]
+        if not path or entry.get("delegated"):
+            continue
+        page = f"{CLI_DIR}/{path[0]}.md"
+        if len(path) == 1:
+            pages[page] = [
+                f"# {title(entry)}\n",
+                GENERATED_NOTICE.format(
+                    source="the `flow` command line in `python/flow_sdk`"
+                ),
+                *section(entry, 2)[1:],
+            ]
+            rows[path[0]] = (title(entry), f"{path[0]}.md", entry["summary"])
+        else:
+            pages[page].extend(section(entry, min(len(path), 3)))
+    argparse_pages = set(pages)
+    # The page of each delegated help text; commands that print one help share it.
+    shared = {}
+    aliases = {}
+    for entry in entries:
+        if not entry.get("delegated"):
+            continue
+        name = " ".join(entry["path"])
+        first = entry["path"][0]
+        page = f"{CLI_DIR}/{first}.md"
+        if page in argparse_pages:
+            # A delegated form of an argparse command, such as `rerun --parent`.
+            pages[page].extend(section(entry, 2))
+            link = f"{first}.md#{heading_anchor(title(entry))}"
+        elif entry["help"] in shared:
+            owner = shared[entry["help"]]
+            aliases[owner].append(title(entry))
+            link = f"{owner}.md"
+        else:
+            shared[entry["help"]] = first
+            aliases[first] = []
+            pages[page] = [
+                f"# {title(entry)}\n",
+                GENERATED_NOTICE.format(
+                    source="the `flow` command line in `python/flow_sdk`"
+                ),
+                *section(entry, 2)[1:],
+            ]
+            link = f"{first}.md"
+        rows[name] = (title(entry), link, entry["summary"])
+    for owner, names in aliases.items():
+        if names:
+            pages[f"{CLI_DIR}/{owner}.md"].insert(
+                3,
+                f"This page also covers {', '.join(map(code, names[:-1]))} and "
+                f"{code(names[-1])}, which print the same help.\n"
+                if len(names) > 1
+                else f"This page also covers {code(names[0])}, which prints the same help.\n",
+            )
+
+    listed = {name for _, names in CLI_GROUPS for name in names}
+    if unknown := sorted(listed - rows.keys()):
+        raise ValueError(f"CLI_GROUPS names unknown flow commands: {unknown}")
+    groups = [(group, list(names)) for group, names in CLI_GROUPS]
+    if rest := [name for name in rows if name not in listed]:
+        groups.append(("Other commands", rest))
+
+    index = [
+        "# Command-line reference\n",
+        GENERATED_NOTICE.format(source="the `flow` command line in `python/flow_sdk`"),
+        "The `flow` command is installed with the `rustflow-local-preview` "
+        "package. Each command page shows the exact `--help` output, at 80 "
+        "columns, of that command and its subcommands; run `flow COMMAND "
+        "--help` for the same text in a terminal. `flow --version` prints the "
+        "package version.\n",
+    ]
+    for group, names in groups:
+        index.append(f"## {group}\n")
+        index.append(
+            "| Command | Summary |\n| --- | --- |\n"
+            + "".join(
+                f"| [{code(rows[name][0])}]({rows[name][1]}) | "
+                f"{inline_markdown(rows[name][2] or '').strip()} |\n"
+                for name in names
+            )
+        )
+    texts = {f"{CLI_DIR}/index.md": "\n".join(index)}
+    nav = [("Overview", f"{CLI_DIR}/index.md")]
+    for group, names in groups:
+        items = []
+        for name in names:
+            page = f"{CLI_DIR}/{rows[name][1].split('#')[0]}"
+            if all(page != target for _, target in items) and page not in texts:
+                items.append((rows[name][0], page))
+                texts[page] = "\n".join(pages[page])
+        if items:
+            nav.append((group, items))
+    if missing := sorted(pages.keys() - texts.keys()):
+        raise ValueError(f"CLI pages outside the navigation: {missing}")
+    return texts, nav
 
 
 def limits_reference(root):
@@ -606,86 +830,129 @@ def limits_reference(root):
 
 
 def diagnostics_reference(root):
-    """Render the generated refusal ledger as a table of plan diagnostics."""
+    """Render the generated refusal ledger as tables of plan diagnostics."""
     lines = [
         line
         for line in read_source(root, REFUSALS).decode().splitlines()
         if line and not line.startswith("#")
     ]
     header, *records = (line.split("\t") for line in lines)
-    if header != ["code", "phase", "removed_by", "message"]:
+    if header != ["code", "phase", "removed_by", "message", "hint"]:
         raise ValueError(f"{REFUSALS}: unexpected columns {header}")
-    rows = []
+    rows = {phase: [] for phase in REFUSAL_PHASES}
     for record in records:
-        if len(record) != 4:
+        if len(record) != 5:
             raise ValueError(f"{REFUSALS}: malformed row {record}")
-        name, phase, removed_by, message = record
+        name, phase, removed_by, message, hint = record
         if phase not in REFUSAL_PHASES:
             raise ValueError(f"{REFUSALS}: describe phase {phase!r} in REFUSAL_PHASES")
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
+            raise ValueError(f"{REFUSALS}: invalid diagnostic code {name!r}")
         if removed_by.startswith("semantic:"):
             status = (
-                "By design: "
-                + docstring_markdown(
-                    removed_by.removeprefix("semantic:").strip()
-                ).strip()
+                "By design. "
+                + inline_markdown(removed_by.removeprefix("semantic:").strip()).strip()
             )
         else:
             status = "Planned to be lifted"
-        rows.append(
-            f"| {code(name)} | {REFUSAL_PHASES[phase]} | "
-            f"{docstring_markdown(message).strip()} | {status} |\n"
+        hint = inline_markdown(hint).strip()
+        rows[phase].append(
+            # The code is its own anchor: diagnostics.md#PLAN_TOO_LARGE.
+            f'| <code id="{name}">{name}</code> | '
+            f"{inline_markdown(message).strip()} | "
+            f"{hint[0].upper() + hint[1:] if hint else ''} | {status} |\n"
         )
-    return "\n".join(
-        [
-            "# Diagnostics and unsupported combinations\n",
-            GENERATED_NOTICE.format(source=f"`{REFUSALS}`"),
-            "RustFlow checks each plan and command against one native table "
-            "of refusals. A refused `flow` command exits with status 2 and "
-            "prints each diagnostic as `WHERE: CODE: message`. From Python, "
-            "the `PlanRefused` exception lists them in `codes` and "
-            "`diagnostics`. `flow-local plan rules --tsv` prints the same "
-            "table.\n",
-            "Most rows are combinations of features that the current release "
-            "does not run together yet. Rows marked *By design* stay refused. "
-            "*Checked* names the step that refuses: reading the plan, checking "
-            "the command's options, admitting the plan, selecting a window or "
-            "expanding a mapped task.\n",
-            "| Code | Checked | Message | Status |\n| --- | --- | --- | --- |\n"
-            + "".join(rows),
-        ]
-    )
+    parts = [
+        "# Diagnostics and unsupported combinations\n",
+        GENERATED_NOTICE.format(source=f"`{REFUSALS}`"),
+        "RustFlow checks each plan and command against one native table "
+        "of refusals. A refused `flow` command exits with status 2 and "
+        "prints each diagnostic on one line as "
+        "`WHERE: CODE: message (task T); hint`. From Python, the "
+        "`PlanRefused` exception lists them in `codes` and `diagnostics`.\n",
+        "Most rows are combinations of features that the current release "
+        "does not run together yet. Rows marked *By design* stay refused, for the reason given. "
+        "Each section names the step that refuses.\n",
+    ]
+    for phase, title in REFUSAL_PHASES.items():
+        if rows[phase]:
+            parts.append(f"## {title}\n")
+            parts.append(
+                "| Code | Message | What to do | Status |\n| --- | --- | --- | --- |\n"
+                + "".join(rows[phase])
+            )
+    return "\n".join(parts)
 
 
+# Generated reference pages, committed under docs/ and rebuilt by
+# `public_docs.py generate`. A renderer returns one page's text, or a
+# (pages, nav) pair for a directory of pages.
 GENERATED_PAGES = {
     "Python SDK (flow_sdk.local)": ("reference/python-sdk.md", sdk_reference),
-    "Command line (flow)": ("reference/cli.md", cli_reference),
+    "Command line (flow)": (CLI_DIR, cli_reference),
     "Limits": ("reference/limits.md", limits_reference),
     "Diagnostics and refusals": ("reference/diagnostics.md", diagnostics_reference),
 }
 
 
-def generated_pages(root):
-    return {page: render(root) for page, render in GENERATED_PAGES.values()}
+def generated(root):
+    """Every generated page's text by docs-relative path, and their navigation."""
+    pages = {}
+    nav = []
+    for title, (page, render) in GENERATED_PAGES.items():
+        result = render(root)
+        if isinstance(result, str):
+            pages[page] = result
+            nav.append((title, page))
+        else:
+            directory_pages, directory_nav = result
+            pages.update(directory_pages)
+            nav.append((title, directory_nav))
+    return pages, nav
+
+
+def committed_generated(root):
+    """The generated pages committed in the checkout, by docs-relative path."""
+    found = set()
+    for page, render in GENERATED_PAGES.values():
+        if page.endswith(".md"):
+            found.add(page)
+        else:
+            found.update(
+                str(path.relative_to(root / "docs"))
+                for path in sorted((root / "docs" / page).glob("*.md"))
+            )
+    return sorted(found)
 
 
 def write_generated(root):
-    for page, text in generated_pages(root).items():
+    pages, _ = generated(root)
+    for page in set(committed_generated(root)) - pages.keys():
+        (root / "docs" / page).unlink()
+    for page, text in pages.items():
+        (root / "docs" / page).parent.mkdir(parents=True, exist_ok=True)
         (root / "docs" / page).write_text(text, encoding="utf-8")
 
 
 def check_generated(root):
-    """Refuse committed reference pages that differ from their sources."""
-    stale = [
+    """Refuse committed reference pages that differ from their sources.
+
+    Return the generated pages and their navigation.
+    """
+    pages, nav = generated(root)
+    stale = sorted(
         f"docs/{page}"
-        for page, text in generated_pages(root).items()
-        if not (root / "docs" / page).is_file()
-        or (root / "docs" / page).read_text(encoding="utf-8") != text
-    ]
+        for page in pages.keys() | set(committed_generated(root))
+        if page not in pages
+        or not (root / "docs" / page).is_file()
+        or (root / "docs" / page).read_text(encoding="utf-8") != pages[page]
+    )
     if stale:
         raise ValueError(
             "stale generated reference pages (run `python3 tools/public_docs.py "
             f"generate`): {', '.join(stale)}"
         )
+    return pages, nav
 
 
 class Page(HTMLParser):
@@ -722,11 +989,7 @@ def check_public_source_references(sources):
     External citations are not fetched; raw HTML is checked in rendered output
     for publishing, and is not an active page or asset in the retrieval index.
     """
-    targets = (
-        sources.keys()
-        | set(PUBLIC_ASSETS)
-        | {page for page, _ in GENERATED_PAGES.values()}
-    )
+    targets = sources.keys() | set(PUBLIC_ASSETS)
     inline = re.compile(r"!?\[[^\n\]]*\]\(\s*<?([^\s>)]+)")
     definition = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)")
     for path, data in sources.items():
@@ -834,7 +1097,7 @@ def site_sources(root):
         **public_sources(root),
         **{
             page: read_source(root, f"docs/{page}")
-            for page, _ in GENERATED_PAGES.values()
+            for page in committed_generated(root)
         },
     }
 
@@ -868,7 +1131,7 @@ def toml_nav(items, indent="  "):
 
 
 def build_site(root, run):
-    check_generated(root)
+    _, reference_nav = check_generated(root)
     sources = site_sources(root)
     check_public_source_references(sources)
     staged = run / "pages"
@@ -891,12 +1154,7 @@ def build_site(root, run):
     for title, page in PUBLIC_PAGES.items():
         nav.append((title, page))
         if page == NAV_REFERENCE_AFTER:
-            nav.append(
-                (
-                    "Reference",
-                    [(title, page) for title, (page, _) in GENERATED_PAGES.items()],
-                )
-            )
+            nav.append(("Reference", reference_nav))
     config = read_source(root, "tools/docs_site/zensical.toml").decode()
     (run / "zensical.toml").write_text(
         config.replace(
@@ -926,7 +1184,7 @@ def memory_command(run, args, *, stdout=None):
 
 
 def build_memory(root, run):
-    sources = public_sources(root)
+    sources = site_sources(root)
     check_public_source_references(sources)
     hashes = source_hashes(sources)
     for page, data in sources.items():
@@ -970,7 +1228,7 @@ def search_memory(root, run, query):
             "missing Basic Memory index; rebuild it or use filesystem search"
         )
     if json.loads((run / "sources.json").read_text()) != source_hashes(
-        public_sources(root)
+        site_sources(root)
     ):
         raise ValueError(
             "stale Basic Memory index; rebuild it or use filesystem search"

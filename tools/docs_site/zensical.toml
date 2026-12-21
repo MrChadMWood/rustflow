@@ -4,6 +4,7 @@ site_name = "RustFlow documentation"
 docs_dir = "pages"
 site_dir = "site"
 use_directory_urls = false
+extra_css = ["stylesheets/extra.css"]
 
 [project.theme]
 font = false

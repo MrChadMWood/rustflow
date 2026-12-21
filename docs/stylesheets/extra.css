@@ -1,0 +1,4 @@
+/* Identifiers in reference tables stay on one line; the table scrolls. */
+.md-typeset td code {
+  white-space: nowrap;
+}

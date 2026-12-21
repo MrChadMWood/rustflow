@@ -453,3 +453,12 @@ checks need no product runtime. Optional Zensical/Basic Memory contributor tools
 build/search the current allowlist. Source-derived API listings describe existing
 exports; they do not mean the proposed SDK is delivered. Keep unknown runtime
 results explicit in status and reports.
+
+The generated reference pages under `docs/reference/` are checked by
+`test-tools` (`test_generated_docs.py`) and by every site build; see
+`docs/development/public-docs.md` in the source tree. The command-line
+pages are argparse output captured with `python3.14`, because argparse lays
+out `--help` differently in each Python minor version. The tools and docs
+environments use Python 3.13 (`pyproject.toml`), so a separate `python3.14`
+must be on `PATH` for `test-tools`, `public_docs.py generate` and the site
+build; `python3 -B tools/project.py doctor` reports whether it is found.

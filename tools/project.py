@@ -635,7 +635,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'doctor':
             print(json.dumps({
                 'project_root': str(root), 'python': sys.version,
-                'tools_on_path': {name: shutil.which(name) for name in ['git', 'cargo', 'rustc', 'uv', 'node']},
+                'tools_on_path': {name: shutil.which(name) for name in ['git', 'cargo', 'rustc', 'uv', 'node',
+                                                                         'python3.14']},
+                'python3.14_use': 'generates and checks the CLI reference pages (test-tools, '
+                                  'public_docs.py); argparse help layout differs by Python minor version',
                 'git_metadata_present': (root / '.git').exists(),
                 'product_cargo_manifest_present': (root / 'Cargo.toml').is_file(),
                 'note': 'Availability is not a supported target, version pin, or product qualification.',

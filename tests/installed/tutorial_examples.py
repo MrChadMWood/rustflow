@@ -2,8 +2,9 @@
 
 A fresh venv installs only the wheel. The workflow files come from
 `examples/tutorials/`, which the tutorials include, and every command this
-journey runs must appear verbatim in a shell block of its tutorial. The test
-checks the exit status and results each page tells the reader to expect.
+journey runs must appear verbatim in a shell block of its tutorial, and every
+documented command must run unless `EXPECTED_UNRUN` names it with a reason. The
+test checks the exit status and results each page tells the reader to expect.
 
 The World Bank tutorial is the recorded-response variant: the extract's API
 host is replaced with a loopback server that returns
@@ -33,6 +34,27 @@ RECORDED = FIXTURES / "world-bank-usa-population-2020-2023.json"
 API_HOST = "https://api.worldbank.org"
 API_PATH = "/v2/country/USA/indicator/SP.POP.TOTL"
 API_QUERY = "date=2020:2023&format=json&per_page=4"
+# Documented commands this journey does not run, by page. The harness builds
+# no wheel and installs the supplied one into its own venv (`install`).
+_SETUP = "the harness installs the supplied wheel into its own venv"
+EXPECTED_UNRUN = {
+    "first-workflow.md": {
+        "wheel=/absolute/path/to/rustflow_local_preview-...-cp313-none-linux_x86_64.whl": _SETUP,
+        "git clone https://github.com/MrChadMWood/rustflow.git": "no wheel build or network",
+        "cd rustflow": "no wheel build",
+        "build_dir=$(mktemp -d)": "no wheel build",
+        'python3.13 -B tools/build_local_preview.py --out-dir "$build_dir" --jobs 2':
+            "no wheel build",
+        "wheel=$(find \"$build_dir\" -maxdepth 1 -name '*.whl' -print)": "no wheel build",
+        'work=$(mktemp -d "$HOME/rustflow-orders.XXXXXX")': "the harness creates the directory",
+        'cd "$work"': "the harness runs in the work directory",
+        "unset PYTHONPATH PYTHONHOME": "the harness passes a minimal environment",
+        "python3.13 -m venv .venv": _SETUP,
+        ". .venv/bin/activate": _SETUP,
+        'python -m pip --isolated install --no-index --no-deps "$wheel"': _SETUP,
+    },
+    "world-bank-etl.md": {},
+}
 
 
 def require(condition, message):
@@ -51,11 +73,13 @@ class Tutorial:
     def __init__(self, page, work, env):
         self.page = page
         self.documented = shell_lines(page)
+        self.ran = set()
         self.work = work
         self.env = env
 
     def run(self, line, *, code=0):
         require(line in self.documented, f"{self.page} does not document: {line}")
+        self.ran.add(line)
         result = subprocess.run(
             ["bash", "-c", line], cwd=self.work, env=self.env,
             capture_output=True, text=True, check=False,
@@ -66,6 +90,17 @@ class Tutorial:
             f"stdout: {result.stdout}\nstderr: {result.stderr}",
         )
         return result.stdout
+
+    def finish(self):
+        """Every documented command ran, or is expected not to."""
+        expected = EXPECTED_UNRUN[self.page].keys()
+        require(not expected - self.documented,
+                f"{self.page}: EXPECTED_UNRUN names undocumented commands: "
+                f"{sorted(expected - self.documented)}")
+        require(not expected & self.ran,
+                f"{self.page}: EXPECTED_UNRUN names commands that ran: {sorted(expected & self.ran)}")
+        unrun = self.documented - self.ran - expected
+        require(not unrun, f"{self.page}: documented commands not run: {sorted(unrun)}")
 
 
 def tasks(stdout):
@@ -120,6 +155,7 @@ def first_workflow(work, env):
     report = tasks(page.run("flow inspect --db orders.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
     require(report["paid_total"].get("value") == 4000, f"source-free inspect: {report}")
+    page.finish()
 
 
 class Recorded(BaseHTTPRequestHandler):
@@ -188,6 +224,7 @@ def world_bank(work, env, host):
     status(report, dict.fromkeys(("extract", "transform", "load_csv"), "succeeded"))
     require(len(Recorded.requests) == 2, "resume must reuse the saved API response")
     require(written() == expected, f"resumed population.csv: {written()}")
+    page.finish()
 
 
 def main():

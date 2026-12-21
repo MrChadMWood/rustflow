@@ -48,6 +48,9 @@ class Fixture(unittest.TestCase):
         for relative in (
             *public_docs.PUBLIC_PAGES.values(),
             *public_docs.PUBLIC_ASSETS,
+            *public_docs.committed_generated(public_docs.ROOT),
+            public_docs.REFUSALS.removeprefix("docs/"),
+            *(path.removeprefix("docs/") for path in public_docs.NATIVE_HELP.values()),
         ):
             file = self.root / "docs" / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -118,11 +121,6 @@ class SiteFixture(Fixture):
             public_docs.ROOT / "tools/docs_site", self.root / "tools/docs_site"
         )
         shutil.copytree(public_docs.ROOT / "examples", self.root / "examples")
-        for relative in (
-            public_docs.REFUSALS,
-            *(f"docs/{page}" for page, _ in public_docs.GENERATED_PAGES.values()),
-        ):
-            shutil.copyfile(public_docs.ROOT / relative, self.root / relative)
 
 
 class Site(SiteFixture):
@@ -187,9 +185,18 @@ class Site(SiteFixture):
         self.assertIn("resource", headings)
         self.assertIn("<table>", text)
         self.assertNotIn("compile_definition", text)
-        cli = (site / "reference/cli.html").read_text()
-        self.assertIn('id="flow-run"', cli)
+        cli = (site / "reference/cli/run.html").read_text()
         self.assertIn("usage: flow run", unescape(cli))
+        rerun = unescape((site / "reference/cli/rerun.html").read_text())
+        self.assertIn('id="flow-rerun-parent"', rerun)
+        self.assertIn("usage: flow rerun SOURCE --parent RUN", rerun)
+        self.assertNotIn("usage: usage:", rerun)
+        index = (site / "reference/cli/index.html").read_text()
+        for page in ("run.html", "deploy.html", "recovery.html", "restore.html"):
+            self.assertIn(f'href="{page}"', index)
+        diagnostics = (site / "reference/diagnostics.html").read_text()
+        self.assertIn('id="PLAN_TOO_LARGE"', diagnostics)
+        self.assertIn("What to do", diagnostics)
         for page in ("reference/limits.html", "reference/diagnostics.html"):
             self.assertTrue((site / page).is_file(), page)
         tutorial = unescape(
@@ -198,7 +205,7 @@ class Site(SiteFixture):
         self.assertIn("def paid_total(orders):", tutorial)
         self.assertNotIn("--8<--", tutorial)
         nav = (site / "index.html").read_text()
-        self.assertIn("reference/cli.html", nav)
+        self.assertIn("reference/cli/index.html", nav)
         self.assertEqual(canonical_before, public_docs.public_sources(self.root))
         for file in site.rglob("*"):
             if file.is_file():
@@ -277,7 +284,7 @@ class Generated(SiteFixture):
     def test_stale_page_refuses_the_build(self):
         refusals = self.root / public_docs.REFUSALS
         with refusals.open("a") as file:
-            file.write("NEW_REFUSAL\twire\tstage 9\tan added refusal\n")
+            file.write("NEW_REFUSAL\twire\tstage 9\tan added refusal\tremove it\n")
         run = self.run_dir("stale")
         with self.assertRaisesRegex(ValueError, "docs/reference/diagnostics.md"):
             public_docs.build_site(self.root, run)
@@ -388,3 +395,14 @@ class Boundaries(Fixture):
         escape.symlink_to(outside, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "paths must be under"):
             public_docs.output_path(escape / "site")
+
+
+class GeneratedCommandPages(SiteFixture):
+    def test_leftover_command_page_is_stale_and_generate_removes_it(self):
+        leftover = self.root / "docs/reference/cli/retired.md"
+        leftover.write_text("# flow retired\n")
+        with self.assertRaisesRegex(ValueError, "docs/reference/cli/retired.md"):
+            public_docs.check_generated(self.root)
+        public_docs.write_generated(self.root)
+        self.assertFalse(leftover.exists())
+        public_docs.check_generated(self.root)

@@ -67,15 +67,23 @@ A clean site build does not qualify a runtime example.
 
 ## Generated reference pages
 
-Four pages under `docs/reference/` are generated and committed, so reviewers
-see reference changes in the diff that causes them:
+The reference pages under `docs/reference/` are generated and committed, so
+reviewers see reference changes in the diff that causes them:
 
 | Page | Source |
 | --- | --- |
-| `python-sdk.md` | `python/flow_sdk/local.py`: `__all__`, other public definitions, signatures and docstrings, read without importing the module |
-| `cli.md` | the `flow` argparse tree in `python/flow_sdk/_local_cli.py` and the parsers it delegates to, as exact `--help` text |
+| `python-sdk.md` | `python/flow_sdk/local.py`: `__all__` grouped by purpose (`SDK_GROUPS` in `tools/public_docs.py`), other public definitions, signatures and docstrings, read without importing the module |
+| `cli/index.md` and one `cli/COMMAND.md` per top-level command | `build_parser()` and `DELEGATED` in `python/flow_sdk/_local_cli.py`, the parsers it delegates to, and `recovery-help.txt` for the native `flow recovery`, as exact `--help` text; grouped by `CLI_GROUPS` |
 | `limits.md` | the native limits block in `python/flow_sdk/local.py`, with meanings from `LIMIT_MEANINGS` in `tools/public_docs.py` |
 | `diagnostics.md` | `docs/reference/refusals.tsv` |
+
+`refusals.tsv` and `recovery-help.txt` are written from the native tables by
+flow-cli tests, which fail when the committed copy is stale. Rewrite them with:
+
+```sh
+RUSTFLOW_WRITE_GENERATED=1 cargo test --locked -p flow-cli --bin flow-local \
+  --bin flow -- refusal_ledger native_recovery_help
+```
 
 Change the source, never the page, then regenerate:
 
@@ -84,14 +92,21 @@ python3 -B tools/public_docs.py generate
 python3 -B tools/public_docs.py check-generated
 ```
 
-`check-generated` needs no docs environment and fails on any difference; the
-site build runs the same check first. The CLI page captures argparse output
-with `python3.14` (the running interpreter if it is 3.14), because the usage
-layout differs between Python minor versions. A new native limit, or a new
-refusal phase, must be described in `tools/public_docs.py` before the page
-generates. A public `flow_sdk.local` definition without a docstring is
-refused; for a constant, put the docstring in a string literal right after
-the assignment.
+`check-generated` needs no docs environment and fails on any difference or
+on a leftover command page. `python3 tools/project.py test-tools` runs the
+same check (`tools/tests/test_generated_docs.py`), and the site build runs it
+first. The CLI pages capture argparse output with `python3.14` (the running
+interpreter if it is 3.14), because the usage layout differs between Python
+minor versions; the tools environment is Python 3.13, so install
+`python3.14` on `PATH` separately. A new native limit, or a new refusal
+phase, must be described in `tools/public_docs.py` before the page
+generates. A new top-level command or SDK export without a group appears
+under "Other commands" or "Other exported names" until it is added to
+`CLI_GROUPS` or `SDK_GROUPS`. A public `flow_sdk.local` definition without a
+docstring is refused; for a constant, put the docstring in a string literal
+right after the assignment. Docstrings are prose: a paragraph of `>>>`
+examples, or one indented under the paragraph before it, renders as a code
+block, and an unbalanced backtick is refused.
 
 ## Included example files
 
@@ -106,8 +121,10 @@ Tutorials do not type workflow code in Markdown. They include files from
 
 The builder copies only the referenced files from `examples/` into the build
 and refuses any other snippet path. `tests/installed/tutorial_examples.py`
-runs each tutorial's documented commands against an installed wheel and
-checks that every command it runs appears verbatim in the page; its World
+runs each tutorial's documented commands against an installed wheel. It
+checks that every command it runs appears verbatim in the page, and that
+every documented command runs unless it is listed in its `EXPECTED_UNRUN`
+with a reason; its World
 Bank step uses a recorded API response instead of the network.
 
 When adding a maintained page, explicitly admit it in `tools/public_docs.py`
@@ -127,9 +144,10 @@ index=$("$out/memory-env/bin/python" -B tools/public_docs.py memory-build \
 ```
 
 The isolated Basic Memory project indexes only derived copies of the same
-maintained public Markdown pages. Each copy records its canonical path and
-SHA-256; generated API pages, HTML, private projects, task state, evidence and
-history are not indexed. The wrapper uses local full-text search, not embeddings,
+Markdown pages the site publishes: the maintained public pages and the
+committed generated reference pages. Each copy records its canonical path and
+SHA-256; HTML, private projects, task state, evidence and history are not
+indexed. The wrapper uses local full-text search, not embeddings,
 cloud sync or the user's Basic Memory configuration. A missing or stale index
 is refused; rerun `memory-build` and use the new directory. Already-generated
 directories are disposable and can be removed when no longer in use.
