@@ -141,10 +141,13 @@ def tail(value):
 """
 RETRY_DELAY_MS = 3000
 
-# Exhaust a non-default retry budget (two retries, three attempts).
+# Exhaust a non-default retry budget (two retries, three attempts). The delay
+# is long enough that each command returns before its retry is due, so both
+# stores record the same command-by-command history (a 200 ms delay let one
+# loaded store run the next attempt inside the same command).
 EXTENDED_RETRY = PRELUDE + """
 
-@task(retry={"delay_ms": 200, "max_retries": 2})
+@task(retry={"delay_ms": %d, "max_retries": 2})
 def exhaust():
     mark("exhaust")
     raise RetryTask()
@@ -772,13 +775,17 @@ def scenario_retry(store):
 
 
 def scenario_extended_retry(store):
-    store.write(EXTENDED_RETRY)
+    store.write(EXTENDED_RETRY % RETRY_DELAY_MS)
+    # A run follows its retries to settlement: bound the first two commands
+    # to one attempt each so the scheduled retry is observed between commands.
     for round in range(3):
+        bound = ["--max-attempts", "1"] if round < 2 else []
         report = store.invoke(f"attempt {round}", store.args(
-            "run" if round == 0 else "resume", "--workers", "1"), expect=1)
-        status = tasks(report)["exhaust"]
-        if status != "retry_wait":
+            "run" if round == 0 else "resume", "--workers", "1", *bound), expect=1)
+        if round == 2:
             break
+        status = tasks(report)["exhaust"]
+        require(status == "retry_wait", f"extended retry attempt {round}: {status}")
         sleep(max(0, report["tasks"]["exhaust"]["eligible_at_ms"] - now_ms() + 100) / 1000)
     require(tasks(report) == {"exhaust": "failed"}, f"extended retry: {tasks(report)}")
     store.checkpoint("final")

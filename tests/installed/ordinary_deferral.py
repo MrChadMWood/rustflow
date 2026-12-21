@@ -224,7 +224,7 @@ def main():
             [flow.with_name("python"), "-IB", ROOT / "tools/tests/ordinary_deferral_lifecycle.py", "-v"],
             cwd=root,
             env={**env, "RF_DEFERRAL_WHEEL": str(wheel)},
-            timeout=180,
+            timeout=600,
             check=True,
         )
 

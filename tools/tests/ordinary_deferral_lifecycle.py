@@ -24,6 +24,15 @@ _SITE = Path(local.__file__).absolute().parents[1]
 _ENGINE = _SITE / "flow_sdk/_bin/flow-local"
 _FORMAT = 106
 _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
+# Every wake and retry delay is long enough that the command which records it
+# has returned before it elapses, even on a loaded gate host. A shorter delay
+# lets that command re-enter the checkpoint or retry itself and races the
+# observed state (see gate failures on a45f64a7 and 5ebe3792).
+_WAKE_MS = 6000
+_RETRY_MS = 4000
+_PLACED_RETRY_MS = 6000
+_INDEPENDENT_RETRY_MS = 13000
+
 _FIXTURE = (
     Path(__file__).resolve().parents[2]
     / "crates/flow-cli/src/bin/local_preview/authored_deferral.py"
@@ -35,7 +44,7 @@ def now_ms():
 
 
 def wait_for(at):
-    stop = time.monotonic() + 7
+    stop = time.monotonic() + 30
     while now_ms() < at + 20:
         if time.monotonic() >= stop:
             raise AssertionError(f"clock did not reach expected bounded wake {at}")
@@ -56,13 +65,14 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         )
         self.manifest = None
 
-    def author(self, *, delay=3000, budget=18000, mutate=lambda code: code):
+    def author(self, *, delay=_WAKE_MS, budget=30000, mutate=lambda code: code):
         cutoff = now_ms() + budget
         text = (_FIXTURE.replace("PINNED_CUTOFF", str(cutoff))
                 .replace("RETRY_GATE", repr(str(self.gate)))
                 .replace("def independent", "def z_independent")
                 .replace("@task\ndef z_independent", f"@task(deadline_at_ms={cutoff})\ndef z_independent")
-                .replace("delay_ms=2000", f"delay_ms={delay}"))
+                .replace("delay_ms=2000", f"delay_ms={delay}")
+                .replace('"delay_ms": 1200,', f'"delay_ms": {_RETRY_MS},'))
         self.source.write_text(mutate(text), encoding="utf-8")
         return cutoff
 
@@ -163,13 +173,15 @@ producers:
         def scalar(code):
             text = re.sub(r"^    deadline_at_ms=\d+,\n", "", code, flags=re.MULTILINE)
             text = re.sub(r"^@task\(deadline_at_ms=\d+\)$", "@task", text, flags=re.MULTILINE)
-            text = text.replace('{"delay_ms": 1200, "max_retries": 1, "backoff": "exponential"}',
-                                '{"delay_ms": 3000}')
+            text = text.replace(
+                f'{{"delay_ms": {_RETRY_MS}, "max_retries": 1, "backoff": "exponential"}}',
+                f'{{"delay_ms": {_PLACED_RETRY_MS}}}',
+            )
             if loss:
                 text = text.replace("        raise RetryTask()", "        __import__('os')._exit(11)")
                 text = text.replace(
                     "@task\ndef z_independent():\n    return False",
-                    '@task(retry={"delay_ms": 6500})\ndef z_independent():\n'
+                    f'@task(retry={{"delay_ms": {_INDEPENDENT_RETRY_MS}}})\ndef z_independent():\n'
                     f"    if not Path({str(self.gate)!r}).exists():\n"
                     "        raise RetryTask()\n    return False",
                 )
@@ -207,7 +219,7 @@ producers:
         [(at, wake, checkpoint)] = self.read(
             "SELECT deferred_at_ms, eligible_at_ms, checkpoint FROM ordinary_deferral"
         )
-        self.assertEqual((wake - at, checkpoint), (3000, _CHECKPOINT))
+        self.assertEqual((wake - at, checkpoint), (_WAKE_MS, _CHECKPOINT))
         journal = self.read("SELECT * FROM ordinary_deferral")
         self.assertEqual(first["poll"], {"status": "deferred", "eligible_at_ms": wake})
         self.assertIs(first["z_independent"]["value"], False)
@@ -246,7 +258,7 @@ producers:
         [(epoch, failed_at, retry_wake)] = self.read(
             "SELECT epoch,failed_at_ms,eligible_at_ms FROM preview_retry_failure"
         )
-        self.assertEqual((epoch, retry_wake - failed_at), (2, 3000))
+        self.assertEqual((epoch, retry_wake - failed_at), (2, _PLACED_RETRY_MS))
         self.assertEqual(waiting["poll"], {"status": "retry_waiting", "eligible_at_ms": retry_wake})
         self.assertEqual(waiting["dependent"], {"status": "pending"})
         path, _ = self.placement("retry", 3)
@@ -314,7 +326,7 @@ producers:
             "SELECT deferred_at_ms, eligible_at_ms, checkpoint FROM ordinary_deferral"
         )
         self.assertEqual(checkpoint, _CHECKPOINT)
-        self.assertEqual(wake, deferred_at + 3000)
+        self.assertEqual(wake, deferred_at + _WAKE_MS)
         self.assertEqual(first["poll"], {"status": "deferred", "eligible_at_ms": wake})
         self.assertEqual(first["dependent"], {"status": "pending"})
         self.assertIs(first["z_independent"]["value"], False)
@@ -344,7 +356,7 @@ producers:
         [(epoch, failed_at, retry_wake)] = self.read(
             "SELECT epoch, failed_at_ms, eligible_at_ms FROM preview_retry_failure"
         )
-        self.assertEqual((epoch, retry_wake - failed_at), (2, 1200))
+        self.assertEqual((epoch, retry_wake - failed_at), (2, _RETRY_MS))
         self.assertEqual(retry["poll"], {"status": "retry_waiting", "eligible_at_ms": retry_wake})
         self.assertEqual(retry["dependent"], {"status": "pending"})
         self.assertEqual(retry["z_independent"], first["z_independent"])
@@ -364,7 +376,7 @@ producers:
                          [(wake, _CHECKPOINT)])
 
     def test_corrupt_missing_or_multiple_witnesses_refuse_before_work(self):
-        self.author(delay=500)
+        self.author()
         self.incomplete(local.run, self.source, self.db)
         [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
         wait_for(wake)
@@ -403,7 +415,7 @@ producers:
         self.assertEqual(self.authority(), before)
 
     def test_changed_retry_wake_refuses_before_registration(self):
-        self.author(delay=400)
+        self.author()
         self.cli("run", 1)
         [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
         wait_for(wake)
@@ -418,7 +430,7 @@ producers:
 
     def test_two_reopened_controllers_share_one_continuation(self):
         self.author(
-            delay=500, mutate=lambda text: "import time\n" + text.replace(
+            mutate=lambda text: "import time\n" + text.replace(
                 "    return 42", "    time.sleep(0.2)\n    return 42"
             ),
         )
@@ -437,7 +449,7 @@ producers:
     def test_cutoff_preserves_ended_deferral_without_dispatch(self):
         # Leave room for the first process to report and stop while the
         # continuation is still asleep, including on a loaded build host.
-        cutoff = self.author(delay=3000, budget=6000)
+        cutoff = self.author(budget=2 * _WAKE_MS)
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         wait_for(cutoff)
@@ -456,8 +468,8 @@ producers:
 
     def check_lost_continuation(self, author):
         cutoff = author(
-            delay=500, budget=4500,
-            mutate=lambda text: "import time\n" + text.replace("    return 42", "    time.sleep(2)\n    return 42"),
+            budget=20000,
+            mutate=lambda text: "import time\n" + text.replace("    return 42", "    time.sleep(4)\n    return 42"),
         )
         self.cli("run", 1)
         [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
@@ -470,7 +482,7 @@ producers:
             try:
                 runner.stdin.write(self.plan())
                 runner.stdin.close()
-                until = time.monotonic() + 3
+                until = time.monotonic() + 15
                 while not self.read("SELECT 1 FROM attempt WHERE task='poll' AND epoch=2 AND state='dispatch'"):
                     self.assertIsNone(runner.poll())
                     self.assertLess(time.monotonic(), until)
@@ -765,9 +777,8 @@ producers:
             hidden.rename(worker)
 
     def test_waiting_cut_with_cutoff_restores_passively(self):
-        # The cut must still be waiting when run returns: a 900 ms wake could
-        # elapse under load, re-enter the checkpoint and report retry_waiting.
-        self.author(delay=6000)
+        # The cut must still be waiting when run returns (see _WAKE_MS).
+        self.author()
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         before = self.authority()
@@ -789,7 +800,7 @@ producers:
         self.db = source_db
 
     def test_waiting_deferral_is_cancellable_and_cancelled_continuation_refuses_restore(self):
-        self.author(delay=900)
+        self.author()
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
@@ -818,7 +829,6 @@ producers:
 
     def test_due_reentry_checks_worker_and_runs_with_a_compatible_interpreter(self):
         self.author(
-            delay=500,
             mutate=lambda text: text.replace(
                 '@task(inputs={"answer": "poll"})\ndef dependent(answer):',
                 '@task(inputs={"answer": "poll", "also_answer": "poll"}, '
