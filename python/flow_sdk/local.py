@@ -211,6 +211,13 @@ class RetryTask(Exception):
 
 # The worker compares by identity, never by equality or truthiness.
 COMPLETED_EMPTY = object()
+"""Marker a task returns to record that one declared asset is intentionally empty.
+
+Return it from a standalone task that declares exactly one unpartitioned asset
+key, or as the value of the pinned key in the dict an ``empty_asset``
+materialization returns. Success records a ``completed_empty`` commit with no
+artifact. The worker compares by identity; ``None`` and empty bytes do not count.
+"""
 
 
 class AssetResult:
