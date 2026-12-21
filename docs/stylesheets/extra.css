@@ -1,9 +1,15 @@
-/* Identifiers in reference tables stay on one line; long words in prose
-   cells may break so the table fits the page. */
+/* Identifiers in reference tables stay on one line. Prose cells keep whole
+   words and a readable minimum width, so a long identifier in the first
+   column makes the table scroll sideways instead of squeezing the message
+   into mid-word breaks. A word longer than its cell may still break. */
 .md-typeset td code {
   white-space: nowrap;
 }
 
 .md-typeset td {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+.md-typeset td:not(:first-child) {
+  min-width: 12em;
 }
