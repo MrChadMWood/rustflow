@@ -50,7 +50,8 @@ refused today.
 ## After the first beta
 
 - A comparison with other orchestrators that includes measurements, taken on
-  the final engine with a published, repeatable method.
+  the final engine with a published, repeatable method. The current
+  [comparison](compare.md) shows code only.
 
 ## Not planned
 

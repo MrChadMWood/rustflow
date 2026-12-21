@@ -75,3 +75,6 @@ need any of these today:
 - **Every feature at once.** Some feature combinations are refused today. The
   [diagnostics reference](../reference/diagnostics.md) lists them, and the
   [roadmap](../roadmap.md) says which ones the first beta brings together.
+
+To see the same small pipeline in RustFlow, Dagster, Prefect and Airflow, read
+the [comparison](../compare.md).

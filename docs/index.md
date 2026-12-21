@@ -55,6 +55,7 @@ machine with SQLite, without running a separate orchestration service.
 | Step | Page |
 | --- | --- |
 | Decide whether it fits | [Why RustFlow](get-started/why.md) |
+| See it beside Dagster, Prefect and Airflow | [Compare with other tools](compare.md) |
 | Build and install the wheel | [Install](get-started/install.md) |
 | Learn the words | [Concepts](get-started/concepts.md) |
 | Run, stop and resume a workflow | [Run and resume your first workflow](tutorials/first-workflow.md) |

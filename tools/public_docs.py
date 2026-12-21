@@ -43,6 +43,7 @@ PUBLIC_PAGES = {
     "Local workflow guide": "runbooks/local-preview.md",
     "Static catalog screenshots": "screenshots/README.md",
     "Glossary": "reference/glossary.md",
+    "Compare with other tools": "compare.md",
     "Roadmap": "roadmap.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
@@ -69,6 +70,7 @@ NAV_SECTIONS = {
     "Home": ["index.md"],
     "Get started": [
         "get-started/why.md",
+        "compare.md",
         "get-started/install.md",
         "get-started/concepts.md",
         "tutorials/first-workflow.md",
