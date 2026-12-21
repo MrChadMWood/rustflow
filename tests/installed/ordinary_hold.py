@@ -1,12 +1,15 @@
 """Verify ambiguous ordinary body loss across installed CLI processes."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic, sleep
 
 from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
 
@@ -59,47 +62,269 @@ def z_independent():
 """
 
 
-def check_effects(cwd):
-    require((cwd / "lost.effect").read_bytes() == b"lost\n", "wrong lost effects")
+HELD_DAG = """\
+from pathlib import Path
+from time import monotonic, sleep
+
+from flow_sdk.local import task
+
+
+@task
+def lost():
+    with Path("lost.effect").open("ab") as effect:
+        effect.write(b"lost\\n")
+    deadline = monotonic() + 20
+    while not Path("release").exists():
+        if monotonic() > deadline:
+            raise RuntimeError("fixture barrier timed out")
+        sleep(0.01)
+    return 5
+
+
+@task(inputs={"value": "lost"})
+def dependent(value):
+    with Path("dependent.effect").open("ab") as effect:
+        effect.write(b"dependent\\n")
+    return value + 1
+
+
+@task
+def z_independent():
+    with Path("independent.effect").open("ab") as effect:
+        effect.write(b"independent\\n")
+    return 42
+"""
+ACTOR = "installed-operator"
+EXPLANATION = "Reviewed the body: it wrote its effect once and will not finish, so abandon it."
+
+
+def check_effects(cwd, lost=1, dependent=0):
+    require((cwd / "lost.effect").read_bytes() == b"lost\n" * lost, "wrong lost effects")
     require(
         (cwd / "independent.effect").read_bytes() == b"independent\n",
         "wrong independent effects",
     )
-    require(not (cwd / "dependent.effect").exists(), "dependent task executed")
+    if dependent:
+        require(
+            (cwd / "dependent.effect").read_bytes() == b"dependent\n" * dependent,
+            "wrong dependent effects",
+        )
+    else:
+        require(not (cwd / "dependent.effect").exists(), "dependent task executed")
 
 
-def check_hold(root, flow, storage, invoke, snapshot):
+def check_exit(root, flow, storage, invoke, snapshot):
+    """A body that exits without the result protocol: on the execution
+    engine that is the attempt's final `child_protocol` failure (no hold
+    without a once-only effect), its dependant is `upstream_failed` and the
+    independent task still finishes. Nothing repeats the lost body."""
     cwd = root / "ordinary-hold"
     cwd.mkdir()
     source = cwd / "dag.py"
     source.write_text(DAG, encoding="utf-8")
-    run = [flow, "run", source, *storage, "--workers", "2"]
+    RUN = "lost-exit"
+    run = [flow, "run", source, *storage, "--workers", "2", "--run-id", RUN]
+    expected = {
+        "lost": ("failed", NO_VALUE),
+        "dependent": ("blocked", NO_VALUE),
+        "z_independent": ("succeeded", 42),
+    }
+    ran = check_report(invoke("lost body run", run, cwd, code=1), expected)
+    require(
+        ran["lost"].get("failure_class") == "child_protocol",
+        "lost body was not a child protocol failure",
+    )
+    check_effects(cwd)
+    retained = snapshot()
+
+    # Valid source is still available: the same run id replays the settled
+    # run and resume finds no work. Neither repeats an effect nor writes.
+    replay = check_report(invoke("same store run replay", run, cwd, code=1), expected)
+    require(replay == ran, "run replay differs from the first report")
+    resume = [flow, "resume", source, *storage, "--run-id", RUN]
+    require(
+        check_report(invoke("settled resume", resume, cwd, code=1), expected) == ran,
+        "settled resume differs from the first report",
+    )
+    check_effects(cwd)
+    require(snapshot() == retained, "replay or resume changed durable run state")
+
+    # The runner exited and the DAG file is gone. Inspect from a new process
+    # in a different working directory without giving it any source path.
+    source.unlink()
+    inspect = [flow, "inspect", *storage, "--run-id", RUN]
+    report = invoke("source-free inspect", inspect, root)
+    require(check_report(report, expected) == ran, "inspect differs from run report")
+    require(snapshot() == retained, "inspect changed durable run state")
+    check_effects(cwd)
+
+
+def wait_for(path, live):
+    deadline = monotonic() + 20
+    while monotonic() < deadline:
+        if path.exists():
+            return
+        if live.done():
+            live.result()
+            raise AssertionError(f"run exited before {path.name}")
+        sleep(0.02)
+    raise AssertionError(f"timed out waiting for {path.name}")
+
+
+def check_held(root, flow, storage, invoke, snapshot):
+    """A body whose effects may have happened when it was cancelled is held:
+    nothing repeats it until one recorded resolution, and every refused or
+    passive command leaves the deployment unchanged."""
+    cwd = root / "held-body"
+    cwd.mkdir()
+    operator = root / "held-operator"
+    operator.mkdir()
+    source = cwd / "dag.py"
+    source.write_text(HELD_DAG, encoding="utf-8")
+    RUN = "held-body"
+    run = [flow, "run", source, *storage, "--workers", "2", "--run-id", RUN]
     expected = {
         "lost": ("held", NO_VALUE),
         "dependent": ("blocked", NO_VALUE),
         "z_independent": ("succeeded", 42),
     }
-    # The lost body's renewals were acknowledged, so no completion is
-    # unconfirmed. On both backends the unconfigured scalar worker leaves the
-    # fence to lease expiry (Hold never admits a repeat), finishes the
-    # independent task and reports the durable frontier with exit 2. On
-    # PostgreSQL an unacknowledged exchange would exit 2 without a report.
-    ran = check_report(invoke("lost body run", run, cwd, code=2), expected)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        live = executor.submit(invoke, "held body run", run, cwd, code=1)
+        try:
+            wait_for(cwd / "lost.effect", live)
+            ack = json.loads(invoke(
+                "cancel live body",
+                [flow, "cancel", "lost", *storage, "--run-id", RUN],
+                operator,
+            ))
+            require(
+                ack == {"version": 1, "route": "engine", "run": RUN, "task": "lost",
+                        "found": True, "outcome": "held_for_recovery"},
+                f"unexpected cancel acknowledgement: {ack}",
+            )
+        finally:
+            (cwd / "release").touch()
+        ran = check_report(live.result(), expected)
     check_effects(cwd)
     retained = snapshot()
 
-    # Valid source is still available: this must refuse the existing run.
-    invoke("same store rerun", run, cwd, code=2)
+    # Neither resume nor a linked rerun repeats the held body.
+    resume = [flow, "resume", source, *storage, "--run-id", RUN]
+    require(
+        check_report(invoke("blocked resume", resume, cwd, code=1), expected) == ran,
+        "blocked resume changed the held report",
+    )
+    refusal = invoke(
+        "rerun of held parent",
+        [flow, "rerun", source, *storage, "--parent", RUN, "--run-id", "again",
+         "--from", "lost"],
+        cwd,
+        code=2,
+        error="RERUN_UNCERTAIN",
+    )
+    require(refusal == "", "refused rerun printed a reply")
     check_effects(cwd)
-    require(snapshot() == retained, "rerun changed durable run state")
+    require(snapshot() == retained, "resume or refused rerun changed durable state")
 
-    # The runner exited and the DAG file is gone. Inspect from a new process
-    # in a different working directory without giving it any source path.
     source.unlink()
-    report = invoke("source-free inspect", [flow, "inspect", *storage], root)
-    require(check_report(report, expected) == ran, "inspect differs from run report")
-    require(snapshot() == retained, "inspect changed durable run state")
+    inspect = [flow, "inspect", *storage, "--run-id", RUN]
+    require(
+        check_report(invoke("source-free inspect", inspect, operator), expected) == ran,
+        "inspect differs from run report",
+    )
+    holds = json.loads(
+        invoke("list holds", [flow, "recovery", "list", *storage], operator)
+    )["holds"]
+    require(
+        len(holds) == 1 and holds[0]["run"] == RUN and holds[0]["task"] == "lost"
+        and holds[0]["state"] == "open",
+        f"unexpected holds: {holds}",
+    )
+    epoch = holds[0]["epoch"]
+    target = ["--run", RUN, "--task", "lost"]
+    held = json.loads(
+        invoke("inspect hold", [flow, "recovery", "inspect", *storage, *target], operator)
+    )
+    require(
+        held["found"] is True and held["hold"]["epoch"] == epoch
+        and held["invocation"]["state"] == "held" and held["resolutions"] == [],
+        "held invocation inspection differs",
+    )
+    resolve = [flow, "recovery", "resolve", *storage, *target, "--actor", ACTOR,
+               "--explanation", EXPLANATION]
+    risk = ["--risk", "possible_overlap_and_duplicate_effects"]
+    invoke(
+        "stale epoch resolution",
+        [*resolve, "--epoch", str(epoch + 1), "--action", "abandon"],
+        operator,
+        code=2,
+        error="ENGINE_RESOLUTION_REFUSED",
+    )
+    invoke(
+        "repeat without acknowledged risk",
+        [*resolve, "--epoch", str(epoch), "--action", "authorise-repeat"],
+        operator,
+        code=2,
+        error="give --risk possible_overlap_and_duplicate_effects",
+    )
+    # The operator's cancellation stands: a repeat of a cancelled body
+    # contradicts it.
+    invoke(
+        "repeat of a cancelled body",
+        [*resolve, "--epoch", str(epoch), "--action", "authorise-repeat", *risk],
+        operator,
+        code=2,
+        error="ENGINE_RESOLUTION_REFUSED",
+    )
     check_effects(cwd)
+    require(snapshot() == retained, "a refused resolution or a read wrote state")
+
+    # One recorded resolution settles the hold; a replay records nothing new.
+    abandon = [*resolve, "--epoch", str(epoch), "--action", "abandon"]
+    resolved = json.loads(invoke("abandon held body", abandon, operator))
+    require(
+        resolved["replayed"] is False
+        and resolved["resolution"]["actor"] == ACTOR
+        and resolved["resolution"]["explanation"] == EXPLANATION
+        and resolved["after"]["invocation"]["state"] == "cancelled",
+        "resolution did not settle the hold",
+    )
+    settled = snapshot()
+    replayed = json.loads(invoke("replay resolution", abandon, operator))
+    require(
+        replayed["replayed"] is True
+        and replayed["resolution"] == resolved["resolution"],
+        "resolution replay differs",
+    )
+    require(snapshot() == settled, "resolution replay wrote state")
+    # The cancellation reaches the dependant when a worker loop next
+    # propagates it; until then the dependant still waits.
+    final = {**expected, "lost": ("cancelled", NO_VALUE)}
+    after = check_report(
+        invoke("inspect after resolution", inspect, operator),
+        {**final, "dependent": ("pending", NO_VALUE)},
+    )
+    require(after["z_independent"] == ran["z_independent"], "accepted task changed")
+    require(
+        json.loads(invoke("list after resolution", [flow, "recovery", "list", *storage],
+                          operator))["holds"] == [],
+        "resolved hold is still listed",
+    )
+    source.write_text(HELD_DAG, encoding="utf-8")
+    finished = check_report(invoke("resume after resolution", resume, cwd, code=1), final)
+    require(finished["dependent"]["state"] == "upstream_failed", "dependant not settled")
+    settled = snapshot()
+    require(
+        check_report(invoke("settled resume", resume, cwd, code=1), final) == finished,
+        "second resume changed the run",
+    )
+    require(snapshot() == settled, "settled resume wrote state")
+    check_effects(cwd)
+
+
+def check_hold(root, flow, storage, invoke, snapshot):
+    check_exit(root, flow, storage, invoke, snapshot)
+    check_held(root, flow, storage, invoke, snapshot)
 
 
 def check_sqlite(root, wheel):
@@ -131,8 +356,8 @@ def check_sqlite(root, wheel):
     )
     db = root / "run.sqlite"
 
-    def invoke(label, argv, cwd, *, code=0):
-        return command(label, argv, cwd, env, code=code)
+    def invoke(label, argv, cwd, *, code=0, error=None):
+        return command(label, argv, cwd, env, code=code, error=error)
 
     check_hold(
         root,
@@ -161,8 +386,10 @@ def check_postgres(root, wheel, image):
         journey.sql("postgres", f"CREATE DATABASE {db}")
         env = journey.flow_env(db)
 
-        def invoke(label, argv, cwd, *, code=0):
-            return journey.command(label, argv, cwd=cwd, env=env, code=code)
+        def invoke(label, argv, cwd, *, code=0, error=None):
+            return journey.command(
+                label, argv, cwd=cwd, env=env, code=code, error=error
+            )
 
         check_hold(
             root, journey.flow, ["--postgres"], invoke, lambda: journey.snapshot(db)

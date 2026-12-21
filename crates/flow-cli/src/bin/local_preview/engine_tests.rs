@@ -540,7 +540,10 @@ fn an_old_format_store_is_refused_by_name_and_left_unchanged() {
     words.extend(["--slots", "0"]);
     let message = failure(dispatch(args(&words, &db), frame(&CHAIN).as_bytes(), None));
     assert!(message.starts_with("ENGINE_STORE_FORMAT:"), "{message}");
-    assert!(message.contains("(D7)"), "{message}");
+    assert!(
+        message.contains("stores are never converted") && !message.contains("(D7)"),
+        "{message}"
+    );
     assert_eq!(std::fs::read(&db).unwrap(), before);
     assert!(
         failure(dispatch(
@@ -751,32 +754,128 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
         call(&words)
     };
     let evidence = blob_digest(b"assessment");
-    // Usage: an unknown action, a flag of another action, a missing risk.
-    assert!(matches!(resolve("keep", &[]), Err(Error::Usage)));
-    assert!(matches!(
+    // Each refusal names what is wrong and how to fix it, and records
+    // nothing: an unknown action, a flag of another action, a missing or
+    // wrong risk, a missing result, missing evidence, a malformed digest.
+    let refused = |words: Result<Outcome>, part: &str| {
+        let message = failure(words);
+        assert!(
+            message.starts_with("ENGINE_RESOLUTION_INVALID: ")
+                && message.contains(part)
+                && message.ends_with("nothing was recorded"),
+            "{message}"
+        );
+    };
+    refused(
+        resolve("keep", &[]),
+        "unknown --action \"keep\"; use one of",
+    );
+    refused(
         resolve("abandon", &["--risk", "x"]),
-        Err(Error::Usage)
-    ));
-    assert!(matches!(
+        "--risk applies only to authorise-repeat",
+    );
+    refused(
         resolve("authorise-repeat", &[]),
-        Err(Error::Usage)
-    ));
-    assert!(matches!(
-        resolve("reconcile-completion", &[]),
-        Err(Error::Usage)
-    ));
-    let refused = failure(resolve("release-exclusion", &[]));
-    assert!(
-        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Invalid"),
-        "{refused}"
+        "give --risk possible_overlap_and_duplicate_effects",
     );
-    let refused = failure(resolve("authorise-repeat", &["--risk", "none"]));
-    assert!(
-        refused.starts_with("ENGINE_RESOLUTION_REFUSED: Invalid"),
-        "{refused}"
+    refused(
+        resolve("authorise-repeat", &["--risk", "none"]),
+        "give --risk possible_overlap_and_duplicate_effects",
     );
-    let (released, _) = reply(resolve("release-exclusion", &["--evidence", &evidence]));
+    refused(
+        resolve("reconcile-completion", &["--evidence", &evidence]),
+        "needs --result PATH",
+    );
+    refused(
+        resolve("release-exclusion", &[]),
+        "give --evidence with the sha256:",
+    );
+    refused(
+        resolve("release-exclusion", &["--evidence", "assessment"]),
+        "--evidence must be a digest",
+    );
+    // A malformed command line names the option at fault.
+    for (words, part) in [
+        (
+            &["recovery", "list", "--bogus", "x"][..],
+            "--bogus is not an option",
+        ),
+        (
+            &["recovery", "list", "--limit", "0"][..],
+            "--limit must be a whole number",
+        ),
+        (
+            &["recovery", "list", "--after", "first"][..],
+            "--after must be RUN/TASK/EPOCH",
+        ),
+        (
+            &["recovery", "inspect", "--run", "first"][..],
+            "give --run and --task",
+        ),
+        (
+            &["recovery", "inspect", "--run", "first", "--run", "x"][..],
+            "--run is given twice",
+        ),
+        (
+            &["recovery", "resolve", "--epoch", "-1"][..],
+            "--epoch must be a positive",
+        ),
+        (
+            &["recovery", "resolve", "--explanation", ""][..],
+            "--explanation needs a non-empty value",
+        ),
+    ] {
+        let message = failure(call(words));
+        assert!(
+            message.starts_with("ENGINE_RECOVERY_USAGE: ") && message.contains(part),
+            "{message}"
+        );
+    }
+    // The actor is a name; the explanation is an ordinary sentence.
+    let audit = |actor: &str, explanation: &str| {
+        call(&[
+            "recovery",
+            "resolve",
+            "--run",
+            "first",
+            "--task",
+            "a",
+            "--epoch",
+            "1",
+            "--actor",
+            actor,
+            "--explanation",
+            explanation,
+            "--action",
+            "release-exclusion",
+            "--evidence",
+            &evidence,
+        ])
+    };
+    refused(
+        audit("Jane Doe", "assessed"),
+        "--actor must be a name without spaces",
+    );
+    refused(audit(&"a".repeat(129), "assessed"), "at most 128 bytes");
+    refused(
+        audit("jane", "two\nlines"),
+        "--explanation must be a non-blank sentence",
+    );
+    refused(
+        audit("jane", "   "),
+        "--explanation must be a non-blank sentence",
+    );
+    refused(audit("jane", &"é".repeat(1025)), "at most 2048 bytes");
+    let (released, _) = reply(audit(
+        "ops@example.com",
+        "Checked the warehouse: the d1 load never started, so its rows are safe to release.",
+    ));
     assert_eq!(released["replayed"], false);
+    assert_eq!(released["resolution"]["actor"], "ops@example.com");
+    assert_eq!(
+        released["resolution"]["explanation"],
+        "Checked the warehouse: the d1 load never started, so its rows are safe to release."
+    );
     assert_eq!(released["resolution"]["action"], "release_exclusion");
     assert_eq!(released["after"]["invocation"]["state"], "held");
     assert_eq!(released["after"]["reservations"][0]["state"], "released");

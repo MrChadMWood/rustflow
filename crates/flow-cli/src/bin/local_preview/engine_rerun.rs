@@ -20,7 +20,7 @@
 
 use super::{
     EXECUTE_FLAGS, Executor, Job, JobMode, MAX_SLOTS, Outcome, Storage, Target, engine_error,
-    legacy_facets, lower, open_postgres, open_sqlite, report_with,
+    keep_definitions, legacy_facets, lower, open_postgres, open_sqlite, report_with, run_plan,
 };
 use super::{Error, Plan, Result, wire};
 use flow_engine::link::{Action, RerunDecision};
@@ -201,8 +201,26 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
         downstream: selection.downstream,
         upstream: selection.upstream,
     };
+    // The wire declarations must be exactly the source's, as on every route.
+    let python = options.python.as_deref().ok_or(Error::Usage)?;
+    // Unit tests send synthetic frames with no importable SDK; the installed
+    // ordinary_repair lane checks this refusal on the wheel.
+    if cfg!(not(test)) {
+        crate::runner::child::verify_declarations(python, &plan)?;
+    }
+    // A task whose code is unchanged from the parent's plan keeps the
+    // parent's definition, so an edit re-executes only what it touched.
+    let reuse = |lowered: &mut super::Lowered| -> Result<()> {
+        if let Some(earlier) =
+            with_engine!(&target, false, |engine| run_plan(engine, &rerun.parent)?)?
+        {
+            keep_definitions(lowered, &earlier, Some(python));
+        }
+        Ok(())
+    };
     if selection.dry_run {
-        let lowered = lower(&plan, None)?;
+        let mut lowered = lower(&plan, None)?;
+        reuse(&mut lowered)?;
         let decision = with_engine!(&target, false, |engine| engine
             .preview_rerun(&lowered.plan, &rerun)
             .map_err(|error| refused("RERUN", error))?)?;
@@ -217,7 +235,6 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
         ));
     }
     let run = options.run.clone().ok_or(Error::Usage)?;
-    let python = options.python.as_deref().ok_or(Error::Usage)?;
     let slots = options.slots.unwrap_or(1);
     if slots > MAX_SLOTS || (slots > 0 && linked.is_none()) {
         return Err(Error::Engine(
@@ -226,11 +243,18 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
                 .to_owned(),
         ));
     }
-    let lowered = lower(&plan, Some(&run))?;
+    let mut lowered = lower(&plan, Some(&run))?;
+    reuse(&mut lowered)?;
     let (submitted, decision) = with_engine!(&target, false, |engine| engine
         .rerun(&lowered.plan, &lowered.request, &rerun)
         .map_err(|error| refused("RERUN", error))?)?;
-    if let (Some(executor), true) = (linked, slots > 0) {
+    // A replay of a settled linked run has no work: it registers no worker.
+    let settled = submitted.replayed
+        && !with_engine!(&target, false, |engine| {
+            let state = report_with(engine, &submitted.run)?.json["state"].clone();
+            state == "active" || state == "cancelling"
+        })?;
+    if let (Some(executor), true, false) = (linked, slots > 0, settled) {
         executor
             .run(&Job {
                 target: &target,

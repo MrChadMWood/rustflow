@@ -577,6 +577,49 @@ fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
     )
 }
 
+/// Per task of `tasks`, whether the static `flow_sdk._task_changes` child
+/// finds its code and every shared module byte unchanged from `parent` to
+/// `source`. Neither source is imported or executed. Any failure, or a
+/// request over the frame limit, reports every task changed.
+pub(super) fn unchanged_tasks(
+    python: &Path,
+    parent: &str,
+    source: &str,
+    tasks: &[&str],
+) -> Vec<bool> {
+    let changed = vec![false; tasks.len()];
+    let Ok(frame) = serde_json::to_vec(&serde_json::json!({
+        "version": 1,
+        "parent": parent,
+        "source": source,
+        "tasks": tasks,
+    })) else {
+        return changed;
+    };
+    if frame.len() > MAX_REQUEST_BYTES {
+        return changed;
+    }
+    let deadline = Deadline {
+        local: Instant::now() + Duration::from_secs(5),
+        unix_ms: i64::MAX,
+    };
+    match exchange(
+        Launch::Direct(python),
+        "flow_sdk._task_changes",
+        &frame,
+        Vec::new(),
+        || deadline.live(),
+        None,
+    ) {
+        Ok(reply)
+            if reply.len() == tasks.len() && reply.iter().all(|b| matches!(b, b'0' | b'1')) =>
+        {
+            reply.iter().map(|b| *b == b'1').collect()
+        }
+        _ => changed,
+    }
+}
+
 enum RequestWriter {
     Pipe(ChildStdin),
     Socket(UnixStream),

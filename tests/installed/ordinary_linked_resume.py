@@ -1,7 +1,6 @@
-"""Resume installed SQLite linked targets after losing their native runner."""
+"""Resume installed SQLite linked engine runs after losing their native runner."""
 
 import argparse
-import hashlib
 import json
 import os
 import sqlite3
@@ -14,7 +13,7 @@ from pathlib import Path
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, command, require
 from ordinary_cancel import check_ack
 from ordinary_repair import replace_once, snapshot
-from ordinary_rerun import check_plan, facts, install
+from ordinary_rerun import EngineStore, check_decision, check_linked_facts, install
 from ordinary_resume import lose_runner
 
 OLD_TAIL = b"""\
@@ -28,14 +27,14 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect, resume_linked
+from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect_run, resume
 
 if sys.argv[1] == "inspect":
-    print(json.dumps(inspect(sys.argv[2])))
+    print(json.dumps(inspect_run(sys.argv[3], sys.argv[2])))
 else:
-    original, target, *edit = sys.argv[1:]
+    source, db, run = sys.argv[1:]
     try:
-        report = resume_linked(original, target, repair_source=edit[0] if edit else None)
+        report = resume(source, db, run_id=run, workers=2)
     except LocalRunIncomplete as error:
         print(json.dumps(error.report))
         sys.exit(1)
@@ -44,6 +43,7 @@ else:
         sys.exit(2)
     print(json.dumps(report))
 """
+PARENT, LINKED = "parent", "linked"
 
 
 def check_effects(cwd, counts, *, interrupted):
@@ -55,39 +55,45 @@ def check_effects(cwd, counts, *, interrupted):
 
 
 def check_linked_resume(root, flow, python, env, *, repaired):
+    """A linked engine run that lost its runner continues with `resume
+    --run-id`: from the run's own source (the code fix when repaired), with
+    its own and its bound receipts, and nothing accepted runs again."""
     cwd = root / ("repaired" if repaired else "unrepaired")
     cwd.mkdir()
     operator = cwd / "operator"
     operator.mkdir()
     source, edit = cwd / "original.py", cwd / "edited.py"
-    parent, target = cwd / "parent.sqlite", cwd / "target.sqlite"
+    db = cwd / "engine.sqlite"
     exact = (FIXTURES / "linked_resume.py").read_bytes()
     edited = replace_once(exact, OLD_TAIL, NEW_TAIL)
     source.write_bytes(exact)
     edit.write_bytes(edited)
     if repaired:
         (cwd / "fail-original").touch()  # Remains set through continuation.
+    # The linked run's own source: the code fix when repaired.
+    linked_source = edit if repaired else source
+    store = EngineStore(cwd, env)
 
-    def invoke(label, argv, *, code=0, at=cwd):
-        return command(label, argv, at, env, code=code)
+    def invoke(label, argv, *, code=0, at=cwd, error=None):
+        return command(label, argv, at, env, code=code, error=error)
 
     sdk = [python, "-I", "-c", SDK]
-    repaired_source = ["--repair-source", edit] if repaired else []
-    resume = [flow, "resume-linked", source, "--db", target, "--workers", "2"]
-    sdk_resume = [*sdk, source, target]
-    inspect = [flow, "inspect", "--db", target]
+    resume = [flow, "resume", linked_source, "--db", db, "--run-id", LINKED, "--workers", "2"]
+    sdk_resume = [*sdk, linked_source, db, LINKED]
+    inspect = [flow, "inspect", "--db", db, "--run-id", LINKED]
     retained = {
         "a_accepted": ("succeeded", None),
         "b_held": ("held", NO_VALUE),
         "c_held_child": ("blocked", NO_VALUE),
         "d_cancelled": ("cancelled", NO_VALUE),
         "e_cancelled_child": ("blocked", NO_VALUE),
+        "p_retained": ("succeeded", False),
     }
     pending = dict.fromkeys(("z_consumer", "zz_child"), ("pending", NO_VALUE))
-    selected = sorted(retained.keys() | pending.keys())
+    selected = sorted(retained.keys() - {"p_retained"} | pending.keys())
     original = invoke(
         "run parent",
-        [flow, "run", source, "--db", parent],
+        [flow, "run", source, "--db", db, "--run-id", PARENT],
         code=1 if repaired else 0,
     )
     check_report(
@@ -119,65 +125,38 @@ def check_linked_resume(root, flow, python, env, *, repaired):
     check_effects(cwd, effects, interrupted=False)
     imports = cwd / "source-imports"
     imported = imports.read_bytes()
-    parent_bytes = snapshot(parent)
-    identity, run, revision, parent_receipts = facts(parent)
+    parent_bytes = snapshot(db)
+    identity, revision, parent_receipts, _ = store.facts(PARENT)
     missing = cwd / "missing.sqlite"
     invalid = cwd / "invalid.sqlite"
     invalid.write_bytes(b"not a RustFlow store\n")
-    for label, db in (("unlinked", parent), ("missing", missing), ("invalid", invalid)):
+    for label, argv in (
+        ("unknown run", [flow, "resume", source, "--db", db, "--run-id", "nope"]),
+        ("missing store", [flow, "resume", source, "--db", missing, "--run-id", LINKED]),
+        ("invalid store", [flow, "resume", source, "--db", invalid, "--run-id", LINKED]),
+    ):
         require(
-            not invoke(
-                f"refuse {label} target",
-                [flow, "resume-linked", source, "--db", db],
-                code=2,
-            ),
-            f"{label} target refusal returned a report",
+            not invoke(f"refuse {label}", argv, code=2), f"{label} refusal returned a report"
         )
-    require(not list(cwd.glob(f"{missing.name}*")), "refusal created a missing target")
+    require(not list(cwd.glob(f"{missing.name}*")), "refusal created a missing store")
     require(
         invalid.read_bytes() == b"not a RustFlow store\n"
         and list(cwd.glob(f"{invalid.name}*")) == [invalid],
-        "refusal modified an invalid target",
+        "refusal modified an invalid store",
     )
-    require(imports.read_bytes() == imported, "target refusal imported source")
-    require(snapshot(parent) == parent_bytes, "target refusal wrote to the parent")
+    require(imports.read_bytes() == imported, "refusal imported source")
+    require(snapshot(db) == parent_bytes, "refusal wrote to the deployment")
     check_effects(cwd, effects, interrupted=False)
 
     rerun = [
-        flow,
-        "rerun",
-        source,
-        "--from-db",
-        parent,
-        "--workers",
-        "1",
-        *(item for name in selected for item in ("--task", name)),
+        flow, "rerun", linked_source, "--db", db, "--parent", PARENT, "--slots", "1",
+        *(item for name in selected for item in ("--from", name)),
     ]
-    if repaired:
-        rerun.extend(["--repair-task", "z_consumer", *repaired_source])
-    dry = json.loads(invoke("plan linked target", [*rerun, "--dry-run"]))
-    lineage = dry["rerun"]
-    base_dry = {**dry, "rerun": lineage.copy()}
-    repair = base_dry["rerun"].pop("repair", None)
-    check_plan(
-        base_dry,
-        identity,
-        revision,
-        selected,
-        {"z_consumer": {"p_retained": parent_receipts["p_retained"]}},
-    )
-    require(
-        repair
-        == (
-            {
-                "task": "z_consumer",
-                "source_digest": "sha256:" + hashlib.sha256(edited).hexdigest(),
-            }
-            if repaired
-            else None
-        ),
-        "wrong repair pin in preview",
-    )
+    dry = json.loads(invoke("plan linked run", [*rerun, "--dry-run"]))
+    check_decision(dry, revision, parent_receipts, {
+        **{name: ("run", "selected") for name in selected},
+        "p_retained": ("bind", "reused"),
+    })
 
     def hold():
         for name, disposition in (
@@ -187,7 +166,7 @@ def check_linked_resume(root, flow, python, env, *, repaired):
             check_ack(
                 invoke(
                     f"cancel {name}",
-                    [flow, "cancel", name, "--db", target],
+                    [flow, "cancel", name, "--db", db, "--run-id", LINKED],
                     at=operator,
                 ),
                 name,
@@ -198,95 +177,87 @@ def check_linked_resume(root, flow, python, env, *, repaired):
     # the later independent roots can dispatch. Fence b_held and kill only the
     # native coordinator while the body is still behind the closed gate.
     (cwd / "gate").touch()
-    lose_runner([*rerun, "--db", target], cwd, env, flow, hold)
+    lose_runner([*rerun, "--run-id", LINKED], cwd, env, flow, hold)
     (cwd / "gate").unlink()
     (cwd / "different-value").touch()  # Recomputing either prerequisite is now wrong.
     effects["a_accepted"] += 1
     check_effects(cwd, effects, interrupted=True)
-    require(snapshot(parent) == parent_bytes, "linked launch changed original history")
-    # Remove the parent and its sidecars before any linked continuation.
-    for path in cwd.glob(f"{parent.name}*"):
-        path.unlink()
+    require(store.facts(PARENT)[2] == parent_receipts, "linked launch changed the parent")
 
-    def check_linked(stdout, expected):
-        report = json.loads(stdout)
-        task_report = report.copy()
-        require(task_report.pop("rerun") == lineage, "linked lineage changed")
-        check_report(json.dumps(task_report), expected)
-        return report
-
-    before = snapshot(target)
-    interrupted = check_linked(
-        invoke("inspect interrupted target", inspect, at=operator),
-        {**retained, **pending},
+    before = snapshot(db)
+    interrupted = json.loads(invoke("inspect interrupted run", inspect, at=operator))
+    check_report(json.dumps(interrupted), {**retained, **pending})
+    linked_revision, receipts = check_linked_facts(
+        store, LINKED, identity, revision, parent_receipts, ["a_accepted"], ["p_retained"]
     )
-    target_identity, target_run, target_revision, receipts = facts(target)
     require(
-        target_identity["namespace"] == identity["namespace"]
-        and target_identity["incarnation"] != identity["incarnation"]
-        and target_run == run
-        and target_revision == lineage["revision"]
-        and receipts.keys() == {"a_accepted"},
-        "interrupted target did not retain its own accepted receipt and identity",
+        (linked_revision == revision) is not repaired,
+        "the linked run's revision does not follow its source",
     )
-    require(snapshot(target) == before, "inspection wrote to the interrupted target")
+    require(snapshot(db) == before, "inspection wrote to the interrupted run")
     imported = imports.read_bytes()
 
-    def refuse(label, argv):
-        require(not invoke(label, argv, code=2), f"{label}: unexpected report")
-        require(snapshot(target) == before, f"{label}: mutated target")
+    def refuse(label, argv, error=None):
+        require(not invoke(label, argv, code=2, error=error), f"{label}: unexpected report")
+        require(snapshot(db) == before, f"{label}: mutated the deployment")
         require(imports.read_bytes() == imported, f"{label}: imported task source")
         check_effects(cwd, effects, interrupted=True)
 
     refuse(
-        "ordinary resume still refuses linked target",
-        [flow, "resume", source, "--db", target],
-    )
-    refuse(
         "PostgreSQL requires an explicit connection setting",
-        [flow, "resume-linked", source, "--postgres"],
+        [flow, "resume", linked_source, "--postgres", "--run-id", LINKED],
     )
-    source.unlink()
-    refuse("missing original", [*resume, *repaired_source])
-    source.write_bytes(exact + b"\n# declaration-preserving byte drift\n")
-    refuse("changed original", [*resume, *repaired_source])
-    source.write_bytes(exact)
+    linked_source.unlink()
+    refuse("missing source", resume)
+    linked_bytes = edited if repaired else exact
+    linked_source.write_bytes(linked_bytes + b"\n# declaration-preserving byte drift\n")
+    refuse("changed source", resume, "ENGINE_RESUME_MISMATCH")
+    linked_source.write_bytes(linked_bytes)
+    other = source if repaired else edit
+    refuse(
+        "another source", [flow, "resume", other, "--db", db, "--run-id", LINKED],
+        "ENGINE_RESUME_MISMATCH",
+    )
     if repaired:
-        refuse("missing repair argument", resume)
-        edit.unlink()
-        refuse("missing edited file", [*resume, *repaired_source])
-        # A different valid body-only repair must not become a new pin here.
+        # A different valid body-only repair is another plan revision.
         edit.write_bytes(replace_once(edited, NEW_TAIL, b"    return 74\n"))
-        refuse("changed repair", [*sdk_resume, edit])
+        refuse("changed repair", sdk_resume)
         edit.write_bytes(edited)
-    else:
-        refuse(
-            "unexpected repair for unrepaired target",
-            [*resume, "--repair-source", edit],
-        )
 
     finished = 73 if repaired else 41
     expected = {
         **retained,
+        "c_held_child": ("waiting", NO_VALUE),
+        "e_cancelled_child": ("upstream_failed", NO_VALUE),
         "z_consumer": ("succeeded", finished),
         "zz_child": ("succeeded", finished + 1),
     }
-    continuation = [*sdk_resume, edit] if repaired else resume
+
+    def check_final(stdout):
+        report = json.loads(stdout)
+        for name, (state, value) in expected.items():
+            if state in ("waiting", "upstream_failed"):
+                require(report["tasks"][name]["state"] == state, f"{name}: not {state}")
+                expected[name] = ("blocked", value)
+        check_report(stdout, expected)
+        return report
+
     if repaired:
-        resumed = check_linked(
-            invoke("resume linked target", continuation, code=1), expected
-        )
+        resumed = check_final(invoke("resume linked run", sdk_resume, code=1))
     else:
         with ThreadPoolExecutor(max_workers=2) as workers:
             calls = [
-                workers.submit(invoke, "concurrent linked resume", continuation, code=1)
+                workers.submit(invoke, "concurrent linked resume", resume, code=1)
                 for _ in range(2)
             ]
-            resumed, peer = [check_linked(call.result(), expected) for call in calls]
+            resumed, peer = [check_final(call.result()) for call in calls]
         require(resumed == peer, "concurrent resumes disagreed on accepted state")
     require(
-        all(resumed["tasks"][name] == interrupted["tasks"][name] for name in retained),
-        "resume changed an accepted task or a cancellation barrier",
+        all(
+            resumed["tasks"][name] == interrupted["tasks"][name]
+            for name in ("a_accepted", "b_held", "d_cancelled", "p_retained")
+        ),
+        "resume changed an accepted task, a hold or a cancellation",
     )
     for name in pending:
         effects[name] = effects.get(name, 0) + 1
@@ -295,31 +266,29 @@ def check_linked_resume(root, flow, python, env, *, repaired):
         imports.read_bytes().startswith(imported + b"imported\n"),
         "resume ran no worker source",
     )
-    final_identity, final_run, final_revision, final_receipts = facts(target)
+    final_revision, final_receipts = check_linked_facts(
+        store, LINKED, identity, revision, parent_receipts,
+        ["a_accepted", *pending], ["p_retained"],
+    )
     require(
-        (final_identity, final_run, final_revision)
-        == (target_identity, target_run, target_revision)
-        and final_receipts.keys() == {"a_accepted", *pending}
+        final_revision == linked_revision
         and final_receipts["a_accepted"] == receipts["a_accepted"],
-        "resume replaced target identity or changed prior acceptance",
+        "resume replaced the run's revision or changed a prior acceptance",
     )
 
     source.unlink()
     edit.unlink()
-    durable = snapshot(target)
+    durable = snapshot(db)
     imported = imports.read_bytes()
-    for reader in (inspect, [*sdk, "inspect", target]):
+    for reader in (inspect, [*sdk, "inspect", db, LINKED]):
         require(
-            check_linked(
-                invoke("inspect without either source", reader, at=operator), expected
-            )
+            json.loads(invoke("inspect without either source", reader, at=operator))
             == resumed,
-            "source-free report did not retain resumed state and lineage",
+            "source-free report did not retain resumed state",
         )
-    require(snapshot(target) == durable, "final inspection wrote to the target")
+    require(snapshot(db) == durable, "final inspection wrote to the deployment")
     require(imports.read_bytes() == imported, "final inspection imported source")
     require(not any(operator.iterdir()), "operator commands created local files")
-    require(not list(cwd.glob(f"{parent.name}*")), "continuation recreated its parent")
     check_effects(cwd, effects, interrupted=True)
 
 

@@ -28,7 +28,10 @@ pub use link::{Rerun, RerunDecision};
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
 };
-pub use protect::{REPEAT_RISK, Resolve, ResolveRequest, Resolved};
+pub use protect::{
+    MAX_ACTOR_BYTES, MAX_EXPLANATION_BYTES, REPEAT_RISK, Resolve, ResolveRequest, Resolved,
+    valid_actor, valid_explanation,
+};
 pub use restore::RestoreReport;
 pub use retry::{Backoff, RetryOn, RetryPolicy};
 pub use workers::{Published, TaskExplanation, TaskView, WorkerInspection, WorkerVerdict};
@@ -1003,8 +1006,8 @@ impl<S: Store> Engine<S> {
         require(
             request.id.is_valid()
                 && request.epoch > 0
-                && valid_key(&request.actor)
-                && valid_key(&request.explanation)
+                && protect::valid_actor(&request.actor)
+                && protect::valid_explanation(&request.explanation)
                 && request
                     .evidence
                     .as_deref()

@@ -91,7 +91,10 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, downst
         source, parent, list(tasks), run_id=run_id, db=db, postgres=postgres,
         downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots, yaml=yaml,
     )
-    result = local._native(request, capture=True, diagnostic=True)
+    return _report(local._native(request, capture=True, diagnostic=True))
+
+
+def _report(result):
     if result.returncode not in (0, 1):
         raise local._engine_failure(result, "rerun report")
     try:
@@ -155,12 +158,17 @@ def main(argv):
     parser.add_argument("--yaml", metavar="DAG.yaml", help="YAML DAG used with SOURCE")
     options = parser.parse_args(argv[1:])
     try:
-        report = rerun(
+        request = _request(
             options.source, options.parent, options.tasks, run_id=options.run,
             db=options.db, postgres=options.postgres, downstream=options.downstream,
             upstream=options.upstream, dry_run=options.dry_run, slots=options.slots,
             yaml=options.yaml,
         )
+        result = local._native(request, capture=True, diagnostic=True)
+        if result.returncode < 0:
+            # The engine died by a signal: report it as a shell does.
+            return 128 - result.returncode
+        report = _report(result)
         status = 0
     except local.LocalRunIncomplete as exc:
         report, status = exc.report, 1

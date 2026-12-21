@@ -2,7 +2,6 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 import shutil
@@ -14,16 +13,23 @@ from time import monotonic, time_ns
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, require
 from ordinary_cancel import check_ack
-from ordinary_postgres_rerun import facts
 from ordinary_repair import replace_once
 from ordinary_resume import lose_runner
 from ordinary_renewal import wait_for
-from ordinary_rerun import check_plan, install
+from ordinary_rerun import (
+    PARENT,
+    EngineStore,
+    check_decision,
+    check_engine_run,
+    engine_rerun,
+    install,
+)
 from postgres_preview import Journey, _hold_worker_commit_ready
 
 OLD_TAIL = b'    raise ValueError("original B deliberately fails")\n'
 NEW_TAIL = b"    return 73\n"
 HELD = "AA_held"
+RUN = "repaired"
 
 
 def check_effects(cwd, counts, *, interrupted=False):
@@ -35,6 +41,10 @@ def check_effects(cwd, counts, *, interrupted=False):
 
 
 def check_lifecycle(journey):
+    """An expanded repair of a failed run continues as a linked run in the
+    same deployment: `flow rerun --parent` with the edited source, an
+    interrupted launch with a held task, and `flow resume --run-id` with the
+    same edited source and without the original one."""
     cwd = journey.root / "work"
     operator = journey.root / "operator"
     cwd.mkdir()
@@ -46,106 +56,89 @@ def check_lifecycle(journey):
     edited = replace_once(exact, OLD_TAIL, NEW_TAIL)
     source.write_bytes(exact)
     edit.write_bytes(edited)
-    parent, target = "lifecycle_source", "lifecycle_target"
-    for db in (parent, target):
-        journey.sql("postgres", f"CREATE DATABASE {db}")
-    empty = journey.snapshot(target)
-    parent_env, target_env = (journey.flow_env(db) for db in (parent, target))
+    store = EngineStore(cwd, None, postgres=journey, name="lifecycle")
     flow = journey.flow
 
-    def invoke(label, argv, *, code=0, on_target=False, at=cwd):
-        return journey.command(
-            label, argv, cwd=at, env=target_env if on_target else parent_env, code=code
-        )
+    def invoke(label, argv, *, code=0, error=None, at=cwd):
+        return store.invoke(label, argv, code=code, error=error, cwd=at)
 
-    check_report(
-        invoke("original failed DAG", journey.run_args(source), code=1),
+    original = [flow, "run", source, *store.storage, "--workers", "2", "--run-id", PARENT]
+    check_engine_run(
+        json.loads(invoke("original failed DAG", original, code=1)),
         {
             "A": ("succeeded", None),
             HELD: ("succeeded", 17),
             "AA_held_child": ("succeeded", None),
             "B": ("failed", NO_VALUE),
-            "C": ("blocked", NO_VALUE),
+            "C": ("upstream_failed", NO_VALUE),
             "D": ("succeeded", -9),
             "P": ("succeeded", False),
             "Upstream": ("failed", NO_VALUE),
-            "Z_sibling": ("blocked", NO_VALUE),
+            "Z_sibling": ("upstream_failed", NO_VALUE),
         },
     )
     effects = dict.fromkeys(("A", "AA_held_child", "B", "D", "P", "Upstream"), 1)
     check_effects(cwd, effects)
     imported = imports.read_bytes()
     require(imported, "import probe missed original execution")
-    parent_before = journey.snapshot(parent)
-    identity, run, revision, receipts = facts(journey, parent)
+    identity, revision, receipts, _ = store.facts(PARENT)
+    parent_rows = store.rows("task, commit_id, status, outcome", "acceptance", "run = ?", PARENT)
     (cwd / "ready").touch()
 
-    selection = ["--task", "B", "--task", "A", "--include-downstream"]
-    repair = ["--repair-task", "B", "--repair-source", edit]
-    down = [flow, "rerun", source, "--postgres", "--workers", "1", *selection, *repair]
-    rerun = [*down, "--include-upstream"]
-    execute = ["--target-database", target]
+    seeds = ("B", "A")
+    down = engine_rerun(flow, edit, store, *seeds, flags=("--downstream",))
+    rerun = [*down, "--upstream"]
+    execute = ["--run-id", RUN, "--slots", "1"]
+    before = store.snapshot()
 
     def check_preflight():
-        require(journey.snapshot(parent) == parent_before, "preflight mutated parent")
-        require(journey.snapshot(target) == empty, "preflight mutated fresh target")
+        require(store.snapshot() == before, "preflight mutated the deployment")
         require(imports.read_bytes() == imported, "preflight imported task source")
         check_effects(cwd, effects)
 
-    def refuse_launch(label, command=rerun):
-        for mode in (["--dry-run"], execute):
-            require(not invoke(label, [*command, *mode], code=2), f"{label}: report")
-            check_preflight()
-
     # Downstream reaches C, which still needs the failed control prerequisite.
-    # Upstream expansion adds only that prerequisite, not its sibling consumer.
-    refuse_launch("downstream alone lacks Upstream", down)
-    for label, old, new in (
-        (
-            "repair changes omitted producer",
-            b'return Path("different-value").exists()',
-            b"return False",
-        ),
-        (
-            "repair changes B declaration",
-            b'"flag": "P"})',
-            b'"flag": "P"}, after=["D"])',
-        ),
-    ):
-        edit.write_bytes(replace_once(edited, old, new))
-        refuse_launch(label)
-    edit.write_bytes(edited)
-    source.write_bytes(exact + b"\n# same declarations, different original bytes\n")
-    refuse_launch("repaired launch with drifted original")
-    source.write_bytes(exact)
+    for mode in (["--dry-run"], execute):
+        invoke("downstream alone lacks Upstream", [*down, *mode], code=2,
+               error="RERUN_MISSING_PREREQUISITE")
+        check_preflight()
 
-    dry = json.loads(invoke("preview expanded repair", [*rerun, "--dry-run"]))
-    lineage = dry["rerun"].copy()
-    require(
-        dry["rerun"].pop("repair")
-        == {
-            "task": "B",
-            "source_digest": "sha256:" + hashlib.sha256(edited).hexdigest(),
-        },
-        "preview did not pin the exact edited bytes",
-    )
-    # Compare membership here; execution must preserve the ordered lineage.
-    dry["rerun"]["selected"] = sorted(dry["rerun"]["selected"])
-    check_plan(
-        dry,
-        identity,
-        revision,
-        ["A", HELD, "AA_held_child", "B", "C", "Upstream"],
-        {"B": {"P": receipts["P"]}},
+    # Upstream expansion adds only that prerequisite, not its sibling consumer.
+    plan = {
+        "A": ("run", "selected"),
+        HELD: ("run", "downstream"),
+        "AA_held_child": ("run", "downstream"),
+        "B": ("run", "selected"),
+        "C": ("run", "downstream"),
+        "D": ("bind", "reused"),
+        "P": ("bind", "reused"),
+        "Upstream": ("run", "upstream"),
+        "Z_sibling": ("skip", "not_selected"),
+    }
+    check_decision(
+        json.loads(invoke("preview expanded repair", [*rerun, "--dry-run"])),
+        revision, receipts, plan,
     )
     check_preflight()
+    # A changed producer or a changed declaration outside the selection is
+    # re-executed, not reused: the decision says which tasks changed.
+    for label, old, new, changed in (
+        ("repair changes omitted producer",
+         b'return Path("different-value").exists()', b"return False",
+         {"P": ("run", "changed")}),
+        ("repair changes B declaration",
+         b'"flag": "P"})', b'"flag": "P"}, after=["D"])', {}),
+    ):
+        edit.write_bytes(replace_once(edited, old, new))
+        check_decision(json.loads(invoke(label, [*rerun, "--dry-run"])),
+                       revision, receipts, {**plan, **changed})
+        check_preflight()
+    edit.write_bytes(edited)
 
     def hold():
         check_ack(
             invoke(
                 "fence live task",
-                [flow, "cancel", HELD, "--postgres"],
-                on_target=True,
+                [flow, "cancel", HELD, *store.storage, "--run-id", RUN],
                 at=operator,
             ),
             HELD,
@@ -153,121 +146,95 @@ def check_lifecycle(journey):
         )
         require(not (cwd / "late_return.effect").exists(), "body passed the closed gate")
 
-    # One worker accepts A, then visits the earlier-sorting AA_held before B.
+    # One slot accepts A and Upstream, then visits the earlier-sorting
+    # AA_held before B.
     # The body survives the runner long enough to produce a fenced late result.
     (cwd / "gate").touch()
-    lose_runner([*rerun, *execute], cwd, parent_env, flow, hold, held_task=HELD)
+    lose_runner([*rerun, *execute], cwd, store.env, flow, hold, held_task=HELD)
     (cwd / "gate").unlink()
     (cwd / "different-value").touch()  # Recomputing A or P would now change the value.
     effects["A"] += 1
+    effects["Upstream"] += 1
     check_effects(cwd, effects, interrupted=True)
-    require(journey.snapshot(parent) == parent_before, "launch changed parent history")
-
-    # Keep the original history but disallow even read-only connections to it.
-    journey.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS false")
-    allow_connections = journey.sql(
-        "postgres", f"SELECT datallowconn FROM pg_database WHERE datname = '{parent}'"
-    )
-    parent_sessions = journey.sql(
-        "postgres", f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{parent}'"
-    )
     require(
-        allow_connections.strip() == "f" and parent_sessions.strip() == "0",
-        "parent must have no live connections and reject new ones",
+        store.rows("task, commit_id, status, outcome", "acceptance", "run = ?", PARENT)
+        == parent_rows and store.facts(PARENT)[1:3] == (revision, receipts),
+        "launch changed the parent run",
     )
 
     accepted_or_held = {
         "A": ("succeeded", None),
         HELD: ("held", NO_VALUE),
-        "AA_held_child": ("blocked", NO_VALUE),
+        "AA_held_child": ("waiting", NO_VALUE),
+        "D": ("succeeded", -9),
+        "P": ("succeeded", False),
+        "Upstream": ("succeeded", None),
+        "Z_sibling": ("skipped", NO_VALUE),
     }
-    pending = dict.fromkeys(("B", "C", "Upstream"), ("pending", NO_VALUE))
-    inspect = [flow, "inspect", "--postgres"]
-    resume = [flow, "resume-linked", source, "--postgres", "--workers", "2"]
-    resume_repaired = [*resume, "--repair-source", edit]
-
-    def check_linked(stdout, expected):
-        report = json.loads(stdout)
-        tasks = report.copy()
-        require(tasks.pop("rerun") == lineage, "linked lineage changed from the preview")
-        check_report(json.dumps(tasks), expected)
-        return report
+    pending = {"B": ("ready", NO_VALUE), "C": ("waiting", NO_VALUE)}
+    inspect = [flow, "inspect", *store.storage, "--run-id", RUN]
+    resume = [flow, "resume", edit, *store.storage, "--run-id", RUN, "--workers", "2"]
 
     def held_attempt():
-        return json.loads(
-            journey.sql(
-                target,
-                "SELECT to_jsonb(attempt) FROM flow_native_v1.attempt "
-                f"WHERE task = '{HELD}'",
-            )
-        )
+        return store.rows("id, epoch, state", "attempt", "run = ? AND task = ?", RUN, HELD)
 
-    before = journey.snapshot(target)
+    before = store.snapshot()
     imported = imports.read_bytes()
-    interrupted = check_linked(
-        invoke("inspect interrupted target", inspect, on_target=True, at=operator),
+    interrupted = check_engine_run(
+        json.loads(invoke("inspect interrupted run", inspect, at=operator)),
         {**accepted_or_held, **pending},
     )
-    target_id, target_run, target_revision, target_receipts = facts(journey, target)
+    linked_identity, linked_revision, linked_receipts, bindings = store.facts(RUN)
     held = held_attempt()
     require(
-        target_id["namespace"] == identity["namespace"]
-        and target_id["incarnation"] != identity["incarnation"]
-        and target_run == run
-        and target_revision == lineage["revision"]
-        and target_receipts.keys() == {"A"}
-        and held["state"] == "held"
-        and held["epoch"] == 1,
-        "interrupted target lacks its own linked identity, A receipt, or fenced attempt",
+        linked_identity == identity
+        and linked_revision != revision
+        and linked_receipts.keys() == {"A", "Upstream"}
+        and bindings.keys() == {"D", "P"}
+        and len(held) == 1 and held[0][1] == 1 and held[0][2] != "running",
+        f"interrupted run lacks its A and Upstream receipts, its bindings or its fenced attempt: {held}",
     )
 
     def unchanged(label):
-        require(journey.snapshot(target) == before, f"{label}: mutated target")
+        require(store.snapshot() == before, f"{label}: mutated the deployment")
         require(imports.read_bytes() == imported, f"{label}: imported task source")
         check_effects(cwd, effects, interrupted=True)
 
-    def refuse_resume(label, command=resume_repaired):
-        require(not invoke(label, command, on_target=True, code=2), f"{label}: report")
+    def refuse_resume(label, error=None):
+        require(not invoke(label, resume, code=2, error=error), f"{label}: report")
         unchanged(label)
 
-    unchanged("inspect interrupted target")
-    refuse_resume(
-        "ordinary resume refuses linked history", [flow, "resume", source, "--postgres"]
-    )
-    refuse_resume("missing repair argument", resume)
-    source.unlink()
-    refuse_resume("missing original bytes")
-    source.write_bytes(exact + b"\n# same declarations, different original bytes\n")
-    refuse_resume("changed original bytes")
-    source.write_bytes(exact)
+    unchanged("inspect interrupted run")
+    source.unlink()  # The original source is not needed to continue.
     edit.unlink()
     refuse_resume("missing edited bytes")
-    # Still a valid single-body repair, but not the body pinned at creation.
+    edit.write_bytes(edited + b"\n# same declarations, different bytes\n")
+    refuse_resume("changed edited bytes", "ENGINE_RESUME_MISMATCH")
+    # Still a valid single-body repair, but not the body the run was made from.
     edit.write_bytes(replace_once(edited, NEW_TAIL, b"    return 74\n"))
-    refuse_resume("different valid repair")
+    refuse_resume("different valid repair", "ENGINE_RESUME_MISMATCH")
     edit.write_bytes(edited)
 
     finished = {
         **accepted_or_held,
         "B": ("succeeded", 73),
         "C": ("succeeded", 74),
-        "Upstream": ("succeeded", None),
     }
-    resumed = check_linked(
-        invoke("resume without parent access", resume_repaired, on_target=True, code=1),
-        finished,
+    resumed = check_engine_run(
+        json.loads(invoke("resume the linked run", resume, code=1)), finished,
     )
     require(
         all(resumed["tasks"][task] == interrupted["tasks"][task] for task in accepted_or_held),
-        "resume changed an accepted task, a hold, or its blocked child",
+        "resume changed an accepted task, a binding, a hold or its waiting child",
     )
-    final_id, final_run, final_revision, final_receipts = facts(journey, target)
+    final_identity, final_revision, final_receipts, final_bindings = store.facts(RUN)
     require(
-        (final_id, final_run, final_revision) == (target_id, target_run, target_revision)
-        and final_receipts.keys() == {"A", *pending}
-        and final_receipts["A"] == target_receipts["A"]
+        (final_identity, final_revision, final_bindings)
+        == (linked_identity, linked_revision, bindings)
+        and final_receipts.keys() == {"A", "Upstream", *pending}
+        and all(final_receipts[task] == linked_receipts[task] for task in linked_receipts)
         and held_attempt() == held,
-        "resume replaced a linked identity, prior acceptance, or fenced attempt",
+        "resume replaced the linked identity, a prior acceptance or the fenced attempt",
     )
     for task in pending:
         effects[task] = effects.get(task, 0) + 1
@@ -277,20 +244,19 @@ def check_lifecycle(journey):
         "resume executed no source",
     )
 
-    source.unlink()
     edit.unlink()
-    before, imported = journey.snapshot(target), imports.read_bytes()
+    before, imported = store.snapshot(), imports.read_bytes()
     require(
-        check_linked(
-            invoke("source-free inspect", inspect, on_target=True, at=operator), finished
-        )
-        == resumed,
+        json.loads(invoke("source-free inspect", inspect, at=operator)) == resumed,
         "source-free inspection changed the durable report",
     )
     unchanged("source-free inspect")
     require(not any(operator.iterdir()), "operator commands created local files")
-    journey.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS true")
-    require(journey.snapshot(parent) == parent_before, "continuation rewrote parent history")
+    require(
+        store.rows("task, commit_id, status, outcome", "acceptance", "run = ?", PARENT)
+        == parent_rows,
+        "continuation rewrote the parent run",
+    )
 
 
 def check_renewable_route(journey, route):

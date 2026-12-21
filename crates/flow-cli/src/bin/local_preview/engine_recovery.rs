@@ -7,7 +7,8 @@
 
 use super::{Error, Outcome, Result, Target, engine_error, invocation, open_postgres, open_sqlite};
 use flow_engine::{
-    Engine, Envelope, HoldView, Output, REPEAT_RISK, Resolve, ResolveRequest, Status,
+    Engine, Envelope, HoldView, MAX_ACTOR_BYTES, MAX_EXPLANATION_BYTES, Output, REPEAT_RISK,
+    Resolve, ResolveRequest, Status, valid_actor, valid_explanation,
 };
 use flow_model::native_task::{Fence, MAX_DISCOVERY_PAGE, valid_key};
 use flow_store_api::{HoldRow, HoldState, InvocationState, ReservationRow, ResolutionRow, Store};
@@ -46,6 +47,14 @@ struct Options {
     result: Option<PathBuf>,
 }
 
+/// A malformed `flow recovery list|inspect|resolve` command line, named.
+fn usage(message: impl std::fmt::Display) -> Error {
+    Error::Engine(format!(
+        "ENGINE_RECOVERY_USAGE: {message}; see `flow recovery --help`; nothing was read or \
+         recorded"
+    ))
+}
+
 fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Options> {
     let mut options = Options::default();
     let mut seen: Vec<String> = Vec::new();
@@ -53,9 +62,18 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
     while let Some(flag) = args.next() {
         let name = flag
             .to_str()
-            .filter(|name| allowed.contains(name) && !seen.iter().any(|s| s == name))
-            .ok_or(Error::Usage)?
+            .filter(|name| allowed.contains(name))
+            .ok_or_else(|| {
+                usage(format!(
+                    "{} is not an option of this command; it accepts {}",
+                    flag.to_string_lossy(),
+                    allowed.join(", ")
+                ))
+            })?
             .to_owned();
+        if seen.iter().any(|s| s == &name) {
+            return Err(usage(format!("{name} is given twice")));
+        }
         seen.push(name.clone());
         if name == "--postgres" {
             options.postgres = true;
@@ -64,7 +82,7 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
         let value = args
             .next()
             .filter(|value| !value.is_empty())
-            .ok_or(Error::Usage)?;
+            .ok_or_else(|| usage(format!("{name} needs a non-empty value")))?;
         if name == "--db" {
             options.sqlite = Some(PathBuf::from(value));
             continue;
@@ -73,10 +91,17 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
             options.result = Some(PathBuf::from(value));
             continue;
         }
-        let text = value.into_string().map_err(|_| Error::Usage)?;
+        let text = value
+            .into_string()
+            .map_err(|_| usage(format!("the value of {name} is not UTF-8 text")))?;
         let slot = match name.as_str() {
             "--epoch" => {
-                options.epoch = Some(text.parse().ok().filter(|n| *n > 0).ok_or(Error::Usage)?);
+                options.epoch = Some(
+                    text.parse()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| usage("--epoch must be a positive whole number"))?,
+                );
                 continue;
             }
             "--limit" => {
@@ -84,7 +109,11 @@ fn parse(args: impl Iterator<Item = OsString>, allowed: &[&str]) -> Result<Optio
                     text.parse()
                         .ok()
                         .filter(|n| (1..=MAX_DISCOVERY_PAGE).contains(n))
-                        .ok_or(Error::Usage)?,
+                        .ok_or_else(|| {
+                            usage(format!(
+                                "--limit must be a whole number from 1 to {MAX_DISCOVERY_PAGE}"
+                            ))
+                        })?,
                 );
                 continue;
             }
@@ -156,11 +185,18 @@ fn list<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value> {
         .map(|cursor| {
             let mut parts = cursor.split('/');
             match (parts.next(), parts.next(), parts.next(), parts.next()) {
-                (Some(run), Some(task), Some(epoch), None) if valid_key(run) && valid_key(task) => {
-                    let epoch: i64 = epoch.parse().map_err(|_| Error::Usage)?;
-                    Ok((run.to_owned(), task.to_owned(), epoch))
+                (Some(run), Some(task), Some(epoch), None)
+                    if valid_key(run) && valid_key(task) && epoch.parse::<i64>().is_ok() =>
+                {
+                    Ok((
+                        run.to_owned(),
+                        task.to_owned(),
+                        epoch.parse().unwrap_or_default(),
+                    ))
                 }
-                _ => Err(Error::Usage),
+                _ => Err(usage(
+                    "--after must be RUN/TASK/EPOCH, the `next` value of the previous page",
+                )),
             }
         })
         .transpose()?;
@@ -262,61 +298,149 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
     })
 }
 
+/// A refusal of `recovery resolve` that says what is wrong and how to fix it.
+fn invalid(message: impl std::fmt::Display) -> Error {
+    Error::Engine(format!(
+        "ENGINE_RESOLUTION_INVALID: {message}; nothing was recorded"
+    ))
+}
+
+const ACTIONS: &str = "reconcile-completion, established-non-start, release-exclusion, \
+                       authorise-repeat or abandon";
+
 fn action(options: &Options) -> Result<Resolve> {
-    let name = options.action.as_deref().ok_or(Error::Usage)?;
+    let name = options
+        .action
+        .as_deref()
+        .ok_or_else(|| invalid(format!("give --action, one of {ACTIONS}")))?;
     // Flags that belong to one action are refused on every other.
     let extra = |risk: bool, result: bool| {
-        (options.risk.is_some() == risk && options.result.is_some() == result)
-            .then_some(())
-            .ok_or(Error::Usage)
+        if options.risk.is_some() && !risk {
+            return Err(invalid(format!(
+                "--risk applies only to authorise-repeat, not {name}"
+            )));
+        }
+        if options.result.is_some() && !result {
+            return Err(invalid(format!(
+                "--result applies only to reconcile-completion, not {name}"
+            )));
+        }
+        Ok(())
+    };
+    let evidence = |needed: bool| match (needed, options.evidence.is_some()) {
+        (true, false) => Err(invalid(format!(
+            "{name} asserts a fact about the held dispatch: give --evidence with the \
+             sha256:<64 hex> digest of the assessment you relied on"
+        ))),
+        _ => Ok(()),
     };
     Ok(match name {
         "reconcile-completion" => {
             extra(false, true)?;
-            let path = options.result.as_deref().ok_or(Error::Usage)?;
+            evidence(true)?;
+            let path = options.result.as_deref().ok_or_else(|| {
+                invalid("reconcile-completion needs --result PATH, the retained result document")
+            })?;
             Resolve::ReconcileCompletion(Box::new(retained(path)?))
         }
         "established-non-start" => {
             extra(false, false)?;
+            evidence(true)?;
             Resolve::EstablishedNonStart
         }
         "release-exclusion" => {
             extra(false, false)?;
+            evidence(true)?;
             Resolve::ReleaseExclusion
         }
         "authorise-repeat" => {
             extra(true, false)?;
+            match options.risk.as_deref() {
+                Some(REPEAT_RISK) => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "authorise-repeat accepts that the held dispatch may overlap or repeat \
+                         its effects: give --risk {REPEAT_RISK}"
+                    )));
+                }
+            }
             Resolve::AuthoriseRepeat {
-                risk: options.risk.clone().ok_or(Error::Usage)?,
+                risk: REPEAT_RISK.to_owned(),
             }
         }
         "abandon" => {
             extra(false, false)?;
             Resolve::Abandon
         }
-        _ => return Err(Error::Usage),
+        other => {
+            return Err(invalid(format!(
+                "unknown --action {other:?}; use one of {ACTIONS}"
+            )));
+        }
     })
 }
 
+/// `--actor` and `--explanation`, checked with the engine's own rules.
+fn audit_text(options: &Options) -> Result<(String, String)> {
+    let actor = options
+        .actor
+        .clone()
+        .ok_or_else(|| invalid("give --actor, the name of the person recording this action"))?;
+    if !valid_actor(&actor) {
+        return Err(invalid(format!(
+            "--actor must be a name without spaces or control characters, at most \
+             {MAX_ACTOR_BYTES} bytes, such as alice or ops@example.com"
+        )));
+    }
+    let explanation = options
+        .explanation
+        .clone()
+        .ok_or_else(|| invalid("give --explanation, a sentence saying why this action is safe"))?;
+    if !valid_explanation(&explanation) {
+        return Err(invalid(format!(
+            "--explanation must be a non-blank sentence on one line, without control \
+             characters, at most {MAX_EXPLANATION_BYTES} bytes"
+        )));
+    }
+    Ok((actor, explanation))
+}
+
 fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value> {
-    let (run, task) = (
-        options.run.as_deref().ok_or(Error::Usage)?,
-        options.task.as_deref().ok_or(Error::Usage)?,
-    );
+    let (Some(run), Some(task), Some(epoch)) = (
+        options.run.as_deref(),
+        options.task.as_deref(),
+        options.epoch,
+    ) else {
+        return Err(invalid(
+            "give --run, --task and --epoch of the hold, as `flow recovery list` shows them",
+        ));
+    };
+    let (actor, explanation) = audit_text(options)?;
+    if options
+        .evidence
+        .as_deref()
+        .is_some_and(|digest| !flow_model::native_task::valid_digest(digest))
+    {
+        return Err(invalid(
+            "--evidence must be a digest written sha256:<64 lowercase hex>",
+        ));
+    }
+    let action = action(options)?;
     let request = ResolveRequest {
         id: invocation(engine, run, task)?,
-        epoch: options.epoch.ok_or(Error::Usage)?,
-        actor: options.actor.clone().ok_or(Error::Usage)?,
-        explanation: options.explanation.clone().ok_or(Error::Usage)?,
+        epoch,
+        actor,
+        explanation,
         evidence: options.evidence.clone(),
-        action: action(options)?,
+        action,
     };
     let resolved = engine.resolve(&request).map_err(|error| match error {
         flow_engine::Error::Rejected(reason) => Error::Engine(format!(
-            "ENGINE_RESOLUTION_REFUSED: {reason:?}; nothing was recorded. Invalid: a missing \
-             evidence digest or, for authorise-repeat, a --risk other than {REPEAT_RISK}. \
-             Stale: no open hold at that epoch. Conflict: the hold's record contradicts the \
-             action, or a different request already recorded it"
+            "ENGINE_RESOLUTION_REFUSED: {reason:?}; nothing was recorded. Stale: no open \
+             hold at that epoch; run `flow recovery list` for the current one. Conflict: the \
+             hold's record contradicts the action (a cancelled task can only be abandoned or \
+             established as not started), or a different request already recorded it. \
+             Invalid: the request does not match the hold"
         )),
         other => engine_error(other),
     })?;
@@ -334,10 +458,9 @@ fn resolve<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value>
 }
 
 fn inspect<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<(Value, u8)> {
-    let (run, task) = (
-        options.run.as_deref().ok_or(Error::Usage)?,
-        options.task.as_deref().ok_or(Error::Usage)?,
-    );
+    let (Some(run), Some(task)) = (options.run.as_deref(), options.task.as_deref()) else {
+        return Err(usage("give --run and --task of the hold"));
+    };
     let id = invocation(engine, run, task)?;
     Ok(
         match engine.hold(&id, options.epoch).map_err(engine_error)? {
@@ -374,6 +497,11 @@ pub fn dispatch(args: Vec<OsString>) -> Result<Outcome> {
     };
     let allowed: Vec<&str> = BACKEND.iter().chain(allowed).copied().collect();
     let options = parse(args, &allowed)?;
+    if options.sqlite.is_some() == options.postgres {
+        return Err(usage(
+            "name the deployment with exactly one of --db PATH and --postgres",
+        ));
+    }
     let target = Target::from_backend(options.sqlite.clone(), options.postgres)?;
     let (response, code) = with_engine!(&target, false, |engine| match verb.as_deref() {
         Some("list") => (list(engine, &options)?, 0),

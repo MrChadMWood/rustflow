@@ -241,6 +241,29 @@ impl Resolve {
     }
 }
 
+/// The longest `actor` a resolution records, in UTF-8 bytes.
+pub const MAX_ACTOR_BYTES: usize = 128;
+/// The longest `explanation` a resolution records, in UTF-8 bytes.
+pub const MAX_EXPLANATION_BYTES: usize = 2048;
+
+/// Who recorded a resolution: a name such as `alice` or `ops@example.com`.
+/// Any UTF-8 text without spaces or control characters, at most
+/// [`MAX_ACTOR_BYTES`] bytes.
+pub fn valid_actor(actor: &str) -> bool {
+    !actor.is_empty()
+        && actor.len() <= MAX_ACTOR_BYTES
+        && !actor.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Why a resolution was recorded: an ordinary sentence. Any UTF-8 text that
+/// is not blank and has no control characters (so no line breaks), at most
+/// [`MAX_EXPLANATION_BYTES`] bytes.
+pub fn valid_explanation(explanation: &str) -> bool {
+    !explanation.trim().is_empty()
+        && explanation.len() <= MAX_EXPLANATION_BYTES
+        && !explanation.chars().any(char::is_control)
+}
+
 /// One operator action on the hold of `(id, epoch)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolveRequest {
@@ -600,4 +623,33 @@ pub fn decide_resolve(
     };
     mutations.push(Mutation::InsertResolution(record.clone()));
     Ok(ResolveDecision::Record(record, mutations))
+}
+
+#[cfg(test)]
+mod audit_text_tests {
+    use super::{valid_actor, valid_explanation};
+
+    #[test]
+    fn an_actor_is_a_name_and_an_explanation_is_a_sentence() {
+        for actor in ["alice", "ops@example.com", "Zoë", &"a".repeat(128)] {
+            assert!(valid_actor(actor), "{actor}");
+        }
+        for actor in ["", "Jane Doe", "tab\there", "nul\0", &"a".repeat(129)] {
+            assert!(!valid_actor(actor), "{actor:?}");
+        }
+        let sentence = "Checked the warehouse: the load never started, so it is safe to abandon.";
+        for explanation in [sentence, "ok", "Überprüft — kein Lauf.", &"é".repeat(1024)] {
+            assert!(valid_explanation(explanation), "{explanation}");
+        }
+        for explanation in [
+            "",
+            "   ",
+            "two\nlines",
+            "nul\0",
+            "bell\u{7}",
+            &"é".repeat(1025),
+        ] {
+            assert!(!valid_explanation(explanation), "{explanation:?}");
+        }
+    }
 }

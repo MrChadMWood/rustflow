@@ -280,8 +280,9 @@ trigger rule lets fail must be declared optional (`optional_inputs` in the
 frame; `x: T | None = None` in Python) and then receives None; otherwise
 `REQUIRED_INPUT_FROM_TOLERATED_FAILURE` refuses the plan (decision D6).
 Retry maps to the engine's retry policy with the retryable failure class
-(`RetryTask`). A store of another format refuses with `ENGINE_STORE_FORMAT`:
-older stores are not migrated (D7).
+(`RetryTask`). A store of another format (for example one written by an
+`--artifact-root` run) refuses with `ENGINE_STORE_FORMAT` and is left
+unchanged: stores are never converted (decision D7).
 
 The run report's `state` is `active` or `cancelling` while work can still
 start, `blocked` when only a hold keeps it open, and once settled `cancelled`
@@ -313,7 +314,7 @@ guard the old facet routes (`flow-local plan rules
 | `cancel [--run NAME] [TASK]` | `{version, route, run, found, task?, outcome, tasks?}`; exit 1 when the run or task is unknown |
 | `recovery list [--after RUN/TASK/EPOCH] [--limit N]` | `{version, route, holds:[{run, task, epoch, reason, commit, opened_at_ms, state}], next}`: open holds in key order |
 | `recovery inspect --run NAME --task T [--epoch N]` | `{version, route, found, hold, invocation:{state, epoch, once, cancel_requested}, decides_invocation, reservations, overlapping_reservations, once_admissions, resolutions}`; the latest hold without `--epoch`; exit 1 when there is none |
-| `recovery resolve --run NAME --task T --epoch N --action A --actor WHO --explanation KEY [--evidence DIGEST] [--risk TEXT] [--result PATH]` | `{version, route, replayed, resolution, after}`; `after` is the `inspect` reply once the action is recorded |
+| `recovery resolve --run NAME --task T --epoch N --action A --actor NAME --explanation TEXT [--evidence DIGEST] [--risk TEXT] [--result PATH]` | `{version, route, replayed, resolution, after}`; `after` is the `inspect` reply once the action is recorded |
 | `rerun --parent RUN (--run NAME \| --dry-run) --from T [--from T ...] [--downstream] [--upstream] --python ABS [--slots N] < plan frame` | `{version, route, dry_run, decision:{parent, parent_revision, tasks:[{task, action, reason, source_run?, commit?}], counts:{run, bind, skip}}, replayed?, report?}`; `report` is the new run's report; exit 1 when executed and a re-executed task did not succeed; a refusal is `ENGINE_RERUN_REFUSED` with the diagnostic codes |
 | `restore status` | `{version, route, namespace, incarnation, active}` |
 | `restore deactivate --expect-incarnation ID` | the status after deactivation |
@@ -326,7 +327,15 @@ the seeds and their closures re-execute, every other task whose declaration is u
 and whose parent outcome is a retained, intact success is bound to that exact receipt
 (`action: bind`, no attempt; the report shows its value), and the rest is `skipped` with
 failure `not_selected`. A task whose declaration changed re-executes with all its
-dependants. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
+dependants. Before planning, the wire declarations are checked against the source, as on
+every route. A task's declaration includes its code: when SOURCE differs from the
+parent's source, `flow_sdk._task_changes` (a static child that never imports the source)
+compares the two Python modules and a task keeps the parent's code only when its own
+decorated function, every top-level statement outside the task functions and every task
+function it refers to are byte-identical. Any other difference, a YAML manifest change, or
+a failed comparison changes every task. `resume --run NAME` of a linked run keeps the
+same per-task code when SOURCE is the run's exact source. A replayed `run` or `rerun`
+whose run is already settled registers no worker and writes nothing. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
 ("Linked runs"). `restore` operates the restore of an inactive copy (`flow restore ...`):
 deactivate the source, copy it, validate the copy and activate it under a new incarnation,
 which settles work that was in flight in the copy by the ordinary recovery rule ("Restore"
@@ -350,9 +359,14 @@ recorded action:
 `--result` names a JSON file `{"fence": ..., "commit": ..., "outputs": [{"slot",
 "codec_contract", "bytes"}]}`: the fence the result was produced under and the exact
 output bytes as text. The identical command repeats safely and reports `replayed: true`.
-A refusal is `ENGINE_RESOLUTION_REFUSED` with `Invalid` (missing evidence or risk text),
-`Stale` (no open hold at that epoch) or `Conflict` (the record contradicts the action, or
-a different request already recorded it), and records nothing.
+`--actor` is a name without spaces or control characters (at most 128 bytes, such as
+`ops@example.com`); `--explanation` is a non-blank sentence on one line without control
+characters (at most 2048 bytes). A malformed request (an unknown action, a missing or
+foreign flag, missing evidence, a wrong risk text, a malformed actor, explanation or
+digest) is `ENGINE_RESOLUTION_INVALID` naming what to change. A refusal by the hold
+is `ENGINE_RESOLUTION_REFUSED` with `Stale` (no open hold at that epoch) or `Conflict`
+(the record contradicts the action, or a different request already recorded it). Both
+record nothing.
 
 `flow-local __engine_read` reads an engine deployment through the shared v2
 reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or

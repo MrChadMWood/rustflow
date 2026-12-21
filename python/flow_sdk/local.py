@@ -5834,8 +5834,25 @@ def rerun(
     repair_tasks=None,
     artifact_root=None,
     max_attempts=None,
+    parent=None,
+    run_id=None,
 ):
     """Select tasks by name or asset key using a run's exact original source.
+
+    With parent, rerun the execution-engine run named parent instead. The
+    new run (named run_id, or only planned with dry_run=True) is in the same
+    deployment (db, or postgres=True) and re-executes tasks, their
+    dependants with include_downstream=True and their missing prerequisites
+    with include_upstream=True. Every other task is bound to the parent's
+    result when its code and declaration are unchanged and the parent
+    retained an intact success. When source is edited, a task whose own
+    function changed, and every task that depends on it, runs again; an
+    edit outside the task functions (an import, a helper, any YAML byte)
+    changes every task. The reply is the engine's {"version", "route",
+    "dry_run", "decision", ...}, with replayed and the new run's report
+    after execution; LocalRunIncomplete carries it when a re-executed task
+    did not succeed. workers sets the worker slots. The remaining paragraphs
+    describe a rerun without parent.
 
     For a YAML parent, pass its exact original manifest as yaml as well
     as the exact Python implementation, including for dry runs. Select by task
@@ -5906,6 +5923,24 @@ def rerun(
     If execution gives no usable report, inspect the target rather than assume
     that nothing ran.
     """
+    if parent is not None:
+        if (from_db is not None or assets is not None or target_database is not None
+                or repair_source is not None or repair_task is not None
+                or repair_tasks is not None or artifact_root is not None
+                or max_attempts is not None):
+            raise ValueError("a rerun with parent takes source, tasks, run_id or dry_run, "
+                             "db or postgres, yaml, workers and the include flags")
+        if type(include_downstream) is not bool or type(include_upstream) is not bool:
+            raise TypeError("include_downstream and include_upstream must be bools")
+        from . import _local_engine_rerun
+
+        return _local_engine_rerun.rerun(
+            source, parent, list(tasks or ()), run_id=run_id, db=db, postgres=postgres,
+            downstream=include_downstream, upstream=include_upstream, dry_run=dry_run,
+            slots=workers, yaml=yaml,
+        )
+    if run_id is not None:
+        raise ValueError("run_id names a linked engine run; give parent as well")
     request = _rerun_request(
         source,
         from_db,

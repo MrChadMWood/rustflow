@@ -607,10 +607,27 @@ def rerun(
     repair_tasks=None,
     artifact_root=None,
     max_attempts=None,
+    parent=None,
+    run_id=None,
 )
 ```
 
 Select tasks by name or asset key using a run's exact original source.
+
+With parent, rerun the execution-engine run named parent instead. The
+new run (named run_id, or only planned with dry_run=True) is in the same
+deployment (db, or postgres=True) and re-executes tasks, their
+dependants with include_downstream=True and their missing prerequisites
+with include_upstream=True. Every other task is bound to the parent's
+result when its code and declaration are unchanged and the parent
+retained an intact success. When source is edited, a task whose own
+function changed, and every task that depends on it, runs again; an
+edit outside the task functions (an import, a helper, any YAML byte)
+changes every task. The reply is the engine's {"version", "route",
+"dry_run", "decision", ...}, with replayed and the new run's report
+after execution; LocalRunIncomplete carries it when a re-executed task
+did not succeed. workers sets the worker slots. The remaining paragraphs
+describe a rerun without parent.
 
 For a YAML parent, pass its exact original manifest as yaml as well
 as the exact Python implementation, including for dry runs. Select by task

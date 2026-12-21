@@ -244,6 +244,67 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     })
 }
 
+/// The Python source a stored plan document runs, if it is one.
+fn stored_source(plan: &PlanSpec) -> Option<String> {
+    let code: Value = serde_json::from_str(plan.code.as_deref()?).ok()?;
+    Some(code.get("source")?.as_str()?.to_owned())
+}
+
+/// Give each task of `lowered` whose code is unchanged from the stored plan
+/// `earlier` that plan's definition, so a run of an edited source can reuse
+/// its accepted outcomes task by task. With the same source every
+/// same-named task keeps its stored definition; with an edited one only
+/// the tasks the static `_task_changes` child (under `python`) finds
+/// unchanged. A task's code is its decorated top-level function, and every
+/// other module byte is shared by all tasks.
+pub(super) fn keep_definitions(lowered: &mut Lowered, earlier: &PlanSpec, python: Option<&Path>) {
+    let Some(before) = stored_source(earlier) else {
+        return;
+    };
+    let after = stored_source(&lowered.plan).unwrap_or_default();
+    let stored: BTreeMap<&str, &str> = earlier
+        .tasks
+        .iter()
+        .map(|task| (task.task.as_str(), task.definition.as_str()))
+        .collect();
+    let names: Vec<&str> = lowered
+        .plan
+        .tasks
+        .iter()
+        .map(|task| task.task.as_str())
+        .filter(|task| stored.contains_key(task))
+        .collect();
+    let unchanged: Vec<bool> = if before == after {
+        vec![true; names.len()]
+    } else if let Some(python) = python {
+        super::child::unchanged_tasks(python, &before, &after, &names)
+    } else {
+        return;
+    };
+    let keep: BTreeMap<String, String> = names
+        .iter()
+        .zip(unchanged)
+        .filter(|(_, same)| *same)
+        .map(|(task, _)| ((*task).to_owned(), stored[task].to_owned()))
+        .collect();
+    for task in &mut lowered.plan.tasks {
+        if let Some(definition) = keep.get(&task.task) {
+            task.definition.clone_from(definition);
+        }
+    }
+}
+
+/// The stored plan of `run`, if the run and its plan exist.
+pub(super) fn run_plan<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Option<PlanSpec>> {
+    let Some(summary) = engine.run_summary(run).map_err(engine_error)? else {
+        return Ok(None);
+    };
+    Ok(engine
+        .plan_document(&summary.run.revision)
+        .map_err(engine_error)?
+        .and_then(|document| PlanSpec::parse(&document)))
+}
+
 /// Where an engine deployment lives.
 pub enum Target {
     Sqlite(PathBuf),
@@ -263,9 +324,12 @@ impl Target {
 fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::Format { found } => Error::Engine(format!(
-            "ENGINE_STORE_FORMAT: this store holds {found}, not an execution-engine deployment; \
-             older stores are not migrated (D7): use a new --db path, or a database without \
-             schema {SCHEMA}; nothing was written"
+            "ENGINE_STORE_FORMAT: this store holds {found}, not an execution-engine deployment. \
+             Runs whose plan keeps its own storage (for example an --artifact-root run) are \
+             written in another format, and stores are never converted. Use that run's own \
+             commands (recovery-status, rerun --from-db) on this store, or give an \
+             execution-engine command a new --db path or a database without schema {SCHEMA}; \
+             nothing was written"
         )),
         other => Error::Engine(format!("ENGINE_STORE: {other}")),
     }
@@ -1109,6 +1173,12 @@ fn execute(
     }
     let target = Target::from_backend(options.sqlite, postgres)?;
     let python = options.python.as_deref().ok_or(Error::Usage)?;
+    // The wire declarations must be exactly the source's, as on every route.
+    // Unit tests send synthetic frames with no importable SDK; the installed
+    // ordinary_repair lane checks this refusal on the wheel.
+    if cfg!(not(test)) {
+        super::child::verify_declarations(python, &plan)?;
+    }
     let slots = options.slots.unwrap_or(1);
     if slots > 0 && linked.is_none() {
         return Err(Error::Engine(
@@ -1117,8 +1187,9 @@ fn execute(
                 .to_owned(),
         ));
     }
-    // A resume of a settled or blocked run has no work: it reports without
-    // registering a worker, so it leaves the deployment unchanged.
+    // A resume of a settled or blocked run, or a replayed submission of one,
+    // has no work: it reports without registering a worker, so it leaves
+    // the deployment unchanged.
     let mut settled = false;
     let run = match mode {
         JobMode::Execute => {
@@ -1132,10 +1203,16 @@ fn execute(
             if !found.is_empty() {
                 return Err(engine_error(flow_engine::Error::Invalid(found)));
             }
-            with_engine!(&target, true, |engine| engine
+            let submitted = with_engine!(&target, true, |engine| engine
                 .submit(&lowered.plan, &lowered.request)
-                .map_err(engine_error)?)?
-            .run
+                .map_err(engine_error)?)?;
+            if submitted.replayed {
+                settled = !with_reader!(&target, |engine| {
+                    let state = report_with(engine, &submitted.run)?.json["state"].clone();
+                    state == "active" || state == "cancelling"
+                })?;
+            }
+            submitted.run
         }
         JobMode::Resume => {
             let run = match options.run.clone() {
@@ -1146,12 +1223,17 @@ fn execute(
                     with_reader!(&target, |engine| select_run(engine, Some(&revision))?)?
                 }
             };
-            let lowered = lower(&plan, Some(&run))?;
+            let mut lowered = lower(&plan, Some(&run))?;
             // Read-only: a refused resume leaves the store's files unchanged.
-            let stored = with_reader!(&target, |engine| engine
-                .run_page(&run, None, 1)
-                .map_err(engine_error)?)?
-            .run;
+            let (stored, earlier) = with_reader!(&target, |engine| (
+                engine.run_page(&run, None, 1).map_err(engine_error)?.run,
+                run_plan(engine, &run)?
+            ))?;
+            // A linked run keeps its parent's definitions for tasks whose
+            // code did not change; the same source resumes it.
+            if let Some(earlier) = &earlier {
+                keep_definitions(&mut lowered, earlier, None);
+            }
             match stored {
                 Some(row) if row.revision == lowered.plan.revision() => {}
                 Some(_) => {
