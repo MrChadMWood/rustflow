@@ -160,6 +160,69 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(qualify.main(args), 1)
             check.assert_not_called()
 
+    def test_soak_reports_failure_rates_under_load_and_is_never_qualification(self):
+        wheel = self.root / "retained.whl"
+        wheel.write_bytes(b"fixture wheel")
+        digest = qualify.sha256(wheel)
+        args = [
+            self.cut, "--out-dir", str(self.root), "--tmp-dir", str(self.root),
+            "--soak", "ordinary_placement,ordinary_deadline", "--soak-runs", "4",
+            "--soak-jobs", "3", "--soak-load", "2", "--wheel", str(wheel), "--wheel-sha256", digest,
+        ]
+        lock = threading.Lock()
+        active, peak, scratch = [0], [0], set()
+        calls = {"ordinary_deadline": 0}
+        burners = []
+        real_popen = qualify.subprocess.Popen
+
+        def popen(argv, **kwargs):
+            burners.append(argv)
+            return real_popen(("sleep", "60"), **kwargs)
+
+        def check(gate, interpreter, run, wheel_path, wheel_digest, spec):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+                scratch.add(gate.env["TMPDIR"])
+                failing = spec.name == "ordinary_deadline" and calls[spec.name] == 1
+                calls[spec.name] = calls.get(spec.name, 0) + 1
+            self.assertEqual(run.parent.parent, self.root)
+            self.assertEqual(wheel_digest, digest)
+            qualify.time.sleep(0.01)
+            with lock:
+                active[0] -= 1
+            if failing:
+                raise subprocess.CalledProcessError(5, "journey")
+
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(qualify.subprocess, "Popen", side_effect=popen),
+            patch.object(qualify.Gate, "installed_check", autospec=True, side_effect=check),
+            patch.object(qualify.Gate, "run", side_effect=AssertionError("full gate")),
+            patch.object(qualify, "preflight", side_effect=AssertionError("qualification preflight")),
+        ):
+            self.assertEqual(qualify.main(args), 1)
+        self.assertEqual(len(burners), 2)
+        self.assertEqual(peak[0], 3)
+        self.assertEqual(len(scratch), 8)
+        [path] = self.root.glob("soak-*/soak.json")
+        record = json.loads(path.read_text())
+        self.assertEqual((record["scope"], record["qualification_evidence"]), ("soak-diagnostic", False))
+        self.assertTrue(record["wheel_unchanged"])
+        self.assertEqual(record["selectors"]["ordinary_placement"]["failure_rate"], 0)
+        deadline = record["selectors"]["ordinary_deadline"]
+        self.assertEqual((deadline["runs"], deadline["failed"], deadline["failure_rate"]), (4, 1, 0.25))
+        self.assertEqual([run["error"] for run in deadline["results"] if run["error"]],
+                         ["child exited with status 5"])
+        output = qualify.sys.stdout.getvalue()
+        self.assertIn("soak ordinary_deadline: 1/4 failed (failure rate 25.00%)", output)
+        self.assertNotIn("qualification passed", output)
+        for extra in (["--soak", "nope"], ["--soak", "ordinary_placement", "--soak-jobs", "9"],
+                      ["--soak", "ordinary_placement", "--rehearse", "ordinary_placement"]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                qualify.main([self.cut, "--out-dir", str(self.root), "--wheel", str(wheel),
+                              "--wheel-sha256", digest, *extra])
+
     def test_fixture_scratch_uses_system_default_or_explicit_path(self):
         explicit = self.root / "scratch"
         explicit.mkdir()

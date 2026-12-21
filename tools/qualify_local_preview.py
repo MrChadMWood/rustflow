@@ -2019,6 +2019,96 @@ def rehearse(args, env, spec):
         temporary.replace(manifest)
 
 
+def soak(args, env, specs):
+    """Diagnostic only: run installed journeys repeatedly and concurrently under CPU load.
+
+    Each run gets its own evidence and scratch directory. The result is a
+    failure rate for diagnosing timing-sensitive journeys; it is never
+    qualification evidence and never changes a gate verdict.
+    """
+    clean_cut(args.commit)
+    wheel = outside(args.wheel)
+    require(sha256(wheel) == args.wheel_sha256, "soak wheel digest differs")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=f"soak-{args.commit[:8]}-", dir=args.out_dir))
+    print(f"Soak evidence (diagnostic, not qualification evidence): {out}", flush=True)
+    record = {
+        "schema_version": 1,
+        "scope": "soak-diagnostic",
+        "qualification_evidence": False,
+        "source": args.commit,
+        "wheel": wheel.name,
+        "wheel_sha256": args.wheel_sha256,
+        "runs_per_selector": args.soak_runs,
+        "concurrent_runs": args.soak_jobs,
+        "cpu_load_processes": args.soak_load,
+        "selectors": {},
+        "status": "incomplete",
+    }
+    manifest = out / "soak.json"
+
+    def save():
+        temporary = manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=2) + "\n")
+        temporary.replace(manifest)
+
+    save()
+    results = {spec.name: [] for spec in specs}
+    lock = threading.Lock()
+
+    def one(spec, index):
+        run = out / f"{spec.name}-{index:03d}"
+        run.mkdir()
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="rf-soak-", dir=args.tmp_dir) as scratch:
+            gate = Gate(args, run, env | {"TMPDIR": scratch})
+            try:
+                gate.installed_check(args.rehearsal_python, run, wheel, args.wheel_sha256, spec)
+                error = None
+            except subprocess.CalledProcessError as failure:
+                error = f"child exited with status {failure.returncode}"
+            except GATE_ERRORS as failure:
+                error = f"{type(failure).__name__}: {failure}"
+        with lock:
+            results[spec.name].append({
+                "run": index, "passed": error is None, "error": error,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "log": str(run / f"{spec.name}.log"),
+            })
+
+    burners = [
+        subprocess.Popen((sys.executable, "-I", "-c", "while True: pass"),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(args.soak_load)
+    ]
+    try:
+        with ThreadPoolExecutor(max_workers=args.soak_jobs) as pool:
+            for future in [pool.submit(one, spec, index)
+                           for index in range(1, args.soak_runs + 1) for spec in specs]:
+                future.result()
+    finally:
+        for burner in burners:
+            burner.kill()
+        for burner in burners:
+            burner.wait()
+        for name, runs in results.items():
+            runs.sort(key=lambda run: run["run"])
+            failed = sum(not run["passed"] for run in runs)
+            record["selectors"][name] = {
+                "runs": len(runs), "failed": failed,
+                "failure_rate": round(failed / len(runs), 4) if runs else None, "results": runs,
+            }
+        record["wheel_unchanged"] = sha256(wheel) == args.wheel_sha256
+        record["status"] = "complete"
+        save()
+    for name, summary in record["selectors"].items():
+        emit(f"soak {name}: {summary['failed']}/{summary['runs']} failed "
+             f"(failure rate {summary['failure_rate']:.2%}) with {args.soak_jobs} concurrent runs "
+             f"and {args.soak_load} CPU burners")
+    require(record["wheel_unchanged"], "wheel changed during soak")
+    return 1 if any(summary["failed"] for summary in record["selectors"].values()) else 0
+
+
 def preflight(args, env):
     clean_cut(args.commit)
     for _, cases in JOURNEYS:
@@ -2136,14 +2226,37 @@ def main(argv=None):
     selectors = installed_selectors | native_selectors
     parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
                         help="run one selector from --list; yields focused evidence only")
-    parser.add_argument("--wheel", type=Path, help="retained external wheel for an installed rehearsal")
+    parser.add_argument(
+        "--soak", metavar="JOURNEY[,JOURNEY...]",
+        help="diagnostic only: run installed journeys repeatedly and concurrently under CPU "
+             "load against --wheel and report each failure rate; never qualification evidence",
+    )
+    parser.add_argument("--soak-runs", type=int, default=20, help="runs per soaked journey (default: 20)")
+    parser.add_argument("--soak-jobs", type=int, default=4,
+                        help=f"concurrent soak runs, 1 to {MAX_INSTALLED_JOBS} (default: 4)")
+    parser.add_argument("--soak-load", type=int, default=(os.cpu_count() or 2) // 2,
+                        help="busy-loop CPU burner processes during the soak (default: half the CPUs)")
+    parser.add_argument("--wheel", type=Path, help="retained external wheel for an installed rehearsal or soak")
     parser.add_argument("--wheel-sha256")
     parser.add_argument("--rehearsal-python", default=sys.executable)
     args = parser.parse_args(argv)
     if args.list:
         inventory(args.installed_supplements)
         return 0
-    if args.rehearse:
+    soaked = []
+    if args.soak:
+        soaked = args.soak.split(",")
+        unknown = [name for name in soaked if name not in installed_selectors]
+        if unknown or len(set(soaked)) != len(soaked):
+            parser.error(f"--soak takes distinct installed journeys from --list: {', '.join(unknown)}")
+        if args.rehearse or args.release or args.local_hij_browser or args.installed_supplements:
+            parser.error("a soak cannot be combined with a rehearsal or qualification options")
+        if not args.wheel or not re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256 or ""):
+            parser.error("a soak requires --wheel and its full --wheel-sha256")
+        if args.soak_runs < 1 or args.soak_load < 0 or not 1 <= args.soak_jobs <= MAX_INSTALLED_JOBS:
+            parser.error(f"--soak-runs must be positive, --soak-load non-negative "
+                         f"and --soak-jobs 1 to {MAX_INSTALLED_JOBS}")
+    elif args.rehearse:
         if args.release or args.local_hij_browser or args.installed_supplements:
             parser.error("a rehearsal cannot be combined with qualification options")
         if args.rehearse in installed_selectors:
@@ -2152,8 +2265,8 @@ def main(argv=None):
         elif args.wheel or args.wheel_sha256:
             parser.error("native rehearsal builds the exact checkout and takes no wheel")
     elif args.wheel or args.wheel_sha256:
-        parser.error("--wheel and --wheel-sha256 are only for an installed rehearsal")
-    builds_native = args.rehearse not in installed_selectors
+        parser.error("--wheel and --wheel-sha256 are only for an installed rehearsal or soak")
+    builds_native = not soaked and args.rehearse not in installed_selectors
     if not args.commit or not args.out_dir or (builds_native and not args.cargo_target_dir):
         parser.error(
             "commit, --out-dir and --cargo-target-dir are required (unless --list)"
@@ -2196,7 +2309,7 @@ def main(argv=None):
                 RUST_TEST_THREADS=str(args.test_threads),
                 RUSTFLOW_QUALIFY_PG_MAJOR=str(args.pg_major),
             )
-            if not args.rehearse:
+            if not (args.rehearse or soaked):
                 interpreters = preflight(args, env)
         # A reused Cargo target can retain newer fixtures when an older
         # checkout has earlier source mtimes. Keep cache reuse within one cut.
@@ -2206,6 +2319,8 @@ def main(argv=None):
                 CARGO_TARGET_DIR=str(target),
                 CARGO_BUILD_BUILD_DIR=str(target / "build"),
             )
+        if soaked:
+            return soak(args, env, [installed_selectors[name] for name in soaked])
         if args.rehearse:
             rehearse(args, env, selectors[args.rehearse])
             return 0
