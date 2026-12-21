@@ -6,9 +6,16 @@ come after the first beta (see the [roadmap](roadmap.md)).
 
 The pipeline is the one from the [first tutorial](tutorials/first-workflow.md):
 read `orders.csv`, then total the paid orders. The RustFlow version is the
-tested tutorial file. The other three are display snippets written for current
-Dagster, Prefect 3 and Airflow 3 APIs; they are not run by RustFlow's tests, so
-check each tool's documentation before relying on them.
+tested tutorial file. The other three are display snippets; RustFlow's tests
+do not run them, so check each tool's documentation before relying on them.
+
+Checked on 20 December 2026 against Dagster 1.13.35, Prefect 3.9.8 and Apache
+Airflow 3.4.1, using these public pages:
+[Dagster CLI](https://dagster.io/docs/api/dagster/cli),
+[Dagster execution API](https://dagster.io/docs/api/dagster/execution),
+[Prefect caching](https://www.prefect.io/docs/v3/concepts/caching),
+[Airflow DAGs](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html)
+and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/debug.html).
 
 ## The same pipeline
 
@@ -49,12 +56,14 @@ check each tool's documentation before relying on them.
     ```
 
     ```sh
-    dagster dev -f orders.py
+    dagster asset materialize --select '*' -f orders.py
     ```
 
-    Materialize the assets from the web UI, or with
-    `dagster asset materialize`. An I/O manager stores each asset's value;
-    after a failure you can re-execute from the failed step.
+    This runs both assets in one process, with no web server; calling
+    `dg.materialize([orders, paid_total])` from Python does the same.
+    `dagster dev -f orders.py` adds the web UI. An I/O manager stores each
+    asset's value. Re-executing a failed run from the failed step needs a
+    persistent instance, so set `DAGSTER_HOME` before the first run.
 
 === "Prefect"
 
@@ -89,19 +98,21 @@ check each tool's documentation before relying on them.
     python orders.py
     ```
 
-    The flow runs as a plain Python script. Running it again reuses the
-    cached `read_orders` result when its source and inputs are unchanged.
+    The flow runs as a plain Python script. Result persistence and caching
+    are off by default; this snippet turns them on for `read_orders`, with a
+    cache key made from the task's source and arguments. A later run with the
+    same key reuses the cached result. That is a cache, not a resume of the
+    earlier run: a crashed run is not retried by default.
 
 === "Airflow"
 
     ```python title="dags/orders.py"
     import csv
 
-    import pendulum
     from airflow.sdk import dag, task
 
 
-    @dag(schedule=None, start_date=pendulum.datetime(2026, 1, 1, tz="UTC"), catchup=False)
+    @dag(schedule=None)
     def orders_report():
         @task
         def read_orders():
@@ -122,7 +133,9 @@ check each tool's documentation before relying on them.
     airflow dags test orders_report
     ```
 
-    In production, a scheduler and workers run the DAG, and results pass
+    `airflow dags test` runs one DAG run without a scheduler, but it needs an
+    initialized metadata database (`airflow db migrate`). In production, a
+    scheduler and workers run the DAG, and results pass
     between tasks through XCom in the metadata database. Clearing a failed task
     runs it again with the upstream results kept.
 
@@ -131,11 +144,11 @@ check each tool's documentation before relying on them.
 | | RustFlow | Dagster | Prefect | Airflow |
 | --- | --- | --- | --- | --- |
 | Unit you write | Task (function) | Asset or op | Task inside a flow | Task inside a DAG |
-| What runs it locally | The `flow` command, until the work stops | `dagster dev` (web server and daemon) | The Python script, with a temporary local API if no server is configured | `airflow dags test`, or a scheduler |
-| Where state lives | SQLite file or PostgreSQL | Dagster instance storage | Prefect API database | Airflow metadata database |
-| Continue after a crash | `flow resume`; finished tasks never rerun | Re-execute from failure | Run again; cached tasks are skipped | Clear and rerun failed tasks |
+| What runs it locally | The `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
+| Where state lives | SQLite file or PostgreSQL | Dagster instance storage (`DAGSTER_HOME`) | Prefect API database | Airflow metadata database |
+| Continue after a crash | `flow resume`; finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
 | Uncertain attempt | Held for an operator by default | Retried or failed by policy | Retried or failed by policy | Retried or failed by policy |
-| Look at past runs | `flow inspect` and a static catalog, no service | Web UI | Web UI | Web UI |
+| Look at past runs | `flow inspect` and a static catalog, no service | Web UI, CLI and Python API | Web UI, CLI and Python API | Web UI, CLI and REST API |
 
 ## Where the other tools are stronger
 
@@ -147,8 +160,9 @@ Today the other tools offer more in these areas:
   libraries connect to many warehouses, clouds and tools out of the box.
   RustFlow has none; you call your own libraries inside tasks.
 - **A live web UI.** All three have an interactive UI for launching,
-  watching and retrying runs. RustFlow's catalog is a read-only static export.
-- **Scheduling.** Airflow and Dagster run their own scheduler and sensors
+  watching and retrying runs, alongside their CLIs and APIs. RustFlow's
+  catalog is a read-only static export.
+- **Scheduling.** Airflow, Dagster and Prefect each run their own scheduler
   continuously. RustFlow's schedules need an outside timer, such as cron.
 - **Dynamic workflows.** Prefect builds the graph as your Python code runs, so
   loops and branches can create tasks at run time. RustFlow plans a static DAG
