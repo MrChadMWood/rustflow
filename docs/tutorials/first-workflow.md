@@ -46,33 +46,19 @@ flow --version
 
 ## Write the workflow
 
-Paste this block to create `orders.csv` and `orders.py`:
+Save this sample export as `orders.csv`:
 
-```sh
-cat > orders.csv <<'CSV'
-order_id,status,amount_cents
-101,paid,1250
-102,pending,900
-103,paid,2750
-CSV
-
-cat > orders.py <<'PY'
-from csv import DictReader
-
-from flow_sdk.local import task
-
-
-@task(output_codec="json")
-def read_orders():
-    with open("orders.csv", newline="", encoding="utf-8") as source:
-        return list(DictReader(source))
-
-
-@task(inputs={"orders": "read_orders"})
-def paid_total(orders):
-    return sum(int(order["amount_cents"]) for order in orders if order["status"] == "paid")
-PY
+```text title="orders.csv"
+--8<-- "examples/tutorials/first-workflow/orders.csv"
 ```
+
+Save this workflow as `orders.py`:
+
+```python title="orders.py"
+--8<-- "examples/tutorials/first-workflow/orders.py"
+```
+
+Both files are in the repository under `examples/tutorials/first-workflow/`.
 
 `inputs` binds the return value from `read_orders` to the `orders` parameter.
 It also establishes execution order. Neither function opens an artifact file
@@ -129,3 +115,5 @@ resume work; keep the original workflow source for exact resume.
 - [Pass other Python objects between tasks](../runbooks/local-preview.md#pass-a-python-object-between-tasks).
 - [Declare the workflow in YAML](../runbooks/ordinary-yaml.md).
 - [Try the local PostgreSQL preview](../runbooks/postgres-preview.md).
+- Look up a function in the [Python SDK reference](../reference/python-sdk.md)
+  or a command in the [command-line reference](../reference/cli.md).

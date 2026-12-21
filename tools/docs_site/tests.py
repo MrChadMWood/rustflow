@@ -45,7 +45,10 @@ class Fixture(unittest.TestCase):
         self.root = self.tmp / "product"
         self.adr = self.root / "docs/adr/native-acceptance.md"
         self.engine = self.root / "docs/architecture/engine.md"
-        for relative in (*public_docs.PUBLIC_PAGES.values(), *public_docs.PUBLIC_ASSETS):
+        for relative in (
+            *public_docs.PUBLIC_PAGES.values(),
+            *public_docs.PUBLIC_ASSETS,
+        ):
             file = self.root / "docs" / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(public_docs.ROOT / file.relative_to(self.root), file)
@@ -114,12 +117,14 @@ class Site(Fixture):
         shutil.copytree(
             public_docs.ROOT / "tools/docs_site", self.root / "tools/docs_site"
         )
+        shutil.copytree(public_docs.ROOT / "examples", self.root / "examples")
+        for relative in (
+            public_docs.REFUSALS,
+            *(f"docs/{page}" for page, _ in public_docs.GENERATED_PAGES.values()),
+        ):
+            shutil.copyfile(public_docs.ROOT / relative, self.root / relative)
 
     def test_strict_build_api_search_and_preview_scope(self):
-        entry = self.root / "python/flow_sdk/__init__.py"
-        entry.write_bytes(
-            entry.read_bytes() + b"\nraise RuntimeError('must not execute')\n"
-        )
         canonical_before = public_docs.public_sources(self.root)
         site = public_docs.build_site(self.root, self.run_dir("render"))
         for relative in canonical_before:
@@ -157,18 +162,41 @@ class Site(Fixture):
                     f"missing rendered code example {example!r}",
                 )
 
-        text = (site / "python-api.html").read_text()
+        self.assertFalse((site / "python-api.html").exists())
+        text = (site / "reference/python-sdk.html").read_text()
         declared = subprocess.run(
-            [sys.executable, "-B", "-c", "import flow_sdk; print(flow_sdk.__all__)"],
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import flow_sdk.local as m; print(m.__all__)",
+            ],
             cwd=public_docs.ROOT / "python",
             capture_output=True,
             text=True,
             check=True,
         )
-        headings = re.findall(r"<h2[^>]*>(\w+)", text)
-        self.assertEqual(headings, ast.literal_eval(declared.stdout))
-        self.assertIn("compile_definition", text)
-        self.assertNotIn("must not execute", text)
+        headings = re.findall(r"<h3[^>]*>(\w+)", text)
+        exported = ast.literal_eval(declared.stdout)
+        self.assertEqual(
+            headings[: len(exported)], sorted(exported, key=headings.index)
+        )
+        self.assertEqual(set(exported) - set(headings), set())
+        self.assertIn("resource", headings)
+        self.assertIn("<table>", text)
+        self.assertNotIn("compile_definition", text)
+        cli = (site / "reference/cli.html").read_text()
+        self.assertIn('id="flow-run"', cli)
+        self.assertIn("usage: flow run", unescape(cli))
+        for page in ("reference/limits.html", "reference/diagnostics.html"):
+            self.assertTrue((site / page).is_file(), page)
+        tutorial = unescape(
+            re.sub(r"<[^>]+>", "", (site / "tutorials/first-workflow.html").read_text())
+        )
+        self.assertIn("def paid_total(orders):", tutorial)
+        self.assertNotIn("--8<--", tutorial)
+        nav = (site / "index.html").read_text()
+        self.assertIn("reference/cli.html", nav)
         self.assertEqual(canonical_before, public_docs.public_sources(self.root))
         for file in site.rglob("*"):
             if file.is_file():
@@ -229,6 +257,51 @@ class Site(Fixture):
         self.assertIn("architecture/engine.html:", str(error.exception))
         self.assertIn("#nonexistent", str(error.exception))
         self.assertIn("qualification/result.md", str(error.exception))
+
+
+class Generated(Site):
+    def test_sdk_reference_does_not_execute_the_module(self):
+        module = self.root / public_docs.SDK_MODULE
+        module.write_bytes(
+            module.read_bytes() + b"\nraise RuntimeError('must not execute')\n"
+        )
+        text = public_docs.sdk_reference(self.root)
+        self.assertIn("### task\n", text)
+        self.assertNotIn("must not execute", text)
+
+    def test_committed_pages_are_current(self):
+        public_docs.check_generated(public_docs.ROOT)
+
+    def test_stale_page_refuses_the_build(self):
+        refusals = self.root / public_docs.REFUSALS
+        with refusals.open("a") as file:
+            file.write("NEW_REFUSAL\twire\tstage 9\tan added refusal\n")
+        run = self.run_dir("stale")
+        with self.assertRaisesRegex(ValueError, "docs/reference/diagnostics.md"):
+            public_docs.build_site(self.root, run)
+        self.assertEqual(list(run.iterdir()), [])
+        public_docs.write_generated(self.root)
+        self.assertIn(
+            "NEW_REFUSAL", (self.root / "docs/reference/diagnostics.md").read_text()
+        )
+        public_docs.check_generated(self.root)
+
+    def test_undocumented_limit_refused(self):
+        module = self.root / public_docs.SDK_MODULE
+        module.write_text(
+            module.read_text().replace(
+                "_LIMITS = {\n", '_LIMITS = {\n    "new_bound": 1,\n', 1
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "new_bound"):
+            public_docs.limits_reference(self.root)
+
+    def test_snippets_only_from_examples(self):
+        tutorial = self.root / "docs/tutorials/first-workflow.md"
+        with tutorial.open("a") as file:
+            file.write('\n```text\n--8<-- "todo.md"\n```\n')
+        with self.assertRaisesRegex(ValueError, "snippets come only from examples/"):
+            public_docs.build_site(self.root, self.run_dir("snippet"))
 
 
 class Memory(Fixture):
@@ -302,7 +375,9 @@ class Boundaries(Fixture):
 
     def test_outer_path_and_symlink_escape_refused(self):
         self.assertEqual(public_docs.output_path(self.tmp), self.tmp)
-        with self.assertRaisesRegex(ValueError, "paths must be outside the product checkout"):
+        with self.assertRaisesRegex(
+            ValueError, "paths must be outside the product checkout"
+        ):
             public_docs.output_path(public_docs.ROOT / "docs")
         outside = public_docs.OUTPUT_ROOT.parent
         with self.assertRaisesRegex(ValueError, "paths must be under"):

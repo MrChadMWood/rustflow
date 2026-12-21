@@ -160,15 +160,13 @@ LIMIT_MEANINGS = {
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
     "placed_codec_source_files": "Source files hashed for one pinned "
     "custom-codec package.",
-    "placement_facts": "Capability facts one task requires or one worker "
-    "declares.",
+    "placement_facts": "Capability facts one task requires or one worker declares.",
     "placement_groups": "Task groups in one placement policy.",
     "placement_profiles": "Worker profiles in one placement policy.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
     "loads the whole source.",
-    "plan_tasks_ceiling": "Highest task limit a deployment may configure for "
-    "one plan.",
+    "plan_tasks_ceiling": "Highest task limit a deployment may configure for one plan.",
     "plan_tasks_default": "Task limit of one plan when the deployment does "
     "not configure one.",
     "recorded_assets": "Assets one `record_assets=True` task records.",
@@ -204,13 +202,16 @@ def signature(node):
     line = f"{prefix}def {node.name}({ast.unparse(node.args)}){result}"
     if len(line) <= 88:
         return line
-    return f"{prefix}def {node.name}(\n" + "".join(
-        f"    {item},\n" for item in parameters(node.args)
-    ) + f"){result}"
+    return (
+        f"{prefix}def {node.name}(\n"
+        + "".join(f"    {item},\n" for item in parameters(node.args))
+        + f"){result}"
+    )
 
 
 def parameters(args):
     """One source string per parameter, with the `/` and `*` markers."""
+
     def one(arg, default=None):
         text = arg.arg + (f": {ast.unparse(arg.annotation)}" if arg.annotation else "")
         if default is not None:
@@ -226,7 +227,9 @@ def parameters(args):
         items.append("*" + one(args.vararg))
     elif args.kwonlyargs:
         items.append("*")
-    items += [one(arg, default) for arg, default in zip(args.kwonlyargs, args.kw_defaults)]
+    items += [
+        one(arg, default) for arg, default in zip(args.kwonlyargs, args.kw_defaults)
+    ]
     if args.kwarg:
         items.append("**" + one(args.kwarg))
     return items
@@ -297,7 +300,6 @@ def attribute_docstrings(module):
     return found
 
 
-
 def summary_line(text):
     first = (text or "").strip().split("\n\n")[0].replace("\n", " ")
     return docstring_markdown(first).strip() if first else ""
@@ -348,7 +350,9 @@ def sdk_reference(root):
 
     def entry(name):
         if name not in definitions:
-            raise ValueError(f"cannot document flow_sdk.local.{name}: no source declaration")
+            raise ValueError(
+                f"cannot document flow_sdk.local.{name}: no source declaration"
+            )
         node = definitions[name]
         parts = [f"### {name}\n"]
         if isinstance(node, ast.Assign):
@@ -379,10 +383,9 @@ def sdk_reference(root):
             if init is not None and (table := parameter_rows(init)):
                 parts.append(table)
             for member in node.body:
-                if (
-                    isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and not member.name.startswith("_")
-                ):
+                if isinstance(
+                    member, (ast.FunctionDef, ast.AsyncFunctionDef)
+                ) and not member.name.startswith("_"):
                     parts.append(f"#### {name}.{member.name}\n")
                     parts.append(fenced(signature(member), "python"))
                     if member_doc := ast.get_docstring(member):
@@ -402,7 +405,11 @@ def sdk_reference(root):
             return attributes.get(name)
         return ast.get_docstring(node) if node is not None else None
 
-    groups = (("Classes", "class"), ("Constants", "constant"), ("Functions", "function"))
+    groups = (
+        ("Classes", "class"),
+        ("Constants", "constant"),
+        ("Functions", "function"),
+    )
     parts = [
         "# Python SDK reference\n",
         GENERATED_NOTICE.format(source=f"`{SDK_MODULE}`"),
@@ -487,7 +494,9 @@ def cli_python():
         return sys.executable
     found = shutil.which(CLI_PYTHON)
     if found is None:
-        raise ValueError(f"the CLI reference is generated with {CLI_PYTHON}; install it")
+        raise ValueError(
+            f"the CLI reference is generated with {CLI_PYTHON}; install it"
+        )
     return found
 
 
@@ -514,7 +523,9 @@ def cli_reference(root):
 
     def anchor(page):
         # The default Markdown `toc` slug of the section heading.
-        return re.sub(r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", title(page).lower())).strip("-")
+        return re.sub(
+            r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", title(page).lower())
+        ).strip("-")
 
     # Delegated parsers follow the argparse command they share a name with.
     first = {}
@@ -542,7 +553,11 @@ def cli_reference(root):
         depth = 2 if len(page["path"]) <= 1 else 3
         parts.append(f"{'#' * depth} {title(page)}\n")
         if page["summary"]:
-            parts.append(docstring_markdown(page["summary"][0].upper() + page["summary"][1:] + "."))
+            parts.append(
+                docstring_markdown(
+                    page["summary"][0].upper() + page["summary"][1:] + "."
+                )
+            )
         parts.append(fenced(page["help"].rstrip("\n"), "text"))
     return "\n".join(parts)
 
@@ -606,7 +621,12 @@ def diagnostics_reference(root):
         if phase not in REFUSAL_PHASES:
             raise ValueError(f"{REFUSALS}: describe phase {phase!r} in REFUSAL_PHASES")
         if removed_by.startswith("semantic:"):
-            status = "By design: " + docstring_markdown(removed_by.removeprefix("semantic:").strip()).strip()
+            status = (
+                "By design: "
+                + docstring_markdown(
+                    removed_by.removeprefix("semantic:").strip()
+                ).strip()
+            )
         else:
             status = "Planned to be lifted"
         rows.append(
@@ -807,7 +827,10 @@ def site_sources(root):
     """The maintained pages plus the committed generated reference pages."""
     return {
         **public_sources(root),
-        **{page: read_source(root, f"docs/{page}") for page, _ in GENERATED_PAGES.values()},
+        **{
+            page: read_source(root, f"docs/{page}")
+            for page, _ in GENERATED_PAGES.values()
+        },
     }
 
 
@@ -833,7 +856,9 @@ def toml_nav(items, indent="  "):
             rendered.append(f"{indent}{{ {json.dumps(title)} = {json.dumps(target)} }}")
         else:
             inner = toml_nav(target, indent + "  ")
-            rendered.append(f"{indent}{{ {json.dumps(title)} = [\n{inner}\n{indent}] }}")
+            rendered.append(
+                f"{indent}{{ {json.dumps(title)} = [\n{inner}\n{indent}] }}"
+            )
     return ",\n".join(rendered)
 
 
@@ -862,11 +887,16 @@ def build_site(root, run):
         nav.append((title, page))
         if page == NAV_REFERENCE_AFTER:
             nav.append(
-                ("Reference", [(title, page) for title, (page, _) in GENERATED_PAGES.items()])
+                (
+                    "Reference",
+                    [(title, page) for title, (page, _) in GENERATED_PAGES.items()],
+                )
             )
     config = read_source(root, "tools/docs_site/zensical.toml").decode()
     (run / "zensical.toml").write_text(
-        config.replace("[project.theme]", f"nav = [\n{toml_nav(nav)}\n]\n\n[project.theme]"),
+        config.replace(
+            "[project.theme]", f"nav = [\n{toml_nav(nav)}\n]\n\n[project.theme]"
+        ),
         encoding="utf-8",
     )
     external("zensical", ["build", "--strict", "--clean"], cwd=run, stdout=sys.stderr)

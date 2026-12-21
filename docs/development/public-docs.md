@@ -62,9 +62,53 @@ retrieval input stay unchanged. Strict link and anchor checks still apply.
 
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
 and includes only the explicitly listed tutorial, guides, reference, architecture,
-review and ADR pages.
-The generated Python package export reference is source-derived, not a claim
-of installation support. A clean site build does not qualify a runtime example.
+review and ADR pages, plus the generated reference pages below.
+A clean site build does not qualify a runtime example.
+
+## Generated reference pages
+
+Four pages under `docs/reference/` are generated and committed, so reviewers
+see reference changes in the diff that causes them:
+
+| Page | Source |
+| --- | --- |
+| `python-sdk.md` | `python/flow_sdk/local.py`: `__all__`, other public definitions, signatures and docstrings, read without importing the module |
+| `cli.md` | the `flow` argparse tree in `python/flow_sdk/_local_cli.py` and the parsers it delegates to, as exact `--help` text |
+| `limits.md` | the native limits block in `python/flow_sdk/local.py`, with meanings from `LIMIT_MEANINGS` in `tools/public_docs.py` |
+| `diagnostics.md` | `docs/reference/refusals.tsv` |
+
+Change the source, never the page, then regenerate:
+
+```sh
+python3 -B tools/public_docs.py generate
+python3 -B tools/public_docs.py check-generated
+```
+
+`check-generated` needs no docs environment and fails on any difference; the
+site build runs the same check first. The CLI page captures argparse output
+with `python3.14` (the running interpreter if it is 3.14), because the usage
+layout differs between Python minor versions. A new native limit, or a new
+refusal phase, must be described in `tools/public_docs.py` before the page
+generates. A public `flow_sdk.local` definition without a docstring is
+refused; for a constant, put the docstring in a string literal right after
+the assignment.
+
+## Included example files
+
+Tutorials do not type workflow code in Markdown. They include files from
+`examples/` with a Snippets line inside a fenced block:
+
+````md
+```python title="orders.py"
+--8<-- "examples/tutorials/first-workflow/orders.py"
+```
+````
+
+The builder copies only the referenced files from `examples/` into the build
+and refuses any other snippet path. `tests/installed/tutorial_examples.py`
+runs each tutorial's documented commands against an installed wheel and
+checks that every command it runs appears verbatim in the page; its World
+Bank step uses a recorded API response instead of the network.
 
 When adding a maintained page, explicitly admit it in `tools/public_docs.py`
 and check its links, including links from its destinations. The builder does
@@ -101,7 +145,7 @@ rg -n 'task' docs/architecture/initial-release.md docs/architecture/engine.md
 ## Verification and quality tools
 
 ```sh
-"$out/docs-env/bin/python" -B -m unittest tools.docs_site.tests.Site tools.docs_site.tests.Boundaries
+"$out/docs-env/bin/python" -B -m unittest tools.docs_site.tests.Site tools.docs_site.tests.Generated tools.docs_site.tests.Boundaries
 "$out/memory-env/bin/python" -B -m unittest tools.docs_site.tests.Memory
 UV_PROJECT_ENVIRONMENT="$out/quality-env" uv --cache-dir "$out/uv" sync \
   --locked --no-python-downloads --python 3.13 --only-group quality

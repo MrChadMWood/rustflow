@@ -538,6 +538,8 @@ JOURNEYS = (
                     "control_dag",
                     "ordinary_familiar_tasks",
                     "ordinary_failure_reexecution",
+                    # The tutorials' documented commands on their examples/ files.
+                    "tutorial_examples",
                 ),
             )
         ),

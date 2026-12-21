@@ -1,0 +1,4 @@
+order_id,status,amount_cents
+101,paid,1250
+102,pending,900
+103,paid,2750
