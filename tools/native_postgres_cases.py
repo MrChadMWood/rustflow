@@ -40,7 +40,7 @@ class Case:
     # source file whose module tree defines the test (for the inventory test).
     package: str = "flow-store-postgres"
     harness: str = ""
-    features: str = "unix-control"
+    features: str = ""
     source: str = ""
 
 
@@ -341,10 +341,6 @@ DEDICATED = {
         "peer-mapped roles and a source-built example: tests/postgres_retained_placement_fixture.sh",
     "provider_fenced_postgres::supervised_provider_fenced_postgres":
         "Linux user/network namespaces and provisioned Botocore: tools/tests/native_provider_fenced.py",
-    "rust_tls_startup::authenticated_native_startup":
-        "feature remote-pg-startup and a TLS server: tests/postgres_rust_transport_fixture.sh",
-    "rust_tls_startup::refuses_real_tls_disabled_listener":
-        "feature remote-pg-startup and a TLS server: tests/postgres_rust_transport_fixture.sh",
     "s3_bundle_postgres::ordered_capture::ordered_s3_handoff::private_ordered_s3_handoff_uses_original_version_and_does_not_redispatch":
         "two separately provisioned hosts: tests/support/run-ordered-s3-handoff.sh",
 }
@@ -384,7 +380,7 @@ INVENTORY = f"{LOCAL_BIN}/recovery/prepared_ordinary/inventory_tests.rs"
 
 
 def library(test, source, **options):
-    return Case("", test, (), harness="--lib", features="unix-control-test",
+    return Case("", test, (), harness="--lib", features="test-seams",
                 source=source, **options)
 
 

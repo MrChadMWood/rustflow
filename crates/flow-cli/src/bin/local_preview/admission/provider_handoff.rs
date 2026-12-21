@@ -31,7 +31,7 @@ pub(in crate::runner) struct ProviderHandoff {
 }
 
 impl ProviderHandoff {
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     pub(in crate::runner) fn deadline(&self) -> Result<Instant, Refusal> {
         cutoff(self.cutoff_ns)
     }

@@ -87,10 +87,7 @@ mod installed_inbox_recovery {
 mod restore_operator;
 #[cfg(target_os = "linux")]
 #[cfg_attr(
-    any(
-        feature = "operator-publication-owner",
-        feature = "operator-shared-worker"
-    ),
+    feature = "operator-publication-owner",
     allow(
         dead_code,
         reason = "operator-only seams are unified across CLI binaries"

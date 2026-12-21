@@ -4,9 +4,9 @@ use flow_model::preview_submission::PreviewSubmission;
 use flow_store_postgres::{PlacementDenial, PolicySnapshot, TaskPlacement};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 mod object_checkpoint;
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 mod owned_domain;
 
 fn counts(admin: &mut Client) -> (i64, i64, i64, i64) {
@@ -47,7 +47,7 @@ fn wait_blocked(admin: &mut Client, waiter: i32, blocker: i32) {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
 fn placed_scalar_checks_selected_task_before_admission() {
@@ -178,7 +178,7 @@ fn placed_scalar_checks_selected_task_before_admission() {
     assert_eq!(counts(&mut admin).3, 2);
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
 fn placed_checkpoint_keeps_the_writer_and_fences_continuation() {

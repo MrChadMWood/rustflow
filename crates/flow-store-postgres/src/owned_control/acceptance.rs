@@ -15,7 +15,7 @@ pub struct CompletionDeadlines {
 
 /// Reads one exact accepted reference (with a byte limit, before the
 /// deadline) and checks its digest and size outside SQL.
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 pub type ManagedObjectVerifier<'a> = dyn Fn(&flow_model::artifact_ref::ArtifactRef, u64, Instant) -> Result<(), flow_model::Error>
     + 'a;
 
@@ -43,7 +43,7 @@ impl Acceptance {
         self.0.round_trips()
     }
 
-    #[cfg(feature = "unix-control")]
+    #[cfg(unix)]
     pub fn attach_materialization(
         path: &Path,
         config: &Config,
@@ -53,7 +53,7 @@ impl Acceptance {
         Control::attach_materialization(path, config, deployment, until).map(Self)
     }
 
-    #[cfg(feature = "unix-control")]
+    #[cfg(unix)]
     pub fn complete_preview_materialization(
         &mut self,
         completion: &Completion,
@@ -84,7 +84,7 @@ impl Acceptance {
         })
     }
 
-    #[cfg(feature = "unix-control")]
+    #[cfg(unix)]
     pub fn lookup_preview_materialization(
         &mut self,
         completion: &Completion,
@@ -133,7 +133,7 @@ impl Acceptance {
         })
     }
 
-    #[cfg(any(test, feature = "unix-control"))]
+    #[cfg(any(test, unix))]
     pub fn attach(
         path: &Path,
         config: &Config,
@@ -147,16 +147,6 @@ impl Acceptance {
     pub fn retain_after_stale_refusal(mut self) -> Self {
         self.0.retain_on_stale = true;
         self
-    }
-
-    #[cfg(feature = "remote-pg-startup")]
-    pub fn attach_tls(
-        endpoint: &ProvisionedTls<'_>,
-        allowance: &mut StartupAllowance,
-        deployment: Deployment,
-        until: Instant,
-    ) -> Result<Self, Error> {
-        Control::attach_tls(endpoint, allowance, deployment, until).map(Self)
     }
 
     /// Accept an exact inline preview success or terminal failure. Completion
@@ -177,7 +167,7 @@ impl Acceptance {
 
     /// Installed inline completion: retain the exact envelope on the live
     /// fence before the final transaction, including when no CAS is configured.
-    #[cfg(feature = "unix-control")]
+    #[cfg(unix)]
     pub fn complete_installed_inline(
         &mut self,
         completion: &Completion,
@@ -210,7 +200,7 @@ impl Acceptance {
         })
     }
 
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn complete_preview_json_inline(
         &mut self,
         completion: &Completion,
@@ -231,7 +221,7 @@ impl Acceptance {
 
     /// Verify the exact local bytes outside SQL. A fresh bounded SQL budget
     /// for acceptance is still capped by the caller's confirmed lease window.
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn complete_preview_json_object(
         &mut self,
         completion: &Completion,
@@ -265,7 +255,7 @@ impl Acceptance {
     /// reference (for S3, the pinned version) and check its digest and size
     /// within the limit outside SQL. A verification error is returned before
     /// any envelope is retained.
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn complete_preview_managed_object(
         &mut self,
         completion: &Completion,
@@ -297,7 +287,7 @@ impl Acceptance {
 
     /// Read-only reconciliation of the original receipt and canonical bundle.
     /// It neither needs current object bytes nor can it accept a missing result.
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn lookup_preview_json(
         &mut self,
         completion: &Completion,
@@ -313,7 +303,7 @@ impl Acceptance {
         })
     }
 
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn complete_preview_bytes(
         &mut self,
         completion: &Completion,
@@ -345,7 +335,7 @@ impl Acceptance {
             .map_err(after_preparation)
     }
 
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn lookup_preview_bytes(
         &mut self,
         completion: &Completion,
@@ -370,7 +360,7 @@ impl Acceptance {
     /// tasks cannot propose outputs here.
     ///
     /// [`AssetOutputContract`]: flow_model::result_bundle::AssetOutputContract
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn complete_preview_asset_outputs(
         &mut self,
         completion: &Completion,
@@ -415,7 +405,7 @@ impl Acceptance {
     /// Read-only reconciliation of an asset task's original receipt and
     /// canonical bundle on an independently attached owner. It reads no
     /// blob and cannot accept a missing result.
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn lookup_preview_asset_outputs(
         &mut self,
         completion: &Completion,
@@ -430,7 +420,7 @@ impl Acceptance {
         })
     }
 
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn complete_preview_named(
         &mut self,
         completion: &Completion,
@@ -483,7 +473,7 @@ impl Acceptance {
             .map_err(after_preparation)
     }
 
-    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    #[cfg(target_os = "linux")]
     pub fn lookup_preview_named(
         &mut self,
         completion: &Completion,
@@ -555,7 +545,7 @@ impl Acceptance {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 fn after_preparation(error: Error) -> Error {
     // Only verification before preparation may become a new output-write
     // failure. At this point the original envelope is already immutable.

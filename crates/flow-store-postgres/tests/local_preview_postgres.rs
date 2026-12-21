@@ -96,7 +96,7 @@ fn refuse_loss_policy_edit(admin: &mut Client, name: &str, retry_safe: bool) {
 
 mod configured_placement;
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "probe for the installed live-source fixture, after activating the restored target"]
 fn activated_copy_refuses_live_source_authority() {
@@ -178,7 +178,7 @@ fn activated_copy_refuses_live_source_authority() {
     );
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "probe for the installed restore-activation fixture, after activating a JSON cut"]
 fn activated_object_copy_refuses_original_workers() {
@@ -240,7 +240,7 @@ fn activated_object_copy_refuses_original_workers() {
     );
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "probe for the installed live-backup fixture, before deliberate activation"]
 fn restored_live_backup_refuses_original_authority() {
@@ -356,7 +356,7 @@ fn restored_live_backup_refuses_original_authority() {
     );
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
 fn retained_loss_policy_fences_expiry_and_exact_resume() {
@@ -495,7 +495,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
 /// The format is verified in full once per connection, again whenever the
 /// catalog fingerprint changes, and a changed format is refused at once even
 /// on a connection that verified it before.
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
 fn owned_exchange_round_trips_and_format_reverification() {
@@ -1111,7 +1111,7 @@ fn assert_cold_refused_for_healthy_cut(
     assert!(call(store.claim(root, worker, 60_000)).is_none());
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
 fn scalar_cutoff_fences_native_completion_and_renewal() {
@@ -3087,7 +3087,7 @@ fn local_preview_run_cancellation_keeps_each_task_winner() {
 /// Declared once-only scopes on the unconfigured scalar PostgreSQL preview:
 /// exact plan pins, first-admission readiness, a guarded claim, acceptance,
 /// hold on loss without an automatic repeat, and restore validation.
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
 fn preview_once_scopes_hold_on_loss_without_repeat() {

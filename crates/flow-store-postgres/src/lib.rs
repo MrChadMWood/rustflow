@@ -78,10 +78,7 @@ mod owned_domain;
 pub use owned_domain::{
     ActiveTasks, DomainGrant, DomainSpec, DomainState, OwnedDomain, OwnedPlacement,
 };
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
+#[cfg(all(unix, any(test, unix)))]
 #[doc(hidden)]
 pub mod owned_control;
 mod placement;
@@ -114,15 +111,9 @@ pub enum Error {
     /// A definite ordered-declaration refusal, decided before any write.
     OrderRefused(flow_core::capture_order::OrderRefusal),
     Database(postgres::Error),
-    #[cfg(all(
-        unix,
-        any(test, feature = "unix-control", feature = "remote-pg-startup")
-    ))]
+    #[cfg(all(unix, any(test, unix)))]
     ControlUnacknowledged,
-    #[cfg(all(
-        unix,
-        any(test, feature = "unix-control", feature = "remote-pg-startup")
-    ))]
+    #[cfg(all(unix, any(test, unix)))]
     StartupExhausted,
     UnsupportedFormat,
     Artifact(flow_model::Error),
@@ -160,17 +151,11 @@ impl fmt::Display for Error {
                 write!(f, "ordered declaration refused: {}", reason.code())
             }
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
-            #[cfg(all(
-                unix,
-                any(test, feature = "unix-control", feature = "remote-pg-startup")
-            ))]
+            #[cfg(all(unix, any(test, unix)))]
             Self::ControlUnacknowledged => {
                 f.write_str("PostgreSQL control exchange unacknowledged")
             }
-            #[cfg(all(
-                unix,
-                any(test, feature = "unix-control", feature = "remote-pg-startup")
-            ))]
+            #[cfg(all(unix, any(test, unix)))]
             Self::StartupExhausted => f.write_str("PostgreSQL startup allowance exhausted"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),

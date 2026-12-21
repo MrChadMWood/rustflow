@@ -2,7 +2,7 @@
 
 use super::*;
 use flow_model::{identity::blob_digest, preview_submission::PreviewSubmission};
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 use flow_store::native_task::local_preview::{DeferralWork, READY_PAGE};
 use flow_store::native_task::{
     DeferredOrdinary,
@@ -320,7 +320,7 @@ pub(super) fn retained_cut(
     Ok(waiting)
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn work(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -363,10 +363,7 @@ pub(super) fn validate_dispatch(
     Ok(())
 }
 
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
+#[cfg(all(unix, any(test, unix)))]
 pub(super) fn lookup_exact(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,

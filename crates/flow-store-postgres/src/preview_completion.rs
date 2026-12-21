@@ -48,7 +48,7 @@ pub(super) fn checked_receipt(row: Row, namespace: &str) -> Result<Receipt, Erro
 /// The caller must receive this transaction's COMMIT before sending final
 /// acceptance. An existing pin is never a fresh send grant.
 // Only the owned unix-control preview transport retains preview completions.
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn retain(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,

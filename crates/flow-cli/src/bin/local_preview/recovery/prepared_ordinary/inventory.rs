@@ -475,7 +475,3 @@ fn resolve<'a>(
 #[cfg(test)]
 #[path = "inventory_tests.rs"]
 mod tests;
-
-#[cfg(all(test, feature = "remote-pg-inventory-test"))]
-#[path = "inventory_tls_tests.rs"]
-mod tls_tests;

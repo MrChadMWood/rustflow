@@ -95,28 +95,6 @@ impl ReservedControl {
         })
     }
 
-    // The worker entry and the TLS test fixture are the only callers.
-    #[cfg(any(
-        all(test, feature = "remote-pg-inventory-test"),
-        feature = "operator-shared-worker"
-    ))]
-    pub(in crate::runner) fn attach_tls(
-        pool: &LocalAdmission,
-        endpoint: &flow_store_postgres::owned_control::ProvisionedTls<'_>,
-        allowance: &mut flow_store_postgres::owned_control::StartupAllowance,
-        deployment: Deployment,
-        cutoff: Instant,
-    ) -> Result<Self> {
-        let control = Self::attach_with(pool, Some(cutoff), |until| {
-            Control::attach_tls(endpoint, allowance, deployment, until)
-        })?;
-        Ok(Self {
-            control: Some(control),
-            cutoff: Some(cutoff),
-            retain_after_body: false,
-        })
-    }
-
     pub(in crate::runner) fn attach_with<T>(
         pool: &LocalAdmission,
         cutoff: Option<Instant>,
@@ -172,7 +150,7 @@ impl ReservedControl {
         )
     }
 
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     pub(in crate::runner) fn supervise_claim<T>(
         mut self,
         claim: &Admission,

@@ -16,7 +16,7 @@ use tokio::{
 };
 use tokio_postgres::{AsyncMessage, Connection};
 
-#[cfg(any(test, feature = "unix-control"))]
+#[cfg(any(test, unix))]
 use {
     std::path::Path,
     tokio::net::UnixStream,
@@ -25,25 +25,12 @@ use {
 
 mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
-#[cfg(feature = "unix-control")]
+#[cfg(unix)]
 mod approved;
-#[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
-mod db_host_registration;
-#[cfg(feature = "unix-control")]
+#[cfg(unix)]
 mod preview;
-#[cfg(feature = "unix-control-test")]
-#[doc(hidden)]
-pub use db_host_registration::register_db_host_once;
-#[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
-pub use db_host_registration::{
-    RegistrationPins, RegistrationSelection, RetainedRegistration, register_retained_db_host_once,
-};
-#[cfg(feature = "unix-control")]
+#[cfg(unix)]
 pub use preview::PreviewSchedule;
-#[cfg(feature = "remote-pg-startup")]
-mod remote;
-#[cfg(feature = "remote-pg-startup")]
-pub use remote::{ProvisionedTls, claim_ordinary_once_tls};
 
 type Driver =
     dyn FnMut(&mut Context<'_>) -> Poll<Option<Result<AsyncMessage, tokio_postgres::Error>>> + Send;
@@ -174,7 +161,7 @@ fn within<T>(
 impl Control {
     /// The create-only materialization route uses the same native lease
     /// decision, but deliberately does not attach as an ordinary preview.
-    #[cfg(feature = "unix-control")]
+    #[cfg(unix)]
     pub fn attach_materialization(
         path: &Path,
         config: &Config,
@@ -198,7 +185,7 @@ impl Control {
         })
     }
 
-    #[cfg(any(test, feature = "unix-control"))]
+    #[cfg(any(test, unix))]
     pub fn attach(
         path: &Path,
         config: &Config,
@@ -385,7 +372,7 @@ fn ordinary_claim<'a>(
 /// through final acknowledgment. The caller must reserve its task and SQL/FD
 /// capacity before calling. A decision ACK does not acknowledge backend exit;
 /// an unacknowledged exchange also leaves the task outcome unknown.
-#[cfg(any(test, feature = "unix-control-test"))]
+#[cfg(any(test, feature = "test-seams"))]
 pub fn claim_ordinary_once(
     path: &Path,
     config: &Config,
@@ -400,7 +387,7 @@ pub fn claim_ordinary_once(
     })
 }
 
-#[cfg(any(test, feature = "unix-control-test", feature = "remote-pg-startup"))]
+#[cfg(any(test, feature = "test-seams"))]
 fn claim_once(
     deployment: &Deployment,
     id: &InvocationId,
@@ -421,21 +408,19 @@ fn claim_once(
     control.claim_request(request, until)
 }
 
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 pub enum FixtureEndpoint<'a> {
     Unix(PeerStartup<'a>),
-    #[cfg(feature = "remote-pg-startup")]
-    Tls(&'a ProvisionedTls<'a>, &'a mut StartupAllowance),
 }
 
-#[cfg(any(test, feature = "unix-control"))]
+#[cfg(any(test, unix))]
 pub struct PeerStartup<'a> {
     path: &'a Path,
     config: &'a Config,
     allowance: Option<&'a mut StartupAllowance>,
 }
 
-#[cfg(any(test, feature = "unix-control"))]
+#[cfg(any(test, unix))]
 impl<'a> PeerStartup<'a> {
     pub fn guarded(
         path: &'a Path,
@@ -460,21 +445,21 @@ impl<'a> PeerStartup<'a> {
     }
 }
 
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 impl<'a> From<PeerStartup<'a>> for FixtureEndpoint<'a> {
     fn from(peer: PeerStartup<'a>) -> Self {
         Self::Unix(peer)
     }
 }
 
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 pub enum FixtureMode {
     Publish,
     Discover,
 }
 
 /// Fixed statements for the side-table fixture, without native decision helpers.
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 pub trait FixtureSql {
     fn batch_execute(&mut self, sql: &str) -> Result<(), Error>;
     fn query_opt(
@@ -486,7 +471,7 @@ pub trait FixtureSql {
     fn execute(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error>;
 }
 
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 impl<T: TransactionSql> FixtureSql for T {
     fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
         TransactionSql::batch_execute(self, sql)
@@ -513,7 +498,7 @@ impl<T: TransactionSql> FixtureSql for T {
 /// callback must use fixed SQL, propagate SQL errors, and do no blocking work
 /// outside of the exchange. It does not receive native task command authority.
 /// The connection is always retired (also on unwind), not pooled or detached.
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 pub fn fixture_transaction<T, E: From<Error>>(
     endpoint: FixtureEndpoint<'_>,
     mode: FixtureMode,
@@ -529,10 +514,6 @@ pub fn fixture_transaction<T, E: From<Error>>(
     // grants. Authenticate first, then execute their scoped side-table SQL.
     let mut session = match endpoint {
         FixtureEndpoint::Unix(peer) => Session::connect_peer(peer, until)?,
-        #[cfg(feature = "remote-pg-startup")]
-        FixtureEndpoint::Tls(endpoint, allowance) => {
-            Session::connect_tls_side_table(endpoint, allowance, until)?
-        }
     };
     let mut exchange = session.begin(until, start, settings)?;
     let value = decide(&mut exchange)?;
@@ -544,7 +525,7 @@ pub fn fixture_transaction<T, E: From<Error>>(
 /// Run the role allocation and side-table bind under the native locks and in
 /// one commit, without renewing, claiming or accepting. Never pass admissions
 /// reconstructed from untrusted requests.
-#[cfg(feature = "unix-control-test")]
+#[cfg(feature = "test-seams")]
 pub fn fixture_allocate_original_ordinary<E: From<Error>>(
     peer: PeerStartup<'_>,
     admission: &Admission,
@@ -581,7 +562,7 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 }
 
 impl Session {
-    #[cfg(any(test, feature = "unix-control"))]
+    #[cfg(any(test, unix))]
     fn attach_unix(
         path: &Path,
         config: &Config,
@@ -591,7 +572,7 @@ impl Session {
         Self::attach_peer(PeerStartup::legacy_fixture(path, config), deployment, until)
     }
 
-    #[cfg(any(test, feature = "unix-control"))]
+    #[cfg(any(test, unix))]
     fn attach_peer(
         peer: PeerStartup<'_>,
         deployment: &Deployment,
@@ -610,7 +591,7 @@ impl Session {
         })
     }
 
-    #[cfg(any(test, feature = "unix-control"))]
+    #[cfg(any(test, unix))]
     fn connect_peer(peer: PeerStartup<'_>, until: Instant) -> Result<Self, Error> {
         let PeerStartup {
             path,

@@ -67,7 +67,7 @@ pub(super) struct Window {
 }
 
 impl Window {
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     pub(super) fn acknowledged_cutoffs(self) -> (i64, Instant) {
         (self.until_ms, self.stop_at)
     }

@@ -7,14 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-# Owned bounded transport for the dedicated local scalar preview.
-unix-control = ["dep:tokio", "dep:tokio-postgres"]
-# DB-host registration against an already retained ordinary shared plan.
-retained-registration = ["unix-control"]
 # Cross-crate fixture seams; never selected by a shipped command.
-unix-control-test = ["unix-control"]
-# Trusted, explicitly provisioned native connector; no installed selector.
-remote-pg-startup = ["dep:tokio", "dep:tokio-postgres"]
+test-seams = []
 
 [dependencies]
 flow-core = { path = "../flow-core" }
@@ -33,15 +27,12 @@ flow-inspect = { path = "../flow-inspect" }
 flow-runtime = { path = "../flow-runtime" }
 
 [target.'cfg(unix)'.dependencies]
-tokio = { version = "=1.54.1", features = ["net", "rt", "time"], optional = true }
-tokio-postgres = { version = "=0.7.18", optional = true }
-# The engine's transport (`transport`): TLS for every TCP session.
-rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"] }
-tokio-postgres-rustls = { version = "=0.14.0", default-features = false }
-
-[target.'cfg(unix)'.dev-dependencies]
 tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
 tokio-postgres = "=0.7.18"
+# The one PostgreSQL transport (`transport`): rustls on TCP unless the URL
+# disables it explicitly.
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"] }
+tokio-postgres-rustls = { version = "=0.14.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix.workspace = true

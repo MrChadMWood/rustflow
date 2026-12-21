@@ -391,7 +391,7 @@ pub(super) fn validate_preview_inline(
 }
 
 /// The same inline scalar evidence for an operator-approved run.
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn validate_approved_inline(
     deployment: &Deployment,
     completion: &Completion,
@@ -433,10 +433,7 @@ fn validate_inline_route(
     )
 }
 
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
+#[cfg(all(unix, any(test, unix)))]
 pub(super) fn prepare_preview_inline<'a>(
     deployment: &Deployment,
     completion: &'a Completion,
@@ -446,7 +443,7 @@ pub(super) fn prepare_preview_inline<'a>(
     PreparedAcceptance::new(completion, None, bundle, None, Evidence::Standard, None)
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn prepare_approved_inline<'a>(
     deployment: &Deployment,
     completion: &'a Completion,
@@ -456,10 +453,7 @@ pub(super) fn prepare_approved_inline<'a>(
     PreparedAcceptance::new(completion, None, bundle, None, Evidence::Standard, None)
 }
 
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
+#[cfg(all(unix, any(test, unix)))]
 pub(super) fn lookup_preview_result(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -481,7 +475,7 @@ pub(super) fn lookup_preview_result(
     Ok(accepted)
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 /// `managed_return` selects a runner-managed object return (local CAS or a
 /// configured versioned S3 version) instead of an inline ordinary value.
 pub(super) fn prepare_preview_json<'a>(
@@ -520,7 +514,7 @@ pub(super) fn prepare_preview_json<'a>(
     PreparedAcceptance::new(completion, None, bundle, None, route, None)
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 pub(super) fn prepare_preview_named<'a>(
     completion: &'a Completion,
     bundle: Option<&'a ResultBundle>,
@@ -531,7 +525,7 @@ pub(super) fn prepare_preview_named<'a>(
 
 /// An ordinary asset task's local materializations and check verdicts. The
 /// caller verifies every blob durable before retaining this envelope.
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 pub(super) fn prepare_preview_asset<'a>(
     completion: &'a Completion,
     bundle: &'a ResultBundle,
@@ -555,7 +549,7 @@ pub(super) fn prepare_preview_asset<'a>(
     )
 }
 
-#[cfg(feature = "unix-control")]
+#[cfg(unix)]
 pub(super) fn prepare_preview_materialization<'a>(
     completion: &'a Completion,
     bundle: Option<&'a ResultBundle>,
@@ -588,7 +582,7 @@ pub(super) fn prepare_preview_materialization<'a>(
     PreparedAcceptance::new(completion, None, bundle, None, route, None)
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 pub(super) fn lookup_preview_named(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -616,7 +610,7 @@ pub(super) fn lookup_preview_named(
     Ok(receipt)
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 pub(super) fn lookup_preview_json_predecessor(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -646,10 +640,7 @@ pub(super) fn lookup_preview_json_predecessor(
     Ok(Some((accepted, bundle.filter(|_| with_bundle))))
 }
 
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
+#[cfg(all(unix, any(test, unix)))]
 pub(super) fn lookup_preview_predecessor(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -678,10 +669,7 @@ pub(super) fn lookup_preview_predecessor(
 
 /// An ordinary asset task as a predecessor: its exact accepted receipt is
 /// control evidence only. No task takes a data input from its outputs.
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
+#[cfg(all(unix, any(test, unix)))]
 fn lookup_asset_predecessor(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -697,7 +685,7 @@ fn lookup_asset_predecessor(
     Ok(Some((accepted, None)))
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn lookup_approved_predecessor(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -756,7 +744,7 @@ pub(super) fn replay_s3_return(
 }
 
 impl<'a> PreparedAcceptance<'a> {
-    #[cfg(all(unix, feature = "unix-control"))]
+    #[cfg(unix)]
     pub(super) fn retain_preview(
         &self,
         tx: &mut impl TransactionSql,

@@ -212,7 +212,7 @@ executable codec and its required import/package closure to authenticated
 decoder and execution-environment evidence for that launch. A module name, a
 version integer or a launch path cannot substitute for either side.
 
-The [bounded internal operator fixture](../provider-deadline.md#internal-worker-installation-boundary)
+The [bounded internal operator fixture](../provider-deadline.md#first-installed-shared-deployment)
 joins approved JSON v1 launch evidence to the native input pin and verified
 stage before sending child descriptors. Passive inspection still has no such
 evidence. Apply the result per candidate and required input; it neither grants

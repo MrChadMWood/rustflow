@@ -229,7 +229,7 @@ database per ignored test (`$fresh_socket_dir` below):
 
 ```sh
 cargo test -j 2 --offline --locked -p flow-cli --bin flow-local prepared_ordinary
-cargo test -j 2 --offline --locked -p flow-store-postgres --features unix-control-test --lib owned_control
+cargo test -j 2 --offline --locked -p flow-store-postgres --features test-seams --lib owned_control
 RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
   cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
   postgres_inventory_race_reopen_and_native_receipt -- --ignored
@@ -240,10 +240,10 @@ RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
   cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
   postgres_owned_claim_inventory_native_acceptance -- --ignored
 RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
-  cargo test -j 2 --offline --locked -p flow-store-postgres --features unix-control-test --lib \
+  cargo test -j 2 --offline --locked -p flow-store-postgres --features test-seams --lib \
   native_renewal_ack_then_retire_after_withheld_commit -- --ignored
 RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
-  cargo test -j 2 --offline --locked -p flow-store-postgres --features unix-control-test --lib \
+  cargo test -j 2 --offline --locked -p flow-store-postgres --features test-seams --lib \
   exact_completion_ack_loss_and_lock_wait -- --ignored
 ```
 

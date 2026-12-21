@@ -29,7 +29,7 @@ const PROVIDER_IO: Duration = Duration::from_secs(3);
 
 pub(super) enum Authority {
     Initial,
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     // The box changes layout only: the reservation still has one owner.
     Renewable(Box<super::lease::postgres::ReservedControl>, u32),
 }
@@ -184,7 +184,7 @@ impl UploadedReturn<'_> {
         Ok(self.reference)
     }
 
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     pub(super) fn reference(&self) -> &ArtifactRef {
         &self.reference
     }
@@ -194,7 +194,7 @@ impl UploadedReturn<'_> {
         self.window
     }
 
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     pub(super) fn publication_authority(&self) -> Option<(&Admission, Window)> {
         self.check().ok()?;
         self.window.map(|window| (&self.claim, window))
@@ -231,7 +231,7 @@ impl UploadedReturn<'_> {
         )
     }
 
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     pub(super) fn complete_owned(
         &self,
         store: &mut flow_store_postgres::owned_control::Acceptance,
@@ -266,7 +266,7 @@ impl UploadedReturn<'_> {
         )
     }
 
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     fn check_envelope(
         &self,
         completion: &flow_model::native_task::Completion,
@@ -316,7 +316,7 @@ pub(super) fn stage<'a>(
 /// Called only after the provider copy has verified and sealed this exact
 /// reference. The operator input resolver already required native replay for
 /// the same claim edge; use its native outcome pin again at this boundary.
-#[cfg(any(test, feature = "operator-shared-worker"))]
+#[cfg(test)]
 pub(super) fn verify_retained_json(
     claim: &Admission,
     selected: &InvocationId,
@@ -411,7 +411,7 @@ pub(super) fn stage_with<'a>(
     }
     let window: Cell<Option<Window>> = Cell::new(match &authority {
         Authority::Initial => None,
-        #[cfg(any(test, feature = "operator-shared-worker"))]
+        #[cfg(test)]
         Authority::Renewable(control, lease_ms) => {
             Some(control.initial_window(&claim, claim_started, *lease_ms))
         }
@@ -428,7 +428,7 @@ pub(super) fn stage_with<'a>(
     let live = || live(&claim, claim_started, deadline, window.get());
     let check = || check(&provider_permit, live);
     let verify_input = |_: &str, _: &ArtifactRef| Ok(());
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     let verify_input = |producer: &str, reference: &ArtifactRef| {
         if let child::Launch::DeploymentFixture(endpoint) = launch
             && let Some(selected) = endpoint.approved_json_invocation()
@@ -455,7 +455,7 @@ pub(super) fn stage_with<'a>(
             child_slot.unconfirmed = true;
             let reply = match authority {
                 Authority::Initial => child::run_provider(launch, &request, descriptors, live)?,
-                #[cfg(any(test, feature = "operator-shared-worker"))]
+                #[cfg(test)]
                 Authority::Renewable(control, first_lease_ms) => {
                     let (reply, confirmed) = control.supervise_claim(
                         &claim,

@@ -79,7 +79,7 @@ class QualificationTests(unittest.TestCase):
             spec for spec in dict(qualify.NATIVE)["native-postgres"]
             if spec.name == "preview-retained-loss-policy"
         )
-        self.assertIn("unix-control", loss_policy.args)
+        self.assertNotIn("--features", loss_policy.args)
         self.assertIn(qualify.journey("ordinary_placed_json_cancel"), journeys)
         self.assertIn(qualify.postgres("ordinary_placed_json_cancel"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
@@ -507,20 +507,19 @@ class QualificationTests(unittest.TestCase):
     def test_lint_reports_every_cheap_failure_before_any_long_phase(self):
         lint = [spec for spec in dict(qualify.NATIVE)["native"] if spec.name in qualify.LINT]
         self.assertEqual([spec.name for spec in lint], [
-            "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
-            "shared-worker-feature",
+            "format", "clippy", "store-postgres-clippy",
         ])
         ran = []
 
         def check(phase, spec, env=None):
             ran.append(spec.name)
-            if spec.name in ("clippy", "shared-worker-feature"):
+            if spec.name in ("clippy", "store-postgres-clippy"):
                 raise subprocess.CalledProcessError(101, spec.args)
 
         with (
             patch.object(self.gate, "check", side_effect=check),
             patch.object(self.gate, "native_postgres") as postgres,
-            self.assertRaisesRegex(ValueError, "native/clippy, native/shared-worker-feature"),
+            self.assertRaisesRegex(ValueError, "native/clippy, native/store-postgres-clippy"),
         ):
             self.gate.run((("3.14", "/mock/python314"),))
         self.assertEqual(ran, [spec.name for spec in lint])
@@ -1322,7 +1321,7 @@ class PostgresFixtureInventoryTests(unittest.TestCase):
             "preview_once_resolution_postgres::"
             "preview_once_run_cancellation_and_repeat_exclude_each_other"
         ]
-        self.assertEqual(once.features, {"unix-control"})
+        self.assertEqual(once.features, set())
         self.assertEqual(once.env, {
             "RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE_CANCEL_FIRST",
             "RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE_REPEAT_FIRST",

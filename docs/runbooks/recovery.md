@@ -617,7 +617,7 @@ For the live P21 rehearsal, build the native integration test and pass its
 executable path (printed by Cargo) to the same installed fixture:
 
 ```sh
-cargo test --offline --locked -j2 -p flow-store-postgres --features unix-control \
+cargo test --offline --locked -j2 -p flow-store-postgres \
   --test local_preview_postgres --no-run
 python3 -EBs tests/installed/ordinary_recovery.py "$wheel" --postgres --live-source \
   --stale-fence-probe "$LOCAL_PREVIEW_POSTGRES_TEST"

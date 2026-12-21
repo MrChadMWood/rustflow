@@ -45,9 +45,6 @@ mod admission;
 mod approved_runs;
 #[path = "child.rs"]
 mod child;
-#[cfg(test)]
-#[path = "db_host_registration.rs"]
-mod db_host_registration;
 #[path = "deployment.rs"]
 mod deployment;
 #[path = "engine.rs"]
@@ -78,12 +75,6 @@ mod named;
 #[path = "object_io.rs"]
 mod object_io;
 use object_io::{ObjectStore, OwnedObjectStore};
-#[cfg(feature = "operator-shared-worker")]
-#[path = "operator_shared_receipt.rs"]
-pub(crate) mod operator_shared_receipt;
-#[cfg(feature = "operator-shared-worker")]
-#[path = "operator_worker.rs"]
-pub(crate) mod operator_worker;
 #[path = "ordinary_all.rs"]
 pub(super) mod ordinary_all;
 #[path = "placement.rs"]
@@ -175,7 +166,7 @@ pub(crate) enum Error {
     ObjectStore(&'static str),
     /// The configured object store is outside this command's route.
     ObjectStoreUnsupported,
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     RetainedDecoder,
     Materialization,
     MaterializationStaging,
@@ -256,7 +247,7 @@ impl Error {
             Self::BudgetsInvalid => "BUDGETS_INVALID: task_ms must be 1000 to 86400000, exchange_ms 1000 to 60000, and staging_ms 10 to six exchanges (milliseconds); nothing was written",
             Self::BudgetsUnsupported => "BUDGETS_UNSUPPORTED: configured budgets apply to unconfigured run and resume on SQLite or dedicated PostgreSQL without placement, deferral, named returns or materialization; nothing was written",
             Self::KeyedExpansion(error) => return format!("keyed child expansion refused: {error}").into(),
-            #[cfg(any(test, feature = "operator-shared-worker"))]
+            #[cfg(test)]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
             Self::ResumeMismatch => "resume plan does not match the retained DAG",
             Self::NotApproved => "run has no current approval for this exact plan; no attempt was created",

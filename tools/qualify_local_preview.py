@@ -37,10 +37,7 @@ MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 # ordinary desktop and worker load.
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
 # Cheap source checks that end the run in minutes before any long phase starts.
-LINT = frozenset((
-    "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
-    "shared-worker-feature",
-))
+LINT = frozenset(("format", "clippy", "store-postgres-clippy"))
 DEFAULT_TEST_THREADS = 4
 MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
@@ -232,26 +229,12 @@ NATIVE = (
                     "cargo clippy --workspace --all-targets --offline --locked -- -D warnings"
                 ),
             ),
-            Check(
-                "retained-registrar-feature",
-                words(
-                    "cargo check --offline --locked -p flow-cli --no-default-features "
-                    "--features operator-db-host-registration --bin flow-db-host-registration"
-                ),
-            ),
-            # Workspace clippy unifies flow-cli's unix-control selection, so
-            # check the store's own feature-free targets and the shared worker.
+            # Workspace clippy unifies the test-seam features of dev
+            # dependencies, so check the store's own targets without them.
             Check(
                 "store-postgres-clippy",
                 words(
                     "cargo clippy -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
-                ),
-            ),
-            Check(
-                "shared-worker-feature",
-                words(
-                    "cargo check --offline --locked -p flow-cli "
-                    "--features operator-shared-worker --bin flow-shared-worker"
                 ),
             ),
             cargo_test(
@@ -316,12 +299,12 @@ NATIVE = (
             ),
             cargo_test(
                 "preview-configured-checkpoint",
-                "-p flow-store-postgres --features unix-control --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
+                "-p flow-store-postgres --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
                 databases=(("PREVIEW_CHECKPOINT_PLACEMENT", "preview_checkpoint_placement"),),
             ),
             cargo_test(
                 "preview-retained-loss-policy",
-                "-p flow-store-postgres --features unix-control --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
+                "-p flow-store-postgres --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
                 databases=(("LOSS_POLICY", "preview_loss_policy"),),
             ),
             pg_test(

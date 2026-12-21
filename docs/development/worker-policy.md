@@ -191,8 +191,8 @@ a fresh inactive incarnation. It does not rewrite worker or attempt history or
 issue copy-side admission authority.
 
 The installed `ordinary_postgres_owned_domains` fixture can pair the stock
-inactive copy with an exact-cut `local_preview_postgres` test executable
-compiled with `--features unix-control`. Pass that executable with
+inactive copy with an exact-cut `local_preview_postgres` test executable.
+Pass that executable with
 `--stale-fence-probe`. It reads the original owned worker, admission grant and
 attempt fence from the inactive source. Against the copy, the old attachment,
 claim and late completion are refused as inactive; a passive attachment under

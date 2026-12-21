@@ -1,6 +1,6 @@
 //! Ordinary `flow run` asset tasks beside object passing in one fresh,
 //! unconfigured PostgreSQL local preview, accepted on the owned control route.
-#![cfg(all(target_os = "linux", feature = "unix-control"))]
+#![cfg(target_os = "linux")]
 
 use std::{
     collections::BTreeMap,
