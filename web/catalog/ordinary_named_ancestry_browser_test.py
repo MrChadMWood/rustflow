@@ -812,7 +812,11 @@ def check_passive_postgres(root, wheel):
             copy = staged["incarnation"]
             assert not staged["active"] and staged["source_incarnation"] == origin and copy != origin
             assert recover(case, "validate", target, copy, cas=True)["incarnation"] == copy
-            recover(case, "activate", target, copy, cas=True, code=2)
+            # A settled stock named copy can be deliberately activated
+            # (ordinary_restore_activation.py); this one stays passive for the
+            # export below. A stale pin never activates it.
+            recover(case, "activate", target, "stale", cas=True, code=2)
+            assert recover(case, "status", target)["active"] is False
             case.source.unlink()
             case.manifest.unlink()
             case.cas.rename(case.cwd / "offline-cas")
