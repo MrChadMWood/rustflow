@@ -108,6 +108,21 @@ right after the assignment. Docstrings are prose: a paragraph of `>>>`
 examples, or one indented under the paragraph before it, renders as a code
 block, and an unbalanced backtick is refused.
 
+## Internal vocabulary
+
+`python3 -B tools/public_docs.py check-terms` fails when a published page,
+the README or the CLI help uses internal vocabulary: "ordinary" (say "task",
+or "task/DAG"; the protected class is "protected operations"), "legacy",
+"old route", "migration stage", or a work-item ID such as `R32-M2-02`. The
+CLI help is checked through the generated command pages, which hold it
+verbatim. A word joined to a hyphen, underscore, slash or dot is an
+identifier and is not matched, so command names such as
+`flow capture ordinary-poll`, file names and diagnostic codes keep their
+names. `TERM_EXEMPT_PAGES` and `TERM_ALLOWED_LINES` in `tools/public_docs.py`
+list the few pages and lines that keep a term, each with its reason; prefer
+fixing the source. The site build and `python3 tools/project.py test-tools`
+(`tools/tests/test_docs_terms.py`) run the same check.
+
 ## Included example files
 
 Tutorials do not type workflow code in Markdown. They include files from

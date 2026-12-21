@@ -25,18 +25,18 @@ PUBLIC_PAGES = {
     "Home": "index.md",
     "Run and resume your first workflow": "tutorials/first-workflow.md",
     "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
-    "Ordinary YAML authoring": "runbooks/ordinary-yaml.md",
+    "Author a DAG in YAML": "runbooks/ordinary-yaml.md",
     "Static DAG planning and control edges": "runbooks/control-dag.md",
-    "Resume an ordinary DAG": "runbooks/ordinary-resume.md",
-    "Ordinary retry preview": "runbooks/ordinary-retry.md",
-    "Rerun selected ordinary tasks": "runbooks/ordinary-rerun.md",
-    "Ordinary task cancellation": "runbooks/ordinary-cancel.md",
-    "Recover an ordinary local database": "runbooks/ordinary-recovery.md",
-    "Evaluate an ordinary local sensor": "runbooks/local-sensor-evaluation.md",
+    "Resume a DAG": "runbooks/ordinary-resume.md",
+    "Retry a task": "runbooks/ordinary-retry.md",
+    "Rerun selected tasks": "runbooks/ordinary-rerun.md",
+    "Cancel a task": "runbooks/ordinary-cancel.md",
+    "Recover a local database": "runbooks/ordinary-recovery.md",
+    "Evaluate a local sensor": "runbooks/local-sensor-evaluation.md",
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
     "Configure local task placement": "runbooks/ordinary-placement.md",
     "Shared deployments and workers": "runbooks/shared-deployments.md",
-    "Local ordinary-task preview": "runbooks/local-preview.md",
+    "Local workflow guide": "runbooks/local-preview.md",
     "Static catalog screenshots": "screenshots/README.md",
     "Current implementation": "reference/current-implementation.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
@@ -955,6 +955,73 @@ def check_generated(root):
     return pages, nav
 
 
+# Internal vocabulary kept out of published pages, the README and the CLI
+# help (which the generated CLI pages hold verbatim). A word joined to a
+# hyphen, underscore, slash or dot is an identifier, such as the command
+# `flow capture ordinary-poll`, the option `--ordinary-ancestry`, the file
+# `ordinary-yaml.md` or the code `ENGINE_TRIGGER_RULE_ON_OLD_ROUTE`; those are
+# not renamed and are not matched.
+BANNED_TERMS = re.compile(
+    r"(?<![\w/.-])(?:ordinary|legacy|old routes?|migration stages?)(?![\w-])"
+    r"|(?<![\w/.-])(?:R32|LF)-[A-Z0-9][\w-]*",
+    re.IGNORECASE,
+)
+TERM_ADVICE = (
+    "say 'task' (or 'task/DAG'); the protected class is 'protected operations'; "
+    "name what the reader can do, not the delivery plan"
+)
+# Pages that keep internal vocabulary on purpose, with the reason. Each entry
+# is a docs-relative page, or "README.md".
+TERM_EXEMPT_PAGES = {
+    "architecture/initial-release.md": "the adopted scope authority, quoted as written",
+    "reference/acceptance-overview.md": "acceptance bookkeeping by case ID",
+    "reference/current-implementation.md": "the implementation status page, "
+    "which names delivery milestones and cases",
+    **{
+        page: "the byte-exact r3.2 design packet"
+        for page in PUBLIC_PAGES.values()
+        if page.startswith("architecture/r3.2/")
+    },
+}
+# Single lines allowed to keep a banned term: (page, exact text in the line,
+# reason). Keep this short; fix the source instead where you can.
+TERM_ALLOWED_LINES = (
+    (
+        "development/build-and-test.md",
+        "tools/project.py task R32-",
+        "the contributor command that lists a work item's tests takes its ID",
+    ),
+)
+
+
+def term_problems(texts):
+    """Banned internal terms in published texts, as `page:line: term` strings."""
+    problems = []
+    for page, text in sorted(texts.items()):
+        if page in TERM_EXEMPT_PAGES:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if any(
+                page == allowed and fragment in line
+                for allowed, fragment, _ in TERM_ALLOWED_LINES
+            ):
+                continue
+            for match in BANNED_TERMS.finditer(line):
+                problems.append(f"{page}:{number}: {match[0]!r}")
+    return problems
+
+
+def check_terms(root):
+    """Refuse internal vocabulary in the published pages and the README."""
+    texts = {page: data.decode() for page, data in site_sources(root).items()}
+    texts["README.md"] = read_source(root, "README.md").decode()
+    if problems := term_problems(texts):
+        raise ValueError(
+            f"internal terms in published text ({TERM_ADVICE}):\n"
+            + "\n".join(problems)
+        )
+
+
 class Page(HTMLParser):
     def __init__(self, text):
         super().__init__()
@@ -1132,6 +1199,7 @@ def toml_nav(items, indent="  "):
 
 def build_site(root, run):
     _, reference_nav = check_generated(root)
+    check_terms(root)
     sources = site_sources(root)
     check_public_source_references(sources)
     staged = run / "pages"
@@ -1271,6 +1339,10 @@ def main():
         "generate", help="rewrite the generated reference pages under docs/reference"
     )
     commands.add_parser(
+        "check-terms",
+        help="fail if a published page or the README uses internal vocabulary",
+    )
+    commands.add_parser(
         "check-generated",
         help="fail if a committed generated reference page differs from its source",
     )
@@ -1285,6 +1357,8 @@ def main():
             write_generated(ROOT)
         elif args.command == "check-generated":
             check_generated(ROOT)
+        elif args.command == "check-terms":
+            check_terms(ROOT)
         elif args.command == "memory-search":
             search_memory(ROOT, output_path(args.index), args.query)
         else:
