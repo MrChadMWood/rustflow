@@ -105,14 +105,15 @@ def tasks(stdout):
 
 
 # The execution engine's states for each state the tutorials name.
+# A plan a frozen old route still runs reports `status` in those names.
 ENGINE_STATES = {"succeeded": {"succeeded"}, "pending": {"waiting", "ready"}}
 
 
 def status(report, expected):
-    actual = {name: row.get("state") for name, row in report.items()}
+    actual = {name: row.get("state", row.get("status")) for name, row in report.items()}
     require(
         actual.keys() == expected.keys()
-        and all(actual[name] in ENGINE_STATES[want] for name, want in expected.items()),
+        and all(actual[name] in ENGINE_STATES[want] | {want} for name, want in expected.items()),
         f"expected task states {expected}, got {actual}",
     )
 
