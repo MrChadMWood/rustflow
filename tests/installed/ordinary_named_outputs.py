@@ -167,14 +167,18 @@ def check(root, flow, python, env, mode, *, yaml=False, mixed=False):
     failures = {
         "missing": "the task returns the named outputs ['left', 'right'] as a dict with exactly those keys",
         "extra": "the task returns the named outputs ['left', 'right'] as a dict with exactly those keys",
-        "unencodable": "PicklingError" if mixed else "TypeError: Object of type object is not JSON serializable",
+        # Pickling a local lambda raises PicklingError on 3.14 and
+        # AttributeError ("Can't get local object") on 3.13.
+        "unencodable": ("PicklingError", "Can't get local object") if mixed
+        else "TypeError: Object of type object is not JSON serializable",
         "over_budget": "ValueError: the encoded value exceeds the codec's max_bytes",
         "over_left_budget": "ValueError: the encoded value exceeds the codec's max_bytes",
     }
     if mode in failures:
         # The pair is all-or-nothing: no slot of a failed producer is kept.
         require(producer["state"] == "failed" and producer.get("failure_class") == "output_codec"
-                and failures[mode] in producer.get("failure_message", "")
+                and any(text in producer.get("failure_message", "") for text in (
+                    (failures[mode],) if isinstance(failures[mode], str) else failures[mode]))
                 and "outputs" not in producer, f"{mode} exposed a named result: {producer}")
         require(consumer["state"] == "upstream_failed" and consumer["attempts"] == 0,
                 f"{mode} did not block the consumer: {consumer}")
