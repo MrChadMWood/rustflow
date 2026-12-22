@@ -566,20 +566,38 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
             format!("flow restore status --db {path};"),
         ),
         (
-            vec!["recovery-deactivate", "--db", &path, "--expect-incarnation", "i"],
+            vec![
+                "recovery-deactivate",
+                "--db",
+                &path,
+                "--expect-incarnation",
+                "i",
+            ],
             format!("flow restore deactivate --db {path} --expect-incarnation i;"),
         ),
         (
             vec![
-                "recovery-copy", "--db", &path, "--target-db", target, "--expect-incarnation",
-                "i", "--artifact-root", "/cas",
+                "recovery-copy",
+                "--db",
+                &path,
+                "--target-db",
+                target,
+                "--expect-incarnation",
+                "i",
+                "--artifact-root",
+                "/cas",
             ],
             format!("flow restore copy --db {path} --target-db {target} --expect-incarnation i;"),
         ),
         (
             vec![
-                "recovery-activate", "--db", &path, "--expect-incarnation", "i",
-                "--artifact-root", "/cas",
+                "recovery-activate",
+                "--db",
+                &path,
+                "--expect-incarnation",
+                "i",
+                "--artifact-root",
+                "/cas",
             ],
             format!(
                 "flow restore activate --db {path} --expect-incarnation i --artifact-root /cas;"
@@ -593,7 +611,9 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
     let message = refused(&["resume-linked", "--db", &path, "--artifact-root", "/cas"]);
     assert!(message.starts_with("ENGINE_RESUME_FORM: "), "{message}");
     assert!(
-        message.contains(&format!("Run: flow resume SOURCE --db {path} --artifact-root /cas --run-id ")),
+        message.contains(&format!(
+            "Run: flow resume SOURCE --db {path} --artifact-root /cas --run-id "
+        )),
         "{message}"
     );
     // A form without an engine command keeps the generic refusal.
