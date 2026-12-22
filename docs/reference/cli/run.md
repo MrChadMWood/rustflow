@@ -8,7 +8,8 @@ Run a local Python DAG.
 usage: flow run [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                 --postgres | --retained NAME) [--check]
                 [--expect-incarnation ID] [--artifact-root PATH]
-                [--object-store FILE] [--keyed-child FUNCTION] [--config FILE]
+                [--object-store FILE] [--trust-codecs]
+                [--keyed-child FUNCTION] [--config FILE]
                 [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
                 [--workers N | --placement FILE]
                 [SOURCE]
@@ -36,9 +37,12 @@ options:
                         provision-postgres
   --artifact-root PATH  existing private local artifact store for bytes or
                         declared task objects
-  --object-store FILE   owner-private (0600) JSON configuration of a versioned
-                        S3-compatible bucket for managed objects (PostgreSQL;
-                        instead of --artifact-root)
+  --object-store FILE   owner-private (0600) JSON configuration of an
+                        S3-compatible bucket for task values above the inline
+                        limit (SQLite or PostgreSQL; with or without
+                        --artifact-root)
+  --trust-codecs        allow pickle and custom codecs to encode and decode
+                        this run's values
   --keyed-child FUNCTION
                         pin a leaf function for one JSON producer (Python
                         SQLite)
