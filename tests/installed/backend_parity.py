@@ -825,16 +825,24 @@ def scenario_rerun(store):
 
 
 def blocked_run(store, label, before):
-    """Start a one-worker run and stop at b_block's gate, then call before()."""
+    """Start a one-worker run and stop at b_block's gate, then call before(),
+    which holds b_block by cancelling it.
+
+    The gate opens only after the run has exited: a held attempt's next
+    lease renewal fails and the worker stops its body, so b_block never
+    returns (`b_late` is never written) on either store, under any load.
+    Releasing earlier would race the body's return against that renewal."""
     run = store.args("run", "--workers", "1")
     with subprocess.Popen(run, cwd=store.cwd, env=store.backend.env(store),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         try:
             wait_file(store.cwd / "b_block.effect", process)
             before()
+            stdout, stderr = process.communicate(timeout=60)
         finally:
             (store.cwd / "b_block.release").touch()
-            stdout, stderr = process.communicate(timeout=60)
+            if process.returncode is None:
+                process.communicate(timeout=60)
         store.record(label, process.returncode, stdout, stderr, (1, 2))
 
 
@@ -850,9 +858,8 @@ def scenario_cancel(store):
         require(disposition(ack) == "already_accepted", f"accepted: {ack}")
 
     blocked_run(store, "run", cancel)
-    wait_file(store.cwd / "b_late.effect")
-    # The refused late completion leaves the worker's owners usable on both
-    # stores, so d_free runs in the same run.
+    # Stopping the held body freed the run's one slot, so d_free ran in the
+    # same run on both stores.
     store.invoke("inspect before resume", store.args("inspect", source=False), expect=0)
     store.invoke("repeat cancel", store.args("cancel", "b_block", source=False), expect=0)
     report = store.invoke("resume", store.args("resume", "--workers", "1"), expect=1)
@@ -860,8 +867,8 @@ def scenario_cancel(store):
     require(tasks(report) == final, f"cancel: {tasks(report)}")
     store.invoke("inspect", store.args("inspect", source=False), expect=0)
     store.checkpoint("after cancel")
-    require(store.effects() == {"a_root": 1, "b_block": 1, "b_late": 1, "d_free": 1},
-            "cancel effects")
+    require(store.effects() == {"a_root": 1, "b_block": 1, "d_free": 1},
+            f"cancel effects: {store.effects()}")
 
 
 def scenario_cancel_run(store):
@@ -876,7 +883,7 @@ def scenario_cancel_run(store):
         }, f"run cancel: {ack}")
 
     blocked_run(store, "run", cancel)
-    wait_file(store.cwd / "b_late.effect")
+    require("b_late" not in store.effects(), "the held body returned")
     store.invoke("inspect", store.args("inspect", source=False), expect=0)
     store.invoke("repeat cancel run", store.args("cancel", "--run", source=False), expect=0)
     store.invoke("cancel task after run", store.args("cancel", "d_free", source=False), expect=0)
@@ -1279,18 +1286,28 @@ def sink():
 RACE_PROCESSES = 4
 
 
-def engine(process, flow):
-    """The single native flow-local child of an installed flow CLI process."""
-    children = Path(f"/proc/{process.pid}/task/{process.pid}/children")
-    deadline = monotonic() + 10
-    while not (pids := children.read_text().split()):
-        require(monotonic() < deadline and process.poll() is None, "no native engine child")
-        sleep(0.01)
-    require(len(pids) == 1, "expected one native engine child of flow")
-    pid = int(pids[0])
+def parent(pid):
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat.rsplit(")", 1)[1].split()[1])
+
+
+def engine(process, flow, body_pids):
+    """The native flow-local child of an installed flow CLI process that runs
+    the given task bodies.
+
+    The CLI launches short-lived children before the engine (`plan check`,
+    a forked interpreter before exec), so the engine is named by observable
+    state, its claimed bodies' ancestry, never by the first child seen."""
+    owners = set()
+    for pid in body_pids:
+        chain = [pid, *ancestors(pid)]
+        owners.update(child for child, up in zip(chain, chain[1:]) if up == process.pid)
+    require(len(owners) == 1, f"expected one native engine child of flow, found {owners}")
+    [pid] = owners
     exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
     require(exe.name == "flow-local" and exe.is_relative_to(flow.parents[1]),
             "refusing to signal a process outside the installed engine")
+    require(parent(pid) == process.pid, "the engine changed before it was named")
     return pid
 
 
@@ -1332,7 +1349,6 @@ def check_concurrent_kill(journey):
             require(monotonic() < deadline and processes[0].poll() is None, "run never claimed")
             sleep(0.02)
         processes.extend(start("resume") for _ in range(RACE_PROCESSES - 1))
-        engines = [engine(process, flow) for process in processes]
         # Every worker of every process holds one gated claim.
         deadline = monotonic() + 60
         while len(effects()) < 2 * RACE_PROCESSES:
@@ -1343,7 +1359,8 @@ def check_concurrent_kill(journey):
         incarnations = int(sql("SELECT count(DISTINCT worker) FROM flow_native_v1.attempt"))
         require(active == 2 * RACE_PROCESSES and incarnations == 2 * RACE_PROCESSES,
                 f"expected 8 concurrent claims on 8 incarnations, got {active}/{incarnations}")
-        victim = engines[2]
+        bodies = [int(pid) for pids in effects().values() for pid in pids]
+        victim = engine(processes[2], flow, bodies)
         victim_tasks = {task for task, pids in effects().items()
                         if any(victim in ancestors(int(pid)) for pid in pids)}
         require(len(victim_tasks) == 2, f"victim does not hold two claims: {victim_tasks}")
