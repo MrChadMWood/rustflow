@@ -142,7 +142,6 @@ def check_live(pg):
     }
     timed = {"overrun": expired()}
     observed = report(stdout, expected, timed=timed)
-    assert now_ms() < cutoff, "the overrun was not stopped before its cutoff"
     original = case.history()
     assert set(original["receipts"]) == {"a_timely", "independent", "overrun"}
     assert {task: row["status"] for task, row in original["receipts"].items()} == {
@@ -151,6 +150,10 @@ def check_live(pg):
     overrun = original["attempts"]["overrun"]
     assert overrun["epoch"] == 1 and overrun["state"] == "failed"
     assert overrun["lease_until_ms"] <= cutoff
+    # The store's own record of when the stopped attempt ended, not the time
+    # this journey happens to read the report after the runner exited.
+    assert overrun["ended_at_ms"] is not None and overrun["ended_at_ms"] < cutoff, (
+        "the overrun was not stopped before its cutoff")
     assert original["invocations"]["child"]["state"] == "upstream_failed"
     wait_until_eligible(cutoff, max_delay_ms=LIVE_MS)
     before = case.snapshot()
