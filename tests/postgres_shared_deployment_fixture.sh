@@ -10,6 +10,10 @@
 #   RUSTFLOW_TEST_POSTGRES_TLS_PASSWORD_FILE   rf_shared's password (0600)
 #   RUSTFLOW_TEST_POSTGRES_TLS_OTHER_ROOT      an unrelated CA certificate
 #   RUSTFLOW_SHARED_FIXTURE                    the fixture directory
+#
+# RUSTFLOW_SHARED_FIXTURE_SAN (optional, for example IP:10.77.0.10) adds
+# subject alternative names to the server certificate, for a lane that
+# reaches the TLS port through a relay at another address.
 set -euo pipefail
 umask 077
 mkdir -p /tmp/opencode
@@ -28,7 +32,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=UnrelatedRoot \
     -keyout "$work/other.key" -out "$work/other.crt" >/dev/null 2>&1
 openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
     -keyout "$work/server.key" -out "$work/server.csr" >/dev/null 2>&1
-printf '%s\n' 'subjectAltName=DNS:localhost,IP:127.0.0.1' 'extendedKeyUsage=serverAuth' > "$work/extensions"
+san="DNS:localhost,IP:127.0.0.1${RUSTFLOW_SHARED_FIXTURE_SAN:+,$RUSTFLOW_SHARED_FIXTURE_SAN}"
+[[ $san =~ ^[A-Za-z0-9:.,-]+$ ]]
+printf '%s\n' "subjectAltName=$san" 'extendedKeyUsage=serverAuth' > "$work/extensions"
 openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/root.crt" -CAkey "$work/root.key" \
     -CAcreateserial -extfile "$work/extensions" -out "$work/server.crt" >/dev/null 2>&1
 chmod 0644 "$work/root.crt" "$work/other.crt" "$work/server.crt"

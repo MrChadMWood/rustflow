@@ -145,7 +145,7 @@ class Journey:
     # ---------------------------------------------------------------- hosts
     def new_host(self, name):
         host = self.world.worker_host(f"{name}-{self.index}" if self.index > 1 else name, self.index,
-                                      own_root=True)
+                                      own_root=True, socket_relay=True)
         self.index += 1
         return host
 
@@ -185,7 +185,7 @@ class Journey:
         return ["/run/host/venv/bin/flow", "capture", operation, "/run/host/capture", *map(str, operands)]
 
     def env(self, name):
-        return self.hosts[name].flow_env(DB, self.pg.secret)
+        return self.hosts[name].socket_env(DB, self.pg.secret)
 
     def start(self, name, operation, *operands, tag=None):
         host = self.hosts[name]

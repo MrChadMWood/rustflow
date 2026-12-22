@@ -457,16 +457,26 @@ def journey(root, wheel):
         wait_for("c_slow to start", lambda: ran("c_slow-started"))
         cancelled = run_flow("deploy", "cancel", "--run-id", "cancelled")
         require(cancelled["found"] and cancelled["run"] == "cancelled", f"cancel: {cancelled}")
+        require(cancelled["tasks"] == {"c_after": "cancelled_before_dispatch",
+                                       "c_slow": "held_for_recovery"}, f"cancel: {cancelled}")
+        # The running body is stopped at its next renewal.
+        body = int(next(marks.glob("c_slow-started.*")).name.rsplit(".", 1)[1])
+        wait_for("the cancelled body to stop", lambda: not Path(f"/proc/{body}").exists())
         report = wait_for("the cancelled run", lambda: settled("cancelled"))
-        require(report["state"] in ("cancelled", "blocked"), f"cancelled run: {report}")
-        time.sleep(2)
+        require(report["state"] == "blocked", f"cancelled run: {report}")
         require(not ran("c_slow") and not ran("c_after"),
                 "a cancelled body finished or its successor started")
         run_flow("deploy", "cancel", "--run-id", "nonesuch", code=1)
-        print(f"cancel: {cancelled['outcome']} ({cancelled['tasks']}); run {report['state']}")
-        if report["state"] == "blocked":
-            held = run_flow("recovery", "list")
-            require(any(h["run"] == "cancelled" for h in held["holds"]), f"holds: {held}")
+        # Its effects are unknown: an operator abandons the hold.
+        held = [h for h in run_flow("recovery", "list")["holds"] if h["run"] == "cancelled"]
+        require(len(held) == 1 and held[0]["task"] == "c_slow", f"holds: {held}")
+        run_flow("recovery", "resolve", "--run", "cancelled", "--task", "c_slow",
+                 "--epoch", str(held[0]["epoch"]), "--action", "abandon", "--actor", "operator",
+                 "--explanation", "the cancelled body was stopped before it wrote anything")
+        report = wait_for("the abandoned run", lambda: settled("cancelled"))
+        require(report["state"] == "cancelled", f"abandoned run: {report}")
+        print(f"cancel: {cancelled['tasks']}; the body stopped; abandoning the hold "
+              f"cancelled the run")
 
         h = start("node-h")
         submit("hold", "held")
