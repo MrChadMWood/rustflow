@@ -3885,8 +3885,6 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root=N
         raise ValueError("slot must be an ASCII named output identifier other than 'result'")
     if run_id is not None and not _native_key(run_id):
         raise ValueError("run_id must be a native run key")
-    if artifact_root is None and object_store is None:
-        raise ValueError("pass the run's artifact_root or object_store")
     file = _absolute_path(file, "FILE requires a nonempty path")
     stores = []
     if artifact_root is not None:

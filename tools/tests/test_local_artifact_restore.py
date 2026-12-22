@@ -69,7 +69,7 @@ class LocalArtifactRestore(unittest.TestCase):
                 input=None,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 check=False,
             )
             sdk_call = run.call_args
@@ -79,13 +79,55 @@ class LocalArtifactRestore(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), _REPORT)
             self.assertEqual(run.call_args_list, [sdk_call])
 
+    def test_engine_report_is_bound_to_requested_run_and_slot(self):
+        output = {"representation": "external", "digest": "sha256:" + "c" * 64}
+        report = {"version": 1, "route": "engine", "run": "nightly", "task": _TASK,
+                  "slot": "right", "found": "missing", "output": output}
+        kwargs = {"db": "db", "slot": "right", "run_id": "nightly", "object_store": "s3.json"}
+        with patch.object(local.subprocess, "run", return_value=_result(report)) as run:
+            self.assertEqual(local.restore_artifact(_TASK, "copy", **kwargs), report)
+        request = run.call_args.args[0]
+        self.assertEqual(request[request.index("--run") + 1], "nightly")
+        self.assertEqual(request[request.index("--object-store") + 1], str(Path.cwd() / "s3.json"))
+        for invalid in (
+            {**report, "run": "other"},
+            {**report, "slot": "left"},
+            {**report, "found": "replaced"},
+            {**report, "output": {**output, "representation": "inline"}},
+            {**report, "extra": True},
+        ):
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(local.subprocess, "run", return_value=_result(invalid)),
+                self.assertRaises(local.LocalCommandError),
+            ):
+                local.restore_artifact(_TASK, "copy", **kwargs)
+
+    def test_engine_refusal_code_is_reported_and_other_stderr_is_not(self):
+        for stderr, expected in (
+            (b"flow-local: ENGINE_ARTIFACT_RESTORE_MISMATCH: the copy differs\n",
+             "ENGINE_ARTIFACT_RESTORE_MISMATCH: the copy differs"),
+            (_PRIVATE.encode(), "no usable artifact restoration report"),
+        ):
+            failed = subprocess.CompletedProcess([], 1, b"", stderr)
+            with (
+                self.subTest(stderr=stderr),
+                patch.object(local.subprocess, "run", return_value=failed),
+                self.assertRaises(local.LocalCommandError) as error,
+            ):
+                local.restore_artifact(_TASK, "copy", "db", artifact_root="root")
+            self.assertIn(expected, str(error.exception))
+            self.assertNotIn(_PRIVATE, str(error.exception))
+
     def test_sdk_rejects_malformed_names_paths_and_backend_before_launch(self):
         with patch.object(local.subprocess, "run") as run:
             for task in (None, b"read", "", "-name", "with-dash", "K", "a" * 65):
                 with self.subTest(task=task), self.assertRaises(ValueError):
                     local.restore_artifact(task, "copy", "db", artifact_root="root")
             for key in ("file", "db", "artifact_root"):
-                for path in (None, 3, b"bytes", "", _PRIVATE + "\0"):
+                # Without either store the native command refuses the usage.
+                for path in ((3, b"bytes", "", _PRIVATE + "\0") if key == "artifact_root"
+                             else (None, 3, b"bytes", "", _PRIVATE + "\0")):
                     with self.subTest(key=key, path=path):
                         arguments = {"file": "copy", "db": "db", "artifact_root": "root"}
                         arguments[key] = path
