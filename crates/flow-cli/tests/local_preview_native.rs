@@ -1160,7 +1160,6 @@ fn postgres_rejects_nonlocal_configs_and_does_not_use_environment_defaults() {
         format!("host={host} hostaddr=127.0.0.1 user=u dbname=d password={secret} port={port}"),
         format!("host={host},127.0.0.1 user=u dbname=d password={secret} port={port}"),
         format!("host={host} host=127.0.0.1 user=u dbname=d password={secret} port={port}"),
-        format!("postgres://u:{secret}@127.0.0.1:{port}/d?host={host}"),
         format!("host={host},{host} user=u dbname=d password={secret}"),
         format!("host={host} user=u dbname=d password={secret} port=5432,{port}"),
         format!("host=relative user=u dbname=d password={secret}"),
@@ -1181,6 +1180,23 @@ fn postgres_rejects_nonlocal_configs_and_does_not_use_environment_defaults() {
                 .unwrap(),
         );
     }
+    // A URL is parsed by the shared transport, which names its own refusal
+    // and still never echoes the URL or its password.
+    let output = postgres_inspect()
+        .env(
+            "RUSTFLOW_POSTGRES_DSN",
+            format!("postgres://u:{secret}@127.0.0.1:{port}/d?host={host}"),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("flow-local: POSTGRES_URL: "), "{stderr}");
+    assert!(
+        !stderr.contains(secret) && !stderr.contains("127.0.0.1"),
+        "{stderr}"
+    );
     assert_postgres_refused(
         postgres_inspect()
             .env_remove("RUSTFLOW_POSTGRES_DSN")

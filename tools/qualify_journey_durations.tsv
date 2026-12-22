@@ -23,6 +23,7 @@ ordinary_named_fanout	92.095
 yaml-postgres-retry-safe-loss	91.486
 ordinary_objects	88.943
 ordinary_postgres_retry_safe_loss	88.745
+shared_deployment_workers	86.000
 postgres-ordinary_scalar_materialization	81.086
 postgres-control_all_done	78.39
 postgres-fault-paused-worker	77.621
@@ -39,7 +40,6 @@ postgres-ordinary_multi_materialization	62.144
 postgres-ordinary_materialization_dag	61.806
 ordinary_postgres_json	61.027
 ordinary_retry_budget	60.429
-shared_deployment_workers	60.000
 ordinary_rerun	59.514
 ordinary_restore_activation	57.899
 ordinary_postgres_rerun	56.149
@@ -55,7 +55,6 @@ ordinary_deadline	43.242
 postgres-ordinary_hold	41.836
 postgres-worked-case-orders-merge	41.396
 postgres-concurrent-kill	41.138
-shared_deployment_eligibility	40.000
 shared_deployment_isolated_nodes	40.000
 postgres-remote-destination	39.778
 yaml-sqlite-retry-safe-loss	38.561
@@ -128,6 +127,7 @@ postgres-ordinary_multi_repair	12.624
 ordinary_postgres_lifecycle	12.527
 s3-observation-route	12.496
 ordinary_environment	12.123
+shared_deployment_eligibility	12.000
 postgres-ordinary_resume	11.775
 grouped_inbox_delivery	11.489
 ordinary_multi_materialization	11.193
