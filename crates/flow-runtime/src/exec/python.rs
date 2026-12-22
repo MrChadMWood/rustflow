@@ -103,7 +103,10 @@ fn plan_codecs(plan: &PlanSpec) -> Result<HashMap<String, Value>, String> {
     for (contract, text) in &plan.codecs {
         let descriptor: Value = serde_json::from_str(text)
             .ok()
-            .filter(|value: &Value| value.is_object() && value.to_string() == *text)
+            .filter(|value: &Value| {
+                value.is_object()
+                    && serde_json::to_string(value).ok().as_deref() == Some(text.as_str())
+            })
             .ok_or("a codec descriptor of the plan is not canonical JSON")?;
         if codec_contract(text) != *contract {
             return Err("a codec descriptor of the plan does not match its contract".to_owned());

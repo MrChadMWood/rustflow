@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_repair, _local_worker, local
-from local_plan_check import admit_checks, assert_refused, assert_refused_or_raises
+from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_refused_or_raises
 
 
 _IMPORT = "from flow_sdk.local import task, RetryTask\n"
@@ -148,7 +148,6 @@ class LocalDeadlineSDK(unittest.TestCase):
             for command in (local.run, local.resume):
                 for db, kwargs, code in (
                     (None, {"postgres": True}, "POSTGRES_DEADLINE_WITH_RETRY"),
-                    (self.db, {"artifact_root": self.folder}, "DEADLINE_REQUEST_SCOPE"),
                     (self.db, {"placement": {
                         "profiles": {"worker": {}},
                         **({"expected_revision": 1} if command is local.resume else {}),
@@ -156,6 +155,9 @@ class LocalDeadlineSDK(unittest.TestCase):
                 ):
                     with self.subTest(command=command.__name__, kwargs=kwargs):
                         assert_refused(self, [code], command, self.source, db, **kwargs)
+                # Stage 3: a deadline plan with an artifact root runs on the engine.
+                with self.subTest(command=command.__name__, kwargs="artifact_root"):
+                    assert_admitted(self, command, self.source, self.db, artifact_root=self.folder)
             for operation, args, kwargs in (
                 (local.rerun, (self.source,), {"from_db": self.db, "tasks": ["join"], "dry_run": True}),
                 (local.resume_linked, (self.source, self.db), {}),

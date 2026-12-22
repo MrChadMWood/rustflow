@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_worker, local
 from local_plan_check import (
-    admit_checks, assert_cli_refused, assert_refused, refusing_native,
+    admit_checks, assert_admitted, assert_cli_refused, assert_refused, engine, refusing_native,
 )
 
 
@@ -423,8 +423,12 @@ class LocalYamlSDK(unittest.TestCase):
 
     def test_bounds_and_unsupported_options_refuse_before_execution(self):
         for execute in (local.run, local.resume):
+            # Stage 3: a YAML plan with an artifact root runs on the engine.
+            with self.subTest(execute=execute, args="artifact_root"):
+                assert_admitted(self, execute, self.source, self.db, yaml=self.yaml,
+                                artifact_root="ignored", other=self.native)
             for args in (
-                {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},
+                {"placement": {}}, {"workers": 3},
                 {"postgres": True}, {"placement": {"profiles": {"local": {}}}, "workers": 2},
             ):
                 with (
@@ -465,12 +469,14 @@ class LocalYamlSDK(unittest.TestCase):
                 self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, assets=["sales:daily"],
             )
         for verb in ("run", "resume"):
-            with self.subTest(verb=verb):
-                stderr = assert_cli_refused(self, ["YAML_STORAGE_MISMATCH"], [
-                    verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
-                    "--artifact-root", "private-path-not-in-output",
-                ], other=self.native)
-                self.assertNotIn("private-path-not-in-output", stderr)
+            # Stage 3: a YAML run or resume with an artifact root goes to the engine.
+            # (The CLI reports an unchecked request itself without a built engine.)
+            with self.subTest(verb=verb), redirect_stderr(io.StringIO()):
+                if engine() is not None:
+                    assert_admitted(self, _local_cli.main, [
+                        verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
+                        "--artifact-root", "private-path-not-in-output",
+                    ], other=self.native)
             with self.subTest(verb=verb), redirect_stderr(io.StringIO()) as error:
                 self.assertEqual(_local_cli.main([
                     verb, str(self.source), "--yaml", str(self.yaml),

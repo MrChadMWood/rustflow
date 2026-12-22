@@ -940,8 +940,11 @@ pub(crate) fn plan_check(
     let mut request = check_request(args.into_iter())?;
     request.yaml = yaml;
     request.config = config;
-    // Every run/resume of a plan without legacy facets goes to the engine.
-    let routes = matches!(request.command, Command::Run | Command::Resume);
+    // Every run/resume of a plan without legacy facets goes to the engine;
+    // `--expect-incarnation` is read only by an old route (the engine refuses
+    // it as usage), so such a request keeps the old routes' rows.
+    let routes =
+        matches!(request.command, Command::Run | Command::Resume) && !request.expected_incarnation;
     let postgres = request.postgres;
     let mut structure = Vec::new();
     let mut found = Plan::check_request(

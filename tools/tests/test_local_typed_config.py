@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from flow_sdk import local
 from flow_sdk.local_config import ConfigSnapshot
-from local_plan_check import admit_checks, assert_refused
+from local_plan_check import admit_checks, assert_admitted, assert_refused
 
 SOURCE = """\
 from flow_sdk.local import task
@@ -120,11 +120,15 @@ class TypedConfig(unittest.TestCase):
     def test_public_refusals_before_native(self):
         # Every route refusal is a native admission-table row, checked before launch.
         cases = (
-            ({"artifact_root": None}, "CONFIG_REQUEST_SCOPE"),
-            ({"db": None, "postgres": True}, "CONFIG_REQUEST_SCOPE"),
             ({"placement": {"profiles": {"local": {}}}}, "CONFIG_WITH_PLACEMENT"),
         )
         for method in (local.run, local.resume):
+            # Stage 3: the execution engine takes a configuration without an
+            # artifact root and on PostgreSQL.
+            for fields in ({"artifact_root": None}, {"db": None, "postgres": True}):
+                with self.subTest(method=method.__name__, fields=fields):
+                    kwargs = {"db": self.db, "artifact_root": self.cas, **fields}
+                    assert_admitted(self, method, self.source, config=self.snapshot, **kwargs)
             for fields, code in cases:
                 with self.subTest(method=method.__name__, fields=fields):
                     kwargs = {"db": self.db, "artifact_root": self.cas, **fields}

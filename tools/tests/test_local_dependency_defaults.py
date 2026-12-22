@@ -321,9 +321,10 @@ def count_orders(rows: list[dict] = captured.output) -> int:
         artifacts = Path(self.tmp) / "cas"
         artifacts.mkdir(mode=0o700)
         # The SDK form of `flow run dag.py --db run.db --artifact-root cas`
-        # (the CLI streams the native report to the process's stdout).
+        # (the CLI streams the engine report to the process's stdout).
         report = local.run(source, Path(self.tmp) / "run.db", artifact_root=artifacts)
-        self.assertEqual(report["tasks"]["captured"]["status"], "succeeded", report)
+        self.assertEqual(report["route"], "engine", report)
+        self.assertEqual(report["tasks"]["captured"]["state"], "succeeded", report)
         self.assertEqual(report["tasks"]["count_orders"]["value"], 5, report)
 
     def test_engine_run_and_tolerant_join_receive_value_and_none(self):

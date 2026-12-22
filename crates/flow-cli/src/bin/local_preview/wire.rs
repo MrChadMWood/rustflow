@@ -427,10 +427,15 @@ fn unique_inputs<'de, D: Deserializer<'de>>(
     unique_map(d, MAX_PREDECESSORS)
 }
 
+/// Named output slots of one task: the execution engine's
+/// `PlanLimits::max_output_slots`. The frozen named route still takes only
+/// its two stock slots (`named_graph`).
+const MAX_NAMED_OUTPUTS: usize = 64;
+
 fn named_codecs<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<BTreeMap<String, ObjectCodec>, D::Error> {
-    unique_map::<_, Object<ObjectCodec>>(d, 2).map(|map| {
+    unique_map::<_, Object<ObjectCodec>>(d, MAX_NAMED_OUTPUTS).map(|map| {
         map.into_iter()
             .map(|(key, Object(codec))| (key, codec))
             .collect()
@@ -2874,6 +2879,27 @@ mod tests {
         assert!(Plan::read_ordinary_sqlite(unconfigured.as_bytes()).is_err());
         let unpinned = custom.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
         assert!(Plan::read_ordinary_postgres(unpinned.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_task_names_up_to_the_engine_slot_limit() {
+        let frame = |slots: usize| {
+            let outputs: serde_json::Map<_, _> = (0..slots)
+                .map(|slot| {
+                    let codec = serde_json::json!({"id": "json", "version": 1, "max_bytes": 64});
+                    (format!("s{slot}"), codec)
+                })
+                .collect();
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1, "source": "...",
+                "tasks": [{"name": "split", "inputs": {}, "named_outputs": outputs}],
+            }))
+            .unwrap()
+        };
+        let three = Plan::parse(&frame(3)[..]).unwrap();
+        assert_eq!(three.tasks[0].named_outputs.len(), 3);
+        assert!(Plan::parse(&frame(MAX_NAMED_OUTPUTS)[..]).is_ok());
+        assert!(Plan::parse(&frame(MAX_NAMED_OUTPUTS + 1)[..]).is_err());
     }
 
     #[test]
