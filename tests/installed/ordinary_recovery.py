@@ -173,42 +173,6 @@ class Case:
         return json.loads(out)
 
 
-def probe_live_source_authority(case, probe, deployment, attempt, *, db=None,
-                                 test="activated_copy_refuses_live_source_authority",
-                                 marker="Live source authority refused on active target:"):
-    fence = {
-        "deployment": {
-            "namespace": deployment["namespace"],
-            "incarnation": deployment["incarnation"],
-        },
-        "invocation": {key: attempt[key] for key in ("run", "revision", "task")},
-        "worker_incarnation": attempt["worker"],
-        "attempt": attempt["id"],
-        "epoch": attempt["epoch"],
-    }
-    output = case.pg.command(
-        "native live-source authority refusal on the activated target",
-        [probe, "--ignored", "--exact", "--nocapture", test],
-        env={
-            **case.pg.env,
-            "RUSTFLOW_TEST_P21_TARGET":
-                case.env_for(case.target if db is None else db)["RUSTFLOW_POSTGRES_DSN"],
-            "RUSTFLOW_TEST_POSTGRES_SOCKET": str(case.pg.socket_file),
-            "RUSTFLOW_TEST_P21_LIVE_FENCE": json.dumps(fence),
-        },
-        timeout=10,
-    )
-    require(marker in output, f"native probe {test} did not run")
-    print(output, end="", flush=True)
-
-
-# A plain plan runs on the execution engine, with or without an artifact
-# root: its deployment is restored with `flow restore
-# status|deactivate|copy|validate|activate` and its run continues with
-# `flow resume --run-id`. In the linked case the parent run keeps its
-# producer's value in the artifact root and a linked run in the same
-# deployment binds it by receipt; validation verifies those bytes in the
-# given store, and `flow artifact-restore` puts back an exact copy.
 RUN = "recovery"
 LINKED_PARENT = "parent"
 STATUS = {"version", "route", "namespace", "incarnation", "active"}
@@ -540,6 +504,7 @@ def check_engine_live_source(case):
     its body and never reports a result. The copy settles the attempt the
     runner held as a durable hold, and nothing changes either deployment."""
     source, target, cwd = case.source, case.target, case.cwd
+    case.bindings = {}  # An unlinked run.
     release = cwd / "release"
     (cwd / "hold-mode").touch()
     launch = [case.flow, "run", case.dag, *case.storage(source), "--workers", "1",
@@ -667,105 +632,94 @@ def reload_in_place(journey, name):
     )
 
 
-def check_live_backup_restore(case, probe):
-    # R32-P21/R32-I: restore a backup of an ACTIVE database while the original
-    # runner survives. The reload must come up inactive without operator
-    # staging, refuse the surviving runner and old-incarnation processes,
-    # require explicit fencing and validation, and activate only under a
-    # fresh incarnation that the survivor cannot present.
+def check_engine_live_backup(case):
+    """R32-P21/R32-I on the engine: a backup of the ACTIVE source is loaded in
+    place while its runner survives. Dropping the database ends the
+    survivor's session, so it stops without a result and the reload keeps
+    its admitted attempt running. The reload is fenced, validated without
+    author code and activated under a fresh incarnation that settles the
+    survivor's attempt as a hold; continuation runs only the queued work.
+
+    The engine does not bind a deployment to its physical database: the
+    reload comes up active under the original incarnation, where the old
+    route's reload came up inactive (recorded in the lane's differences)."""
     db, cwd = case.source, case.cwd
+    case.bindings = {}  # An unlinked run.
     release = cwd / "release"
-
-    def attempt_row():
-        return json.loads(case.pg.sql(db, """
-            SELECT to_jsonb(a) FROM flow_native_v1.attempt a WHERE task = 'x_hold'
-        """))
-
     (cwd / "hold-mode").touch()
-    launch = [case.flow, "run", case.dag, "--postgres", "--workers", "1"]
+    launch = [case.flow, "run", case.dag, *case.storage(db), "--workers", "1", "--run-id", RUN]
     exact = case.dag.read_bytes()
+    effects = {"a_accepted": 1, "producer": 1, "x_hold": 1}
     with subprocess.Popen(
         launch, cwd=cwd, env=case.env_for(db),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as incumbent:
         try:
             wait_for(cwd / "x_hold.effect", incumbent)
-            active = case.recovery("status", db)
+            active = restore(case, "status", db)
             old = active["incarnation"]
             require(active["active"], "the original deployment was not active")
-            live = attempt_row()
-            require(live["state"] == "active", "the original attempt was not live")
-            original_report = case.inspect(db)
-            original_facts = case.facts(db)
+            live = engine_attempt(case, db)
+            require(live["state"] == "running", f"the original attempt was not live: {live}")
+            original = engine_inspect(case, db)
+            original_facts = engine_facts(case, db)
             reload_in_place(case.pg, db)
-            inactive = {**active, "active": False}
-            require(case.recovery("status", db) == inactive,
-                    "the reloaded live backup did not come up inactive")
-            require(attempt_row() == live, "reload changed the copied live attempt")
-            require(case.inspect(db) == original_report and case.facts(db) == original_facts,
-                    "reload changed retained history or receipts")
-            reloaded = case.snapshot(db)
-            imported = case.imports.read_bytes()
-            effects = {"a_accepted": 1, "producer": 1, "x_hold": 1}
-            check_effects(cwd, effects)
-            # A separate old-configuration node process against the restore.
-            case.resume(db, code=2)
-            if probe:
-                probe_live_source_authority(
-                    case, probe, active, live, db=db,
-                    test="restored_live_backup_refuses_original_authority",
-                    marker="Live backup authority refused on inactive restore:")
-            require(case.snapshot(db) == reloaded, "stale authority changed the restore")
-            require(case.imports.read_bytes() == imported, "refused node imported task source")
-            check_effects(cwd, effects)
-            # Validation and activation need explicit fencing of the copied flag.
-            case.recovery("validate", db, old, code=2)
-            case.recovery("activate", db, old, code=2)
-            require(case.snapshot(db) == reloaded, "refused recovery changed the restore")
-            require(case.recovery("deactivate", db, old) == inactive,
-                    "fencing the restore changed its identity")
-            held = {**live, "state": "held"}
-            require(attempt_row() == held, "fencing did not hold the copied live attempt")
-            case.dag.unlink()  # Recovery never loads author code.
-            require(case.recovery("validate", db, old) == inactive, "restore failed validation")
-            new = case.recovery("activate", db, old)
-            require(new["active"] and new["namespace"] == active["namespace"]
-                    and new["incarnation"] != old, "activation reused the original incarnation")
-            require(case.recovery("status", db) == new, "activation was not durable")
-            require(attempt_row() == held, "activation changed the original attempt")
-            case.recovery("activate", db, old, code=2)
-            activated = case.snapshot(db)
-            if probe:
-                probe_live_source_authority(case, probe, active, live, db=db)
-            require(case.snapshot(db) == activated, "stale authority changed the activated restore")
+            require(restore(case, "status", db) == active,
+                    "the reload changed the deployment identity")
+            # The survivor's session ended with the dropped database.
+            release.touch()
+            stdout, stderr = incumbent.communicate(timeout=30)
         finally:
             release.touch()
-            try:
-                stdout, stderr = incumbent.communicate(timeout=12)
-            except subprocess.TimeoutExpired:
+            if incumbent.poll() is None:
                 incumbent.kill()
                 incumbent.communicate()
-                raise
-        require(incumbent.returncode != 0,
-                f"surviving runner unexpectedly succeeded: {stdout}\n{stderr}")
-
-    require(case.snapshot(db) == activated,
-            "the surviving runner changed the activated restore")
+    require(incumbent.returncode == 2 and not stdout.strip()
+            and "ENGINE_EXECUTION" in stderr,
+            f"the survivor did not stop with its session: {incumbent.returncode} {stderr}")
+    require(engine_attempt(case, db) == live, "the survivor changed the reloaded attempt")
+    require(engine_inspect(case, db) == original and engine_facts(case, db) == original_facts,
+            "the reload changed retained history or receipts")
+    check_effects(cwd, effects)
+    # Validation and activation need explicit fencing of the copied flag.
+    restore(case, "validate", db, old, code=2, error="RESTORE_ACTIVE")
+    inactive = {**active, "active": False}
+    require(restore(case, "deactivate", db, old) == inactive,
+            "fencing the reload changed its identity")
+    reloaded = case.snapshot(db)
+    imported = case.imports.read_bytes()
+    engine_resume(case, db, code=2)  # A separate old-configuration process.
+    require(case.snapshot(db) == reloaded, "a refused process changed the reload")
+    require(case.imports.read_bytes() == imported, "refused node imported task source")
+    case.dag.unlink()  # Recovery never loads author code.
+    validated = restore(case, "validate", db, old)
+    require(status_of(validated) == inactive and validated["problems"] == [],
+            "the reload failed validation")
+    new = restore(case, "activate", db, old)
+    require(new["active"] and new["namespace"] == active["namespace"]
+            and new["incarnation"] != old, "activation reused the original incarnation")
+    require([(row["run"], row["task"]) for row in new["recovered"]] == [(RUN, "x_hold")],
+            f"activation did not settle the survivor's attempt: {new['recovered']}")
+    restore(case, "activate", db, old, code=2)
+    held = engine_attempt(case, db)
+    require({k: v for k, v in held.items() if k != "state"}
+            == {k: v for k, v in live.items() if k != "state"}
+            and held["state"] != "running",
+            "activation did not settle the original attempt in place")
     case.dag.write_bytes(exact)
-    continued = case.resume(db, code=1)
+    continued = engine_resume(case, db, code=1)
     check_report(json.dumps(continued), {
         "a_accepted": ACCEPTED, "producer": ("succeeded", 9),
         "x_hold": HELD, "z_consumer": CONSUMED,
     })
-    receipts = original_facts[3]
-    final = case.facts(db)[3]
+    receipts = original_facts[2]
+    final = engine_facts(case, db)[2]
     require(final.keys() == receipts.keys() | {"z_consumer"}
             and all(final[task] == receipt for task, receipt in receipts.items()),
-            "the activated restore changed original receipts or accepted the held attempt")
-    require(attempt_row() == held, "continuation changed the held attempt")
-    late = 1 if (cwd / "late_return.effect").exists() else 0
-    check_effects(cwd, {"a_accepted": 1, "producer": 1, "x_hold": 1,
-                        "z_consumer": 1, **({"late_return": 1} if late else {})})
+            "the activated reload changed original receipts or accepted the held attempt")
+    require(engine_attempt(case, db) == held, "continuation changed the held attempt")
+    require(not (cwd / "late_return.effect").exists(), "the survivor's body returned")
+    check_effects(cwd, {**effects, "z_consumer": 1})
 
 
 def main():
@@ -782,21 +736,11 @@ def main():
     parser.add_argument("--live-backup", action="store_true",
                         help="reload a backup of the active PostgreSQL source in place "
                              "while its runner survives")
-    parser.add_argument("--stale-fence-probe", type=Path,
-                        help="exact-cut local_preview_postgres test executable for "
-                             "--live-backup")
     args = parser.parse_args()
     if args.live_backup and not args.postgres:
         parser.error("--live-backup requires --postgres")
-    if args.stale_fence_probe and not args.postgres:
-        parser.error("--stale-fence-probe requires --postgres")
     if args.live_source and args.live_backup:
         parser.error("choose one of --live-source and --live-backup")
-    if args.stale_fence_probe and not args.live_backup:
-        # The probe presents a recovery-* deployment fence. An engine run is
-        # fenced by deactivation itself: the journey checks that its runner
-        # stops with the refusal and writes nothing.
-        parser.error("--stale-fence-probe requires --live-backup")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -804,7 +748,6 @@ def main():
         parser.error("provide an existing .whl file outside this checkout")
     backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
-        probe = args.stale_fence_probe.resolve(strict=True) if args.stale_fence_probe else None
         with tempfile.TemporaryDirectory(prefix="rf-recovery-") as tmp:
             root = Path(tmp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
@@ -825,9 +768,7 @@ def main():
                 live = args.live_source or args.live_backup
                 with pg.server(args.image, persistent=not live) as version:
                     if args.live_backup:
-                        check_live_backup_restore(
-                            Case(root, flow, pg.env, pg, linked=False), probe
-                        )
+                        check_engine_live_backup(Case(root, flow, pg.env, pg, linked=False))
                     elif args.live_source:
                         check_engine_live_source(Case(root, flow, pg.env, pg, linked=False))
                     else:
