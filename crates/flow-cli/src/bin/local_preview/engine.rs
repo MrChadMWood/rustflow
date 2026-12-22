@@ -734,6 +734,29 @@ pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteSt
     flow_store::v2::SqliteStore::open(path).map_err(store_error)
 }
 
+/// Whether the target holds an old route's deployment and no
+/// execution-engine deployment. Read only.
+fn old_route_store(target: &Target) -> Result<bool> {
+    match target {
+        Target::Sqlite(path) => Ok(path.exists()
+            && matches!(
+                flow_store::v2::SqliteStore::open_read_only(path),
+                Err(StoreError::Format { .. })
+            )),
+        Target::Postgres(endpoint) => {
+            let row = endpoint
+                .connect_engine(true)?
+                .query_one(
+                    "SELECT to_regnamespace('flow_native_v1') IS NOT NULL \
+                     AND to_regclass(quote_ident($1) || '.deployment') IS NULL",
+                    &[&SCHEMA],
+                )
+                .map_err(|_| Error::Postgres)?;
+            Ok(row.get(0))
+        }
+    }
+}
+
 pub fn open_postgres(
     endpoint: &SocketEndpoint,
     create: bool,
@@ -748,6 +771,18 @@ pub fn open_postgres(
         Err(StoreError::Format { found })
             if create && found.starts_with("no execution deployment") =>
         {
+            // A database an old route deployed in is not given a second,
+            // execution-engine deployment beside it.
+            let old: bool = endpoint
+                .connect_engine(false)?
+                .query_one("SELECT to_regnamespace('flow_native_v1') IS NOT NULL", &[])
+                .map_err(|_| Error::Postgres)?
+                .get(0);
+            if old {
+                return Err(store_error(StoreError::Format {
+                    found: "an old-route deployment in PostgreSQL schema flow_native_v1".to_owned(),
+                }));
+            }
             match PostgresStore::initialize(endpoint.connect_engine(false)?, SCHEMA, NAMESPACE) {
                 Ok(store) => Ok(store.reconnecting(endpoint.engine_connector())),
                 // A concurrent first run created it: open what it created.
@@ -967,6 +1002,10 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
                 if verb == "rerun" && pair[0] == "--from-db" {
                     return Err(linked_rerun_form(args, path, &mut engine));
                 }
+                if let Some(form) = replacement_form(args, &path.display().to_string(), &mut engine)
+                {
+                    return Err(form);
+                }
                 return refusal();
             }
         }
@@ -986,10 +1025,82 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
             )
             .map(|row| (row.get::<_, bool>(0), row.get::<_, bool>(1)));
         if let Ok((true, false)) = schemas {
-            return refusal();
+            return Err(recovery_form(args, "this PostgreSQL database")
+                .unwrap_or_else(|| refusal().unwrap_err()));
         }
     }
     Ok(())
+}
+
+/// The refusal of an older command form that has an exact execution-engine
+/// command, naming that command, or `None` when the form has none.
+///
+/// `recovery-status|deactivate|copy|validate|activate` become `restore
+/// VERB` with the same deployment, target and expected incarnation (the
+/// store options only where `restore` verifies values). `resume-linked`
+/// becomes `resume --run-id RUN`: an engine linked run lives beside its
+/// parent in the same deployment and continues like any other run.
+fn replacement_form<S: Store>(
+    args: &[OsString],
+    location: &str,
+    engine: &mut Engine<S>,
+) -> Option<Error> {
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("resume-linked") => {
+            let run = match all_runs(engine).ok().as_deref() {
+                Some([only]) => only.run.clone(),
+                _ => "RUN".to_owned(),
+            };
+            let mut command = format!("flow resume SOURCE --db {location}");
+            push_options(&mut command, args, &["--artifact-root", "--object-store"]);
+            Some(Error::Engine(format!(
+                "ENGINE_RESUME_FORM: {location} is an execution-engine deployment; a linked \
+                 run continues in its parent's deployment by name. Run: {command} --run-id {run}; \
+                 nothing was written"
+            )))
+        }
+        _ => recovery_form(args, location),
+    }
+}
+
+/// `recovery-VERB` against an engine deployment, naming `restore VERB`.
+fn recovery_form(args: &[OsString], location: &str) -> Option<Error> {
+    let verb = args.first()?.to_str()?.strip_prefix("recovery-")?;
+    let kept: &[&str] = match verb {
+        "status" => &["--db"],
+        "deactivate" => &["--db", "--expect-incarnation"],
+        "copy" => &["--db", "--target-db", "--expect-incarnation"],
+        "validate" | "activate" => &[
+            "--db",
+            "--expect-incarnation",
+            "--artifact-root",
+            "--object-store",
+        ],
+        _ => return None,
+    };
+    let mut command = format!("flow restore {verb}");
+    if args.iter().any(|arg| arg == "--postgres") {
+        command.push_str(" --postgres");
+    }
+    push_options(&mut command, args, kept);
+    Some(Error::Engine(format!(
+        "ENGINE_RECOVERY_FORM: {location} is an execution-engine deployment, restored with \
+         `flow restore` (its validation verifies stored values). Run: {command}; nothing was \
+         written"
+    )))
+}
+
+/// Append each `--flag VALUE` of `args` whose flag is in `kept`, in order.
+fn push_options(command: &mut String, args: &[OsString], kept: &[&str]) {
+    let mut args = args.iter().skip(1);
+    while let Some(flag) = args.next() {
+        let flag = flag.to_str().unwrap_or_default();
+        if kept.contains(&flag)
+            && let Some(value) = args.next()
+        {
+            command.push_str(&format!(" {flag} {}", value.to_string_lossy()));
+        }
+    }
 }
 
 /// The refusal of the route-based `rerun --from-db PARENT --task ...
@@ -1471,8 +1582,10 @@ fn execute(
 ) -> Result<Outcome> {
     let args: Vec<OsString> = args.collect();
     let explicit = requested(&args);
-    // Flags only an old route reads (`--expect-incarnation ID`) hand a plan
-    // with legacy facets back unchanged; on the engine they are usage errors.
+    // Flags only an old route reads (`--expect-incarnation ID`, a first run
+    // pinned to a `provision-postgres` deployment) hand the plan back to the
+    // old route unchanged, with or without legacy facets: the engine has no
+    // provisioned admission. With engine-only bounds they are usage errors.
     let old_route_only = args
         .iter()
         .any(|arg| OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")));
@@ -1527,11 +1640,18 @@ fn execute(
         facets = legacy_facets(plan, postgres);
         facets.is_empty()
     });
+    let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
+        && options
+            .stop_after_attempts
+            .is_none_or(|attempts| attempts == 1);
+    if old_route_only && routed.is_ok() {
+        return if !explicit && old_bounds {
+            Ok(Outcome::Legacy(raw))
+        } else {
+            Err(Error::Usage)
+        };
+    }
     if !facets.is_empty() {
-        let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
-            && options
-                .stop_after_attempts
-                .is_none_or(|attempts| attempts == 1);
         if !explicit && old_bounds {
             return Ok(Outcome::Legacy(raw));
         }
@@ -1547,14 +1667,17 @@ fn execute(
         )));
     }
     let (plan, _) = routed?;
-    if old_route_only {
-        return Err(Error::Usage);
-    }
     // Refused before anything is written or any endpoint is configured: a
     // codec the trust policy forbids, and a configured store this command
     // cannot use.
     refuse_untrusted(&plan, options.storage.trusted)?;
     let target = Target::from_backend(options.sqlite, postgres)?;
+    // A store an old route wrote (for example by a first run pinned to a
+    // provisioned deployment) is that route's to continue or refuse, with
+    // its own rows; the engine never converts it, and nothing is opened here.
+    if !explicit && old_bounds && old_route_store(&target)? {
+        return Ok(Outcome::Legacy(raw));
+    }
     let python = options.python.as_deref().ok_or(Error::Usage)?;
     let artifacts = options.storage.stores()?;
     // The wire declarations must be exactly the source's, as on every route.

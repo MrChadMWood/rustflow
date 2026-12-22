@@ -3457,7 +3457,7 @@ def _engine_failure(result, what):
     line = (result.stderr or b"").decode("ascii", errors="replace").strip()
     match = re.fullmatch(
         r"flow-local: ((?:ENGINE_[A-Z_]{1,40}|TRUST_POLICY_FORBIDS_CODEC|ARTIFACTS_UNREACHABLE)"
-        r": [ -~]{1,480})",
+        r": [ -~]{1,960})",
         line,
     )
     if match:
@@ -5619,8 +5619,14 @@ def _recovery(
         if provision or command in ("recovery-deactivate", "recovery-copy", "recovery-activate")
         else ""
     )
-    result = _native((args, None), capture=True)
+    result = _native((args, None), capture=True, diagnostic=True)
     if result.returncode != 0:
+        # An execution-engine deployment refuses this form before it reads
+        # or writes anything and names its `flow restore` command, which
+        # this function then runs with the same arguments.
+        refusal = _engine_failure(result, f"{command} report")
+        if str(refusal).startswith("ENGINE_RECOVERY_FORM:") and not provision:
+            return _engine_restore(command.removeprefix("recovery-"), args[1:])
         raise LocalCommandError(
             f"local engine exited with status {result.returncode}; "
             f"no usable {command} report{unknown}"
@@ -5662,6 +5668,46 @@ def _recovery(
     return report
 
 
+def _engine_restore(verb, args):
+    """`flow-local restore VERB` with the backend, pin and store arguments
+    of the older recovery form, on an execution-engine deployment."""
+    keep = {"--db", "--postgres", "--expect-incarnation"}
+    if verb == "copy":
+        keep.add("--target-db")
+    if verb in ("validate", "activate"):
+        keep.update(("--artifact-root", "--object-store"))
+    request, index = ["restore", verb], 0
+    while index < len(args):
+        flag = args[index]
+        takes = flag != "--postgres"
+        if flag in keep:
+            request.extend(args[index:index + 1 + takes])
+        index += 1 + takes
+    result = _native((request, None), capture=True, diagnostic=True)
+    if result.returncode not in (0, 1):
+        raise _engine_failure(result, f"restore {verb} report")
+    try:
+        report = _decode(result.stdout)
+        if (
+            type(report) is not dict
+            or not _version_one(report)
+            or report.get("route") != "engine"
+            or type(report.get("active")) is not bool
+            or not _native_key(report.get("incarnation"))
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError(f"local engine returned an invalid restore {verb} report") from None
+    if result.returncode == 1:
+        problems = report.get("problems")
+        if type(problems) is not list or not problems:
+            raise LocalCommandError(f"local engine returned an invalid restore {verb} report")
+        raise LocalCommandError(
+            f"restore {verb} found {len(problems)} problem(s): " + "; ".join(map(str, problems))
+        )
+    return report
+
+
 def provision_postgres(artifact_root):
     """Provision a dedicated empty socket-only PostgreSQL database for its first JSON run."""
     if artifact_root is None:
@@ -5670,7 +5716,13 @@ def provision_postgres(artifact_root):
 
 
 def recovery_status(db=None, *, postgres=False):
-    """Read the existing deployment's version-1 namespace, incarnation and active state."""
+    """Read the existing deployment's version-1 namespace, incarnation and active state.
+
+    On an execution-engine deployment each ``recovery_*`` function runs the
+    matching ``flow restore`` verb with the same arguments and returns its
+    report (``"route": "engine"``). Engine validation verifies every stored
+    value; a problem raises LocalCommandError naming it.
+    """
     return _recovery("recovery-status", db, postgres=postgres)
 
 
@@ -5842,8 +5894,14 @@ def resume_linked(
         artifact_root=artifact_root,
         max_attempts=max_attempts,
     )
+    result = _native(request, capture=True, diagnostic=True)
+    if result.returncode == 2:
+        # An execution-engine deployment names its `flow resume --run-id`.
+        refusal = _engine_failure(result, "report")
+        if str(refusal).startswith("ENGINE_RESUME_FORM:"):
+            raise refusal
     return _report(
-        _native(request, capture=True),
+        result,
         running=True,
         require_rerun=True,
         allow_artifacts=artifact_root is not None,

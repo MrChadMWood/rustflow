@@ -89,7 +89,8 @@ class LocalRecovery(unittest.TestCase):
                 input=None,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                # Captured to recognize an execution-engine refusal by name.
+                stderr=subprocess.PIPE,
                 check=False,
             )
             sdk_call = run.call_args
@@ -196,6 +197,38 @@ class LocalRecovery(unittest.TestCase):
                     call()
                 self.assertNotIn(_PRIVATE, str(error.exception))
                 run.assert_called_once()
+
+    def test_engine_deployment_runs_the_matching_restore_verb(self):
+        refusal = subprocess.CompletedProcess(
+            [], 2, b"", b"flow-local: ENGINE_RECOVERY_FORM: the store is an execution-engine "
+            b"deployment, restored with `flow restore`. Run: flow restore validate; nothing was written",
+        )
+        engine = {**_INACTIVE, "route": "engine", "cutoffs": [], "problems": []}
+        root = ["--artifact-root", str(_ROOT)]
+        with patch.object(local.subprocess, "run", side_effect=[refusal, _result(engine)]) as run:
+            self.assertEqual(local.recovery_validate(_OLD, _DB, artifact_root=_ROOT), engine)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(
+            run.call_args.args[0],
+            [local._NATIVE, "restore", "validate", "--db", str(Path.cwd() / _DB),
+             "--expect-incarnation", _OLD, *root],
+        )
+        # Validation problems are an error that names each of them.
+        damaged = _result({**engine, "problems": ["producer: missing object"]}, status=1)
+        with (
+            patch.object(local.subprocess, "run", side_effect=[refusal, damaged]),
+            self.assertRaisesRegex(local.LocalCommandError, "1 problem.*producer: missing object"),
+        ):
+            local.recovery_validate(_OLD, _DB, artifact_root=_ROOT)
+        # An engine refusal of the restore verb itself is reported by name.
+        refused = subprocess.CompletedProcess(
+            [], 2, b"", b"flow-local: ENGINE_RESTORE_INCARNATION: wrong incarnation; nothing was written",
+        )
+        with (
+            patch.object(local.subprocess, "run", side_effect=[refusal, refused]),
+            self.assertRaisesRegex(local.LocalCommandError, "ENGINE_RESTORE_INCARNATION"),
+        ):
+            local.recovery_validate(_OLD, _DB)
 
     def test_validate_rejects_active_and_mismatched_incarnations(self):
         for report in ({**_INACTIVE, "active": True}, {**_INACTIVE, "incarnation": _NEW}):

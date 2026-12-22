@@ -511,6 +511,20 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
         Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, held.as_bytes()),
         _ => panic!("legacy"),
     }
+    // A first run pinned to a provisioned deployment is admitted only by the
+    // old route, so even a plain plan goes back with it; with engine-only
+    // bounds the pin is a usage error.
+    let mut pinned = RUN.to_vec();
+    pinned.extend(["--expect-incarnation", "provisioned"]);
+    match dispatch(args(&pinned, &db), raw.as_bytes(), None) {
+        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, raw.as_bytes()),
+        _ => panic!("a pinned first run stayed on the engine"),
+    }
+    pinned.extend(["--slots", "0"]);
+    assert!(matches!(
+        dispatch(args(&pinned, &db), raw.as_bytes(), None),
+        Err(Error::Usage)
+    ));
     // A pickle codec runs only under the trust policy: refused before
     // anything is written, and admitted with --trust-codecs.
     let pickled = frame(&[
@@ -526,6 +540,86 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
     words.push("--trust-codecs");
     let (submitted, _) = reply(dispatch(args(&words, &fresh), pickled.as_bytes(), None));
     assert_eq!(submitted["tasks"]["a"]["state"], "ready");
+}
+
+#[test]
+fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
+    let scratch = Scratch::new("forms");
+    let db = scratch.db();
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "0"]);
+    reply(dispatch(args(&words, &db), frame(&CHAIN).as_bytes(), None));
+    let before = std::fs::read(&db).unwrap();
+    let path = db.display().to_string();
+    let target = scratch.0.join("copy.sqlite");
+    let target = target.to_str().unwrap();
+    let refused = |words: &[&str]| -> String {
+        let all: Vec<OsString> = words.iter().map(OsString::from).collect();
+        match refuse_engine_store(&all) {
+            Err(Error::Engine(message)) => message,
+            other => panic!("{words:?}: {other:?}"),
+        }
+    };
+    for (old, restore) in [
+        (
+            vec!["recovery-status", "--db", &path],
+            format!("flow restore status --db {path};"),
+        ),
+        (
+            vec![
+                "recovery-deactivate",
+                "--db",
+                &path,
+                "--expect-incarnation",
+                "i",
+            ],
+            format!("flow restore deactivate --db {path} --expect-incarnation i;"),
+        ),
+        (
+            vec![
+                "recovery-copy",
+                "--db",
+                &path,
+                "--target-db",
+                target,
+                "--expect-incarnation",
+                "i",
+                "--artifact-root",
+                "/cas",
+            ],
+            format!("flow restore copy --db {path} --target-db {target} --expect-incarnation i;"),
+        ),
+        (
+            vec![
+                "recovery-activate",
+                "--db",
+                &path,
+                "--expect-incarnation",
+                "i",
+                "--artifact-root",
+                "/cas",
+            ],
+            format!(
+                "flow restore activate --db {path} --expect-incarnation i --artifact-root /cas;"
+            ),
+        ),
+    ] {
+        let message = refused(&old);
+        assert!(message.starts_with("ENGINE_RECOVERY_FORM: "), "{message}");
+        assert!(message.contains(&format!("Run: {restore}")), "{message}");
+    }
+    let message = refused(&["resume-linked", "--db", &path, "--artifact-root", "/cas"]);
+    assert!(message.starts_with("ENGINE_RESUME_FORM: "), "{message}");
+    assert!(
+        message.contains(&format!(
+            "Run: flow resume SOURCE --db {path} --artifact-root /cas --run-id "
+        )),
+        "{message}"
+    );
+    // A form without an engine command keeps the generic refusal.
+    assert!(refused(&["catalog-like", "--db", &path]).starts_with("ENGINE_ROUTE_UNAVAILABLE"));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(!scratch.0.join("copy.sqlite").exists());
 }
 
 #[test]

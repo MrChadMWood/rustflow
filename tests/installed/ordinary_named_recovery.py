@@ -1,4 +1,13 @@
-"""Passive SQLite recovery of the installed Python and YAML named pair."""
+"""Passive SQLite restore of the installed Python and YAML named pair.
+
+A named pair with an artifact root is an execution-engine plan: its
+deployment is checked, deactivated, copied and validated with `flow restore
+status|deactivate|copy|validate`, and validation verifies every accepted
+slot's stored bytes (the selected one and its unselected sibling) in the
+given store. The older `recovery-*` verbs run the matching `flow restore`
+verb on an engine deployment. ordinary_restore_activation.py
+covers deliberate activation under a fresh incarnation.
+"""
 
 import argparse
 from contextlib import closing
@@ -10,14 +19,63 @@ import sqlite3
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import DAG, MANIFEST, SOURCE
-from recovery_support import mutate_copy
 from ordinary_rerun import check_effects, install
+
+# Each slot's value is above the engine's 16 KiB inline limit, so both are
+# content-addressed store objects of the run's artifact root.
+SOURCE = """\
+from pathlib import Path
+
+
+def record(task):
+    with Path(task + ".effect").open("a") as log:
+        log.write(task + "\\n")
+
+
+def producer():
+    record("producer")
+    pad = "p" * 20000
+    if Path("mode").read_text() == "missing":
+        return {"left": {"pad": pad, "side": "left"}}
+    return {"left": {"pad": pad, "side": "left"}, "right": {"pad": pad, "numbers": [19, 23]}}
+
+
+def consumer(value):
+    record("consumer")
+    return sum(value["numbers"])
+"""
+
+DAG = ("from flow_sdk.local import task\n" + SOURCE).replace(
+    "def producer(",
+    '@task(outputs={"left": {"id": "json", "max_bytes": 65536},'
+    ' "right": {"id": "json", "max_bytes": 65536}})\ndef producer(',
+).replace(
+    "def consumer(",
+    '@task(inputs={"value": {"task": producer, "output": "right"}})\ndef consumer(',
+)
+
+MANIFEST = """\
+schema_version: 1
+dag_id: named_pair
+producers:
+  producer:
+    callable: tasks.producer
+    outputs:
+      left: {codec: {id: json, max_bytes: 65536}}
+      right: {codec: {id: json, version: 1, max_bytes: 65536}}
+  consumer:
+    callable: tasks.consumer
+    inputs:
+      value: {task: producer, output: right}
+"""
+
+STATUS = {"version", "route", "namespace", "incarnation", "active"}
 
 
 def history(path):
+    # Schema and rows; a copy may write the schema's indexes in another order.
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
-        return tuple(reader.iterdump())
+        return tuple(sorted(reader.iterdump()))
 
 
 def check(root, flow, env, *, yaml):
@@ -33,103 +91,116 @@ def check(root, flow, env, *, yaml):
     original, target = root / "run.sqlite", root / "retained.sqlite"
     mode = root / "mode"
 
-    def invoke(action, *args, code=0):
-        raw = command(action, [flow, action, *args], root, env, code=code)
+    def invoke(action, *args, code=0, error=None):
+        raw = command(action, [flow, *action.split(), *args], root, env, code=code, error=error)
         if code == 2:
             require(not raw, f"{action} exposed a report on refusal")
             return None
         return json.loads(raw)
+
+    def restore(verb, *args, code=0, error=None):
+        report = invoke(f"restore {verb}", *args, code=code, error=error)
+        if report is not None:
+            require(report["version"] == 1 and report["route"] == "engine"
+                    and type(report["active"]) is bool, f"malformed restore report: {report}")
+        return report
+
+    def status_of(report):
+        return {key: report[key] for key in STATUS}
+
+    def validate(db, *args, problems=()):
+        report = restore("validate", "--db", db, *expect, *args, code=1 if problems else 0)
+        require(status_of(report) == inactive and report["cutoffs"] == [],
+                f"validation changed the deployment: {report}")
+        found = report["problems"]
+        require(len(found) == len(problems)
+                and all(task in problem for task, problem in zip(problems, found)),
+                f"validation found {found}, expected problems of {list(problems)}")
+        return report
 
     mode.write_text("ok", encoding="utf-8")
     original_args = ["--db", original]
     completed = invoke("run", *authoring, *original_args, *artifact_args)
     producer = completed["tasks"]["producer"]
     require(completed["tasks"]["consumer"]["value"] == 42, "consumer did not use the selected slot")
-    active = invoke("recovery-status", *original_args)
+    active = restore("status", *original_args)
+    require(active.keys() == STATUS and active["active"], f"wrong source status: {active}")
     expect = ["--expect-incarnation", active["incarnation"]]
     inactive = {**active, "active": False}
+    # The older recovery verbs run the matching `flow restore` verb on an
+    # engine deployment: the same report, and the same refusals.
+    before = db_snapshot(original, ignore_empty_wal=True)
+    require(invoke("recovery-status", *original_args) == active, "older status differs")
+    invoke("recovery-copy", *original_args, "--target-db", target, *expect, code=2,
+           error="ENGINE_RESTORE_COPY")
+    invoke("recovery-validate", *original_args, *expect, *artifact_args, code=2,
+           error="RESTORE_ACTIVE")
+    require(db_snapshot(original, ignore_empty_wal=True) == before
+            and not list(root.glob(target.name + "*")), "an older recovery verb wrote")
 
-    def refuse_copy(db, *cas_args):
+    def refuse_copy(db):
         before = db_snapshot(db, ignore_empty_wal=True)
-        invoke("recovery-copy", "--db", db, "--target-db", target, *expect, *cas_args, code=2)
+        restore("copy", "--db", db, "--target-db", target, *expect, code=2,
+                error="ENGINE_RESTORE_COPY")
         require(not list(root.glob(target.name + "*")), "refusal published a destination or sidecar")
         require(db_snapshot(db, ignore_empty_wal=True) == before, "copy refusal changed source history")
 
-    refuse_copy(original, *artifact_args)
+    refuse_copy(original)  # An active deployment is never copied.
     require(invoke("recovery-deactivate", *original_args, *expect) == inactive,
-            "closed named pair was not deactivated")
+            "closed named pair was not deactivated by the older verb")
     retained = history(original)
-    refuse_copy(original)
-
-    # Cross a retained consumer-to-producer slot without disturbing the two
-    # accepted objects. Cross the immutable plan separately on a test copy.
-    for name, sql, trigger in (
-        ("crossed-receipt",
-         """UPDATE accepted SET named_input = CAST(replace(CAST(named_input AS TEXT),
-                '"right"', '"left"') AS BLOB) WHERE task = 'consumer'""", None),
-        ("crossed-plan",
-         """UPDATE deployment SET ordinary_input_bindings = CAST(
-                replace(CAST(ordinary_input_bindings AS TEXT), '"right"', '"left"') AS BLOB)""",
-         "ordinary_input_bindings_immutable"),
-        ("missing-stock-plan",
-         "UPDATE deployment SET ordinary_input_bindings = NULL, ordinary_inputs_sealed = 0",
-         "ordinary_input_bindings_immutable"),
-    ):
-        crossed = root / (name + ".sqlite")
-        mutate_copy(original, crossed, sql, trigger=trigger)
-        refuse_copy(crossed, *artifact_args)
-        invoke("recovery-validate", "--db", crossed, *expect, *artifact_args, code=2)
+    # Without a store every external value counts as damaged.
+    validate(original, problems=("producer",))
 
     blobs = {}
-    for slot, result in producer["named_outputs"].items():
-        ref = result["artifact"]
-        digest = ref["blob_digest"].removeprefix("sha256:")
-        path = cas / ref["workspace_id"] / ("blob-" + digest)
+    for slot, result in producer["outputs"].items():
+        require(result["representation"] == "external" and result["store"].startswith("local-"),
+                f"{slot} is not a store object: {result}")
+        digest = result["digest"].removeprefix("sha256:")
+        path = cas / "sha256" / digest[:2] / digest[2:]
         data = path.read_bytes()
         require(hashlib.sha256(data).hexdigest() == digest, f"wrong original {slot} object")
         blobs[slot] = (path, data)
+    require(blobs.keys() == {"left", "right"}, "the pair did not store both slots")
     for slot, (path, data) in blobs.items():
         backup = root / "object-backup"
         path.rename(backup)
         try:
-            refuse_copy(original, *artifact_args)
-            path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
-            path.chmod(0o400)
-            refuse_copy(original, *artifact_args)
-            path.unlink()
+            # Missing, corrupt (same length) and a sibling's valid bytes are
+            # each damage of the accepted producer; activation refuses them.
             sibling = next(value for name, (_, value) in blobs.items() if name != slot)
-            path.write_bytes(sibling)
-            path.chmod(0o400)
-            refuse_copy(original, *artifact_args)
+            for damage in (None, bytes([data[0] ^ 1]) + data[1:], sibling):
+                if damage is not None:
+                    path.write_bytes(damage)
+                    path.chmod(0o400)
+                validate(original, *artifact_args, problems=("producer",))
+                restore("activate", *original_args, *expect, *artifact_args, code=2,
+                        error="RESTORE_REFERENCE")
+                require(history(original) == retained, "refused activation changed history")
+                if damage is not None:
+                    path.unlink()
         finally:
             backup.replace(path)
+    validate(original, *artifact_args)
 
-    # A failed run cannot be deactivated by this route; inject an inactive
-    # snapshot to ensure the copy proof independently rejects it. A pending
-    # never-dispatched consumer is a recoverable cut, restored and activated by
-    # ordinary_restore_activation.py.
-    for name, value, options in (
-        ("failed", "missing", []),
-    ):
-        unsettled = root / (name + ".sqlite")
-        mode.write_text(value, encoding="utf-8")
-        run = invoke("run", *authoring, "--db", unsettled, *artifact_args, *options, code=1)
-        require(run["tasks"]["consumer"]["status"] == "blocked",
-                f"fixture did not reach {name} state")
-        with closing(sqlite3.connect(unsettled.as_uri() + "?mode=ro", uri=True)) as reader:
-            (incarnation,) = reader.execute("SELECT incarnation FROM deployment").fetchone()
-        inactive_unsettled = root / (name + "-inactive.sqlite")
-        before = db_snapshot(unsettled, ignore_empty_wal=True)
-        invoke("recovery-deactivate", "--db", unsettled, "--expect-incarnation", incarnation, code=2)
-        require(db_snapshot(unsettled, ignore_empty_wal=True) == before,
-                "unsettled deactivation changed history")
-        mutate_copy(unsettled, inactive_unsettled, "UPDATE deployment SET active = 0")
-        before = db_snapshot(inactive_unsettled, ignore_empty_wal=True)
-        invoke("recovery-copy", "--db", inactive_unsettled, "--target-db", target,
-               "--expect-incarnation", incarnation, *artifact_args, code=2)
-        require(not list(root.glob(target.name + "*")), "unsettled copy published a target")
-        require(db_snapshot(inactive_unsettled, ignore_empty_wal=True) == before,
-                "unsettled copy changed history")
+    # A failed run is a settled cut: its deployment deactivates, copies and
+    # validates like any other (nothing references the missing slot).
+    unsettled = root / "failed.sqlite"
+    mode.write_text("missing", encoding="utf-8")
+    run = invoke("run", *authoring, "--db", unsettled, *artifact_args, code=1)
+    require(run["tasks"]["producer"]["state"] == "failed"
+            and run["tasks"]["consumer"]["state"] in {"skipped", "upstream_failed"},
+            f"fixture did not reach the failed state: {run['tasks']}")
+    failed = restore("status", "--db", unsettled)
+    failed_expect = ["--expect-incarnation", failed["incarnation"]]
+    require(restore("deactivate", "--db", unsettled, *failed_expect)
+            == {**failed, "active": False}, "failed run was not deactivated")
+    copied = root / "failed-copy.sqlite"
+    require(status_of(restore("copy", "--db", unsettled, "--target-db", copied, *failed_expect))
+            == {**failed, "active": False}, "failed copy changed identity")
+    report = restore("validate", "--db", copied, *failed_expect, *artifact_args)
+    require(report["problems"] == [] and history(copied) == history(unsettled),
+            f"failed copy did not validate: {report}")
     check_effects(root, {"producer": 2, "consumer": 1})
     mode.unlink()
 
@@ -139,30 +210,32 @@ def check(root, flow, env, *, yaml):
     files = {path: path.read_bytes() for path in authoring_paths}
     for path in files:
         path.unlink()
-    require(invoke("recovery-copy", *original_args, "--target-db", target, *expect, *artifact_args) == inactive,
+    require(restore("copy", *original_args, "--target-db", target, *expect) == inactive,
             "copy failed to preserve the inactive incarnation")
     target_args = ["--db", target]
     require(history(original) == retained == history(target), "copy changed native history")
-    require(invoke("recovery-validate", *target_args, *expect, *artifact_args) == inactive,
-            "copied history or bytes failed validation")
-    # An unselected slot is still part of the successful accepted bundle.
+    validate(target, *artifact_args)
+    # An unselected slot is still part of the successful accepted outcome.
     left = blobs["left"][0]
     left.rename(root / "object-backup")
-    invoke("recovery-validate", *target_args, *expect, *artifact_args, code=2)
+    validate(target, *artifact_args, problems=("producer",))
     (root / "object-backup").replace(left)
     cas.rename(root / "offline-cas")
     require(invoke("inspect", *target_args) == completed
-            and invoke("recovery-status", *target_args) == inactive,
+            and restore("status", *target_args) == inactive,
             "passive inspection required CAS or changed published results")
     (root / "offline-cas").rename(cas)
 
     for path, raw in files.items():
         path.write_bytes(raw)
-    # Both stay passive here; ordinary_restore_activation.py covers deliberate
-    # activation under a fresh incarnation. A stale pin never activates.
+    # Both stay passive here. A stale pin never activates. The run is
+    # settled, so resuming it on an inactive deployment dispatches and
+    # writes nothing and only reports its retained outcome.
     for args in (original_args, target_args):
-        invoke("recovery-activate", *args, "--expect-incarnation", "stale", *artifact_args, code=2)
-        invoke("resume", *authoring, *args, *artifact_args, code=2)
+        restore("activate", *args, "--expect-incarnation", "stale", *artifact_args, code=2,
+                error="ENGINE_RESTORE_INCARNATION")
+        require(invoke("resume", *authoring, *args, *artifact_args) == completed,
+                "a settled inactive resume changed the outcome")
     require(history(original) == retained == history(target), "passive operations changed history")
     check_effects(root, {"producer": 2, "consumer": 1})
 
@@ -178,7 +251,7 @@ def main():
         flow, _ = install(root, wheel, env)
         check(root / "python", flow, env, yaml=False)
         check(root / "yaml", flow, env, yaml=True)
-    print(f"PASS installed ordinary Python and YAML named passive recovery: {wheel}")
+    print(f"PASS installed ordinary Python and YAML named passive restore: {wheel}")
 
 
 if __name__ == "__main__":

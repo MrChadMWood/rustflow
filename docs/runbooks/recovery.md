@@ -27,6 +27,64 @@ and isolate any old workers. Deactivation fences database writes; it does not
 prove that a task process stopped or that an external effect did not happen.
 Do not activate multiple copies or run two recovery operators concurrently.
 
+## Restore an execution-engine deployment
+
+A plain value plan (scalar, JSON, named-output, fanout, join or linked
+values, with or without an artifact root) runs on the execution engine, and
+its deployment is restored with [`flow restore`](../reference/cli/restore.md).
+The older `recovery-status`, `recovery-deactivate`, `recovery-copy`,
+`recovery-validate` and `recovery-activate` commands run the matching
+`flow restore` verb on such a deployment and print its report:
+
+```sh
+flow restore status --db original.sqlite
+# Set old to the incarnation in the status report.
+flow restore deactivate --db original.sqlite --expect-incarnation "$old"
+flow restore copy --db original.sqlite --target-db recovered.sqlite \
+  --expect-incarnation "$old"
+flow restore validate --db recovered.sqlite --expect-incarnation "$old" \
+  --artifact-root "$cas"
+flow restore activate --db recovered.sqlite --expect-incarnation "$old" \
+  --artifact-root "$cas"
+```
+
+On PostgreSQL, deactivate the source, then dump and load it offline into a
+dedicated database; the loaded copy keeps the original inactive identity,
+and the DSN selects it for `validate` and `activate`.
+
+- An active deployment is never copied (`ENGINE_RESTORE_COPY`) or validated
+  (`RESTORE_ACTIVE`). A second deactivation is refused (`ENGINE_REJECTED`),
+  and a wrong `--expect-incarnation` is refused by name
+  (`ENGINE_RESTORE_INCARNATION`).
+- Copy copies metadata only. Validation verifies every retained value, the
+  selected slot and any unselected sibling, in the given store, and lists
+  each missing, corrupt or swapped object, and each damaged link, binding,
+  receipt or output row, as a problem (exit 1). Activation is refused while
+  there is a problem (`RESTORE_REFERENCE`).
+  [`artifact-restore`](rerun-details.md#restore-one-named-output-slot) puts
+  back an exact backup, replaces a corrupt object and reports what it found.
+- Failed, settled and unstarted runs are all restore cuts. Activation
+  installs a fresh incarnation; resuming the copy runs only work that never
+  ran, on workers of that incarnation, and a settled run reports its
+  retained outcome without dispatching.
+- `flow inspect --run-id` and the SDK `inspect_run` read a copy with the
+  authoring files and the store offline, and with a read-only role.
+- Resume with a missing or different artifact root does not fail: the
+  command waits for a worker that can reach the run's store.
+- An execution-engine deployment is not bound to its physical PostgreSQL
+  database. A logical reload of a backup taken while it was active comes up
+  **active** under the original incarnation. Dropping the database ends the
+  surviving runner's session, so that runner stops, but any process started
+  later with the original configuration is admitted. Fence the reload with
+  `flow restore deactivate` before you start anything against it, then
+  validate and activate it under a fresh incarnation. Activation settles the
+  copied live attempts as holds.
+
+A store that an old route wrote (for example by a first run pinned to a
+provisioned deployment with `--expect-incarnation`) stays on that route: the
+engine neither converts it nor creates a second deployment beside it, and
+the sections below apply.
+
 ## Resume after runner loss
 
 Use `flow inspect --db run.sqlite` to read the retained run. Resume with the
@@ -617,28 +675,8 @@ This check does not establish physical stop or independent-host failover.
 
 The public CLI opens the deployment selected by its DSN; it cannot submit
 an old runner's worker identity or completion fence to the restored target.
-For the live P21 rehearsal, build the native integration test and pass its
-executable path (printed by Cargo) to the same installed fixture:
-
-```sh
-cargo test --offline --locked -j2 -p flow-store-postgres \
-  --test local_preview_postgres --no-run
-python3 -EBs tests/installed/ordinary_recovery.py "$wheel" --postgres --live-source \
-  --stale-fence-probe "$LOCAL_PREVIEW_POSTGRES_TEST"
-```
-
-While the original body still waits on the source, the probe presents its
-original deployment, worker and attempt fence to the activated target.
-Attachment with the old deployment returns `Inactive`. A fresh target
-attachment refuses the original worker's claim as `Stale`. The installed
-completion path refuses to retain the old envelope as `Invalid` because the
-deployment identities differ; the native final acceptance path independently
-returns `Stale` for the same fence and commit key. The probe constructs the
-fixture's expected `None` completion with that original fence. The installed
-runner itself stays on the source and returns only after the probe. The
-fixture verifies unchanged source and target metadata across the probe
-and the late return, then resumes independent work on the target while
-preserving the original hold and receipts.
+On an execution-engine deployment, deactivation itself fences the runner:
+its next write is refused and it stops with its body, without a result.
 
 ### Passive copy of settled PostgreSQL named JSON
 
@@ -995,13 +1033,10 @@ python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/previe
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker --postgres
 ```
 
-The restore-activation journey also restores every activated copy a second
-time. With `--stale-fence-probe`, it runs a native probe against the activated
-copy. On SQLite the probe is the `flow-store` library test executable. On
-PostgreSQL it is the `local_preview_postgres` executable. The probe presents
-each original worker registration and checks that it is refused (stale on the
-copy, inactive on the fenced source). The `--s3` lanes need Docker with the
-cached MinIO image.
+The restore-activation journey restores execution-engine cuts and also
+restores every activated copy a second time; new attempts belong to workers
+of the fresh incarnation. The `--s3` lanes need Docker with the cached MinIO
+image.
 
 The checkpoint restore journey restores a cut whose continuation is still
 waiting, activates it and checks that the continuation runs once on a worker

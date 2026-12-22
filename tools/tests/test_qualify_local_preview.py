@@ -1375,8 +1375,8 @@ class StockFormatTests(unittest.TestCase):
     def test_paired_resume_expects_the_source_sqlite_format(self):
         import re
 
-        text = (qualify.ROOT / "crates/flow-store/src/native_task.rs").read_text()
-        version = re.search(r"^const ORDINARY_FORMAT_VERSION: i32 = (\d+);$", text, re.M).group(1)
+        text = (qualify.ROOT / "crates/flow-store-api/src/schema.rs").read_text()
+        version = re.search(r"^pub const FORMAT: i64 = (\d+);$", text, re.M).group(1)
         args = qualify.PAIRED_RESUME_ARGS
         self.assertEqual(version, args[args.index("--sqlite-format") + 1])
 
