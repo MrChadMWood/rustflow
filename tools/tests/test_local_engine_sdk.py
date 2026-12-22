@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -172,6 +173,73 @@ class EngineVerbs(unittest.TestCase):
             self.fail(f"engine run did not complete: {incomplete}")
         else:
             self.assertEqual(report["state"], "succeeded")
+
+
+class EngineWorkerDeclarations(unittest.TestCase):
+    """The worker imports the task module with its declarations as planned:
+    a bare task name in ``inputs`` or ``after`` may name a task defined
+    further down (docs: bind tasks by reference)."""
+
+    SOURCE = """\
+from flow_sdk.local import task
+
+@task(inputs={"value": produce, "named": {"task": produce, "output": "result"}}, after=[prepare])
+def consume(value, named):
+    return value + named
+
+@task
+def produce():
+    return 41
+
+@task
+def prepare():
+    return None
+"""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def run_task(self, kind):
+        from flow_sdk import _engine_worker, _values
+
+        module = f"forward_{kind}"
+        bundle = self.directory / kind
+        bundle.mkdir()
+        (bundle / f"{module}.py").write_text(self.SOURCE, encoding="utf-8")
+        values = self.directory / f"values-{kind}"
+        values.mkdir()
+        files = {}
+        for number, parameter in enumerate(("value", "named")):
+            (values / f"in-{number}").write_bytes(_values.encode(1, _values.DEFAULT))
+            files[parameter] = {"file": f"in-{number}", "codec": _values.DEFAULT}
+        code = {"kind": "bundle", "path": str(bundle), "module": module}
+        if kind == "installed":
+            import hashlib
+
+            sys.path.insert(0, str(bundle))
+            code = {"kind": "installed", "module": module,
+                    "sha256": hashlib.sha256((bundle / f"{module}.py").read_bytes()).hexdigest()}
+        self.addCleanup(sys.modules.pop, module, None)
+        self.addCleanup(lambda: str(bundle) in sys.path and sys.path.remove(str(bundle)))
+        request = {
+            "version": 1, "task": "consume", "inputs": files, "retry": False, "trusted": False,
+            "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+            "dir": str(values), "code": code,
+        }
+        reply = _engine_worker._decode_request(local._encode(request))()
+        self.assertEqual(reply, {"version": 1, "status": "succeeded"})
+        self.assertEqual(_values.decode((values / "out-0").read_bytes(), _values.DEFAULT), 2)
+        return bundle
+
+    def test_forward_references_import(self):
+        # A plain import of this module fails: the names are not yet bound.
+        with self.assertRaises(NameError):
+            exec(compile(self.SOURCE, "forward", "exec"), {})
+        bundle = self.run_task("bundle")
+        self.assertTrue(list((bundle / "__pycache__").glob("*.pyc")))
+        installed = self.run_task("installed")
+        # An installed module's shared bytecode cache is neither read nor written.
+        self.assertFalse((installed / "__pycache__").exists())
 
 
 if __name__ == "__main__":

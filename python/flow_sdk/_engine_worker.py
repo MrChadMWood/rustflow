@@ -13,7 +13,10 @@ The worker names the task's code instead of shipping its source:
   is ``"unavailable"`` and the body does not start.
 
 Each attempt is a fresh interpreter: the module's top level runs once per
-attempt, before the body. A failure while importing the module is a task
+attempt, before the body. The task module's ``@task`` options are executed
+as planned: a bare task name in ``inputs`` or ``after`` is that task's name,
+so a forward reference to a task defined further down the module imports
+(``_DeclarationLoader``). A failure while importing the module is a task
 failure, as an exception in the body is. Values travel as files of the
 attempt's private directory ``"dir"``, encoded by their codec
 (``flow_sdk._values``): ``"inputs"`` maps each data parameter to
@@ -40,8 +43,10 @@ returned value has no encoding under its codec), ``"untrusted"`` or
 line.
 """
 
+import ast
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
 import os
 import re
@@ -108,6 +113,88 @@ def _available(code):
             return hashlib.sha256(source.read()).hexdigest() == code["sha256"]
     except (ImportError, OSError, ValueError):
         return False
+
+
+class _Declarations(ast.NodeTransformer):
+    """Each bare name in a ``task(...)`` call's ``inputs`` or ``after``
+    becomes the literal task name, as planning canonicalizes it."""
+
+    @staticmethod
+    def _name(node):
+        return ast.copy_location(ast.Constant(node.id), node) if isinstance(node, ast.Name) else node
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if not (isinstance(node.func, ast.Name) and node.func.id == "task"):
+            return node
+        for keyword in node.keywords:
+            value = keyword.value
+            if keyword.arg == "after" and isinstance(value, ast.List):
+                value.elts = [self._name(item) for item in value.elts]
+            elif keyword.arg == "inputs" and isinstance(value, ast.Dict):
+                for index, member in enumerate(value.values):
+                    if isinstance(member, ast.Dict):
+                        member.values = [
+                            self._name(item) if isinstance(field, ast.Constant) and field.value == "task"
+                            else item for field, item in zip(member.keys, member.values)
+                        ]
+                    else:
+                        value.values[index] = self._name(member)
+        return node
+
+
+class _DeclarationLoader(importlib.machinery.SourceFileLoader):
+    """Loads the task module with its declarations as planned.
+
+    A bundle module keeps Python's bytecode cache in its private directory.
+    An installed module is compiled from its source each time, so its
+    shared ``__pycache__`` is neither read nor written.
+    """
+
+    def __init__(self, fullname, path, *, cached):
+        super().__init__(fullname, path)
+        self._cached = cached
+
+    def source_to_code(self, data, path, *, _optimize=-1):
+        tree = _Declarations().visit(ast.parse(data, filename=path))
+        return compile(ast.fix_missing_locations(tree), path, "exec", dont_inherit=True,
+                       optimize=_optimize)
+
+    def get_code(self, fullname):
+        if self._cached:
+            return super().get_code(fullname)
+        return self.source_to_code(self.get_data(self.path), self.path)
+
+
+class _DeclarationFinder:
+    """Finds the task module; every other import is Python's own."""
+
+    def __init__(self, module, cached):
+        self._module, self._cached = module, cached
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != self._module:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        if (
+            spec is None or not spec.has_location
+            or not isinstance(spec.loader, importlib.machinery.SourceFileLoader)
+        ):
+            return spec
+        loader = _DeclarationLoader(fullname, spec.origin, cached=self._cached)
+        return importlib.util.spec_from_file_location(
+            fullname, spec.origin, loader=loader,
+            submodule_search_locations=spec.submodule_search_locations,
+        )
+
+
+def _import(code):
+    finder = _DeclarationFinder(code["module"], cached=code["kind"] == "bundle")
+    sys.meta_path.insert(0, finder)
+    try:
+        return importlib.import_module(code["module"])
+    finally:
+        sys.meta_path.remove(finder)
 
 
 def _bound(bound):
@@ -226,7 +313,7 @@ def _decode_request(raw):
         if resumable:
             inputs["checkpoint"] = checkpoint
         # Module initialization and import errors are task failures.
-        function = _task(importlib.import_module(code["module"]), function_name)
+        function = _task(_import(code), function_name)
         try:
             value = function(**inputs)
         except RetryTask as exc:
