@@ -863,6 +863,19 @@ def rerun(root, env):
     value = json.loads(page.run(work, 'flow rerun dag.py --parent first --from B --from C '
                                       '--run-id second --db run.sqlite --artifact-root "$PWD/cas"'))
     require(value["report"]["tasks"]["C"]["value"] == 3, f"{value}")
+
+    # --upstream selects the failed predecessor of the named task.
+    work = new_dir(root, "rerun-artifacts-upstream")
+    copy("rerun", work, "dag.py")
+    (work / "cas").mkdir(mode=0o700)
+    flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--run-id", "first",
+         "--artifact-root", str(work / "cas"), code=1)
+    (work / "fixed").touch()
+    value = json.loads(page.run(work, 'flow rerun dag.py --parent first --from C --upstream '
+                                      '--run-id second --db run.sqlite --artifact-root "$PWD/cas"'))
+    decided = {row["task"]: row["action"] for row in value["decision"]["tasks"]}
+    require(decided == {"A": "bind", "B": "run", "C": "run", "D": "bind"}
+            and value["report"]["tasks"]["C"]["value"] == 3, f"{value}")
     page.finish()
 
 
@@ -968,7 +981,7 @@ def compare(root, env):
                              capture_output=True, text=True, check=False)
     require(stopped.returncode != 0, "a one-attempt run must stop before paid_total")
     expect_states(inspect(work, env, "orders.sqlite"),
-                  {"read_orders": "succeeded", "paid_total": "pending"})
+                  {"read_orders": "succeeded", "paid_total": "ready"})
     resume(work)
 
 

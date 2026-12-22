@@ -153,10 +153,11 @@ bytes, put it back with `flow artifact-restore`, as
 [Task values and storage](values-and-storage.md#store-large-values)
 describes, and rerun again. If you have no copy and running the producer
 again is safe, select it as well, `--from A --from B`, or add `--upstream`,
-which also selects a predecessor whose retained bytes are gone:
+which also selects each predecessor without an accepted success or whose
+retained bytes are gone. Here it selects the failed `B` with `C`:
 
 ```sh
-flow rerun dag.py --parent first --from B --upstream --run-id second --db run.sqlite \
+flow rerun dag.py --parent first --from C --upstream --run-id second --db run.sqlite \
   --artifact-root "$PWD/cas"
 ```
 
