@@ -16,8 +16,8 @@ from time import monotonic_ns, perf_counter_ns
 from types import SimpleNamespace
 
 from ordinary_object_workload import (
-    PROBE, ROOT, TRACE_DIR, command, file_sha, make_dag, receipt_oracle, require, schedule, sha,
-    trace_assignments, verify_body_trace, verify_install, verify_report,
+    ENGINE_PENDING, PROBE, ROOT, TRACE_DIR, command, file_sha, make_dag, receipt_oracle, require,
+    schedule, sha, trace_assignments, verify_body_trace, verify_install, verify_report,
 )
 from ordinary_postgres_microbatch import RETAINED, db_json, fixture_settings, new_database, verify_retained
 
@@ -66,6 +66,15 @@ def sink(value):
 
 
 def check_report(report):
+    if report.get("route") == "engine":
+        require(report["version"] == 1 and report["state"] == "succeeded"
+                and report["tasks"].keys() == EXPECTED.keys(), "wrong report coverage")
+        for task, expected in EXPECTED.items():
+            result = report["tasks"][task]
+            require(result["state"] == "succeeded" and result["attempts"] == 1
+                    and type(result.get("value")) is type(expected) and result["value"] == expected,
+                    f"{task}: wrong scalar result")
+        return
     require(report.keys() == {"version", "tasks"} and report["version"] == 1
             and report["tasks"].keys() == EXPECTED.keys(), "wrong report coverage")
     for task, expected in EXPECTED.items():
@@ -118,6 +127,70 @@ def postgres_evidence(journey, db, report, expected, workers, *, across_resumes=
     return evidence
 
 
+def engine_rows(journey, backend, db, columns, table):
+    """Rows of one execution-engine table, read without writing."""
+    if backend == "postgres":
+        query = f"SELECT json_build_array({columns}) FROM flow_native_v2.{table}"
+        return sorted(tuple(json.loads(line)) for line in journey.sql(db, query).splitlines())
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as connection:
+        return sorted(connection.execute(f"SELECT {columns} FROM {table}").fetchall())
+
+
+def engine_evidence(journey, backend, db, report, expected, workers, sqlite_format, *,
+                    across_resumes=False):
+    """The engine's own record of an execution-engine run: one first-epoch
+    success attempt and acceptance per accepted task, untouched pending
+    tasks, and one worker incarnation per command (unless resumed)."""
+    rows = lambda columns, table: engine_rows(journey, backend, db, columns, table)  # noqa: E731
+    [(deployment,)] = rows("incarnation", "deployment")
+    attempts = rows("task, id, epoch, state, worker_incarnation, commit_id", "attempt")
+    acceptances = rows("task, commit_id, outcome, status", "acceptance")
+    receipts = {task: {"commit": commit, "outcome": outcome} for task, commit, outcome, _ in acceptances}
+    logical = dict(rows("incarnation, logical_id", "worker"))
+    require([row[0] for row in attempts] == sorted(expected) and receipts.keys() == expected.keys()
+            and all(state == "succeeded" and epoch == 1 and commit == receipts[task]["commit"]
+                    for task, _, epoch, state, _, commit in attempts)
+            and all(status == "succeeded" for *_, status in acceptances),
+            "expected exactly one first-attempt success receipt per accepted task")
+    pending = [row for row in rows("task, state, epoch", "invocation") if row[0] not in expected]
+    require({row[0] for row in pending} == report["tasks"].keys() - expected.keys()
+            and all(state in ENGINE_PENDING and epoch == 0 for _, state, epoch in pending),
+            "pending tasks must still be at epoch zero")
+    incarnations = {row[4] for row in attempts}
+    require((across_resumes or len(incarnations) <= 1) and incarnations <= logical.keys(),
+            "one command's attempts used several or unregistered worker incarnations")
+    evidence = {
+        "deployment": deployment,
+        "attempts": [list(row) for row in attempts],
+        "acceptances": [list(row) for row in acceptances],
+        "assignments": {
+            task: {"attempt_id": attempt, "worker_slot": worker, "slot_capacity": workers,
+                   "worker_incarnation": worker, "receipt": receipts[task]}
+            for task, attempt, _, _, worker, _ in attempts
+        },
+    }
+    if backend == "postgres":
+        logged = journey.sql(db, """
+            SELECT count(*)=3 AND bool_and(c.relpersistence='p')
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='flow_native_v2' AND c.relname IN ('invocation','attempt','acceptance')
+        """).strip()
+        require(logged == "t", "native PostgreSQL relations must be persistent and WAL-logged")
+        return evidence
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+        marker, = connection.execute("PRAGMA user_version").fetchone()
+        page_size, = connection.execute("PRAGMA page_size").fetchone()
+        journal, = connection.execute("PRAGMA journal_mode").fetchone()
+    require(marker == sqlite_format and journal == "wal", "unexpected engine SQLite format or journal")
+    return {**evidence, "user_version": marker, "page_size": page_size, "journal_mode": journal}
+
+
+def accepting_incarnations(report, evidence):
+    if report.get("route") == "engine":
+        return len({row[4] for row in evidence["attempts"]})
+    return len({row["worker"] for row in report["tasks"].values()})
+
+
 def postgres_wal_position(journey, db):
     return int(journey.sql(
         db, "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')",
@@ -142,6 +215,16 @@ def phase_breakdown(trace):
 
 
 def verify_frontier(report, cas, graph, expected, count):
+    if report.get("route") == "engine":
+        successes = {name: row for name, row in report["tasks"].items() if row["state"] == "succeeded"}
+        require(report["tasks"].keys() == expected.keys() and len(successes) == count
+                and all(not graph[name]["parents"] for name in successes)
+                and all(row["state"] in ENGINE_PENDING and row["attempts"] == 0
+                        for name, row in report["tasks"].items() if name not in successes),
+                "bounded command did not accept exactly one more root")
+        selected = {name: expected[name] for name in successes}
+        artifacts = verify_report({**report, "tasks": successes}, cas, graph, selected)
+        return selected, artifacts
     successes = {name: row for name, row in report["tasks"].items() if row["status"] == "succeeded"}
     require(report["tasks"].keys() == expected.keys() and len(successes) == count
             and all(not graph[name]["parents"] for name in successes)
@@ -153,7 +236,11 @@ def verify_frontier(report, cas, graph, expected, count):
 
 
 def preserve_frontier(backend, before, after):
-    if backend == "sqlite":
+    if "acceptances" in before:  # An execution-engine record.
+        require(before["deployment"] == after["deployment"]
+                and all(row in after[key] for key in ("attempts", "acceptances") for row in before[key]),
+                "resume changed the retained deployment, attempts or receipts")
+    elif backend == "sqlite":
         require(after["deployment"] == before["deployment"]
                 and all(after["assignments"].get(task) == assignment
                         for task, assignment in before["assignments"].items()),
@@ -194,6 +281,9 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         args += ("--artifact-root", cas)
 
     def retained(report, outcomes):
+        if report.get("route") == "engine":
+            return engine_evidence(journey, backend, db, report, outcomes, workers, sqlite_format,
+                                   across_resumes=exact_resume)
         if backend == "postgres":
             return postgres_evidence(journey, db, report, outcomes, workers, across_resumes=exact_resume)
         return sqlite_evidence(db, report, sqlite_format, outcomes, workers, across_resumes=exact_resume)
@@ -220,12 +310,18 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
             ) and retained(stopped, selected) == original,
                 "resume refusal changed native receipt evidence")
 
-        refuse(edited, "resume plan does not match")
-        backup = cas.rename(cwd / "offline-input-cas")
-        try:
-            refuse(dag, "verified bytes")
-        finally:
-            backup.rename(cas)
+        engine = stopped.get("route") == "engine"
+        refuse(edited, "ENGINE_RESUME_MISMATCH" if engine else "resume plan does not match")
+        refused = ["changed exact source"]
+        if not engine:
+            # An engine resume opens the named root as a store: a missing
+            # one is a new, empty store that this run's inputs are not in.
+            backup = cas.rename(cwd / "offline-input-cas")
+            try:
+                refuse(dag, "verified bytes")
+            finally:
+                backup.rename(cas)
+            refused.append("missing CAS root")
         edited.unlink()
         sdk_args = ("-I", "-B", "-c", SDK_RESUME_ONE, dag, cas, db if backend == "sqlite" else "")
         raw, sdk_resume_ns = command(journey.flow.with_name("python"), sdk_args,
@@ -242,7 +338,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
             "initial_ns": initial_ns, "sdk_resume_ns": sdk_resume_ns,
             "initial": {"report": stopped, "native": original, "objects": initial_objects},
             "second": {"report": second, "native": second_cut, "objects": second_objects},
-            "refused": ["changed exact source", "missing CAS root"],
+            "refused": refused,
         }
     measure_wal = measure_postgres_wal and backend == "postgres"
     if measure_wal:
@@ -270,7 +366,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
                 "missing or extra task body after resume")
     trace = {}
     if trace_task_bodies:
-        if backend == "sqlite":
+        if "assignments" in before_resume:
             assignments = before_resume["assignments"]
         else:
             pg_retained = before_resume["retained"]
@@ -323,11 +419,11 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         "setup_ns": setup_ns, "completed_resume_ns": resume_ns, "source_free_inspect_ns": inspect_ns,
         **({
             "finishing_resume_ns": run_ns, "frontier": frontier,
-            "accepting_incarnations_across_commands": len({row["worker"] for row in report["tasks"].values()}),
+            "accepting_incarnations_across_commands": accepting_incarnations(report, before_resume),
         } if exact_resume else {
             "fresh_run_ns": run_ns, "fresh_completions": len(expected),
             "fresh_completions_per_second": len(expected) * 1e9 / run_ns,
-            "workers_with_acceptances": len({row["worker"] for row in report["tasks"].values()}),
+            "workers_with_acceptances": accepting_incarnations(report, before_resume),
         }),
         "report": report, "retained": before_resume, **trace, **wal_intervals,
     }

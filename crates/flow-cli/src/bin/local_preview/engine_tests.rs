@@ -511,6 +511,20 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
         Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, held.as_bytes()),
         _ => panic!("legacy"),
     }
+    // A first run pinned to a provisioned deployment is admitted only by the
+    // old route, so even a plain plan goes back with it; with engine-only
+    // bounds the pin is a usage error.
+    let mut pinned = RUN.to_vec();
+    pinned.extend(["--expect-incarnation", "provisioned"]);
+    match dispatch(args(&pinned, &db), raw.as_bytes(), None) {
+        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, raw.as_bytes()),
+        _ => panic!("a pinned first run stayed on the engine"),
+    }
+    pinned.extend(["--slots", "0"]);
+    assert!(matches!(
+        dispatch(args(&pinned, &db), raw.as_bytes(), None),
+        Err(Error::Usage)
+    ));
     // A pickle codec runs only under the trust policy: refused before
     // anything is written, and admitted with --trust-codecs.
     let pickled = frame(&[

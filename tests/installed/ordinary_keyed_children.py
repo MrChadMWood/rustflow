@@ -119,9 +119,7 @@ def journey(root, flow, python, env):
 
     write_rows(primary, [small, {**large, "key": "é", "inputs": small["inputs"]}])
     execute(primary, "resume", code=2, error="resume plan does not match", template="replacement")
-    # Without the template the plan has no keyed child, so it is an
-    # execution-engine plan: the engine refuses this run's own store format.
-    execute(primary, "resume", code=2, error="ENGINE_STORE_FORMAT", template=None)
+    execute(primary, "resume", code=2, error="resume plan does not match", template=None)
     source = primary / "source.py"
     source.write_text(SOURCE + "\n# different bytes\n", encoding="utf-8")
     execute(primary, "resume", code=2, error="resume plan does not match")

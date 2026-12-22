@@ -295,7 +295,66 @@ def verify_install(wheel, venv, runtime):
             "source_commit": source["commit"], "build_profile": source["profile"]}
 
 
+def engine_value(graph, name):
+    """The exact JSON value a generated object task returns."""
+    entry = graph[name]
+    size, token = entry["payload_bytes"], entry["token"]
+    count = (size + len(token) - 1) // len(token)
+    return {"name": name, "markers": [False, None], "payload": (token * count)[:size]}
+
+
+ENGINE_PENDING = ("ready", "waiting")
+
+
+def verify_engine_report(report, cas, graph, expected, *, stopped=False):
+    """An execution-engine report: every expected task succeeded once, an
+    inline value is reported as itself, and a JSON value is checked by the
+    digest of its canonical encoding and, when it is a store object, by its
+    exact bytes under the artifact root."""
+    tasks = report["tasks"]
+    require(report.get("version") == 1 and report.get("route") == "engine"
+            and tasks.keys() == expected.keys(), "unexpected engine report envelope or task coverage")
+    if stopped:
+        roots = [name for name, row in tasks.items() if row["state"] == "succeeded"]
+        require(len(roots) == 1 and not graph[roots[0]]["parents"]
+                and "payload_sha256" in expected[roots[0]]
+                and all(row["state"] in ENGINE_PENDING and row["attempts"] == 0
+                        for name, row in tasks.items() if name != roots[0]),
+                "bounded run must accept one root object and leave all others pending")
+        expected = {roots[0]: expected[roots[0]]}
+    artifacts = []
+    for name, target in expected.items():
+        row = tasks[name]
+        require(row["state"] == "succeeded" and row["attempts"] == 1,
+                f"{name}: missing successful task outcome")
+        if "value" in target:
+            require("value" in row and row["value"] is target["value"],
+                    f"{name}: wrong inline False/None outcome")
+            continue
+        output = row["outputs"]["return"]
+        value = engine_value(graph, name)
+        encoded = json.dumps(value, separators=(",", ":")).encode()
+        digest = output["digest"]
+        require(sha(value["payload"].encode("ascii")) == target["payload_sha256"]
+                and digest == "sha256:" + sha(encoded) and output["size"] == len(encoded)
+                and "value" not in row, f"{name}: wrong accepted JSON value")
+        if output["representation"] == "external":
+            blob = cas / "sha256" / digest[7:9] / digest[9:]
+            require(blob.resolve().is_relative_to(cas.resolve()), f"{name}: object outside the store")
+            with blob.open("rb") as stream:
+                raw = stream.read(len(encoded) + 1)
+            require(raw == encoded and json.loads(raw) == value, f"{name}: bad retained object bytes")
+        else:
+            require(output["representation"] == "inline" and "store" not in output,
+                    f"{name}: wrong value representation")
+        artifacts.append({"task": name, "blob_digest": digest, "encoded_bytes": len(encoded),
+                          "representation": output["representation"]})
+    return artifacts
+
+
 def verify_report(report, cas, graph, expected, *, stopped=False):
+    if report.get("route") == "engine":
+        return verify_engine_report(report, cas, graph, expected, stopped=stopped)
     require(report.keys() == {"version", "tasks"} and type(report["version"]) is int
             and report["version"] == 1 and report["tasks"].keys() == expected.keys(),
             "unexpected report envelope or task coverage")
@@ -419,17 +478,19 @@ def verify_body_trace(directory, graph, assignments, workers, before_run, after_
         require(all(spans[parent]["end_ns"] <= spans[name]["start_ns"] for parent in node["parents"]),
                 f"{name}: task body started before a dependency body ended")
 
-    active = set()
+    # An engine worker runs its configured slots in one incarnation: its
+    # assignments name that incarnation and its capacity.
+    active = {}
     peak = 0
     for _, delta, name in sorted(events):  # Half-open spans: end sorts before start at a tie.
         slot = spans[name]["worker_slot"]
-        if delta < 0:
-            active.remove(slot)
-        else:
-            require(slot not in active, f"{name}: overlapping task bodies on one worker slot")
-            active.add(slot)
-            require(len(active) <= workers, "task body overlap exceeds configured worker count")
-            peak = max(peak, len(active))
+        active[slot] = active.get(slot, 0) + delta
+        if delta > 0:
+            require(active[slot] <= spans[name].get("slot_capacity", 1),
+                    f"{name}: overlapping task bodies on one worker slot")
+            running = sum(active.values())
+            require(running <= workers, "task body overlap exceeds configured worker count")
+            peak = max(peak, running)
     return {"clock": "monotonic_ns", "run_call_start_ns": before_run,
             "run_call_end_ns": after_run, "peak_active_bodies": peak, "spans": spans}
 

@@ -56,12 +56,13 @@ PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 
 
 def stock_sqlite_format(root=ROOT):
-    # The paired resume journey asserts the installed store's user_version;
-    # derive it from the source so a format change cannot leave the gate stale.
-    text = (root / "crates/flow-store/src/native_task.rs").read_text()
-    match = re.search(r"^const ORDINARY_FORMAT_VERSION: i32 = (\d+);$", text, re.M)
+    # The paired resume journey asserts the installed store's user_version.
+    # Its plain JSON plan runs on the execution engine, whose format marker
+    # is derived from the source so a format change cannot leave the gate stale.
+    text = (root / "crates/flow-store-api/src/schema.rs").read_text()
+    match = re.search(r"^pub const FORMAT: i64 = (\d+);$", text, re.M)
     if match is None:
-        raise SystemExit("cannot read ORDINARY_FORMAT_VERSION from flow-store")
+        raise SystemExit("cannot read the engine FORMAT from flow-store-api")
     return match.group(1)
 
 

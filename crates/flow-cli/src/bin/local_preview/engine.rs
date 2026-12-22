@@ -734,6 +734,29 @@ pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteSt
     flow_store::v2::SqliteStore::open(path).map_err(store_error)
 }
 
+/// Whether the target holds an old route's deployment and no
+/// execution-engine deployment. Read only.
+fn old_route_store(target: &Target) -> Result<bool> {
+    match target {
+        Target::Sqlite(path) => Ok(path.exists()
+            && matches!(
+                flow_store::v2::SqliteStore::open_read_only(path),
+                Err(StoreError::Format { .. })
+            )),
+        Target::Postgres(endpoint) => {
+            let row = endpoint
+                .connect_engine(true)?
+                .query_one(
+                    "SELECT to_regnamespace('flow_native_v1') IS NOT NULL \
+                     AND to_regclass(quote_ident($1) || '.deployment') IS NULL",
+                    &[&SCHEMA],
+                )
+                .map_err(|_| Error::Postgres)?;
+            Ok(row.get(0))
+        }
+    }
+}
+
 pub fn open_postgres(
     endpoint: &SocketEndpoint,
     create: bool,
@@ -743,6 +766,18 @@ pub fn open_postgres(
         Err(StoreError::Format { found })
             if create && found.starts_with("no execution deployment") =>
         {
+            // A database an old route deployed in is not given a second,
+            // execution-engine deployment beside it.
+            let old: bool = endpoint
+                .connect_engine(false)?
+                .query_one("SELECT to_regnamespace('flow_native_v1') IS NOT NULL", &[])
+                .map_err(|_| Error::Postgres)?
+                .get(0);
+            if old {
+                return Err(store_error(StoreError::Format {
+                    found: "an old-route deployment in PostgreSQL schema flow_native_v1".to_owned(),
+                }));
+            }
             match PostgresStore::initialize(endpoint.connect_engine(false)?, SCHEMA, NAMESPACE) {
                 Ok(store) => Ok(store),
                 // A concurrent first run created it: open what it created.
@@ -1541,8 +1576,10 @@ fn execute(
 ) -> Result<Outcome> {
     let args: Vec<OsString> = args.collect();
     let explicit = requested(&args);
-    // Flags only an old route reads (`--expect-incarnation ID`) hand a plan
-    // with legacy facets back unchanged; on the engine they are usage errors.
+    // Flags only an old route reads (`--expect-incarnation ID`, a first run
+    // pinned to a `provision-postgres` deployment) hand the plan back to the
+    // old route unchanged, with or without legacy facets: the engine has no
+    // provisioned admission. With engine-only bounds they are usage errors.
     let old_route_only = args
         .iter()
         .any(|arg| OLD_ROUTE_FLAGS.contains(&arg.to_str().unwrap_or("")));
@@ -1597,11 +1634,18 @@ fn execute(
         facets = legacy_facets(plan, postgres);
         facets.is_empty()
     });
+    let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
+        && options
+            .stop_after_attempts
+            .is_none_or(|attempts| attempts == 1);
+    if old_route_only && routed.is_ok() {
+        return if !explicit && old_bounds {
+            Ok(Outcome::Legacy(raw))
+        } else {
+            Err(Error::Usage)
+        };
+    }
     if !facets.is_empty() {
-        let old_bounds = options.slots.is_none_or(|slots| (1..=2).contains(&slots))
-            && options
-                .stop_after_attempts
-                .is_none_or(|attempts| attempts == 1);
         if !explicit && old_bounds {
             return Ok(Outcome::Legacy(raw));
         }
@@ -1617,14 +1661,17 @@ fn execute(
         )));
     }
     let (plan, _) = routed?;
-    if old_route_only {
-        return Err(Error::Usage);
-    }
     // Refused before anything is written or any endpoint is configured: a
     // codec the trust policy forbids, and a configured store this command
     // cannot use.
     refuse_untrusted(&plan, options.storage.trusted)?;
     let target = Target::from_backend(options.sqlite, postgres)?;
+    // A store an old route wrote (for example by a first run pinned to a
+    // provisioned deployment) is that route's to continue or refuse, with
+    // its own rows; the engine never converts it, and nothing is opened here.
+    if !explicit && old_bounds && old_route_store(&target)? {
+        return Ok(Outcome::Legacy(raw));
+    }
     let python = options.python.as_deref().ok_or(Error::Usage)?;
     let artifacts = options.storage.stores()?;
     // The wire declarations must be exactly the source's, as on every route.

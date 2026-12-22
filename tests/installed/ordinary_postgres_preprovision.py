@@ -22,7 +22,9 @@ from ordinary_object_workload import (  # noqa: E402
     PROBE, TRACE_DIR, file_sha, verify_install, verify_report,
 )
 from ordinary_postgres_microbatch import fixture_settings, new_database  # noqa: E402
-from ordinary_scalar_measurement import IMAGE, IMAGE_ID, fixed_workload, postgres_evidence  # noqa: E402
+from ordinary_scalar_measurement import (  # noqa: E402
+    IMAGE, IMAGE_ID, engine_evidence, fixed_workload, postgres_evidence,
+)
 
 FIRST_RUN_REFUSAL = "preprovisioned PostgreSQL admission not confirmed"
 
@@ -50,8 +52,16 @@ def run_args(journey, cwd, operation="run", incarnation=None, cas=None):
     return args
 
 
+def evidence(journey, db, report, expected, workers):
+    # An unpinned first run of the plain JSON plan runs on the execution
+    # engine; a launch pinned to a provisioned deployment keeps its route.
+    if report.get("route") == "engine":
+        return engine_evidence(journey, "postgres", db, report, expected, workers, None)
+    return postgres_evidence(journey, db, report, expected, workers)
+
+
 def check_report(journey, db, cwd, graph, expected, report):
-    receipts = postgres_evidence(journey, db, report, expected, 1)
+    receipts = evidence(journey, db, report, expected, 1)
     initial_objects = verify_report(report, cwd / "cas", graph, expected)
     env = journey.flow_env(db)
     resumed = journey.command("normal resume", run_args(journey, cwd, "resume"), cwd=cwd, env=env)
@@ -60,7 +70,7 @@ def check_report(journey, db, cwd, graph, expected, report):
     old_cas = (cwd / "cas").rename(cwd / "offline-cas")
     inspected = journey.command("passive inspect", [journey.flow, "inspect", "--postgres"], cwd=cwd, env=env)
     require(json.loads(inspected) == report, "source-free inspect did not preserve original report")
-    require(receipts == postgres_evidence(journey, db, report, expected, 1),
+    require(receipts == evidence(journey, db, report, expected, 1),
             "resume or inspect changed original attempts or receipts")
     require(initial_objects == verify_report(report, old_cas, graph, expected),
             "resume changed accepted object bytes")
