@@ -542,6 +542,16 @@ def task(
     names an ``asset(...)`` declaration binds the same way:
     ``def load(target: AssetView = dim_customer)``.
 
+    One function can back several tasks, each with its own bindings:
+    ``customer_keys = count_keys.bind(source=customers)`` is a task named
+    ``customer_keys`` that runs ``count_keys`` with ``source`` bound to the
+    ``customers`` declaration. A ``bind`` keyword names a parameter; its
+    value is an ``asset(...)`` declaration or an upstream ``task.output``.
+    The bound function runs only as its bindings, with its ``@task(...)``
+    options. ``name = task(...)(function)`` applies options to a plain
+    function the same way. Type checkers check ``bind`` arguments against
+    the function's parameters.
+
     A parameter default can declare the same data binding:
     ``def consumer(rows: list[dict] = producer.output)`` is
     ``inputs={"rows": producer}``, and ``producer.named_output("slot")`` selects
@@ -1208,14 +1218,14 @@ def _is_task_function(node):
     )
 
 
-def _parameters(node, *, typed_defaults=(), structural=()):
+def _parameters(node, *, typed_defaults=(), structural=(), as_task=None):
     args = node.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
     # Admitted annotations: an optional input (D6) ``x: T | None = None``, and
     # on a task, passive type expressions on a dependency-default parameter
     # (``rows: list[dict] = producer.output``) and on the return.
-    is_task = _is_task_function(node)
+    is_task = _is_task_function(node) if as_task is None else as_task
     dependencies = _dependency_defaults(node)
     if dependencies and not is_task:
         raise _declaration_error(
@@ -1496,6 +1506,18 @@ def _structural_parameters(node, names):
     return found
 
 
+def _backing_statement(node):
+    """``(name, (function, kind, call))`` for a module-level
+    ``name = function.bind(...)`` or ``name = task(...)(function)``."""
+    if not (
+        isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        return None
+    backed = _structure.backing(node.value)
+    return None if backed is None else (node.targets[0].id, backed)
+
+
 def _task_decorator(node):
     return isinstance(node, ast.Name) and node.id == "task" or (
         isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "task"
@@ -1578,6 +1600,176 @@ def _plan(
     has_asset_declaration = False
     plain_asset_declaration = False
     opened = []  # Names bound by statements outside the plain grammar.
+    # Tasks backed by an existing function: ``Name = function.bind(...)``
+    # makes ``function`` a template that runs only through its bindings;
+    # ``Name = task(...)(function)`` adds a task and leaves ``function`` as
+    # it is. The parameters such statements bind may carry structural
+    # annotations on the function.
+    templates, backed_structural = set(), {}
+    for node in tree.body:
+        backed = _backing_statement(node)
+        if backed is None:
+            continue
+        _, (function_name, kind, call) = backed
+        if kind == "bind":
+            templates.add(function_name)
+            found = {keyword.arg for keyword in call.keywords if keyword.arg}
+        else:
+            found = set()
+            if isinstance(call.func, ast.Call):
+                for keyword in call.func.keywords:
+                    if keyword.arg == "bind" and isinstance(keyword.value, ast.Dict):
+                        found.update(
+                            key.value for key in keyword.value.keys
+                            if isinstance(key, ast.Constant) and type(key.value) is str
+                        )
+        backed_structural.setdefault(function_name, set()).update(found)
+    function_nodes, function_parameters = {}, {}
+    task_nodes = {}  # Task name -> (function, statement that declares it).
+
+    def declare(name, node, decorator, where, arguments):
+        """Plan the task ``name`` that runs function ``node``.
+
+        ``decorator`` holds its options (``@task(...)`` on the function, or
+        the ``task(...)`` of ``Name = task(...)(function)``); ``where`` is
+        the statement errors point at; ``arguments`` are the
+        ``(assets, inputs)`` of ``Name = function.bind(...)``, else ``None``.
+        """
+        nonlocal has_asset_declaration, plain_asset_declaration
+        parameters = function_parameters[node.name]
+        task_nodes[name] = (node, where)
+        options = _task_options(
+            decorator, direct_references, allow_deferral=allow_deferral,
+            allow_semantic_yield=allow_semantic_yield, function=node, defined=tasks,
+            allow_eligibility=eligibility_out is not None,
+        )
+        bind = options.pop("bind", {})
+        skip = ()
+        if arguments is not None:
+            # An argument of bind replaces the function's own binding of that
+            # parameter: a default, an inputs entry or a bind= entry.
+            bound_assets, bound_inputs = arguments
+            skip = bound_inputs.keys()
+            slots = options.get("input_slots", {})
+            for parameter in bound_assets.keys() | bound_inputs.keys():
+                options["inputs"].pop(parameter, None)
+                slots.pop(parameter, None)
+                bind.pop(parameter, None)
+            bind.update(bound_assets)
+            for parameter, (producer, output, value) in bound_inputs.items():
+                if producer not in tasks:
+                    raise _declaration_error(value, (
+                        f"bind argument {parameter} must name the output of a task defined "
+                        "above this statement"
+                    ))
+                options["inputs"][parameter] = producer
+                if output is not None and output != "result":
+                    slots[parameter] = output
+            if slots:
+                options["input_slots"] = slots
+            else:
+                options.pop("input_slots", None)
+            if len(options["inputs"]) > _INPUT_LIMIT:
+                raise _declaration_error(where, "at most 64 inputs per task are supported")
+        if name != node.name:
+            options["function"] = node.name
+        bound = _structure.resolve(
+            node, bind, asset_names, roles, aliases, skip=skip,
+            stated_in="python" if declared_tasks is None else "yaml",
+            stated_where=(bind_where or {}).get(name),
+        )
+        if bound and structure_out is not None:
+            _structure.check(
+                node, bound, roles, where=(bind_where or {}).get(name), task=name, at=where,
+            )
+        if bound:
+            if not bound.keys().isdisjoint(
+                options["inputs"].keys() | options.get("resources", {}).keys()
+            ):
+                raise _declaration_error(where, (
+                    "INVALID_ASSET_BINDING: a parameter is bound to an asset and also "
+                    "to an input or resource"
+                ))
+            options["bind"] = bound
+        declared = {
+            key: options.pop(key) for key in ("requires", "groups") if key in options
+        }
+        if declared:
+            eligibility_out[name] = declared
+        if "task" not in bindings:
+            raise _declaration_error(
+                where, "import task from flow_sdk.local before using it"
+            )
+        if node.args.posonlyargs or node.args.vararg or node.args.kwarg:
+            raise _declaration_error(
+                where, "task parameters must accept explicit keyword bindings"
+            )
+        resources = options.get("resources", {})
+        if not resources.keys() <= parameters or resources.keys() & options["inputs"].keys():
+            raise _declaration_error(where, "resource bindings must name task parameters without data bindings")
+        if "deferral" in options:
+            if (
+                "checkpoint" in options["inputs"] or options.get("after")
+                or not any(arg.arg == "checkpoint" for arg in node.args.kwonlyargs)
+                or parameters != options["inputs"].keys() | {"checkpoint"}
+                or _required_parameters(node) != parameters
+            ):
+                raise _declaration_error(
+                    where, "deferral requires a scalar root with only keyword-only checkpoint"
+                )
+        elif "subsettable" in options and "record_assets" not in options:
+            allowed = (
+                (subset_parameter,)
+                if subset_parameter is not None
+                else ("requested_asset", "requested_assets")
+            )
+            if _required_parameters(node) != parameters or not any(
+                parameters == {name} for name in allowed
+            ):
+                raise _declaration_error(
+                    where, f"subsettable task must take only {' or '.join(allowed)}"
+                )
+            if "requested_assets" in parameters and len(options["assets"]) < 3:
+                raise _declaration_error(
+                    where, "requested_assets requires three or four declared assets"
+                )
+        elif not options["inputs"].keys() <= parameters:
+            raise _declaration_error(
+                where, "every task parameter needs exactly one input binding"
+            )
+        if (node.name in generators) != ("semantic_yield" in options):
+            raise _declaration_error(
+                where,
+                "generator tasks are unsupported"
+                if node.name in generators else "semantic_yield requires a synchronous generator",
+            )
+        if "assets" in options:
+            if not allow_assets:
+                raise _declaration_error(
+                    where, "placement explain does not support assets"
+                )
+            has_asset_declaration = True
+            if "record_assets" not in options:
+                plain_asset_declaration = True
+            if not options["assets"]:
+                del options["assets"]  # Preserve the canonical wire omission.
+        assets = options.get("assets", ())
+        if not declared_assets.isdisjoint(assets):
+            raise _declaration_error(where, "asset key has multiple producers")
+        declared_assets.update(assets)
+        if len(declared_assets) > _ASSET_LIMIT:
+            raise _declaration_error(
+                where, "at most 64 declared assets are supported"
+            )
+        tasks[name] = options
+        if len(tasks) > task_limit:
+            raise _declaration_error(
+                where,
+                f"PLAN_TOO_LARGE: the plan has more than {task_limit} tasks, the "
+                f"configured limit; set {_PLAN_TASKS_ENV} (at most "
+                f"{_PLAN_TASK_CEILING}) or split the plan",
+            )
+
     for index, node in enumerate(tree.body):
         if (
             index == 0
@@ -1630,6 +1822,28 @@ def _plan(
             _open_statement(node, open_scope_out)
             opened.append(node.name)
             continue
+        elif (backed := _backing_statement(node)) is not None:
+            # ``Name = function.bind(...)`` or ``Name = task(...)(function)``:
+            # one more task, named ``Name``, that runs an existing function.
+            task_name, (function_name, kind, call) = backed
+            function = function_nodes.get(function_name)
+            if function is None or (kind == "bind") != (function_name in templates):
+                raise _declaration_error(node, (
+                    f"{function_name} is not a function defined above this statement"
+                    if function is None else
+                    f"{function_name} is a task function; bind it with "
+                    f"{function_name}.bind(...) or apply task(...) to a plain function"
+                ))
+            if kind == "bind":
+                decorator = function.decorator_list[0]
+                arguments = _structure.bind_arguments(call, asset_names, _dependency_default)
+            else:
+                decorator = call.func if isinstance(call.func, ast.Call) else ast.copy_location(
+                    ast.Name(id="task", ctx=ast.Load()), call.func,
+                )
+                arguments = None
+            declare(task_name, function, decorator, node, arguments)
+            names = [task_name]
         elif isinstance(node, ast.FunctionDef):
             functions.append(node)
             if node.name == "task":
@@ -1644,7 +1858,11 @@ def _plan(
             )
             parameters = (
                 _resource_dependencies(node) if is_resource
-                else _parameters(node, structural=_structural_parameters(node, asset_names))
+                else _parameters(
+                    node, structural=_structural_parameters(node, asset_names)
+                    | backed_structural.get(node.name, set()),
+                    as_task=node.name in backed_structural or None,
+                )
             )
             if is_resource:
                 if not resource_imported or node.name in generators:
@@ -1652,108 +1870,17 @@ def _plan(
                 factories[node.name] = (node, parameters)
                 if len(factories) > _RESOURCE_LIMIT:
                     raise _declaration_error(node, "at most sixteen resource factories are supported")
-            elif node.decorator_list:
-                if len(node.decorator_list) != 1:
-                    raise _declaration_error(node, "only one decorator is supported")
-                options = _task_options(
-                    node.decorator_list[0], direct_references, allow_deferral=allow_deferral,
-                    allow_semantic_yield=allow_semantic_yield, function=node, defined=tasks,
-                    allow_eligibility=eligibility_out is not None,
-                )
-                bound = _structure.resolve(
-                    node, options.pop("bind", {}), asset_names, roles, aliases,
-                    stated_in="python" if declared_tasks is None else "yaml",
-                    stated_where=(bind_where or {}).get(node.name),
-                )
-                if bound and structure_out is not None:
-                    _structure.check(node, bound, roles, where=(bind_where or {}).get(node.name))
-                if bound:
-                    if not bound.keys().isdisjoint(
-                        options["inputs"].keys() | options.get("resources", {}).keys()
-                    ):
-                        raise _declaration_error(node, (
-                            "INVALID_ASSET_BINDING: a parameter is bound to an asset and also "
-                            "to an input or resource"
-                        ))
-                    options["bind"] = bound
-                declared = {
-                    key: options.pop(key) for key in ("requires", "groups") if key in options
-                }
-                if declared:
-                    eligibility_out[node.name] = declared
-                if "task" not in bindings:
-                    raise _declaration_error(
-                        node, "import task from flow_sdk.local before using it"
-                    )
-                if node.args.posonlyargs or node.args.vararg or node.args.kwarg:
-                    raise _declaration_error(
-                        node, "task parameters must accept explicit keyword bindings"
-                    )
-                resources = options.get("resources", {})
-                if not resources.keys() <= parameters or resources.keys() & options["inputs"].keys():
-                    raise _declaration_error(node, "resource bindings must name task parameters without data bindings")
-                if "deferral" in options:
-                    if (
-                        "checkpoint" in options["inputs"] or options.get("after")
-                        or not any(arg.arg == "checkpoint" for arg in node.args.kwonlyargs)
-                        or parameters != options["inputs"].keys() | {"checkpoint"}
-                        or _required_parameters(node) != parameters
-                    ):
-                        raise _declaration_error(
-                            node, "deferral requires a scalar root with only keyword-only checkpoint"
-                        )
-                elif "subsettable" in options and "record_assets" not in options:
-                    allowed = (
-                        (subset_parameter,)
-                        if subset_parameter is not None
-                        else ("requested_asset", "requested_assets")
-                    )
-                    if _required_parameters(node) != parameters or not any(
-                        parameters == {name} for name in allowed
-                    ):
-                        raise _declaration_error(
-                            node, f"subsettable task must take only {' or '.join(allowed)}"
-                        )
-                    if "requested_assets" in parameters and len(options["assets"]) < 3:
-                        raise _declaration_error(
-                            node, "requested_assets requires three or four declared assets"
-                        )
-                elif not options["inputs"].keys() <= parameters:
-                    raise _declaration_error(
-                        node, "every task parameter needs exactly one input binding"
-                    )
-                if (node.name in generators) != ("semantic_yield" in options):
-                    raise _declaration_error(
-                        node,
-                        "generator tasks are unsupported"
-                        if node.name in generators else "semantic_yield requires a synchronous generator",
-                    )
-                if "assets" in options:
-                    if not allow_assets:
-                        raise _declaration_error(
-                            node, "placement explain does not support assets"
-                        )
-                    has_asset_declaration = True
-                    if "record_assets" not in options:
-                        plain_asset_declaration = True
-                    if not options["assets"]:
-                        del options["assets"]  # Preserve the canonical wire omission.
-                assets = options.get("assets", ())
-                if not declared_assets.isdisjoint(assets):
-                    raise _declaration_error(node, "asset key has multiple producers")
-                declared_assets.update(assets)
-                if len(declared_assets) > _ASSET_LIMIT:
-                    raise _declaration_error(
-                        node, "at most 64 declared assets are supported"
-                    )
-                tasks[node.name] = options
-                if len(tasks) > task_limit:
-                    raise _declaration_error(
-                        node,
-                        f"PLAN_TOO_LARGE: the plan has more than {task_limit} tasks, the "
-                        f"configured limit; set {_PLAN_TASKS_ENV} (at most "
-                        f"{_PLAN_TASK_CEILING}) or split the plan",
-                    )
+            elif node.decorator_list and len(node.decorator_list) != 1:
+                raise _declaration_error(node, "only one decorator is supported")
+            if not is_resource:
+                function_nodes[node.name] = node
+                function_parameters[node.name] = parameters
+            if not is_resource and node.decorator_list and node.name not in templates:
+                declare(node.name, node, node.decorator_list[0], node, None)
+            elif node.name in templates and not _is_task_function(node):
+                raise _declaration_error(node, (
+                    f"{node.name} is bound with {node.name}.bind(...): decorate it with @task"
+                ))
         else:
             _open_statement(node, open_scope_out)
             opened.extend(_bound_names(node))
@@ -1855,23 +1982,21 @@ def _plan(
                         )
 
     dependencies = {}
-    for function in functions:
-        options = tasks.get(function.name)
-        if options is None:
-            continue
+    for name, (function, where) in task_nodes.items():
+        options = tasks[name]
         data = set(options["inputs"].values())
         control = set(options.get("after", ()))
         if not data <= tasks.keys():
             raise _declaration_error(
-                function, "input refers to an unknown upstream task"
+                where, "input refers to an unknown upstream task"
             )
         if not control <= tasks.keys():
             raise _declaration_error(
-                function, "after refers to an unknown upstream task"
+                where, "after refers to an unknown upstream task"
             )
         resources = options.get("resources", {})
         if not set(resources.values()) <= factories.keys():
-            raise _declaration_error(function, "resource binding refers to an unknown factory")
+            raise _declaration_error(where, "resource binding refers to an unknown factory")
         infer = options.pop("infer_inputs", infer_inputs)
         if options.keys().isdisjoint(("deferral", "subsettable")):
             required = (
@@ -1879,14 +2004,14 @@ def _plan(
             )
             missing = required - options["inputs"].keys()
             if infer and "trigger_rule" not in options:
-                for name in sorted(missing & tasks.keys()):
-                    if "named_outputs" in tasks[name]:
-                        raise _declaration_error(function, "inferred producer requires an explicit output slot")
-                    options["inputs"][name] = name
-                    data.add(name)
+                for producer in sorted(missing & tasks.keys()):
+                    if "named_outputs" in tasks[producer]:
+                        raise _declaration_error(where, "inferred producer requires an explicit output slot")
+                    options["inputs"][producer] = producer
+                    data.add(producer)
             if not required <= options["inputs"].keys():
                 raise _declaration_error(
-                    function, "every task parameter needs exactly one input binding unless it has a default"
+                    where, "every task parameter needs exactly one input binding unless it has a default"
                 )
         if "trigger_rule" in options:
             # D6: a join receives None for an input declared `x: T | None = None`
@@ -1894,7 +2019,7 @@ def _plan(
             optional = sorted(_optional_parameters(function) & options["inputs"].keys())
             if optional:
                 options["optional_inputs"] = optional
-        dependencies[function.name] = data | control
+        dependencies[name] = data | control
     if _has_named(tasks.values()):
         _validate_named_graph(tasks)
     # Kahn's algorithm: linear in tasks plus edges at the configured limit.
@@ -1914,7 +2039,7 @@ def _plan(
     dependencies = waiting
     if dependencies:
         function = next(
-            function for function in functions if function.name in dependencies
+            where for name, (_, where) in task_nodes.items() if name in dependencies
         )
         raise _declaration_error(function, "task graph contains a cycle")
     if direct_references:
@@ -2028,7 +2153,7 @@ def _yaml_projection(report, raw, digest):
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
                 "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs", "once",
-                "assets", "record_assets", "subsettable", "checks", "bind",
+                "assets", "record_assets", "subsettable", "checks", "bind", "function",
             }
         ):
             raise invalid
@@ -2043,6 +2168,10 @@ def _yaml_projection(report, raw, digest):
         ):
             raise invalid
         tasks[name] = {"inputs": dict(sorted(inputs.items()))}
+        if "function" in entry:
+            if not _yaml_name(entry["function"]) or entry["function"] == name:
+                raise invalid
+            tasks[name]["function"] = entry["function"]
         if "bind" in entry:
             tasks[name]["bind"] = _yaml_bind(entry["bind"], invalid)
         if "infer_inputs" in entry:
@@ -2392,28 +2521,85 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
     except ValueError as exc:
         raise _python_location(exc) from None
 
+    # A producer runs the function of its own name, or (``function``) the
+    # callable it names: one function may back several producers.
+    callables = {name: options.get("function", name) for name, options in projected.items()}
     selected = {}
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue  # The ordinary planner checks all other module statements.
         if node.decorator_list:
             raise ValueError(f"Python line {node.lineno}: YAML requires unadorned functions")
-        if node.name in projected:
+        if node.name in callables.values():
             if isinstance(node, ast.AsyncFunctionDef):
                 raise ValueError(f"Python line {node.lineno}: YAML requires synchronous functions")
             if node.name in selected:
                 raise ValueError(f"Python line {node.lineno}: duplicate YAML task function")
             selected[node.name] = node
-    for name in sorted(projected.keys() - selected.keys()):
-        line, col = locations[name]
-        raise ValueError(f"YAML line {line}, column {col}: task needs a matching top-level Python function")
+    for name in sorted(projected):
+        if callables[name] not in selected:
+            line, col = locations[name]
+            raise ValueError(f"YAML line {line}, column {col}: task needs a matching top-level Python function")
 
     # Preserve exact bytes (including CRLF/mixed newlines, comments, Unicode
     # text and the final newline's absence). Insert before the first selected
     # function, leaving the module docstring and header in place.
-    by_line = {node.lineno: projected[name] for name, node in selected.items()}
+    # A producer named like its function is a decorator above it, as
+    # always; each other producer of a function is ``name =
+    # task(...)(function)`` at the end of the module.
+    by_line = {
+        node.lineno: projected.get(name) for name, node in selected.items()
+    }
     first = min(by_line)
+
+    def decorator(options):
+        arguments = []
+        # Terminal-control declarations forbid even explicit empty inputs.
+        if options["inputs"] or ("after" in options and "trigger_rule" not in options):
+            slots = options.get("input_slots", {})
+            inputs = {
+                parameter: {"task": task, "output": slots[parameter]} if parameter in slots else task
+                for parameter, task in options["inputs"].items()
+            }
+            arguments.append(f"inputs={inputs!r}")
+        if "after" in options:
+            arguments.append(f"after={options['after']!r}")
+        if "infer_inputs" in options:
+            arguments.append(f"infer_inputs={options['infer_inputs']!r}")
+        if "trigger_rule" in options:
+            arguments.append(f"trigger_rule={json.dumps(options['trigger_rule'])}")
+        if "retry" in options:
+            arguments.append(f"retry={options['retry']!r}")
+        if "loss_policy" in options:
+            arguments.append(f"loss_policy={options['loss_policy']!r}")
+        if "once" in options:
+            arguments.append(f"once={options['once']!r}")
+        if "deadline_at_ms" in options:
+            arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
+        if "output_codec" in options:
+            arguments.append(f"output_codec={options['output_codec']!r}")
+        if "named_outputs" in options:
+            arguments.append(f"outputs={options['named_outputs']!r}")
+        if "assets" in options:
+            arguments.append(f"assets={options['assets']!r}")
+        if "record_assets" in options:
+            arguments.append("record_assets=True")
+        if "subsettable" in options:
+            arguments.append("subsettable=True")
+        if "checks" in options:
+            arguments.append(f"checks={options['checks']!r}")
+        if "deferral" in options:
+            arguments.append('deferral="checkpoint_v1"')
+        if "bind" in options:
+            bind = {
+                parameter: entry if "uses" in entry else entry["asset"]
+                for parameter, entry in options["bind"].items()
+            }
+            arguments.append(f"bind={bind!r}")
+        return f"task({', '.join(arguments)})" if arguments else "task"
+
     generated, original_lines = [], [0]
+    eol = "\n"
     for number, line in enumerate(io.StringIO(original, newline=""), start=1):
         if number in by_line:
             newline = re.search(r"(?:\r\n|\r|\n)\Z", line)
@@ -2421,55 +2607,26 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
             inserts = []
             if number == first:
                 inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
-            options = by_line[number]
-            arguments = []
-            # Terminal-control declarations forbid even explicit empty inputs.
-            if options["inputs"] or ("after" in options and "trigger_rule" not in options):
-                slots = options.get("input_slots", {})
-                inputs = {
-                    parameter: {"task": task, "output": slots[parameter]} if parameter in slots else task
-                    for parameter, task in options["inputs"].items()
-                }
-                arguments.append(f"inputs={inputs!r}")
-            if "after" in options:
-                arguments.append(f"after={options['after']!r}")
-            if "infer_inputs" in options:
-                arguments.append(f"infer_inputs={options['infer_inputs']!r}")
-            if "trigger_rule" in options:
-                arguments.append(f"trigger_rule={json.dumps(options['trigger_rule'])}")
-            if "retry" in options:
-                arguments.append(f"retry={options['retry']!r}")
-            if "loss_policy" in options:
-                arguments.append(f"loss_policy={options['loss_policy']!r}")
-            if "once" in options:
-                arguments.append(f"once={options['once']!r}")
-            if "deadline_at_ms" in options:
-                arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
-            if "output_codec" in options:
-                arguments.append(f"output_codec={options['output_codec']!r}")
-            if "named_outputs" in options:
-                arguments.append(f"outputs={options['named_outputs']!r}")
-            if "assets" in options:
-                arguments.append(f"assets={options['assets']!r}")
-            if "record_assets" in options:
-                arguments.append("record_assets=True")
-            if "subsettable" in options:
-                arguments.append("subsettable=True")
-            if "checks" in options:
-                arguments.append(f"checks={options['checks']!r}")
-            if "deferral" in options:
-                arguments.append('deferral="checkpoint_v1"')
-            if "bind" in options:
-                bind = {
-                    parameter: entry if "uses" in entry else entry["asset"]
-                    for parameter, entry in options["bind"].items()
-                }
-                arguments.append(f"bind={bind!r}")
-            inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
+            if by_line[number] is not None:
+                inserts.append("@" + decorator(by_line[number]))
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
         generated.append(line)
         original_lines.append(number)
+    backed = sorted(name for name in projected if callables[name] != name)
+    if backed:
+        if generated and not re.search(r"(?:\r\n|\r|\n)\Z", generated[-1]):
+            generated.append(eol)
+            original_lines.append(original_lines[-1])
+        for name in backed:
+            application = decorator(projected[name])
+            if application == "task":
+                application = "task("
+            else:
+                application = application[:-1] + ")("
+            generated.append(f"{name} = {application}{callables[name]})" + eol)
+            # A refusal on a generated line points at the function.
+            original_lines.append(selected[callables[name]].lineno)
     lowered = "".join(generated)
     structure = {}
     try:
@@ -3175,11 +3332,16 @@ def _python_locations(source):
         tree = ast.parse(_read_source(source))
     except (OSError, SyntaxError, ValueError):
         return {}
-    return {
+    locations = {
         node.name: f"Python line {min([node.lineno, *(d.lineno for d in node.decorator_list)])}"
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+    # A task backed by another task's function is its own statement.
+    for node in tree.body:
+        if _backing_statement(node) is not None:
+            locations[node.targets[0].id] = f"Python line {node.lineno}"
+    return locations
 
 
 _CHECK_LIMIT = 1 << 20

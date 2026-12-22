@@ -1,6 +1,7 @@
-"""Structural columns, phase 1: declare, check and deliver asset roles.
+"""Structural columns: declare, check and deliver asset roles, and reuse one
+function for several tasks.
 
-Cases SC01-SC06 and SC17-SC23 (docs/architecture/structural-columns.md).
+Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md).
 Python checks run without a native build. With ``RUSTFLOW_LOCAL_ENGINE``
 naming a built ``flow-local`` the YAML parser, the native plan check and
 engine runs on SQLite are exercised too; runs need an interpreter that can
@@ -97,6 +98,146 @@ _BOUND = {
     "audit": {"other": {"asset": "dw:dim_customer", "uses": {"match": ["key"]}, "uses_origin": "python"}},
 }
 
+
+_REUSE = """\
+from typing import Annotated
+from flow_sdk.local import AssetView, Uses, asset, task
+
+customers = asset("crm:customers", roles={"key": "customer_id"})
+products = asset("erp:products", roles={"key": ["sku", "region"]})
+
+
+@task
+def extract():
+    return 3
+
+
+@task(retry={"delay_ms": 10})
+def count_keys(source: Annotated[AssetView, Uses(match="key")], rows):
+    return rows + len(source.columns("key"))
+
+
+customer_keys = count_keys.bind(source=customers, rows=extract.output)
+product_keys = count_keys.bind(source=products, rows=extract.output)
+
+
+@task
+def total(a=customer_keys.output, b=product_keys.output):
+    return 10 * a + b
+
+
+@task
+def side():
+    return 0
+"""
+
+_REUSE_TASKS = """\
+from typing import Annotated
+from flow_sdk.local import AssetView, Uses
+
+
+def extract():
+    return 3
+
+
+def count_keys(source: Annotated[AssetView, Uses(match="key")], rows):
+    return rows + len(source.columns("key"))
+
+
+def total(a, b):
+    return 10 * a + b
+
+
+def side():
+    return 0
+"""
+
+_REUSE_YAML = """\
+schema_version: 1
+dag_id: reuse
+assets:
+  "crm:customers": {roles: {key: customer_id}}
+  "erp:products": {roles: {key: [sku, region]}}
+producers:
+  extract:
+    callable: tasks.extract
+  customer_keys:
+    callable: tasks.count_keys
+    retry: {delay_ms: 10}
+    inputs:
+      rows: {task: extract, output: result}
+    bind: {source: "crm:customers"}
+  product_keys:
+    callable: tasks.count_keys
+    retry: {delay_ms: 10}
+    inputs:
+      rows: {task: extract, output: result}
+    bind: {source: "erp:products"}
+  total:
+    callable: tasks.total
+    inputs:
+      a: {task: customer_keys, output: result}
+      b: {task: product_keys, output: result}
+  side:
+    callable: tasks.side
+"""
+
+_REUSE_PLAN = {
+    "customer_keys": {"name": "customer_keys", "inputs": {"rows": "extract"}, "retry": {"delay_ms": 10},
+                      "function": "count_keys",
+                      "bind": {"source": {"asset": "crm:customers", "uses": {"match": ["key"]},
+                                          "uses_origin": "python"}}},
+    "product_keys": {"name": "product_keys", "inputs": {"rows": "extract"}, "retry": {"delay_ms": 10},
+                     "function": "count_keys",
+                     "bind": {"source": {"asset": "erp:products", "uses": {"match": ["key"]},
+                                         "uses_origin": "python"}}},
+    "total": {"name": "total", "inputs": {"a": "customer_keys", "b": "product_keys"}},
+}
+
+
+_MYPY_GOOD = """\
+from typing import Annotated
+
+from flow_sdk.local import AssetView, Uses, asset, task
+
+customers = asset("crm:customers", roles={"key": "customer_id"})
+products = asset("erp:products", roles={"key": ["sku", "region"]})
+
+
+@task
+def extract() -> int:
+    return 3
+
+
+@task
+def count_keys(source: Annotated[AssetView, Uses(match="key")], rows: int) -> int:
+    return rows + len(source.columns("key"))
+
+
+customer_keys = count_keys.bind(source=customers, rows=extract.output)
+product_keys = count_keys.bind(source=products, rows=extract.output)
+
+
+@task
+def total(a: int = customer_keys.output, b: int = product_keys.output) -> int:
+    return a + b
+"""
+
+_MYPY_BAD = """\
+from flow_sdk.local import AssetView, asset, task
+
+customers = asset("crm:customers", roles={"key": "customer_id"})
+
+
+@task
+def count_keys(source: AssetView, rows: int) -> int:
+    return rows + len(source.columns("key"))
+
+
+wrong_name = count_keys.bind(sorce=customers, rows=1)
+wrong_type = count_keys.bind(source="crm:customers", rows=1)
+wrong_input = count_keys.bind(source=customers, rows="three")
+"""
 
 def _native():
     path = os.environ.get("RUSTFLOW_LOCAL_ENGINE")
@@ -265,6 +406,91 @@ class PythonPlan(Folder):
                     local.plan(self.source)
 
 
+class ReusePlan(Folder):
+    """SC07 in the static Python plan: one function backs several tasks."""
+
+    def plan(self, text):
+        self.source.write_text(text, encoding="utf-8")
+        return {task["name"]: task for task in local.plan(self.source)["tasks"]}
+
+    def test_each_binding_is_its_own_task_of_one_function(self):
+        tasks = self.plan(_REUSE)
+        # The bound function is not itself a task; each binding is, under
+        # its assigned name, with the function's options and uses.
+        self.assertNotIn("count_keys", tasks)
+        self.assertEqual({name: tasks[name] for name in _REUSE_PLAN}, _REUSE_PLAN)
+        self.assertEqual(set(local.plan(self.source)["assets"]), {"crm:customers", "erp:products"})
+        # The literal form, with its own options per task.
+        literal = _REUSE.replace('@task(retry={"delay_ms": 10})\n', "").replace(
+            "count_keys.bind(source=customers, rows=extract.output)",
+            'task(inputs={"rows": "extract"}, retry={"delay_ms": 10}, bind={"source": "crm:customers"})(count_keys)',
+        ).replace(
+            "count_keys.bind(source=products, rows=extract.output)",
+            'task(inputs={"rows": "extract"}, retry={"delay_ms": 10}, bind={"source": "erp:products"})(count_keys)',
+        )
+        self.assertEqual({name: tasks[name] for name in _REUSE_PLAN},
+                         {name: self.plan(literal)[name] for name in _REUSE_PLAN})
+
+    def test_the_module_still_imports_and_bound_tasks_call_their_function(self):
+        namespace = {}
+        exec(compile(_REUSE, "reuse.py", "exec"), namespace)
+        view = asset("erp:products", roles={"key": ["sku", "region"]})
+        self.assertEqual(namespace["product_keys"](source=view, rows=1), 3)
+        self.assertEqual(namespace["product_keys"].__wrapped__, namespace["count_keys"])
+        self.assertEqual(set(namespace["customer_keys"].arguments), {"source", "rows"})
+        with self.assertRaises(TypeError):
+            namespace["count_keys"].bind(view)
+
+    def test_reuse_refusals_point_at_the_statement(self):
+        line = _REUSE.splitlines().index("customer_keys = count_keys.bind(source=customers, rows=extract.output)") + 1
+        binding = "count_keys.bind(source=customers, rows=extract.output)"
+        for replacement, pattern in (
+            ("count_keys.bind(customers)", "keyword arguments"),
+            ("count_keys.bind(sorce=customers, rows=extract.output)",
+             "INVALID_ASSET_BINDING: bind names sorce, which is not a parameter of count_keys"),
+            ("count_keys.bind(source=3, rows=extract.output)", "must name an asset"),
+            ("count_keys.bind()", "at least one argument"),
+            ("count_keys.bind(source=customers, rows=total.output)", "output of a task defined above"),
+            ("nothing.bind(source=customers)", "not a function defined above"),
+        ):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, f"^line {line}: .*{pattern}"):
+                self.plan(_REUSE.replace(binding, replacement))
+        # A bound function must be a task; a task is bound, not applied again.
+        with self.assertRaisesRegex(ValueError, "decorate it with @task"):
+            self.plan(_REUSE.replace('@task(retry={"delay_ms": 10})\n', ""))
+        with self.assertRaisesRegex(ValueError, "bind it with count_keys.bind"):
+            self.plan(_REUSE + "\nagain = task(count_keys)\n")
+        with self.assertRaisesRegex(ValueError, "invalid or duplicate module binding"):
+            self.plan(_REUSE.replace("product_keys = count_keys", "customer_keys = count_keys"))
+
+    def test_bind_type_checks_with_mypy_when_available(self):
+        # SC06: a type checker checks names and types of bind arguments
+        # against the function. Skipped where mypy is not importable.
+        probe = subprocess.run([sys.executable, "-c", "import mypy"], capture_output=True)
+        if probe.returncode:
+            self.skipTest("mypy is not importable by this interpreter")
+        good = self.write("good.py", _MYPY_GOOD)
+        bad = self.write("bad.py", _MYPY_BAD)
+        python = Path(local.__file__).resolve().parents[1]
+
+        def check(path):
+            return subprocess.run(
+                [sys.executable, "-m", "mypy", "--no-incremental", "--cache-dir", os.devnull,
+                 "--follow-imports=silent", str(path)],
+                capture_output=True, text=True, cwd=self.directory,
+                env={**os.environ, "MYPYPATH": str(python)},
+            )
+
+        passed = check(good)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        failed = check(bad)
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn('Unexpected keyword argument "sorce" for "bind"', failed.stdout)
+        self.assertIn('Argument "source" to "bind" of "TaskFunction" has incompatible type "str"; '
+                      'expected "AssetView"', failed.stdout)
+        self.assertIn('Argument "rows" to "bind" of "TaskFunction" has incompatible type "str"', failed.stdout)
+
+
 class WorkerDelivery(Folder):
     """SC04, SC20: the worker passes each bound parameter its view."""
 
@@ -288,15 +514,15 @@ class WorkerDelivery(Folder):
 class EngineWorkerDelivery(Folder):
     """SC04 on the execution engine's worker: views come from the request."""
 
-    def run_task(self, task, inputs, bound):
+    def run_task(self, task, inputs, bound, *, source=_DAG, **extra):
         from flow_sdk import _engine_worker
 
         bundle = self.directory / "bundle"
         bundle.mkdir(exist_ok=True)
-        (bundle / "structure_bundle.py").write_text(_DAG, encoding="utf-8")
+        (bundle / "structure_bundle.py").write_text(source, encoding="utf-8")
         request = {
             "version": 1, "task": task, "inputs": inputs, "retry": False,
-            "code": {"kind": "bundle", "path": str(bundle), "module": "structure_bundle"},
+            "code": {"kind": "bundle", "path": str(bundle), "module": "structure_bundle"}, **extra,
         }
         if bound is not None:
             request["bound"] = bound
@@ -316,6 +542,23 @@ class EngineWorkerDelivery(Folder):
                     {"target": {"key": "dw:x"}}, {"target": {"key": "dw:x", "roles": {"key": 3}}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.run_task("load", {"rows": 3}, bad)
+
+    def test_a_bound_task_runs_its_function_with_its_own_views(self):
+        # SC07: each task of one function receives the views of its own
+        # bindings; the request names the function to call.
+        for task, key, roles, value in (
+            ("customer_keys", "crm:customers", {"key": ["customer_id"]}, 4),
+            ("product_keys", "erp:products", {"key": ["sku", "region"]}, 5),
+        ):
+            with self.subTest(task=task):
+                self.assertEqual(
+                    self.run_task(task, {"rows": 3}, {"source": {"key": key, "roles": roles}},
+                                  source=_REUSE, function="count_keys"),
+                    {"version": 1, "status": "succeeded", "value": value},
+                )
+        for function in ("customer_keys", "not.a.name", 3):
+            with self.subTest(function=function), self.assertRaises(ValueError):
+                self.run_task("customer_keys", {"rows": 3}, None, source=_REUSE, function=function)
 
 @unittest.skipUnless(_native(), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class Native(Folder):
@@ -422,6 +665,88 @@ class Native(Folder):
         self.assertEqual(status, 2)
         self.assertIn("MISSING_STRUCTURAL_ROLE", err.read_text())
         self.assertFalse(self.db.exists())
+
+    def test_yaml_producers_of_one_callable_lower_like_python_bindings(self):
+        # SC07 in YAML: two producers name one callable; the plan equals the
+        # Python module's, tasks.py is not imported, and a manifest without
+        # a shared callable lowers to the same source as before.
+        python = self.write("reuse.py", _REUSE)
+        self.tasks.write_text(_REUSE_TASKS, encoding="utf-8")
+        self.yaml.write_text(_REUSE_YAML, encoding="utf-8")
+        modules = set(sys.modules)
+        lowered = local._execution_plan(self.tasks, yaml=self.yaml, code=True)
+        self.assertEqual(set(sys.modules) - modules, set())
+        yaml = {task["name"]: task for task in lowered["tasks"]}
+        expected = {name: task for name, task in _REUSE_PLAN.items()}
+        self.assertEqual({name: yaml[name] for name in expected}, expected)
+        self.assertEqual(local.plan(self.tasks, yaml=self.yaml)["assets"], local.plan(python)["assets"])
+        self.assertTrue(lowered["source"].endswith(
+            "customer_keys = task(inputs={'rows': 'extract'}, retry={'delay_ms': 10}, "
+            "bind={'source': 'crm:customers'})(count_keys)\n"
+            "product_keys = task(inputs={'rows': 'extract'}, retry={'delay_ms': 10}, "
+            "bind={'source': 'erp:products'})(count_keys)\n"), lowered["source"])
+        plain = local._execution_plan(self.write("plain.py", _TASKS_PY), yaml=self.write("plain.yaml", _YAML),
+                                      code=True)["source"]
+        self.assertNotIn(")(", plain)
+        self.assertTrue(plain.endswith(_TASKS_PY.splitlines(keepends=True)[-1]))
+        # A producer naming a missing callable, or a decorated one, is refused.
+        self.yaml.write_text(_REUSE_YAML.replace("tasks.count_keys\n    retry: {delay_ms: 10}\n    inputs:\n"
+                                                 "      rows: {task: extract, output: result}\n"
+                                                 '    bind: {source: "erp:products"}',
+                                                 "tasks.missing\n    retry: {delay_ms: 10}\n    inputs:\n"
+                                                 "      rows: {task: extract, output: result}\n"
+                                                 '    bind: {source: "erp:products"}'), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "matching top-level Python function"):
+            local.plan(self.tasks, yaml=self.yaml)
+
+    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
+    def test_bound_tasks_run_and_rerun_independently(self):
+        # SC07, SC08: Python and YAML bindings of one function run on the
+        # engine with their own views; a function edit recomputes every task
+        # it backs, a role or binding edit only the task that names it.
+        self.tasks.write_text(_REUSE_TASKS, encoding="utf-8")
+        self.yaml.write_text(_REUSE_YAML, encoding="utf-8")
+        values = {"extract": 3, "customer_keys": 4, "product_keys": 5, "total": 45, "side": 0}
+        from flow_sdk import _local_engine_rerun
+
+        # As for SC05, YAML roles come from an assets file: the manifest's
+        # digest is part of the lowered module every task shares.
+        assets_text = 'schema_version: 1\nassets:\n  "crm:customers": {roles: {key: customer_id}}\n' \
+            '  "erp:products": {roles: {key: [sku, region]}}\n'
+        self.yaml.write_text(_REUSE_YAML.replace(assets_text.split("\n", 1)[1], ""), encoding="utf-8")
+        assets_file = self.write("assets.yaml", assets_text)
+        for label, source, edits, kwargs in (
+            ("python", self.write("reuse.py", _REUSE), _REUSE, {}),
+            ("yaml", assets_file, assets_text, {"yaml": self.yaml, "assets": assets_file}),
+        ):
+            with self.subTest(label):
+                module = self.tasks if kwargs else source
+                db = self.directory / f"{label}.db"
+                report = local.run(module, db, run_id="parent", **kwargs)
+                self.assertEqual({name: task["value"] for name, task in report["tasks"].items()}, values)
+                bound = local.inspect_run("parent", db)["assets"]
+                self.assertEqual([row["task"] for row in bound["erp:products"]["bound"]], ["product_keys"])
+
+                def decision(path, text, original):
+                    path.write_text(text, encoding="utf-8")
+                    try:
+                        report = _local_engine_rerun.rerun(module, "parent", ["side"], db=db, dry_run=True,
+                                                           **kwargs)
+                    finally:
+                        path.write_text(original, encoding="utf-8")
+                    actions = {row["task"]: row["action"] for row in report["decision"]["tasks"]}
+                    return tuple(actions[name] for name in ("extract", "customer_keys", "product_keys", "total"))
+
+                body = (self.tasks if kwargs else source)
+                body_text = body.read_text(encoding="utf-8")
+                self.assertEqual(decision(source, edits, edits), ("bind", "bind", "bind", "bind"))
+                self.assertEqual(decision(body, body_text.replace("return rows +", "return 1 + rows +"), body_text),
+                                 ("bind", "run", "run", "run"))
+                roles = edits.replace('[sku, region]', "[sku]").replace('["sku", "region"]', '"sku"')
+                self.assertEqual(decision(source, roles, edits), ("bind", "bind", "run", "run"))
+                if not kwargs:
+                    rebound = edits.replace("bind(source=products", "bind(source=customers")
+                    self.assertEqual(decision(source, rebound, edits), ("bind", "bind", "run", "run"))
 
     def test_existing_manifest_reports_no_new_members(self):
         # SC22 at the native boundary: no assets or bind, no new members.

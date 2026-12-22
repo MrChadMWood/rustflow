@@ -382,42 +382,105 @@ def bind_option(node):
     return bound
 
 
-def check(function, bind, roles, *, where=None):
+def backing(node):
+    """``(function name, kind, call)`` when ``node`` (a statement's value)
+    declares one more task backed by an existing function, else ``None``:
+
+    - ``function.bind(parameter=value, ...)``: kind ``"bind"``;
+    - ``task(...)(function)`` or ``task(function)``: kind ``"task"``.
+
+    Only the shape is read here; the planner checks the arguments.
+    """
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if (
+        isinstance(func, ast.Attribute) and func.attr == "bind"
+        and isinstance(func.value, ast.Name)
+    ):
+        return func.value.id, "bind", node
+    if len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Name):
+        if _call_of(func, "task") or (isinstance(func, ast.Name) and func.id == "task"):
+            return node.args[0].id, "task", node
+    return None
+
+
+def bind_arguments(call, asset_names, dependency):
+    """The arguments of ``function.bind(...)``: ``(assets, inputs)``.
+
+    ``assets`` is ``{parameter: (("name", declaration), None, node)}`` in the
+    form ``bind_option`` returns; ``inputs`` is ``{parameter: (producer,
+    output, node)}`` for ``producer.output`` and
+    ``producer.named_output("slot")``. ``dependency`` reads such a marker
+    (the planner's own reader). Anything else is refused: a bound value is an
+    ``asset(...)`` declaration of this module or an upstream output.
+    """
+    if call.args:
+        raise _error(call, "bind takes keyword arguments: parameter=asset or parameter=task.output")
+    assets, inputs = {}, {}
+    for keyword in call.keywords:
+        parameter, value = keyword.arg, keyword.value
+        if parameter is None or not _identifier(parameter):
+            raise _error(call, "bind takes keyword arguments: parameter=asset or parameter=task.output")
+        if parameter in assets or parameter in inputs:
+            raise _error(value, f"INVALID_ASSET_BINDING: parameter {parameter} is bound twice")
+        if isinstance(value, ast.Name) and value.id in asset_names:
+            assets[parameter] = (("name", value.id), None, value)
+            continue
+        marker = dependency(value)
+        if marker is not None:
+            inputs[parameter] = (*marker, value)
+            continue
+        raise _error(value, (
+            f"bind argument {parameter} must name an asset(...) declaration of this module "
+            "or an upstream task's output (task.output or task.named_output(\"slot\"))"
+        ))
+    if not assets and not inputs:
+        raise _error(call, "bind needs at least one argument")
+    return assets, inputs
+
+
+def check(function, bind, roles, *, where=None, task=None, at=None):
     """Refuse a binding whose asset or stated roles are not declared.
 
     Called only where every declaration place is known (planning and
     submission), not when a worker re-reads the source. ``where`` names the
-    YAML location of a manifest binding; otherwise the task's line is used.
+    YAML location of a manifest binding; otherwise the line of ``at`` (the
+    statement that declares the task, by default the function) is used.
+    ``task`` is the task's name when it differs from the function's.
     """
+    name = task or function.name
+
     def error(message):
-        return ValueError(f"{where}: {message}") if where else _error(function, message)
+        return ValueError(f"{where}: {message}") if where else _error(at or function, message)
 
     for parameter, entry in sorted(bind.items()):
         key = entry["asset"]
         declared = roles.get(key)
         if declared is None:
             raise error(
-                f"UNKNOWN_BOUND_ASSET: parameter {parameter} of {function.name} is bound to "
+                f"UNKNOWN_BOUND_ASSET: parameter {parameter} of {name} is bound to "
                 f"{key}, which no asset(...), assets: entry or assets file declares"
             )
         for clause, used in entry.get("uses", {}).items():
             for role in used:
                 if role not in declared:
                     raise error(
-                        f"MISSING_STRUCTURAL_ROLE: parameter {parameter} of {function.name} "
+                        f"MISSING_STRUCTURAL_ROLE: parameter {parameter} of {name} "
                         f"uses role {role} ({clause}) of asset {key}, which declares "
                         f"{', '.join(declared) or 'no roles'}"
                     )
 
 
-def resolve(function, bound, names, roles, aliases, *, stated_in, stated_where=None):
+def resolve(function, bound, names, roles, aliases, *, stated_in, stated_where=None, skip=()):
     """The wire ``bind`` of one task: ``{parameter: {"asset", "uses"?, "uses_origin"}}``.
 
     ``bound`` is the decorator's ``bind`` (``bind_option``) or empty;
     parameters whose default names a module ``asset(...)`` declaration are
     bound too. ``names`` maps declaration names to keys, ``roles`` every
     declared key (module, YAML or assets file) to its roles, and ``aliases``
-    module aliases to their uses.
+    module aliases to their uses. A parameter in ``skip`` is bound to
+    something else (an upstream output), so its default does not bind it.
     """
     args = function.args
     positional = args.posonlyargs + args.args
@@ -439,6 +502,8 @@ def resolve(function, bound, names, roles, aliases, *, stated_in, stated_where=N
             value = names[value]
         targets[parameter] = (value, stated, node)
     for parameter, (arg, default) in parameters.items():
+        if parameter in skip:
+            continue
         if isinstance(default, ast.Name) and default.id in names:
             key = names[default.id]
             if parameter in targets and targets[parameter][0] != key:

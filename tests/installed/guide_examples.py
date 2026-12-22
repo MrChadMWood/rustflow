@@ -38,6 +38,17 @@ EXPECTED_UNRUN = {
     "held-task.md": {},
     "resume.md": {},
     "control-dag.md": {},
+    "asset-roles.md": {
+        line: "the earlier sections' fixtures run in the structural_columns journey"
+        for line in (
+            "flow run tasks.py --db run.sqlite --run-id nightly",
+            "flow run tasks.py --yaml dag.yaml --db run.sqlite --run-id nightly",
+            "flow run tasks.py --yaml dag.yaml --assets assets.yaml --db run.sqlite --run-id nightly",
+            "mkdir -m 700 catalog",
+            'flow catalog export-engine "$PWD/catalog" --db run.sqlite',
+            "python -m http.server --bind 127.0.0.1 --directory catalog 8000",
+        )
+    },
     "rerun.md": {
         "flow artifact-restore A /private/backup/a.bin --db original.sqlite "
         "--artifact-root /absolute/private/cas":
@@ -859,6 +870,44 @@ def rerun(root, env):
     page.finish()
 
 
+def asset_roles(root, env):
+    """One function bound to two assets, in Python and in YAML: each binding
+    is its own task, and a role change of one asset reruns only its task."""
+    page = Guide("asset-roles.md", env)
+    values = {"customer_keys": 1, "product_keys": 2, "report": 3}
+
+    def actions(stdout):
+        rows = json.loads(stdout)["decision"]["tasks"]
+        return {row["task"]: row["action"] for row in rows}
+
+    expected = {"customer_keys": "bind", "product_keys": "run", "report": "run"}
+    work = new_dir(root, "asset-roles-python")
+    copy("asset-roles", work, "reuse.py")
+    ran = report(page.run(work, "flow run reuse.py --db reuse.sqlite --run-id reuse"))
+    require({task: row["value"] for task, row in ran["tasks"].items()} == values, f"{ran}")
+    bound = inspect(work, env, "reuse.sqlite", "--run-id", "reuse")["assets"]
+    require({key: [row["task"] for row in entry["bound"]] for key, entry in bound.items()}
+            == {"crm:customers": ["customer_keys"], "erp:products": ["product_keys"]}, f"{bound}")
+    source = work / "reuse.py"
+    source.write_text(source.read_text().replace('["sku", "region"]', '"sku"'))
+    line = "flow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run"
+    chosen = actions(page.run(work, line))
+    require(chosen == expected, f"python rerun: {chosen}")
+
+    work = new_dir(root, "asset-roles-yaml")
+    copy("asset-roles", work, "tasks.py", "reuse.yaml", "assets.yaml")
+    ran = report(page.run(
+        work, "flow run tasks.py --yaml reuse.yaml --assets assets.yaml --db reuse.sqlite --run-id reuse"))
+    require({task: row["value"] for task, row in ran["tasks"].items()} == values, f"{ran}")
+    assets = work / "assets.yaml"
+    assets.write_text(assets.read_text().replace("[sku, region]", "[sku]"))
+    chosen = actions(flow(work, env, "rerun", "tasks.py", "--yaml", "reuse.yaml", "--assets", "assets.yaml",
+                          "--parent", "reuse", "--from", "report", "--db", "reuse.sqlite",
+                          "--dry-run").stdout)
+    require(chosen == expected, f"YAML rerun: {chosen}")
+    page.finish()
+
+
 JOURNEYS = {
     "retry": retry,
     "cancel": cancel,
@@ -866,6 +915,7 @@ JOURNEYS = {
     "resume": resume,
     "control-dag": control_dag,
     "rerun": rerun,
+    "asset-roles": asset_roles,
 }
 
 

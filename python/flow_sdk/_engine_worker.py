@@ -18,6 +18,8 @@ failure, as an exception in the body is. The rest of the request is the
 version 1 scalar request: ``"task"``, ``"inputs"``, ``"retry"`` (whether
 ``RetryTask`` asks for a retry) and, for a task that declares a checkpoint,
 ``"checkpoint": true`` with the committed ``"checkpoint_hex"`` of a re-entry.
+A task that runs another name's function (one function backs several
+tasks) adds ``"function"``, the name of the module-level function to call.
 A task with bound parameters (structural columns) also receives
 ``"bound": {parameter: {"key": ASSET, "roles": {role: [column, ...]}}}``
 from the stored plan revision; each parameter receives a frozen
@@ -123,16 +125,19 @@ def _task(module, name):
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "retry"}
-    optional = {"checkpoint", "checkpoint_hex", "bound"}
+    optional = {"checkpoint", "checkpoint_hex", "bound", "function"}
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
     code = _code(message["code"])
     name = message["task"]
+    function_name = message.get("function", name)
     inputs = message["inputs"]
     retry = message["retry"]
     resumable = message.get("checkpoint", False)
     if (
         not _identifier(name)
+        or not _identifier(function_name)
+        or ("function" in message and function_name == name)
         or type(inputs) is not dict
         or not all(map(_identifier, inputs))
         or not all(map(_scalar, inputs.values()))
@@ -157,7 +162,7 @@ def _decode_request(raw):
         if not _available(code):
             return {"version": 1, "status": "unavailable"}
         # Module initialization and import errors are task failures.
-        function = _task(importlib.import_module(code["module"]), name)
+        function = _task(importlib.import_module(code["module"]), function_name)
         try:
             value = function(**inputs)
         except RetryTask as exc:

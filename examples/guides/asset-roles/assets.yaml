@@ -1,0 +1,8 @@
+schema_version: 1
+assets:
+  "crm:customers":
+    roles:
+      key: customer_id
+  "erp:products":
+    roles:
+      key: [sku, region]

@@ -13,6 +13,7 @@ use rustix::{
     process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
+    collections::BTreeMap,
     io::{self, IoSlice, PipeWriter, Read, Write},
     mem::MaybeUninit,
     net::Shutdown,
@@ -610,14 +611,28 @@ pub(super) fn unchanged_tasks(
     parent: &str,
     source: &str,
     tasks: &[&str],
+    functions: &BTreeMap<String, String>,
 ) -> Vec<bool> {
     let changed = vec![false; tasks.len()];
-    let Ok(frame) = serde_json::to_vec(&serde_json::json!({
+    let mut request = serde_json::json!({
         "version": 1,
         "parent": parent,
         "source": source,
         "tasks": tasks,
-    })) else {
+    });
+    // The tasks that run another name's function, as `_task_changes` reads them.
+    let backed: serde_json::Map<String, serde_json::Value> = tasks
+        .iter()
+        .filter_map(|task| {
+            functions
+                .get(*task)
+                .map(|function| ((*task).to_owned(), function.clone().into()))
+        })
+        .collect();
+    if !backed.is_empty() {
+        request["functions"] = backed.into();
+    }
+    let Ok(frame) = serde_json::to_vec(&request) else {
         return changed;
     };
     if frame.len() > MAX_REQUEST_BYTES {

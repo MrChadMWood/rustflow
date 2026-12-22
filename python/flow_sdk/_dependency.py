@@ -8,6 +8,7 @@ the upstream value, and any other use of it raises ``DependencyMarkerError``.
 """
 
 from collections.abc import Callable
+from types import MappingProxyType
 from typing import Any, Protocol, TypeVar, ParamSpec
 
 P = ParamSpec("P")
@@ -75,7 +76,9 @@ class TaskFunction(Protocol[P, R]):
     """Static view of a ``flow_sdk.local`` task: the plain function plus markers.
 
     ``output`` is typed as the task's return type so a consumer parameter can
-    use it as its default without a type error.
+    use it as its default without a type error. ``bind`` takes the
+    function's own parameters, so a type checker checks the name and type of
+    every bound argument against the function's signature.
     """
 
     __name__: str
@@ -87,17 +90,52 @@ class TaskFunction(Protocol[P, R]):
 
     def named_output(self, name: str) -> Any: ...
 
+    def bind(self, *args: P.args, **kwargs: P.kwargs) -> "TaskFunction[..., R]": ...
 
-def attach(function: Callable[P, Any]) -> Any:
-    """Give a plain task function its ``output`` and ``named_output`` markers."""
-    function.output = DependencyMarker(function)  # type: ignore[attr-defined]
+
+def _markers(function: Any, producer: Any) -> None:
+    function.output = DependencyMarker(producer)
 
     def named_output(name: str) -> Any:
         if type(name) is not str or not name.isidentifier() or not name.isascii():
             raise ValueError("named_output requires an output name")
-        return DependencyMarker(function, name)
+        return DependencyMarker(producer, name)
 
-    function.named_output = named_output  # type: ignore[attr-defined]
+    function.named_output = named_output
+
+
+def bind(function: Callable[..., Any], arguments: dict[str, Any]) -> Any:
+    """One more task backed by ``function``, with some arguments bound.
+
+    At plan time RustFlow reads the ``Name = function.bind(...)`` statement
+    itself; at run time the result is a plain callable that calls the
+    function with the bound arguments (and any others the caller passes),
+    and carries its own ``output`` markers for consumers.
+    """
+    bound_arguments = dict(arguments)
+
+    def bound(**more: Any) -> Any:
+        return function(**{**bound_arguments, **more})
+
+    bound.__name__ = getattr(function, "__name__", "task")
+    bound.__doc__ = getattr(function, "__doc__", None)
+    bound.__wrapped__ = function  # type: ignore[attr-defined]
+    bound.arguments = MappingProxyType(bound_arguments)  # type: ignore[attr-defined]
+    _markers(bound, bound)
+    return bound
+
+
+def attach(function: Callable[P, Any]) -> Any:
+    """Give a plain task function its ``output`` and ``named_output`` markers
+    and its ``bind`` method."""
+    _markers(function, function)
+
+    def bind_task(*args: Any, **kwargs: Any) -> Any:
+        if args:
+            raise TypeError("bind takes keyword arguments: parameter=value")
+        return bind(function, kwargs)
+
+    function.bind = bind_task  # type: ignore[attr-defined]
     return function
 
 

@@ -195,6 +195,12 @@ pub struct Task {
     /// receives. The asset's roles are in the plan's `assets`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bind: BTreeMap<String, Bind>,
+    /// The function this task runs, when it is not the function of the
+    /// task's own name: one function backs several tasks
+    /// (`name = function.bind(...)`, or several YAML producers naming one
+    /// callable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
 }
 
 /// One bound parameter: the asset key, the roles the task says it uses for
@@ -1063,7 +1069,11 @@ impl Plan {
 
     /// The plan declares structural columns: asset roles or bound parameters.
     pub fn has_structure(&self) -> bool {
-        !self.assets.is_empty() || self.tasks.iter().any(|task| !task.bind.is_empty())
+        !self.assets.is_empty()
+            || self
+                .tasks
+                .iter()
+                .any(|task| !task.bind.is_empty() || task.function.is_some())
     }
 
     pub fn has_recorded_assets(&self) -> bool {

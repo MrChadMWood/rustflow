@@ -169,6 +169,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     let code = code_ref(plan);
     let identity = code.identity();
     let mut tasks = Vec::with_capacity(plan.tasks.len());
+    let mut functions = BTreeMap::new();
     for task in &plan.tasks {
         let trigger_rule = match task.trigger_rule {
             None => flow_store_api::TriggerRule::AllSuccess,
@@ -193,12 +194,17 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
                 },
             );
         }
+        // A task that runs another name's function names it too: tasks of
+        // one function share its code identity and differ by task key and
+        // inputs (their bindings).
+        let mut definition = json!({"code": identity, "module": code.module(), "task": task.name});
+        if let Some(function) = &task.function {
+            definition["function"] = json!(function);
+            functions.insert(task.name.clone(), function.clone());
+        }
         tasks.push(TaskSpec {
             task: task.name.clone(),
-            definition: digest(
-                "rustflow/python-task/v2",
-                &json!({"code": identity, "module": code.module(), "task": task.name}),
-            ),
+            definition: digest("rustflow/python-task/v2", &definition),
             inputs: digest("rustflow/python-inputs/v1", &task_inputs(plan, task)),
             outputs: vec![SlotContract {
                 slot: RETURN_SLOT.to_owned(),
@@ -228,7 +234,12 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
-    let code = code.to_code();
+    let code = PlanCode {
+        code,
+        kept: Vec::new(),
+        functions,
+    }
+    .to_code();
     Ok(Lowered {
         plan: PlanSpec {
             tasks,
@@ -264,7 +275,10 @@ fn module_text(code: &CodeRef) -> Option<&str> {
 /// top-level function, and every other module byte is shared by all tasks:
 /// the static `_task_changes` child (under `python`) compares the module
 /// text a task ran in `earlier` with the new module text. With the same
-/// code every same-named task keeps its stored definition.
+/// code every same-named task keeps its stored definition. Tasks backed by
+/// one function share its code: an edit to the function changes all of
+/// them, an edit to one task's `name = function.bind(...)` statement only
+/// that task, and a task that now runs another function always changes.
 ///
 /// A definition commits to its code identity, so a task that keeps an
 /// earlier definition also keeps the earlier code it ran
@@ -299,7 +313,8 @@ pub(super) fn keep_definitions(lowered: &mut Lowered, earlier: &PlanSpec, python
     let mut ran: Vec<(&CodeRef, Vec<&str>)> = Vec::new();
     for task in &lowered.plan.tasks {
         let name = task.task.as_str();
-        if !stored.contains_key(name) {
+        // A task that now runs another function is a new definition.
+        if !stored.contains_key(name) || before.function(name) != after.function(name) {
             continue;
         }
         let code = before.for_task(name);
@@ -316,7 +331,7 @@ pub(super) fn keep_definitions(lowered: &mut Lowered, earlier: &PlanSpec, python
         } else if let (Some(python), Some(earlier_text), Some(text)) =
             (python, module_text(code), module_text(&after.code))
         {
-            super::child::unchanged_tasks(python, earlier_text, text, &names)
+            super::child::unchanged_tasks(python, earlier_text, text, &names, &after.functions)
         } else {
             vec![false; names.len()]
         };
@@ -348,6 +363,7 @@ pub(super) fn keep_definitions(lowered: &mut Lowered, earlier: &PlanSpec, python
         let code = PlanCode {
             code: after.code,
             kept,
+            functions: after.functions,
         }
         .to_code();
         lowered.plan.code = Some(code.clone());

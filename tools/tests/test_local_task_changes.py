@@ -120,6 +120,39 @@ class TaskChanges(unittest.TestCase):
         # Adding or removing a declaration changes the module layout.
         self.assertEqual(changed(PARENT), ["a", "b", "c", "d"])
 
+    def test_one_function_backing_several_tasks(self):
+        # SC08: tasks bound from one function share its code; an edit of
+        # the function changes every task it backs, an edit of one binding
+        # or of the roles of an asset only one task names changes that task.
+        shared = (
+            "from typing import Annotated\n"
+            "from flow_sdk.local import AssetView, Uses, asset, task\n"
+            'customers = asset("crm:customers", roles={"key": "id"})\n'
+            'products = asset("erp:products", roles={"key": "sku"})\n'
+            "\n\n@task\ndef count(source: Annotated[AssetView, Uses(match=\"key\")]):\n"
+            '    return len(source.columns("key"))\n'
+            "\n\ncustomer_keys = count.bind(source=customers)\n"
+            "product_keys = count.bind(source=products)\n"
+            "\n\n@task\ndef total(a=customer_keys.output, b=product_keys.output):\n"
+            "    return a + b\n"
+        )
+        tasks = ["customer_keys", "product_keys", "total"]
+        functions = {"customer_keys": "count", "product_keys": "count"}
+
+        def changed(source):
+            result = unchanged(shared, source, tasks, functions)
+            return [name for name, keep in zip(tasks, result) if not keep]
+
+        self.assertEqual(changed(shared), [])
+        self.assertEqual(changed(shared.replace("return len(", "return 1 + len(")), tasks)
+        self.assertEqual(changed(shared.replace("bind(source=products)", "bind(source=customers)")),
+                         ["product_keys", "total"])
+        self.assertEqual(changed(shared.replace('"key": "sku"', '"key": "code"')), ["product_keys", "total"])
+        self.assertEqual(changed(shared.replace("return a + b", "return a - b")), ["total"])
+        # The literal form names its function the same way.
+        literal = shared.replace("count.bind(source=products)", 'task(bind={"source": "erp:products"})(count)')
+        self.assertEqual(names(unchanged(literal, literal, tasks, functions)), [])
+
     def test_child_protocol(self):
         def call(request):
             return subprocess.run(
@@ -132,8 +165,14 @@ class TaskChanges(unittest.TestCase):
         reply = call(json.dumps(request).encode())
         self.assertEqual((reply.returncode, reply.stdout), (0, b"01"))
         self.assertEqual(reply.stderr, b"")
+        # A function missing from the source keeps nothing, as a missing task.
+        reply = call(json.dumps({**request, "functions": {"c": "gone"}}).encode())
+        self.assertEqual((reply.returncode, reply.stdout), (0, b"00"))
         for bad in (b"", b"{", json.dumps({**request, "version": 2}).encode(),
-                    json.dumps({**request, "tasks": "c"}).encode()):
+                    json.dumps({**request, "tasks": "c"}).encode(),
+                    json.dumps({**request, "functions": {"c": "c"}}).encode(),
+                    json.dumps({**request, "functions": {"c": "a.b"}}).encode(),
+                    json.dumps({**request, "functions": {"z": "a"}}).encode()):
             with self.subTest(bad=bad):
                 reply = call(bad)
                 self.assertEqual((reply.returncode, reply.stdout), (2, b""))

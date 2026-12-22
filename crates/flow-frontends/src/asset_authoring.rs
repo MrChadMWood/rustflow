@@ -544,7 +544,9 @@ pub(crate) fn render(
         if !flow_model::prepared_project::python_module(module)
             || !flow_model::prepared_project::python_module(function)
             || function.contains('.')
-            || (ordinary && (function != path || (!named && module != "tasks")))
+            // Several ordinary producers may name one callable (structural
+            // columns reuse); the named-return form keeps one per function.
+            || (ordinary && ((named && function != path) || (!named && module != "tasks")))
         {
             return Err(callable_error());
         }

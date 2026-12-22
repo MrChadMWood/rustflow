@@ -677,7 +677,7 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
 }
 
 #[test]
-fn rejects_nonflat_names_nonmatching_callables_and_bad_graphs_at_source() {
+fn rejects_nonflat_names_foreign_callables_and_bad_graphs_at_source() {
     for (line, code, pointer, token) in [
         (
             "  stage/next: {callable: tasks.next}",
@@ -690,12 +690,6 @@ fn rejects_nonflat_names_nonmatching_callables_and_bad_graphs_at_source() {
             "YAML_INVALID_CALLABLE",
             "next/callable",
             "pkg.next",
-        ),
-        (
-            "  next: {callable: tasks.seed}",
-            "YAML_INVALID_CALLABLE",
-            "next/callable",
-            "tasks.seed",
         ),
         (
             "  next: {callable: tasks.next, inputs: {not-a-parameter: {task: seed, output: result}}}",
@@ -792,5 +786,30 @@ fn retains_existing_admission_and_richer_asset_workflow() {
             .unwrap_err()
             .code,
         "RESOURCE_LIMIT"
+    );
+}
+
+/// Structural columns reuse: several producers may name one `tasks`
+/// callable; a producer of another name's callable projects `function`, and
+/// a producer named like its callable projects nothing new.
+#[test]
+fn producers_may_share_one_callable() {
+    let source = format!(
+        "{HEADER}{SEED}  next: {{callable: tasks.seed}}\n  other: {{callable: tasks.shared}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name":"next","inputs":{},"function":"seed"},
+            {"name":"other","inputs":{},"function":"shared"},
+            {"name":"seed","inputs":{}},
+        ]),
+    );
+    assert_rejected(
+        &format!("{HEADER}  next: {{callable: other.seed}}\n"),
+        "YAML_INVALID_CALLABLE",
+        "/producers/next/callable",
+        "other.seed",
     );
 }

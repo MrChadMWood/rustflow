@@ -3,13 +3,14 @@
 Structural columns let an asset declare **roles**: open, author-chosen names
 that map to exact column names. A task parameter bound to the asset receives
 an `AssetView` of those roles and may state which roles it uses for what. This
-page records the adopted first phase: declare, check and deliver. The user
-guide is [Declare asset roles](../runbooks/asset-roles.md).
+page records the adopted first two phases: declare, check and deliver roles,
+and reuse one function for several tasks (`task.bind`). The user guide is
+[Declare asset roles](../runbooks/asset-roles.md).
 
 The design review and its YAML addendum are kept with the development
-evidence (`evidence/development/r32-structural-columns/`). Phases 2 and 3 of
-that review (`task.bind` reuse of one function, declared column lineage,
-OpenLineage export, schema checks) are not part of this phase.
+evidence (`evidence/development/r32-structural-columns/`). Phase 3 of that
+review (declared column lineage, OpenLineage export, schema checks) is not
+part of these phases; the YAML addendum removed its cases SC09 to SC11.
 
 ## Model
 
@@ -27,9 +28,10 @@ OpenLineage export, schema checks) are not part of this phase.
   structure keeps its document and revision.
 - A bound task's inputs digest gains a `bound` member with the asset key, its
   whole role map and the stated uses. Changing any role of a bound asset
-  changes that task; another asset's roles do not. Roles declared in a Python
-  module are part of that module's source, so editing them changes every task
-  of the source; an assets file keeps a role edit scoped to the bound tasks.
+  changes that task; another asset's roles do not. A Python declaration on its
+  own lines (`name = asset(...)`, or a `Uses` alias) changes only the tasks
+  whose code names it; an assets file keeps a role edit scoped to the bound
+  tasks.
 - The engine delivers each bound parameter as an `AssetView`. A body lookup of
   an undeclared role raises `UndeclaredRole` and fails the attempt.
 
@@ -54,7 +56,39 @@ validation in `flow-engine` is the authority for plan check, submit and run.
 | `MISSING_STRUCTURAL_ROLE` | A stated use names a role the asset does not declare |
 | `CONFLICTING_USES` | Annotation and binding state different uses |
 | `INVALID_ASSET_BINDING` | Malformed binding, or the parameter is also an input or resource |
-| `STRUCTURE_ROUTE_SCOPE` | Roles in a plan that does not run on the execution engine |
+| `STRUCTURE_ROUTE_SCOPE` | Roles, bindings or a task backed by another task's function in a plan that does not run on the execution engine |
+
+## Reuse one function
+
+One function may back several tasks, each with its own bindings.
+
+- Python: `name = function.bind(parameter=declaration, other=upstream.output)`
+  is a task `name` that runs `function`. Each keyword names a parameter of
+  the function; its value is an `asset(...)` declaration of the module or an
+  upstream task's output. `function` must be decorated with `@task`; it runs
+  only as its bindings, which take its decorator options and its `Uses`
+  annotations. `name = task(...)(function)` does the same for a plain
+  function with options of its own. The planner reads both forms statically.
+  `bind` is typed with the function's `ParamSpec`, so a type checker checks
+  argument names and types; it treats every required parameter as needing a
+  value in `bind`.
+- YAML: several producers may name one callable, `callable: tasks.f`. The
+  lowered module keeps a producer named `f` as a decorator on `f`, and adds
+  `name = task(...)(f)` at its end for each other producer. A manifest without
+  a shared callable lowers to the same source as before.
+- Wire and engine: a task carries `function` when it differs from the task
+  name. Tasks of one function share the plan's code identity; each task's
+  definition (`rustflow/python-task/v2` over code, module, task and function)
+  is its own, and its bindings stay in its inputs digest. The plan's code
+  (`python-plan/1`) records the function of each such task, and the engine
+  worker imports that function. A plan without one keeps its plain code
+  reference and revision.
+- Linked reruns: an edit of the function changes every task it backs; an edit
+  of one binding statement, or of the roles of an asset only that statement
+  names, changes only that task. Dependants change as before. A task that now
+  runs another function keeps nothing of its parent. In YAML the manifest's
+  digest is part of the lowered module, so a manifest edit changes every task;
+  roles kept in an assets file stay scoped.
 
 ## Display
 
@@ -87,5 +121,7 @@ this phase.
 | SC22 existing manifests | Every manifest of today's YAML lanes yields byte-identical lowered source, plan revision and resume pin |
 | SC23 roles displayed | The roles and columns of each asset are shown in the stopped catalog and in `flow inspect` |
 
-SC07 and SC08 need one function bound several times (`task.bind`), which
-belongs to the next phase; they stay `NOT_RUN` here.
+SC06 runs mypy where it is importable (`tools/tests/test_local_structure.py`,
+`ReusePlan.test_bind_type_checks_with_mypy_when_available`) and is skipped
+elsewhere. SC07 and SC08 run in `tools/tests/test_local_structure.py` and the
+installed `structural_columns` journey on both stores.

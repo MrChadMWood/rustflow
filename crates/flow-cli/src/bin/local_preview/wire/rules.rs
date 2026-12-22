@@ -2006,11 +2006,15 @@ pub static RULES: &[Rule] = &[
         removal: Removal::Semantic(
             "Names must be identifiers so that tasks and inputs can be referenced.",
         ),
-        message: "task names and input names are ASCII identifiers",
+        message: "task names, function names and input names are ASCII identifiers",
         hint: "rename the task or input",
         check: |i| {
             task_at(i.plan, "", |task| {
                 !identifier(&task.name)
+                    || task
+                        .function
+                        .as_deref()
+                        .is_some_and(|function| !identifier(function) || function == task.name)
                     || task
                         .inputs
                         .iter()
@@ -2106,9 +2110,11 @@ pub static RULES: &[Rule] = &[
         code: "STRUCTURE_ROUTE_SCOPE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("Asset roles are delivered only by the execution engine."),
-        message: "asset roles and bound parameters run only on the execution engine",
-        hint: "remove the features the execution engine does not run yet (such as `--artifact-root` or `output_codec`), or remove the assets and bind declarations",
+        removal: Removal::Semantic(
+            "Asset roles are delivered, and one function backs several tasks, only on the execution engine.",
+        ),
+        message: "asset roles, bound parameters and tasks that run another task's function run only on the execution engine",
+        hint: "remove the features the execution engine does not run yet (such as `--artifact-root` or `output_codec`), or remove the assets, bind and function.bind declarations",
         check: |i| at(!i.read.engine && i.plan.has_structure(), "/assets"),
     },
     Rule {

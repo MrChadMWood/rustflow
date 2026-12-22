@@ -3883,10 +3883,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.PythonPlan.test_bind_options_are_checked",
-        "covers": "The SDK refuses unknown bind options and malformed bindings when the plan is built.",
-        "limitations": "Not run: no type checker is available offline, and bind= takes keys and mappings that a type checker cannot check against parameter names. The check is at plan time instead.",
-        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+        "command": "PYTHONPATH=python \"${python_with_mypy:?a CPython that imports mypy}\" -B -m unittest tools.tests.test_local_structure.ReusePlan.test_bind_type_checks_with_mypy_when_available tools.tests.test_local_structure.PythonPlan.test_bind_options_are_checked",
+        "covers": "A fixture module whose tasks bind one function twice with function.bind(...) passes mypy; a misspelled bind argument, an asset key string where the function takes an AssetView, and an input of the wrong type each fail mypy with the argument named. bind is typed with the function's ParamSpec. The SDK also refuses unknown bind options and malformed bindings when the plan is built.",
+        "limitations": "mypy is not a project dependency in the offline cache: the pinned mypy==1.18.2 and pyright are not cached. The test skips when mypy is not importable. It was run with the cached mypy 1.20.2 (cp314 wheel) on CPython 3.14; a reviewer with network can run it with `uv run --no-project --python 3.14 --with mypy==1.18.2 python -B -m unittest tools.tests.test_local_structure.ReusePlan.test_bind_type_checks_with_mypy_when_available` (PYTHONPATH=python). The type checker requires every required parameter in bind; @task(bind={...}) mappings are checked only at plan time.",
+        "inputs": "A CPython 3.13+ that imports mypy, with python/ on PYTHONPATH."
       }
     },
     {
@@ -3904,7 +3904,12 @@
         "R32-M2-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.ReusePlan tools.tests.test_local_structure.EngineWorkerDelivery.test_a_bound_task_runs_its_function_with_its_own_views tools.tests.test_local_structure.Native.test_yaml_producers_of_one_callable_lower_like_python_bindings tools.tests.test_local_structure.Native.test_bound_tasks_run_and_rerun_independently && cargo test --offline --locked -p flow-cli --bin flow-local tasks_backed_by_one_function_share_code_and_keep_their_own_definitions && cargo test --offline --locked -p flow-runtime --test exec_child a_task_backed_by_another_function_runs_that_function && cargo test --offline --locked -p flow-frontends --test ordinary_yaml producers_may_share_one_callable",
+        "covers": "One @task function bound twice with function.bind(source=asset) in Python, and two YAML producers naming one callable, run on the execution engine on SQLite and PostgreSQL as two tasks: each receives the AssetView of its own asset (different key columns), one binding's RetryTask retry is its own (attempts 1 and 2), and cancelling one binding holds it while the other keeps its succeeded receipt and the only hold is that task's. flow inspect lists each asset with the one task bound to it. Natively, tasks of one function share the plan's code identity, each has its own definition digest, and the plan's python-plan/1 code names each task's function; the engine worker imports that function. A plan without a backed task keeps its plain code reference.",
+        "limitations": "Bind arguments are asset declarations or upstream outputs, not other values. A function used with .bind is not itself a task. Tasks of one function run only on the execution engine (STRUCTURE_ROUTE_SCOPE elsewhere).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+      }
     },
     {
       "acceptance_id": "R32-SC08",
@@ -3922,10 +3927,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_structure.Native.test_role_change_recomputes_bound_task_and_dependants",
-        "covers": "Only the asset half: editing one bound asset's roles recomputes the tasks bound to it. Sharing one function across bindings belongs to the next phase.",
-        "limitations": "Not implemented in this phase.",
-        "inputs": "Cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=python RUSTFLOW_LOCAL_ENGINE=\"${flow_local:?set the built flow-local}\" \"$python\" -B -m unittest tools.tests.test_local_task_changes.TaskChanges.test_one_function_backing_several_tasks tools.tests.test_local_structure.Native.test_bound_tasks_run_and_rerun_independently tools.tests.test_local_structure.Native.test_role_change_recomputes_bound_task_and_dependants && cargo test --offline --locked -p flow-cli --bin flow-local tasks_backed_by_one_function_share_code_and_keep_their_own_definitions",
+        "covers": "Linked rerun dry runs from a parent with two bindings of one function, in Python and YAML on both stores: an unchanged source binds every receipt; editing the function runs both bindings and their dependant; editing the roles of one asset runs only the binding of that asset and its dependant; in Python, editing one binding statement runs only that binding and its dependant. The static per-task comparison treats the function's span as each backed task's code and each bind statement as its task's own span. A task that now runs another function keeps nothing of its parent.",
+        "limitations": "Dry-run decisions plus the parent run. In YAML the manifest digest is part of the lowered module, so a manifest edit changes every task; role edits are scoped with roles in an assets file.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
       }
     },
     {

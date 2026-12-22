@@ -575,6 +575,7 @@ fn a_task_that_keeps_earlier_code_runs_that_code() {
             code: CodeRef::single_file("kept_plan", KEPT_BEFORE),
             tasks: vec!["same".into()],
         }],
+        functions: Default::default(),
     };
     let text = code.to_code();
     assert_eq!(PlanCode::parse(&text).unwrap(), code);
@@ -792,5 +793,55 @@ fn two_workers_with_separate_code_caches_share_one_run() {
     assert_ne!(a, b);
     assert!(!a.starts_with(&b) && !b.starts_with(&a));
     drop(workers);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SHARED: &str = r#"
+from flow_sdk.local import task
+
+
+@task
+def double(value=3):
+    return value * 2
+"#;
+
+/// SC07: a task that runs another name's function imports that function
+/// from the plan's code; malformed functions do not load.
+#[test]
+fn a_task_backed_by_another_function_runs_that_function() {
+    let dir = std::env::temp_dir().join(format!("flow-exec-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let python = PythonPrograms::new(python(&dir));
+    let code = PlanCode {
+        code: CodeRef::single_file("shared_plan", SHARED),
+        kept: Vec::new(),
+        functions: [("other".to_owned(), "double".to_owned())].into(),
+    };
+    let text = code.to_code();
+    assert_eq!(PlanCode::parse(&text).unwrap(), code);
+    assert_eq!(code.function("other"), "double");
+    assert_eq!(code.function("double"), "double");
+    let plan = PlanSpec {
+        code: Some(text),
+        ..plan(vec![task("double"), task("other")])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let (report, outcomes) = run_recorded(&mut engine, &python, &plan, "shared", 2);
+    assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+    assert_eq!(value_of(&outcomes, "double"), "6");
+    assert_eq!(value_of(&outcomes, "other"), "6");
+    for functions in [
+        serde_json::json!({"double": "double"}),
+        serde_json::json!({"other": "pkg.double"}),
+        serde_json::json!({"other": ""}),
+    ] {
+        let text = serde_json::json!({
+            "kind": "python-plan/1", "code": code.code, "functions": functions,
+        })
+        .to_string();
+        assert!(PlanCode::parse(&text).is_err(), "{text}");
+    }
+    drop(python);
     let _ = std::fs::remove_dir_all(&dir);
 }

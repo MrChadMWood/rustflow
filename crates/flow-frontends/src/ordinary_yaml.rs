@@ -26,7 +26,8 @@ pub(crate) enum Projection<'a> {
 /// graph with raw source identity and task-key anchors. This is static authoring:
 /// it does not read any files, import callables or grant execution authority.
 ///
-/// A producer `name` must declare `callable: tasks.name`. Inputs use
+/// A producer `name` declares `callable: tasks.<function>`, usually
+/// `tasks.name`; several producers may name one function. Inputs use
 /// `{task: upstream, output: result}`. Control dependencies wait for success
 /// by default; a control-only task may opt into `all_done`.
 /// An explicit `output_codec` may select a managed codec for `result`.
@@ -511,6 +512,12 @@ pub(crate) fn project(
             incoming.insert(upstream);
         }
         let mut task = json!({"name":name,"inputs":inputs});
+        // A producer may name another producer's callable: the function
+        // then backs several tasks.
+        let function = producer["callable"].as_str().ok_or_else(invalid)?;
+        if function != name {
+            task["function"] = json!(function);
+        }
         if let Some(infer) = producer.get("infer_inputs") {
             task["infer_inputs"] = infer.clone();
         }

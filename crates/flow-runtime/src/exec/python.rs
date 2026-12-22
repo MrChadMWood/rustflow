@@ -20,7 +20,9 @@
 //! `{"version":1,"code":...,"task":...,"inputs":{parameter: value},
 //! "retry":bool}` in, `{"version":1,"status":"succeeded","value":...}`,
 //! `"failed"`, `"retryable"` or `"unavailable"` out, followed by an optional
-//! report line. The task key is the function name.
+//! report line. The task key is the function name, unless the task runs
+//! another name's function ([`PlanCode::functions`]: one function backs
+//! several tasks); the request then adds `"function"`.
 //!
 //! A task that declares a checkpoint adds `"checkpoint":true` and, on a
 //! re-entry, `"checkpoint_hex"`, the committed checkpoint, which the body
@@ -115,6 +117,11 @@ fn module_name(name: &str) -> bool {
                 .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
                 && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
         })
+}
+
+/// A top-level Python name: one identifier part of at most 64 bytes.
+fn python_name(name: &str) -> bool {
+    name.len() <= 64 && !name.contains('.') && module_name(name)
 }
 
 fn bundle_path(path: &str) -> bool {
@@ -218,22 +225,33 @@ pub struct KeptCode {
 /// A plan's `PlanSpec::code`: the reference every task runs, except the
 /// tasks of `kept`. A task of a linked run whose code did not change keeps
 /// its parent's definition, which commits to the parent's code identity, so
-/// it also runs the parent's code. Without kept code the stored text is the
-/// plain [`CodeRef`]; otherwise `{"kind": "python-plan/1", "code": ...,
-/// "kept": [{"code": ..., "tasks": [...]}]}`.
+/// it also runs the parent's code. Without kept code or `functions` the
+/// stored text is the plain [`CodeRef`]; otherwise `{"kind":
+/// "python-plan/1", "code": ..., "kept": [{"code": ..., "tasks": [...]}],
+/// "functions": {task: function}}`, each member present when nonempty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanCode {
     pub code: CodeRef,
     /// Each earlier reference once, with its tasks; no task in two groups,
     /// and no group with the plan's own reference.
     pub kept: Vec<KeptCode>,
+    /// The function of each task that does not run the function of its own
+    /// name: one function backs several tasks. A kept task runs the same
+    /// function in its earlier code.
+    pub functions: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 enum PlanCodeText {
     #[serde(rename = "python-plan/1")]
-    Plan { code: CodeRef, kept: Vec<KeptCode> },
+    Plan {
+        code: CodeRef,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept: Vec<KeptCode>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        functions: BTreeMap<String, String>,
+    },
 }
 
 impl PlanCode {
@@ -242,19 +260,26 @@ impl PlanCode {
         Self {
             code,
             kept: Vec::new(),
+            functions: BTreeMap::new(),
         }
     }
 
     /// The stored `PlanSpec::code` text.
     pub fn to_code(&self) -> String {
-        if self.kept.is_empty() {
+        if self.kept.is_empty() && self.functions.is_empty() {
             return self.code.to_code();
         }
         serde_json::to_string(&PlanCodeText::Plan {
             code: self.code.clone(),
             kept: self.kept.clone(),
+            functions: self.functions.clone(),
         })
         .expect("a plan's code serializes")
+    }
+
+    /// The function `task` runs.
+    pub fn function<'a>(&'a self, task: &'a str) -> &'a str {
+        self.functions.get(task).map_or(task, String::as_str)
     }
 
     /// The code reference `task` runs.
@@ -278,9 +303,18 @@ impl PlanCode {
         if value.get("kind").and_then(Value::as_str) != Some(PLAN_KIND) {
             return CodeRef::parse(code).map(Self::single);
         }
-        let PlanCodeText::Plan { code, kept } = serde_json::from_value(value)
+        let PlanCodeText::Plan {
+            code,
+            kept,
+            functions,
+        } = serde_json::from_value(value)
             .map_err(|_| "the plan's code is not a code reference this worker reads")?;
         let malformed = || "the plan's kept code is malformed".to_owned();
+        if functions.iter().any(|(task, function)| {
+            task == function || !python_name(task) || !python_name(function)
+        }) {
+            return Err("the plan's task functions are malformed".to_owned());
+        }
         let code = CodeRef::parse(&code.to_code())?;
         let mut identities = HashSet::from([code.identity()]);
         let mut seen = HashSet::new();
@@ -299,12 +333,13 @@ impl PlanCode {
                 tasks: group.tasks,
             });
         }
-        if checked.is_empty() {
+        if checked.is_empty() && functions.is_empty() {
             return Err(malformed());
         }
         Ok(Self {
             code,
             kept: checked,
+            functions,
         })
     }
 }
@@ -457,6 +492,7 @@ impl Programs for PythonPrograms {
     fn load(&self, plan: &PlanSpec) -> Result<Arc<dyn Program>, String> {
         let code = PlanCode::parse(plan.code.as_deref().ok_or("the plan carries no code")?)?;
         let reference = self.reference(&code.code)?;
+        let functions = code.functions.clone();
         let mut kept = HashMap::new();
         for group in &code.kept {
             let reference = self.reference(&group.code)?;
@@ -505,6 +541,7 @@ impl Programs for PythonPrograms {
             },
             reference,
             kept,
+            functions,
             tasks,
             bound,
         }))
@@ -519,6 +556,8 @@ pub struct PythonTasks {
     /// The child's view of the earlier code reference of each task that
     /// keeps one ([`PlanCode::kept`]).
     kept: HashMap<String, Value>,
+    /// The function of each task that runs another name's function.
+    functions: BTreeMap<String, String>,
     tasks: HashMap<String, TaskFacts>,
     /// Task to `{parameter: {"key": asset, "roles": {...}}}` for its bound
     /// parameters (structural columns); absent for a task with none.
@@ -636,6 +675,9 @@ impl Program for PythonTasks {
             "task": attempt.task(), "inputs": inputs,
             "retry": facts.retry,
         });
+        if let Some(function) = self.functions.get(attempt.task()) {
+            request["function"] = Value::String(function.clone());
+        }
         if let Some(bound) = self.bound.get(attempt.task()) {
             request["bound"] = bound.clone();
         }

@@ -1247,6 +1247,7 @@ fn kept_definitions_keep_their_code_and_resume_reproduces_the_revision() {
                     code: CodeRef::parse(&grandparent.code).unwrap(),
                     tasks: tasks.iter().map(|task| (*task).to_owned()).collect(),
                 }],
+                functions: Default::default(),
             }
             .to_code(),
         );
@@ -1276,4 +1277,67 @@ fn kept_definitions_keep_their_code_and_resume_reproduces_the_revision() {
     // The engine admits a plan with kept code.
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     engine.submit(&resumed.plan, &resumed.request).unwrap();
+}
+
+/// SC07/SC08: tasks that run one function share the plan's code identity
+/// and each has its own definition; the plan's code names the function of
+/// every such task, a plan without one keeps the plain reference, and a
+/// task that now runs another function keeps nothing of its parent.
+#[test]
+fn tasks_backed_by_one_function_share_code_and_keep_their_own_definitions() {
+    let shared = [
+        r#"{"name":"a","inputs":{}}"#,
+        r#"{"name":"b","inputs":{},"function":"a"}"#,
+        r#"{"name":"c","inputs":{"x":"b"},"function":"a"}"#,
+    ];
+    let plan = parse(&frame(&shared));
+    let lowered = lower(&plan, None).unwrap();
+    let definitions: Vec<&str> = lowered
+        .plan
+        .tasks
+        .iter()
+        .map(|t| t.definition.as_str())
+        .collect();
+    assert_ne!(definitions[0], definitions[1]);
+    assert_ne!(definitions[1], definitions[2]);
+    let code = PlanCode::parse(&lowered.code).unwrap();
+    assert_eq!(code.code, CodeRef::single_file("flow_plan", SOURCE));
+    assert!(code.kept.is_empty());
+    assert_eq!(
+        (code.function("a"), code.function("b"), code.function("c")),
+        ("a", "a", "a")
+    );
+    for task in ["a", "b", "c"] {
+        assert_eq!(code.for_task(task), &code.code);
+    }
+    // The definition commits to the function a task runs.
+    assert_eq!(
+        definitions[1],
+        digest(
+            "rustflow/python-task/v2",
+            &json!({"code": code.code.identity(),
+                    "module": "flow_plan", "task": "b", "function": "a"}),
+        )
+    );
+    // A plan without a backed task keeps the plain code reference.
+    let plain = lower(&parse(&frame(&CHAIN)), None).unwrap();
+    assert!(CodeRef::parse(&plain.code).is_ok(), "{}", plain.code);
+    // `b` now runs its own function: only `b`'s definition changes, and a
+    // rerun of the same source keeps every other stored definition.
+    let rebound = [shared[0], r#"{"name":"b","inputs":{}}"#, shared[2]];
+    let mut rerun = lower(&parse(&frame(&rebound)), None).unwrap();
+    assert_ne!(rerun.plan.tasks[1].definition, definitions[1]);
+    assert_eq!(rerun.plan.tasks[2].definition, definitions[2]);
+    keep_definitions(&mut rerun, &lowered.plan, None);
+    let kept: Vec<&str> = rerun
+        .plan
+        .tasks
+        .iter()
+        .map(|t| t.definition.as_str())
+        .collect();
+    assert_eq!((kept[0], kept[2]), (definitions[0], definitions[2]));
+    assert_ne!(kept[1], definitions[1]);
+    assert_eq!(PlanCode::parse(&rerun.code).unwrap().function("b"), "b");
+    let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
+    engine.submit(&lowered.plan, &lowered.request).unwrap();
 }

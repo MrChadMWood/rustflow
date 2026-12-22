@@ -15,14 +15,22 @@ retained source with the new one without importing or executing either:
   alias (``Name = Annotated[..., Uses(...)]``) on its own lines is not
   shared: only a task whose code names it, or every task when a shared
   statement names it, depends on it. A task that binds the asset by key
-  has the roles in its inputs instead, which the engine compares itself.
+  has the roles in its inputs instead, which the engine compares itself;
+- one function may back several tasks. Such a task's code is the
+  function's definition and, in Python, its own ``Name =
+  function.bind(...)`` or ``Name = task(...)(function)`` statement when
+  that is on its own lines. An edit to the function changes every task it
+  backs; an edit to one task's statement changes that task (and the tasks
+  whose code names it).
 
 The request is ``{"version": 1, "parent": SOURCE, "source": SOURCE,
-"tasks": [NAME, ...]}``. The reply is one byte per requested task in
-request order: ``1`` when that task's code and the shared module bytes are
-byte-identical in both sources, ``0`` otherwise. Every task is ``0`` when
-either source cannot be split on line boundaries. No source text, task name
-or parser error leaves this process; a malformed request exits with 2.
+"tasks": [NAME, ...]}``, with optional ``"functions": {NAME: FUNCTION}``
+for each requested task that runs another name's function (the same in
+both sources). The reply is one byte per requested task in request order:
+``1`` when that task's code and the shared module bytes are byte-identical
+in both sources, ``0`` otherwise. Every task is ``0`` when either source
+cannot be split on line boundaries. No source text, task name or parser
+error leaves this process; a malformed request exits with 2.
 """
 
 import ast
@@ -61,6 +69,7 @@ def _declared(node):
         if (
             _structure.asset_declaration(node.value) is None
             and _structure.alias_declaration(node.value) is None
+            and _structure.backing(node.value) is None
         ):
             return None
     except ValueError:
@@ -134,10 +143,14 @@ def _split(source, names):
     return b"".join(shared), code, refs, _referenced(shared_nodes) & known
 
 
-def unchanged(parent, source, names):
-    """Per name, whether its code and every shared module byte are equal."""
+def unchanged(parent, source, names, functions=None):
+    """Per name, whether its code and every shared module byte are equal.
+
+    ``functions`` maps a task that runs another name's function to it.
+    """
     names = list(names)
-    wanted = set(names)
+    functions = functions or {}
+    wanted = {functions.get(name, name) for name in names}
     try:
         before = _split(parent, wanted)
         after = _split(source, wanted)
@@ -161,16 +174,30 @@ def unchanged(parent, source, names):
             if after[2][name] & changed or before[2][name] & changed:
                 changed.add(name)
                 grew = True
-    return [name not in changed for name in names]
+    # A task backed by a function, declared by its own statement, has that
+    # statement's span, which names the function; otherwise the function's.
+    return [
+        (name if name in before[1] and name not in wanted else functions.get(name, name))
+        not in changed
+        for name in names
+    ]
 
 
 def _request(raw):
     if len(raw) > _REQUEST_LIMIT:
         raise ValueError("request too large")
     message = json.loads(raw.decode("utf-8"))
+    functions = message.get("functions", {}) if type(message) is dict else None
     if (
         type(message) is not dict
-        or message.keys() != {"version", "parent", "source", "tasks"}
+        or not {"version", "parent", "source", "tasks"} <= message.keys()
+        <= {"version", "parent", "source", "tasks", "functions"}
+        or type(functions) is not dict
+        or not all(
+            type(task) is str and type(function) is str and task.isidentifier()
+            and function.isidentifier() and task != function and task in message["tasks"]
+            for task, function in functions.items()
+        )
         or type(message["version"]) is not int
         or message["version"] != 1
         or type(message["parent"]) is not str
@@ -189,7 +216,10 @@ def main():
         message = _request(sys.stdin.buffer.read(_REQUEST_LIMIT + 1))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            verdict = unchanged(message["parent"], message["source"], message["tasks"])
+            verdict = unchanged(
+                message["parent"], message["source"], message["tasks"],
+                message.get("functions"),
+            )
     except BaseException:
         return 2
     sys.stdout.buffer.write(bytes(b"1"[0] if same else b"0"[0] for same in verdict))

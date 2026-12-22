@@ -184,6 +184,16 @@ also says which roles the task uses for what. A parameter default that
 names an `asset(...)` declaration binds the same way:
 `def load(target: AssetView = dim_customer)`.
 
+One function can back several tasks, each with its own bindings:
+`customer_keys = count_keys.bind(source=customers)` is a task named
+`customer_keys` that runs `count_keys` with `source` bound to the
+`customers` declaration. A `bind` keyword names a parameter; its
+value is an `asset(...)` declaration or an upstream `task.output`.
+The bound function runs only as its bindings, with its `@task(...)`
+options. `name = task(...)(function)` applies options to a plain
+function the same way. Type checkers check `bind` arguments against
+the function's parameters.
+
 A parameter default can declare the same data binding:
 `def consumer(rows: list[dict] = producer.output)` is
 `inputs={"rows": producer}`, and `producer.named_output("slot")` selects

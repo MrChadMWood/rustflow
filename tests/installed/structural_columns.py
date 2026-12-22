@@ -4,7 +4,9 @@ Python and YAML declarations run on the execution engine; each body reads its
 column names from the delivered view. `flow inspect` and the stopped catalog
 show the roles from the stored plan. A missing role, a repeated declaration and
 conflicting uses are refused before the store is opened, and a linked rerun
-recomputes only the tasks whose bound asset changed.
+recomputes only the tasks whose bound asset changed. One function bound to two
+assets, in Python and in YAML, runs as two tasks with their own receipts,
+retries and holds; a function edit recomputes both, a role edit one.
 """
 
 import argparse
@@ -15,10 +17,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
+from time import monotonic, sleep
 
-from local_preview import ROOT, check_report, db_snapshot, require
+from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
 from postgres_preview import Journey
 
 SOURCE_SENTINEL = "SC_PRIVATE_BODY_41B7"
@@ -134,6 +138,99 @@ BOUND = [
     {"parameter": "target", "task": "load", "uses": {"match": ["key"]}},
 ]
 
+
+REUSE_BODY = """\
+def count_keys(source: Annotated[AssetView, Uses(match="key")]):
+    if source.key == "erp:products" and not Path("products.retried").exists():
+        Path("products.retried").touch()
+        raise RetryTask("products are not ready yet")
+    if source.key == "crm:customers" and Path("hold").exists():
+        Path("customers.started").touch()
+        deadline = monotonic() + 30
+        while not Path("release").exists():
+            if monotonic() > deadline:
+                raise RuntimeError("fixture barrier timed out")
+            sleep(0.01)
+    return len(source.columns("key"))
+"""
+
+REUSE_HEADER = """\
+from pathlib import Path
+from time import monotonic, sleep
+from typing import Annotated
+from flow_sdk.local import AssetView, RetryTask, Uses, asset, task
+"""
+
+REUSE_DAG = REUSE_HEADER + """
+customers = asset("crm:customers", roles={"key": "customer_id"})
+products = asset("erp:products", roles={"key": ["sku", "region"]})
+
+
+@task(retry={"delay_ms": 10})
+""" + REUSE_BODY + """
+
+customer_keys = count_keys.bind(source=customers)
+product_keys = count_keys.bind(source=products)
+
+
+@task
+def total(a=customer_keys.output, b=product_keys.output):
+    return 10 * a + b
+
+
+@task
+def side():
+    return 0
+"""
+
+REUSE_TASKS = REUSE_HEADER.replace(", asset, task", "") + "\n\n" + REUSE_BODY + """
+
+def total(a, b):
+    return 10 * a + b
+
+
+def side():
+    return 0
+"""
+
+REUSE_MANIFEST = """\
+schema_version: 1
+dag_id: reuse
+producers:
+  customer_keys:
+    callable: tasks.count_keys
+    retry: {delay_ms: 10}
+    bind: {source: "crm:customers"}
+  product_keys:
+    callable: tasks.count_keys
+    retry: {delay_ms: 10}
+    bind: {source: "erp:products"}
+  total:
+    callable: tasks.total
+    inputs:
+      a: {task: customer_keys, output: result}
+      b: {task: product_keys, output: result}
+  side:
+    callable: tasks.side
+"""
+
+REUSE_ASSETS = """\
+schema_version: 1
+assets:
+  "crm:customers":
+    roles:
+      key: customer_id
+  "erp:products":
+    roles:
+      key: [sku, region]
+"""
+
+REUSE_EXPECTED = {
+    "customer_keys": ("succeeded", 1),
+    "product_keys": ("succeeded", 2),
+    "total": ("succeeded", 12),
+    "side": ("succeeded", 0),
+}
 
 class Case:
     def __init__(self, journey, name, postgres):
@@ -294,6 +391,111 @@ def check_refusals(journey, postgres):
             require(not (case.cwd / "load.effect").exists(), f"{label}: a body ran")
 
 
+def wait_for(path, live):
+    deadline = monotonic() + 60
+    while monotonic() < deadline:
+        if path.exists():
+            return
+        if live.done():
+            live.result()
+            raise AssertionError(f"run exited before {path.name}")
+        sleep(0.02)
+    raise AssertionError(f"timed out waiting for {path.name}")
+
+
+def check_reuse_run(case, label, argv):
+    """SC07: two bindings of one function, independent receipts and retries."""
+    report = json.loads(case.flow(f"{label} run", "run", *argv, *case.storage, "--run-id", "parent"))
+    assets = assets_of(label, report)
+    require(
+        {key: [row["task"] for row in entry["bound"]] for key, entry in assets.items()}
+        == {"crm:customers": ["customer_keys"], "erp:products": ["product_keys"]},
+        f"{label}: bindings {assets}",
+    )
+    require(assets["erp:products"]["roles"] == {"key": ["sku", "region"]}, f"{label}: roles {assets}")
+    tasks = check_report(json.dumps(report), REUSE_EXPECTED)
+    attempts = {name: (row["attempts"], row["retries_used"]) for name, row in tasks.items()}
+    require(attempts["customer_keys"] == (1, 0) and attempts["product_keys"] == (2, 1),
+            f"{label}: one binding's retry is its own: {attempts}")
+
+
+def check_reuse_hold(case, label, argv):
+    """SC07: a hold of one binding leaves the other's receipt alone."""
+    (case.cwd / "hold").touch()
+    run = [case.journey.flow, "run", *argv, *case.storage, "--workers", "2", "--run-id", "held"]
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        live = executor.submit(
+            case.journey.command, f"{label} held run", run, cwd=case.cwd, env=case.env, code=1,
+        )
+        try:
+            wait_for(case.cwd / "customers.started", live)
+            ack = json.loads(case.flow(f"{label} cancel", "cancel", "customer_keys", *case.storage,
+                                       "--run-id", "held"))
+            require(ack["outcome"] == "held_for_recovery", f"{label}: cancel {ack}")
+        finally:
+            (case.cwd / "release").touch()
+        report = json.loads(live.result())
+    report.pop("assets", None)
+    check_report(json.dumps(report), {
+        "customer_keys": ("held", NO_VALUE),
+        "product_keys": ("succeeded", 2),
+        "total": ("blocked", NO_VALUE),
+        "side": ("succeeded", 0),
+    })
+    holds = json.loads(case.flow(f"{label} holds", "recovery", "list", *case.storage))["holds"]
+    require([(hold["run"], hold["task"]) for hold in holds] == [("held", "customer_keys")],
+            f"{label}: holds {holds}")
+    for name in ("hold", "release", "customers.started"):
+        (case.cwd / name).unlink()
+
+
+def reuse_decision(case, label, argv, path, text):
+    original = path.read_text(encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
+    try:
+        report = json.loads(case.flow(
+            label, "rerun", *argv, "--parent", "parent", "--dry-run", "--from", "side", *case.storage,
+        ))
+    finally:
+        path.write_text(original, encoding="utf-8")
+    actions = {row["task"]: row["action"] for row in report["decision"]["tasks"]}
+    return tuple(actions[name] for name in ("customer_keys", "product_keys", "total"))
+
+
+def check_reuse(journey, postgres):
+    """SC07, SC08: one function backs two tasks in Python and in YAML."""
+    case = Case(journey, "reuse-python", postgres)
+    source = case.write("dag.py", REUSE_DAG)
+    argv = [source]
+    check_reuse_run(case, "reuse python", argv)
+    # SC08: the function's edit recomputes both bindings, one asset's
+    # roles or one binding statement only that binding.
+    for label, text, expected in (
+        ("same", REUSE_DAG, ("bind", "bind", "bind")),
+        ("function", REUSE_DAG.replace("return len(", "return 0 + len("), ("run", "run", "run")),
+        ("roles", REUSE_DAG.replace('["sku", "region"]', '["sku"]'), ("bind", "run", "run")),
+        ("binding", REUSE_DAG.replace("bind(source=products)", "bind(source=customers)"),
+         ("bind", "run", "run")),
+    ):
+        actual = reuse_decision(case, f"reuse python {label}", argv, source, text)
+        require(actual == expected, f"reuse python {label}: {actual}")
+    check_reuse_hold(case, "reuse python", argv)
+
+    case = Case(journey, "reuse-yaml", postgres)
+    tasks = case.write("tasks.py", REUSE_TASKS)
+    case.write("dag.yaml", REUSE_MANIFEST)
+    assets = case.write("assets.yaml", REUSE_ASSETS)
+    argv = [tasks, "--yaml", case.cwd / "dag.yaml", "--assets", assets]
+    check_reuse_run(case, "reuse YAML", argv)
+    for label, path, text, expected in (
+        ("function", tasks, REUSE_TASKS.replace("return len(", "return 0 + len("), ("run", "run", "run")),
+        ("roles", assets, REUSE_ASSETS.replace("[sku, region]", "[sku]"), ("bind", "run", "run")),
+    ):
+        actual = reuse_decision(case, f"reuse YAML {label}", argv, path, text)
+        require(actual == expected, f"reuse YAML {label}: {actual}")
+    check_reuse_hold(case, "reuse YAML", argv)
+
+
 def check_installed(root, wheel, postgres, image):
     docker = shutil.which("docker") if postgres else None
     if postgres:
@@ -309,6 +511,7 @@ def check_installed(root, wheel, postgres, image):
         check_python(journey, postgres)
         check_yaml(journey, postgres)
         check_refusals(journey, postgres)
+        check_reuse(journey, postgres)
 
 
 def main():

@@ -133,6 +133,77 @@ the same file again to resume. Each asset is declared in exactly one place:
 the Python module, the YAML manifest, one of its fragments or the assets
 file.
 
+## Reuse one function for several assets
+
+One function can do the same work for several assets: count the keys of
+customers and of products, or load two dimensions the same way. Write the
+function once and bind it once per asset. Each binding is a task of its own.
+
+=== "Python"
+
+    ```python title="reuse.py"
+    --8<-- "examples/guides/asset-roles/reuse.py"
+    ```
+
+    `count_keys.bind(source=customers)` is a task named `customer_keys`,
+    after the name it is assigned to. It runs `count_keys` with `source`
+    bound to `customers`. A keyword argument of `bind` names a parameter of
+    the function. Its value is an `asset(...)` declaration of the module, or
+    the output of a task defined above, such as `extract.output`. A function
+    you bind is not a task itself: only its bindings run. They take the
+    options of its `@task(...)`, such as `retry`. To give one binding other
+    options, apply `task(...)` to a plain function instead:
+    `product_keys = task(retry={"delay_ms": 5000}, bind={"source": "erp:products"})(count_keys)`.
+
+    A type checker such as mypy checks the arguments of `bind` against the
+    function. It reports a misspelled parameter, or a value of the wrong
+    type, such as a string where the function takes an `AssetView`.
+
+=== "YAML"
+
+    ```yaml title="reuse.yaml"
+    --8<-- "examples/guides/asset-roles/reuse.yaml"
+    ```
+
+    ```python title="tasks.py"
+    --8<-- "examples/guides/asset-roles/tasks.py"
+    ```
+
+    ```yaml title="assets.yaml"
+    --8<-- "examples/guides/asset-roles/assets.yaml"
+    ```
+
+    Two producers name the same callable, `tasks.count_keys`. Each producer
+    is a task with its own bindings and options.
+
+Run either one, in a fresh directory:
+
+```sh
+flow run reuse.py --db reuse.sqlite --run-id reuse
+flow run tasks.py --yaml reuse.yaml --assets assets.yaml --db reuse.sqlite --run-id reuse
+```
+
+`customer_keys` returns 1 and `product_keys` returns 2. Each task has its own
+attempts, retries, results and holds: a retry of `product_keys` does not run
+`customer_keys` again. `flow inspect --db reuse.sqlite --run-id reuse` lists
+each asset with the one task bound to it.
+
+A [rerun](rerun.md) treats the tasks of one function like this:
+
+- An edit of the function changes every task it backs.
+- An edit of one task's binding, or of the roles of an asset only that task
+  binds, changes that task alone. Its dependants change with it.
+
+Preview it after changing the roles of `erp:products`:
+
+```sh
+flow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run
+```
+
+`customer_keys` keeps its result (`bind`); `product_keys` and `report` run
+again. With YAML, keep the roles in the assets file, as here: an edit to the
+manifest changes every task.
+
 ## See the roles of a run
 
 `flow inspect --run-id RUN` shows, under `assets`, the roles of each bound
@@ -183,7 +254,7 @@ of the module runs again.
 | `UNKNOWN_BOUND_ASSET` | A parameter is bound to an asset that declares no roles. |
 | `MISSING_STRUCTURAL_ROLE` | A stated use names a role the bound asset does not declare. |
 | `CONFLICTING_USES` | The annotation and the binding state different uses. |
-| `INVALID_ASSET_BINDING` | A binding is malformed, or the parameter is also an input or resource. |
+| `INVALID_ASSET_BINDING` | A binding is malformed or names no parameter of the function, or the parameter is also an input or resource. |
 | `STRUCTURE_ROUTE_SCOPE` | The plan also uses a feature the execution engine does not run yet. |
 
 Each is reported by `flow plan`, `flow run --check` or `flow run` before

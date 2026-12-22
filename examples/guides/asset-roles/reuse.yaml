@@ -1,0 +1,18 @@
+schema_version: 1
+dag_id: reuse
+producers:
+  customer_keys:
+    callable: tasks.count_keys
+    retry: {delay_ms: 1000}
+    bind:
+      source: "crm:customers"
+  product_keys:
+    callable: tasks.count_keys
+    retry: {delay_ms: 1000}
+    bind:
+      source: "erp:products"
+  report:
+    callable: tasks.report
+    inputs:
+      customer_count: {task: customer_keys, output: result}
+      product_count: {task: product_keys, output: result}
