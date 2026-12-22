@@ -487,6 +487,8 @@ _JOURNEY_GROUPS = (
             journey("ordinary_provisional_yields"),
             postgres("ordinary_provisional_yields"),
             journey("ordinary_environment"),
+            journey("engine_values"),
+            postgres("engine_values"),
             journey("ordinary_objects"),
             journey("ordinary_objects", "--placed-custom", name="sqlite-placed-custom-codec"),
             journey("ordinary_objects", "--placed-custom-checkpoint",

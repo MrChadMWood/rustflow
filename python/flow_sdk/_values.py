@@ -1,6 +1,6 @@
 """Task values: the default codec registry and the declared codecs.
 
-A task returns an ordinary Python value. Without a declaration it is encoded
+A task returns a Python value. Without a declaration it is encoded
 by the **default registry**, chosen by the value's exact type; a value of no
 registered type is refused (``ValueError``), never encoded another way:
 

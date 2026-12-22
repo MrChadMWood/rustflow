@@ -28,14 +28,13 @@ task that supplies it. A task runs after the tasks it takes inputs from. Use
 `after=["task"]` to wait for a task without taking its result; see
 [Control task order](control-dag.md).
 
-The file may contain imports, function definitions, a docstring and tasks.
-RustFlow plans it without importing it, so other module-level code is refused.
+The file may contain imports, constants, helper functions, classes and tasks.
 Tasks are synchronous functions. Run only code you trust: RustFlow is not a
 sandbox.
 
-Without an output codec, tasks pass `None`, `True`, `False` and 64-bit
-integers. To pass other values, see
-[Pass Python objects](#pass-a-python-object-between-tasks).
+Tasks can pass most Python values: numbers, strings, bytes, containers,
+dates and times, dataclasses, NumPy arrays and more. See
+[Pass values and store them](values-and-storage.md).
 
 ## Bind inputs by name
 
@@ -97,45 +96,36 @@ not undo anything the task already did.
 
 ## Pass a Python object between tasks
 
-Choose an output codec on the producer. The consumer receives the decoded
-value; the task code does not serialize anything:
+The consumer receives the decoded value; the task code does not serialize
+anything:
 
 ```python
 from flow_sdk.local import task
 
 
-@task(output_codec="json")
+@task
 def produce():
-    return {"rows": ["ready", 1.25, False, None]}
+    return {"rows": ["ready", 1.25, False, None], "at": (2026, 12)}
 
 
 @task(inputs={"batch": "produce"})
 def count(batch):
-    assert batch["rows"][2] is False
+    assert batch["rows"][2] is False and batch["at"] == (2026, 12)
     return len(batch["rows"])
 ```
 
-Values passed this way are stored as files in a private directory that you
-name with `--artifact-root`. Use an absolute path, and the same directory on
+A value larger than 16 KiB needs an artifact store. Name a private directory
+with `--artifact-root`, using an absolute path, and the same directory on
 every later command for the run:
 
 ```sh
-mkdir -m 700 object-cas
-flow run objects.py --db objects.sqlite --artifact-root "$PWD/object-cas"
+mkdir -m 700 values
+flow run objects.py --db objects.sqlite --artifact-root "$PWD/values"
 flow inspect --db objects.sqlite
 ```
 
-`flow inspect` shows a reference to each stored object, never the decoded
-value.
-
-| Codec | Use it for |
-| --- | --- |
-| `"json"` | Dictionaries with string keys, lists, strings, floats, integers, booleans and `None`. |
-| `"pickle"` | Other Python values from code you trust. Decoding a pickle can run code. |
-| `{"id": "custom", "module": "project.codec", "version": 1}` | Your own installed codec with `encode(value, file, version)` and `decode(file, version)`. |
-
-Each object can be up to 16 MiB by default. Set `max_bytes` in a descriptor,
-for example `{"id": "json", "version": 1, "max_bytes": 65536}`, to change it.
+[Pass values and store them](values-and-storage.md) covers codecs, several
+outputs per task, S3 stores and what `flow inspect` shows.
 
 ## Read each attempt
 
