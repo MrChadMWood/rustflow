@@ -351,7 +351,6 @@ A task asked an `AssetView` for a role its asset does not declare.
 | [`list_tasks`](#list_tasks) | List task names and direct dependencies from the validated static plan. |
 | [`limits`](#limits) | The native engine's plan, wire and request limits as a JSON object. |
 | [`environment`](#environment) | Return v1 diagnostics as a JSON-ready dict, without running or admitting work. |
-| [`explain`](#explain) | Explain prospective worker placement for one task or one worker slot. |
 
 ### plan
 
@@ -408,24 +407,6 @@ fresh unconfigured run. This does not need the original source or
 artifact store. The report is diagnostic, not used for admission or as
 per-attempt provenance.
 
-### explain
-
-```python
-def explain(source, *, placement, task=None, worker=None, yaml=None, assets=None)
-```
-
-Explain prospective worker placement for one task or one worker slot.
-
-Pass a fresh run placement dict, without `expected_revision`, and
-exactly one of `task` or `worker`. The version 1 report contains
-`plan_revision` and `matches`. Each match includes `task`, `worker`,
-`online`, `compatible` and `reasons`. `online` is the configured
-flag, not a live check or permission to dispatch. An offline worker can
-still be compatible.
-
-Pass `yaml=PATH` for the same scalar/control YAML plan used by run and
-resume. This does not require a backend, import the source, or run tasks.
-
 ## Run and inspect
 
 | Name | Summary |
@@ -452,7 +433,6 @@ def run(
     workers=1,
     postgres=False,
     artifact_root=None,
-    placement=None,
     yaml=None,
     max_attempts=None,
     config=None,
@@ -472,7 +452,7 @@ PostgreSQL schema holds many runs, `workers` (or `slots`) is 1 to
 64 concurrent task bodies, retries settle inside the run, and the
 result is the engine run report. The rest of this description covers
 plans that use a feature the execution engine does not run yet (an
-artifact root, object store, placement, deferral and others).
+artifact root, object store, deferral and others).
 PostgreSQL requires a dedicated fresh local database configured in the
 native engine's process environment. Select exactly one backend.
 For an unconfigured built-in JSON first run, `expected_incarnation`
@@ -509,33 +489,10 @@ artifact root or an object store accept classified retries (not on a
 cutoff task), cutoffs and `all_done` joins. With one worker, `max_attempts=1` stops after one
 attempt on an object graph or a stock named JSON graph. This
 bound is per command and does not make an uncertain attempt retryable.
-Pass placement as a dict to choose eligible local workers by task group
-and capability. Omit expected_revision and leave workers at its default;
-placement can use artifact_root for built-in JSON v1, trusted
-pickle v1 or a trusted packaged custom codec on SQLite or local
-Unix-socket PostgreSQL, without max_attempts. On PostgreSQL, a
-`placement["domains"]` mapping can own scalar or such object tasks.
-Both local placement routes also accept a stock named JSON
-producer with one or two scalar consumers selecting distinct slots.
-Configured single-output objects
-permits classified retries: SQLite supports bounded fixed or exponential
-policies; PostgreSQL supports one fixed-delay retry.
-A configured report includes the active
-placement_revision.
-Set `placement["retain_offline"] = True` on a fresh scalar or local
-supported object run without checkpoints or assets to retain tasks that have
-only offline compatible profiles. Online workers drain eligible work before
-reporting incomplete. Resume the exact plan with a compatible online
-replacement and the inspected placement revision. Exact scalar
-replacements on SQLite and dedicated local PostgreSQL can also retain
-compatible offline profiles (see resume).
 Object resume requires the original accepted bytes in the same artifact
-root and does not support `retain_offline`.
-In a scalar Python SQLite DAG, with or without placement, one root can
-declare `deferral="checkpoint_v1"`. A future deferral wake returns incomplete.
-A configured SQLite Python DAG can instead defer one scalar-returning
-custom-object consumer without a retry policy. It resumes only on an
-eligible replacement revision with its original receipts and checkpoint.
+root.
+In a scalar Python SQLite DAG, one root can declare
+`deferral="checkpoint_v1"`. A future deferral wake returns incomplete.
 With postgres=True, pass `object_store=PATH` instead of artifact_root to
 keep managed objects in a versioned S3-compatible bucket. PATH is an
 owner-private (mode 0600) JSON file with `endpoint`, `bucket`,
@@ -545,7 +502,7 @@ task code never receives them. The bucket must have versioning enabled.
 Each accepted object reference pins its exact provider version, and every
 read verifies that version, length and digest. Separately provisioned
 runners with the same database and configuration can continue the run.
-Unplaced, it accepts the same classified retries, `max_attempts=1`,
+It accepts the same classified retries, `max_attempts=1`,
 `all_done` joins and cutoffs as a private artifact root; a retried
 attempt's accepted reference pins the version that attempt uploaded.
 Return the decoded native report, or raise LocalRunIncomplete with .report
@@ -571,8 +528,7 @@ Read a stored report without executing tasks or loading source.
 
 SQLite and PostgreSQL reports may include the bounded lineage object
 described by rerun(). Local artifact references are reported without
-opening the artifact store. Configured runs instead include their
-current placement_revision.
+opening the artifact store.
 Stock SQLite and dedicated local PostgreSQL named producers report their
 two retained `named_outputs`.
 A `deadline_expired` task reports only its status and `deadline_at_ms`.
@@ -590,7 +546,6 @@ def resume(
     workers=1,
     postgres=False,
     artifact_root=None,
-    placement=None,
     yaml=None,
     max_attempts=None,
     config=None,
@@ -611,22 +566,6 @@ are not reset. A still-eligible declared retry can repeat an invocation
 after a failure its retry policy names. An unconfigured scalar Python task that declared
 `loss_policy="retry_safe"` can also get a new attempt after its lost
 dispatch lease expires.
-For a configured run pass the full placement dict, including the positive
-expected_revision from inspect(). A replacement applies to new claims only.
-For an exact configured scalar run on SQLite or a dedicated local
-PostgreSQL socket, without owned domains, checkpoints or assets,
-`placement["retain_offline"] = True` allows a revision to leave queued
-tasks pending for compatible offline profiles. Keep the original per-task
-capability requirements. Neither impossible coverage nor a stale
-expected_revision can install a replacement.
-For placed managed objects, use the original artifact root. Single-output
-object replacement verifies required retained bytes and refuses if the task
-cut has changed. A placed named JSON consumer verifies its selected slot
-under its new claim and records `input_read` failure before its body
-if those bytes are missing or corrupt.
-Trusted pickle replacement requires compatible Python and installed packages.
-Placed custom codec replacement also verifies the original installed codec
-origin before admitting work.
 Unconfigured SQLite object plans and local PostgreSQL JSON object or
 stock named JSON plans with one worker may use `max_attempts=1` to
 bound this resume command.
@@ -642,13 +581,10 @@ configuration (any runner host that reaches the database and bucket).
 For a YAML run, pass the implementation file as source
 and the manifest as `yaml=PATH`. Both must match the original bytes.
 If run read asset roles with `assets=PATH`, pass a file with the same roles.
-For YAML managed objects, pass the original artifact root as well. If placed, pass
-the complete replacement policy with the current expected revision.
+For YAML managed objects, pass the original artifact root as well.
 For YAML checkpoint deferral, pass the exact original manifest and source.
 
-A due deferral receives its retained checkpoint. With placement, the
-continuation uses the current cohort and the checkpoint keeps its original
-writer's placement revision. Without placement, any original absolute
+A due deferral receives its retained checkpoint; any original absolute
 cutoff still applies. A future wake returns incomplete.
 Like run, return a report on success or raise LocalRunIncomplete with
 .report on incomplete work. This command does not wait for retry delays.
@@ -907,7 +843,6 @@ def materialize(
     completed_empty=False,
     empty_asset=None,
     yaml=None,
-    placement=None,
 )
 ```
 
@@ -1009,21 +944,6 @@ If a submitted command has no usable report, inspect before taking further
 action. The SDK never retries. Merely declaring assets on a task used by
 run() does not select this completion contract.
 
-Pass `placement` (the fresh run placement dict, without
-`expected_revision`, `retain_offline` or `domains`) for one
-standalone all-required producer on either backend, without selection,
-alternate completion, YAML or `semantic_yield`. The producer is one task
-invocation, so policy applies to the whole executable unit; outputs have no
-routes of their own. Its derived `artifact:managed` requirement can be
-withheld with a profile's `object_access`. Up to two online slots
-register; each incompatible slot offers the native claim first and is
-refused without an attempt, then one compatible slot claims and the batch
-is accepted atomically as usual. The report adds `placement` with
-`placement_revision`, `invocation` and one `workers` row per profile
-(`worker`, `online`, `compatible`, `reasons`, `admitted` and,
-for online slots, `worker_incarnation`). An impossible or offline-only
-configuration is refused before any store or artifact setup.
-
 ### preview_materialization
 
 ```python
@@ -1102,12 +1022,6 @@ The SDK never automatically retries.
 | [`revoke_run`](#revoke_run) | Deployment operator: revoke an approval. Later claims refuse without creating an attempt; already admitted attempts keep their fence. |
 | [`approved_runs`](#approved_runs) | Read retained approval and revocation records. |
 | [`work_approved_runs`](#work_approved_runs) | Run ready work across several approved runs with one worker cohort. |
-| [`discover_placement`](#discover_placement) | Read a configured task's policy compatibility and admitted attempts. |
-| [`discover_worker_placement`](#discover_worker_placement) | List which retained tasks one registered worker incarnation can execute. |
-| [`inspect_placement`](#inspect_placement) | Explain the current or originally admitted policy for an exact retained pair. |
-| [`inspect_placement_domain`](#inspect_placement_domain) | Inspect applied or inactive historical domain ownership without source. |
-| [`drain_placement_domain`](#drain_placement_domain) | Stop new claims at the inspected generation without revoking admitted tasks. |
-| [`handoff_placement_domain`](#handoff_placement_domain) | Hand off a drained domain to an accepted incarnation or register a fresh one by slot. |
 
 ### provision_postgres
 
@@ -1169,90 +1083,6 @@ Run ready work across several approved runs with one worker cohort.
 `plans` maps each run name to its exact source path (or a
 `(source, yaml)` pair). Returns the report; a run that is not approved
 is refused at claim with no attempt and reported with `refused`.
-
-### discover_placement
-
-```python
-def discover_placement(task, db=None, *, postgres=False)
-```
-
-Read a configured task's policy compatibility and admitted attempts.
-
-From one read-only snapshot, `current_workers` lists registered members,
-`compatible_registered_workers` lists compatible incarnation IDs, and
-`offline_profiles` lists declared offline slots with compatibility and
-hard-policy reasons. Each `registered_workers` entry also carries the
-incarnation's retained measured `runtime`; a task's `runtime` pins add
-reasons such as `interpreter_mismatch`. The report requires no source or
-placement file and makes no assertion about worker liveness.
-
-### discover_worker_placement
-
-```python
-def discover_worker_placement(worker_incarnation, db=None, *, postgres=False)
-```
-
-List which retained tasks one registered worker incarnation can execute.
-
-From one read-only snapshot, each `tasks` row has the exact
-`invocation`, `definition` and this worker's admitted `attempts`.
-When the current policy accepts the incarnation (`accepted`), rows also
-carry `compatible` and the hard-policy `reasons`, including runtime
-pin mismatches against the worker's retained measured `runtime`. A
-replaced incarnation reports `accepted: False` and only its own attempts.
-The report requires no source or placement file and does not assess liveness.
-
-### inspect_placement
-
-```python
-def inspect_placement(
-    run,
-    revision,
-    task,
-    worker_incarnation,
-    db=None,
-    *,
-    postgres=False,
-    attempt_epoch=None,
-)
-```
-
-Explain the current or originally admitted policy for an exact retained pair.
-
-### inspect_placement_domain
-
-```python
-def inspect_placement_domain(domain)
-```
-
-Inspect applied or inactive historical domain ownership without source.
-
-### drain_placement_domain
-
-```python
-def drain_placement_domain(domain, *, token)
-```
-
-Stop new claims at the inspected generation without revoking admitted tasks.
-
-### handoff_placement_domain
-
-```python
-def handoff_placement_domain(
-    domain,
-    worker_incarnation=None,
-    *,
-    token,
-    worker_slot=None,
-    retain_active=False,
-)
-```
-
-Hand off a drained domain to an accepted incarnation or register a fresh one by slot.
-
-By default every admitted member must first complete or settle through recovery.
-With `retain_active=True` active members keep their own claims and fences; the
-replacement cannot claim them while they remain active.
 
 ## Recover
 

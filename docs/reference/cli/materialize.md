@@ -7,8 +7,7 @@ Materialize one to four assets from one producer.
 ```text
 usage: flow materialize [-h] [--yaml ASSETS.yaml] [--db PATH | --postgres]
                         [--artifact-root ABS] [--completed-empty]
-                        [--empty-asset KEY] [--asset KEY] [--placement FILE]
-                        [--dry-run]
+                        [--empty-asset KEY] [--asset KEY] [--dry-run]
                         SOURCE
 
 Materialize one to four assets from one producer with one worker. SQLite and
@@ -53,9 +52,6 @@ options:
                        standalone two-asset producer; the other key returns up
                        to 2 KiB of local bytes
   --asset KEY          exact declared key (repeat once to select a pair)
-  --placement FILE     fresh UTF-8 JSON placement for one standalone all-
-                       required producer: the whole invocation runs on one
-                       eligible worker; the report adds placement
   --dry-run            preview impact without execution
 
 Multi-task reports list all non-producer tasks in downstream, including the

@@ -31,8 +31,6 @@ positional arguments:
     ordered-sensor-wake
                         retain one explicit sensor decision for the bound
                         PostgreSQL orders merge
-    ordered-placement   activate one placement revision for the PostgreSQL
-                        ordered destinations
     ordered-deliver     deliver one exact PostgreSQL orders landing (or a
                         declared group) to the bound inbox or PostgreSQL
                         destination
@@ -356,23 +354,6 @@ options:
   --reader {orders-v1,orders-v2}
 ```
 
-## flow capture ordered-placement
-
-Activate one placement revision for the PostgreSQL ordered destinations.
-
-```text
-usage: flow capture ordered-placement [-h] --plan FILE --placement FILE
-                                      DIRECTORY
-
-positional arguments:
-  DIRECTORY         local capture workspace
-
-options:
-  -h, --help        show this help message and exit
-  --plan FILE       any issued plan of this workspace
-  --placement FILE  private complete placement configuration
-```
-
 ## flow capture ordered-deliver
 
 Deliver one exact PostgreSQL orders landing (or a declared group) to the bound inbox or PostgreSQL destination.
@@ -389,7 +370,6 @@ usage: flow capture ordered-deliver [-h] --plan FILE [--normalize-orders |
                                     --cut CUT [--prior-plan FILE]
                                     [--group-plan FILE] [--reader VERSION]
                                     [--sensor-evaluation SENSOR_EVALUATION]
-                                    [--worker-incarnation WORKER_INCARNATION]
                                     DIRECTORY
 
 positional arguments:
@@ -423,9 +403,6 @@ options:
   --reader VERSION      exact historical reader: orders-v1 or orders-v2
   --sensor-evaluation SENSOR_EVALUATION
                         require this retained merge sensor handoff
-  --worker-incarnation WORKER_INCARNATION
-                        placed delivery as this worker approved by ordered-
-                        placement
 ```
 
 ## flow capture ordered-status

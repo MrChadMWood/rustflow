@@ -85,7 +85,7 @@ pub struct Storage {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 22] = [
+    let checks: [(bool, Facet); 21] = [
         (storage.artifact_root, facet("artifact_root", 3)),
         (storage.object_store, facet("object_store", 3)),
         (plan.artifacts, facet("artifacts", 3)),
@@ -103,7 +103,6 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Face
             }),
             facet("repeated_input_binding", 3),
         ),
-        (plan.placement.is_some(), facet("placement", 4)),
         (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
         (

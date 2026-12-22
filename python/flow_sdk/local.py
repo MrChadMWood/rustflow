@@ -47,18 +47,11 @@ __all__ = [
     "cancel",
     "cancel_run",
     "defer",
-    "discover_placement",
-    "discover_worker_placement",
-    "drain_placement_domain",
     "environment",
-    "explain",
     "explain_run",
-    "handoff_placement_domain",
     "inspect",
     "inspect_run",
     "inspect_materialization",
-    "inspect_placement",
-    "inspect_placement_domain",
     "limits",
     "list_tasks",
     "materialize",
@@ -97,9 +90,6 @@ _LIMITS = {
     "materialization_assets": 4,
     "once_scopes": 8,
     "placed_codec_source_files": 4096,
-    "placement_facts": 32,
-    "placement_groups": 64,
-    "placement_profiles": 32,
     "plan_assets": 64,
     "plan_source_bytes": 8388608,
     "plan_tasks_ceiling": 100000,
@@ -130,17 +120,6 @@ _WIRE_LIMIT = _LIMITS["wire_bytes"]
 _ARTIFACT_LIMIT = _LIMITS["artifact_bytes"]
 _MATERIALIZATION_ASSET_LIMIT = _LIMITS["materialization_assets"]
 _SEMANTIC_YIELD_BYTES = "bytes_v1"
-_PLACEMENT_GROUP_LIMIT = _LIMITS["placement_groups"]
-_PLACEMENT_PROFILE_LIMIT = _LIMITS["placement_profiles"]
-_PLACEMENT_FACT_LIMIT = _LIMITS["placement_facts"]
-_EXPLAIN_SIMPLE_REASONS = frozenset({
-    "unknown_task", "unsupported_revision", "outside_allow_list", "explicitly_excluded",
-    "slot_mismatch", "pool_mismatch", "queue_mismatch", "runtime_unobserved",
-})
-# Runtime pin reasons name the required pin and the measured value.
-_EXPLAIN_RUNTIME_REASONS = frozenset({
-    "implementation_mismatch", "interpreter_mismatch", "sdk_mismatch",
-})
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
@@ -1731,7 +1710,7 @@ def _plan(
                 if "assets" in options:
                     if not allow_assets:
                         raise _declaration_error(
-                            node, "placement explain does not support assets"
+                            node, "this command does not support assets"
                         )
                     has_asset_declaration = True
                     if "record_assets" not in options:
@@ -2486,173 +2465,8 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
     return plan
 
 
-def _read_placement(path):
-    try:
-        data = _read_regular_file(path, _WIRE_LIMIT, "placement file")
-    except OSError:
-        raise ValueError("cannot read placement file") from None
-    try:
-        placement = _decode(data)
-    except (ValueError, RecursionError):
-        raise ValueError(
-            "placement file must contain valid UTF-8 JSON with unique keys"
-        ) from None
-    if type(placement) is not dict:
-        raise ValueError("placement file must contain a JSON object")
-    return placement
-
-
 def _positive_i64(value):
     return type(value) is int and 0 < value < 2**63
-
-
-def _check_placement(placement, command):
-    """Check wire shape and bounds, leaving placement semantics to the engine."""
-
-    def fields(value, allowed):
-        return type(value) is dict and all(
-            type(key) is str and key in allowed for key in value
-        )
-
-    def mapping(value, limit, valid_key, valid_value):
-        return (
-            type(value) is dict
-            and len(value) <= limit
-            and all(
-                valid_key(key) and valid_value(entry) for key, entry in value.items()
-            )
-        )
-
-    def names(value, limit, valid_name=_native_key):
-        return (
-            type(value) is list and len(value) <= limit and all(map(valid_name, value))
-        )
-
-    def group(value):
-        return (
-            fields(value, {"tasks", "children"})
-            and names(value.get("tasks", []), _TASK_LIMIT, _identifier)
-            and names(value.get("children", []), _PLACEMENT_GROUP_LIMIT)
-        )
-
-    def selector(value):
-        return (
-            fields(value, {"name", "scope"})
-            and _native_key(value.get("name"))
-            and type(value.get("scope")) is str
-            and value["scope"] in ("direct", "recursive")
-        )
-
-    def selection(value):
-        if not fields(value, {"tasks", "groups"}):
-            return False
-        groups = value.get("groups", [])
-        return (
-            names(value.get("tasks", []), _TASK_LIMIT, _identifier)
-            and type(groups) is list
-            and len(groups) <= 2 * _PLACEMENT_GROUP_LIMIT
-            and all(map(selector, groups))
-        )
-
-    def interpreter(value):
-        # A trusted local interpreter selection, measured by the engine.
-        return (
-            type(value) is str
-            and 0 < len(value) <= 4096
-            and os.path.isabs(value)
-            and "\0" not in value
-        )
-
-    def runtime_pins(value):
-        return (
-            fields(value, {"implementation", "python", "sdk"})
-            and value
-            and all(type(pin) is str and 0 < len(pin) <= 128 for pin in value.values())
-        )
-
-    def profile(value):
-        return (
-            fields(value, {"capabilities", "object_access", "online", "allow", "exclude", "supported",
-                           "python"})
-            and ("python" not in value or interpreter(value["python"]))
-            and names(value.get("capabilities", []), _PLACEMENT_FACT_LIMIT)
-            and names(value.get("object_access", []), _PLACEMENT_FACT_LIMIT)
-            and type(value.get("online", True)) is bool
-            and all(selection(value[key]) for key in ("allow", "exclude") if key in value)
-            and mapping(value.get("supported", {}), _TASK_LIMIT, _identifier, _digest)
-        )
-
-    if command not in ("run", "resume", "explain", "materialize"):
-        raise ValueError("placement is supported only with run, resume, explain and materialize")
-    if command == "materialize" and (
-        type(placement) is dict
-        and (placement.get("retain_offline", False) is not False or "domains" in placement)
-    ):
-        raise ValueError("materialize placement does not support retain_offline or domains")
-    if not fields(
-        placement,
-        {"expected_revision", "groups", "group_routes", "task_routes", "strict_routes",
-         "requires", "runtime", "prefer", "profiles", "retain_offline", "domains"},
-    ):
-        raise ValueError("placement must be an object with only supported fields")
-    if type(placement.get("retain_offline", False)) is not bool:
-        raise ValueError("placement retain_offline must be a boolean")
-    if type(placement.get("strict_routes", False)) is not bool:
-        raise ValueError("placement strict_routes must be a boolean")
-    if command == "resume":
-        if not _positive_i64(placement.get("expected_revision")):
-            raise ValueError(
-                "resume placement requires a positive i64 expected_revision"
-            )
-    elif "expected_revision" in placement:
-        raise ValueError(f"{command} placement must omit expected_revision")
-    if not mapping(
-        placement.get("profiles"), _PLACEMENT_PROFILE_LIMIT, _native_key, profile
-    ):
-        raise ValueError("invalid placement profiles")
-    if not mapping(
-        placement.get("groups", {}), _PLACEMENT_GROUP_LIMIT, _native_key, group
-    ):
-        raise ValueError("invalid placement groups")
-    if not mapping(
-        placement.get("group_routes", {}),
-        _PLACEMENT_GROUP_LIMIT,
-        _native_key,
-        lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
-    ):
-        raise ValueError("invalid placement group_routes")
-    if not mapping(
-        placement.get("task_routes", {}),
-        _TASK_LIMIT,
-        _identifier,
-        lambda value: names(value, _PLACEMENT_PROFILE_LIMIT),
-    ):
-        raise ValueError("invalid placement task_routes")
-    if not mapping(
-        placement.get("requires", {}),
-        _TASK_LIMIT,
-        _identifier,
-        lambda value: names(value, _PLACEMENT_FACT_LIMIT),
-    ):
-        raise ValueError("invalid placement requires")
-    if not mapping(placement.get("runtime", {}), _TASK_LIMIT, _identifier, runtime_pins):
-        raise ValueError("invalid placement runtime")
-    if not mapping(placement.get("prefer", {}), _TASK_LIMIT, _identifier, _native_key):
-        raise ValueError("invalid placement prefer")
-    if placement.get("prefer") and "domains" in placement:
-        raise ValueError("placement prefer cannot be combined with owned domains")
-    if "domains" in placement and any(
-        "supported" in profile for profile in placement["profiles"].values()
-    ):
-        raise ValueError("placement supported declarations cannot be combined with owned domains")
-    if "domains" in placement and (
-        not placement["domains"] or not mapping(
-            placement["domains"], _TASK_LIMIT, _native_key,
-            lambda value: fields(value, {"members", "owner_slot"})
-            and selection(value.get("members")) and _native_key(value.get("owner_slot")),
-        )
-    ):
-        raise ValueError("invalid placement domains")
 
 
 def _task_entries(tasks):
@@ -3264,7 +3078,6 @@ def _execution_request(
     yaml=None,
     repair_source=None,
     artifact_root=None,
-    placement=None,
     postgres=False,
     max_attempts=None,
     config=None,
@@ -3311,15 +3124,9 @@ def _execution_request(
 
         plan["keyed_child"] = declaration(plan["source"], plan["tasks"], keyed_child)
     attempt_args = ["--max-attempts", str(max_attempts)] if max_attempts is not None else []
-    if placement is not None:
-        plan["placement"] = placement
     named = _has_named(plan["tasks"])
     # Which plans pin installed custom-codec origins is part of the frame.
-    pinned = (
-        (placement is not None and storage)
-        or (command in ("run", "resume") and postgres and storage)
-        or (named and not postgres)
-    )
+    pinned = (command in ("run", "resume") and postgres and storage) or (named and not postgres)
     if pinned and (modules := _pinned_codec_modules(plan["tasks"])):
         plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
@@ -3334,8 +3141,7 @@ def _execution_request(
     else:
         args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
     # The launch environment is observed only after the native check admits.
-    observe = (command == "run" and not postgres and placement is None and keyed_child is None
-               and not named)
+    observe = command == "run" and not postgres and keyed_child is None and not named
     flags = [*(["--yaml"] if yaml is not None else []), *(["--config"] if config is not None else [])]
     if yaml is not None:
         locations = {
@@ -3643,7 +3449,6 @@ def _run_request(
     command="run",
     yaml=None,
     artifact_root=None,
-    placement=None,
     max_attempts=None,
     config=None,
     expected_incarnation=None,
@@ -3655,8 +3460,6 @@ def _run_request(
 ):
     if expected_incarnation is not None and not _native_key(expected_incarnation):
         raise ValueError("expected_incarnation must be a native deployment incarnation ID")
-    if placement is not None:
-        _check_placement(placement, command)
     args, frame = request = _execution_request(
         command,
         source,
@@ -3664,7 +3467,6 @@ def _run_request(
         workers,
         yaml=yaml,
         artifact_root=artifact_root,
-        placement=placement,
         max_attempts=max_attempts,
         config=config,
         keyed_child=keyed_child,
@@ -3839,63 +3641,6 @@ def _inspect_attempts_request(db, *, postgres=False):
     return ["inspect-attempts", *_backend_args(db, postgres)], None
 
 
-def _discover_placement_request(task, db, *, postgres=False):
-    if not _native_key(task):
-        raise ValueError("expected an exact retained task key")
-    return ["discover-placement", task, *_backend_args(db, postgres)], None
-
-
-def _discover_worker_placement_request(worker_incarnation, db, *, postgres=False):
-    if not _native_key(worker_incarnation):
-        raise ValueError("expected an exact registered worker incarnation")
-    return ["discover-placement", "--worker", worker_incarnation, *_backend_args(db, postgres)], None
-
-
-def _placement_domain_request(operation, domain, token=None, worker_incarnation=None, *,
-                              worker_slot=None, retain_active=False):
-    if not _native_key(domain):
-        raise ValueError("expected an exact placement domain key")
-    arguments = ["placement-domain", operation, domain]
-    if (operation == "inspect" and token is not None
-            or operation != "handoff" and (worker_incarnation is not None or worker_slot is not None)):
-        raise ValueError("unexpected placement domain selector")
-    if type(retain_active) is not bool or retain_active and operation != "handoff":
-        raise ValueError("retain_active applies only to an explicit handoff")
-    if operation != "inspect":
-        parts = token.split("/") if type(token) is str else ()
-        if len(parts) != 4 or not all(map(_native_key, parts)) or parts[2] != domain:
-            raise ValueError("expected a token issued for this placement domain")
-        arguments.append(token)
-    if operation == "handoff":
-        if worker_slot is not None:
-            if worker_incarnation is not None or not _native_key(worker_slot):
-                raise ValueError("expected one eligible worker slot")
-            arguments[1] = "handoff-fresh"
-            arguments.append(worker_slot)
-        else:
-            if not _native_key(worker_incarnation):
-                raise ValueError("expected an exact registered worker incarnation")
-            arguments.append(worker_incarnation)
-        if retain_active:
-            arguments.append("--retain-active")
-    return [*arguments, "--postgres"], None
-
-
-def _inspect_placement_request(run, revision, task, worker_incarnation, db, *,
-                               postgres=False, attempt_epoch=None):
-    if not all(_native_key(value) for value in (run, revision, task, worker_incarnation)):
-        raise ValueError("expected exact retained run, revision, task and worker keys")
-    arguments = [
-        "inspect-placement", run, revision, task, worker_incarnation,
-        *_backend_args(db, postgres),
-    ]
-    if attempt_epoch is not None:
-        if not _positive_i64(attempt_epoch):
-            raise ValueError("--attempt-epoch must be a positive signed 64-bit integer")
-        arguments.extend(("--attempt-epoch", str(attempt_epoch)))
-    return arguments, None
-
-
 def _cancel_request(task, db, *, postgres=False):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
@@ -3983,128 +3728,6 @@ def _native_key(value):
 
 def _digest(value):
     return type(value) is str and _DIGEST.fullmatch(value) is not None
-
-
-def _check_explain_reasons(reasons):
-    if type(reasons) is not list or len(reasons) > (
-        len(_EXPLAIN_SIMPLE_REASONS) + len(_EXPLAIN_RUNTIME_REASONS) + _PLACEMENT_FACT_LIMIT
-    ):
-        raise ValueError
-    seen = set()
-    for reason in reasons:
-        if type(reason) is not dict or type(reason.get("code")) is not str:
-            raise ValueError
-        code = reason["code"]
-        if code == "missing_capability":
-            if reason.keys() != {"code", "capability"} or not _native_key(
-                reason["capability"]
-            ):
-                raise ValueError
-            key = (code, reason["capability"])
-        elif code in _EXPLAIN_RUNTIME_REASONS:
-            if reason.keys() != {"code", "required", "observed"} or not all(
-                type(reason[field]) is str and 0 < len(reason[field]) <= 128
-                for field in ("required", "observed")
-            ):
-                raise ValueError
-            key = (code,)
-        else:
-            if reason.keys() != {"code"} or code not in _EXPLAIN_SIMPLE_REASONS:
-                raise ValueError
-            key = (code,)
-        if key in seen:
-            raise ValueError
-        seen.add(key)
-
-
-def _explain_report(result, expected):
-    if result.returncode != 0:
-        raise _engine_failure(result, "explanation")
-    try:
-        report = _decode(result.stdout)
-        if (
-            not _version_one(report)
-            or report.keys() != {"version", "plan_revision", "matches"}
-            or not _digest(report["plan_revision"])
-            or type(report["matches"]) is not list
-            or len(report["matches"]) != len(expected)
-        ):
-            raise ValueError
-        seen = set()
-        for match in report["matches"]:
-            if (
-                type(match) is not dict
-                or match.keys() != {"task", "worker", "online", "compatible", "reasons"}
-                or not _identifier(match["task"])
-                or not _native_key(match["worker"])
-                or type(match["online"]) is not bool
-                or type(match["compatible"]) is not bool
-            ):
-                raise ValueError
-            pair = (match["task"], match["worker"])
-            if pair in seen or expected.get(pair) is not match["online"]:
-                raise ValueError
-            seen.add(pair)
-            _check_explain_reasons(match["reasons"])
-            if match["compatible"] != (not match["reasons"]):
-                raise ValueError
-    except (ValueError, RecursionError):
-        raise LocalCommandError("local engine returned an invalid explanation report") from None
-    return report
-
-
-def explain(source, *, placement, task=None, worker=None, yaml=None, assets=None):
-    """Explain prospective worker placement for one task or one worker slot.
-
-    Pass a fresh run placement dict, without ``expected_revision``, and
-    exactly one of ``task`` or ``worker``. The version 1 report contains
-    ``plan_revision`` and ``matches``. Each match includes ``task``, ``worker``,
-    ``online``, ``compatible`` and ``reasons``. ``online`` is the configured
-    flag, not a live check or permission to dispatch. An offline worker can
-    still be compatible.
-
-    Pass ``yaml=PATH`` for the same scalar/control YAML plan used by run and
-    resume. This does not require a backend, import the source, or run tasks.
-    """
-    if (task is None) == (worker is None):
-        raise ValueError("select exactly one of task or worker")
-    if task is not None and not _identifier(task):
-        raise ValueError("task must be an ASCII identifier up to 64 characters")
-    if worker is not None and not _native_key(worker):
-        raise ValueError("worker must be a valid placement slot")
-    _check_placement(placement, "explain")
-    # The run frame, so explain describes exactly the plan run would send.
-    plan = _execution_plan(source, yaml=yaml, allow_assets=False, assets=assets, code=True)
-    _reject_objects(plan["tasks"])
-    _reject_loss_policy(plan["tasks"])
-    _reject_once(plan["tasks"])
-    _check_restricted_execution_tasks(plan["tasks"])
-    profiles = placement["profiles"]
-    names = [entry["name"] for entry in plan["tasks"]]
-    if task is not None:
-        if task not in names:
-            raise ValueError("selected task is not in the plan")
-        selector = ["--task", task]
-        names = [task]
-    else:
-        if worker not in profiles:
-            raise ValueError("selected worker is not in placement profiles")
-        selector = ["--worker", worker]
-        profiles = {worker: profiles[worker]}
-    expected = {
-        (name, slot): profile.get("online", True)
-        for name in names
-        for slot, profile in profiles.items()
-    }
-    plan["placement"] = placement
-    result = _native(
-        (["explain", *_python_args(), *selector], _encode(plan)), capture=True, diagnostic=True,
-    )
-    # Expose only an exact bundled placement diagnostic, never child or OS details.
-    refusal = _placement_refusal(result)
-    if refusal is not None:
-        raise LocalCommandError(refusal)
-    return _explain_report(result, expected)
 
 
 def _check_repair(repair, selected):
@@ -4333,7 +3956,6 @@ def _report(
     require_rerun=False,
     dry_run=False,
     allow_artifacts=False,
-    allow_placement=False,
     allow_objects=False,
     json_objects_only=False,
     allow_named=False,
@@ -4361,10 +3983,6 @@ def _report(
             fields.add("follow_ups")
         if require_rerun or (allow_rerun and "rerun" in report):
             fields.add("rerun")
-        if allow_placement and "placement_revision" in report:
-            if "rerun" in fields or not _positive_i64(report["placement_revision"]):
-                raise ValueError
-            fields.add("placement_revision")
         if allow_keyed and "keyed_children" in report:
             if fields != {"version", "tasks"}:
                 raise ValueError
@@ -4396,7 +4014,7 @@ def _report(
             child_ids = check_report(report["keyed_children"], tasks)
         follow_ups = report.get("follow_ups", {})
         if "follow_ups" in fields and (
-            not fields.isdisjoint(("rerun", "placement_revision"))
+            "rerun" in fields
             or type(follow_ups) is not dict or not follow_ups
             or not follow_ups.keys() <= tasks.keys()
             or any(rule not in _HOOK_RULES for rule in follow_ups.values())
@@ -4411,7 +4029,7 @@ def _report(
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
         task_fields = {"status", "value", "worker", "eligible_at_ms", "deadline_at_ms"}
-        if allow_artifacts and "placement_revision" not in fields:
+        if allow_artifacts:
             task_fields.add("artifact")
         if allow_objects and linked_codecs != {}:
             task_fields.update(("object", "stage"))
@@ -4419,7 +4037,7 @@ def _report(
             task_fields.discard("artifact")
         if allow_named and "rerun" not in fields:
             task_fields.add("named_outputs")
-        if allow_artifacts and "rerun" not in fields and "placement_revision" not in fields:
+        if allow_artifacts and "rerun" not in fields:
             task_fields.add("assets")
         named = False
         deferred = False
@@ -4468,8 +4086,6 @@ def _report(
                 obj = info["object"]
                 if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
-                # Configured PostgreSQL object reports (with a placement
-                # revision) may carry trusted pickle or custom codecs.
                 s3 = s3_objects
                 if s3 is None:
                     s3 = (type(obj) is dict and type(obj.get("artifact")) is dict
@@ -4478,7 +4094,7 @@ def _report(
                     if len(object_backends) != 1:
                         raise ValueError
                 codec = _check_object_reference(
-                    obj, json_only=json_objects_only and "placement_revision" not in fields,
+                    obj, json_only=json_objects_only,
                     s3=s3,
                 )
                 if linked_codecs and (
@@ -4492,14 +4108,13 @@ def _report(
                 _check_recorded_assets(info["assets"])
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
-                configured_named = "placement_revision" in fields
                 if (named or not 2 <= len(tasks) <= 3
                         or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)):
                     raise ValueError
                 codecs = [
-                    _check_object_reference(obj, json_only=json_objects_only or configured_named)
+                    _check_object_reference(obj, json_only=json_objects_only)
                     for obj in outputs.values()
                 ]
                 if not _supported_named_codecs(codecs):
@@ -4563,7 +4178,7 @@ def _check_recorded_assets(assets):
 
 
 def run(
-    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
+    source, db=None, *, workers=1, postgres=False, artifact_root=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
     object_store=None, slots=None, run_id=None, assets=None,
 ):
@@ -4574,7 +4189,7 @@ def run(
     64 concurrent task bodies, retries settle inside the run, and the
     result is the engine run report. The rest of this description covers
     plans that use a feature the execution engine does not run yet (an
-    artifact root, object store, placement, deferral and others).
+    artifact root, object store, deferral and others).
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     For an unconfigured built-in JSON first run, ``expected_incarnation``
@@ -4611,33 +4226,10 @@ def run(
     cutoff task), cutoffs and ``all_done`` joins. With one worker, ``max_attempts=1`` stops after one
     attempt on an object graph or a stock named JSON graph. This
     bound is per command and does not make an uncertain attempt retryable.
-    Pass placement as a dict to choose eligible local workers by task group
-    and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root for built-in JSON v1, trusted
-    pickle v1 or a trusted packaged custom codec on SQLite or local
-    Unix-socket PostgreSQL, without max_attempts. On PostgreSQL, a
-    ``placement["domains"]`` mapping can own scalar or such object tasks.
-    Both local placement routes also accept a stock named JSON
-    producer with one or two scalar consumers selecting distinct slots.
-    Configured single-output objects
-    permits classified retries: SQLite supports bounded fixed or exponential
-    policies; PostgreSQL supports one fixed-delay retry.
-    A configured report includes the active
-    placement_revision.
-    Set ``placement["retain_offline"] = True`` on a fresh scalar or local
-    supported object run without checkpoints or assets to retain tasks that have
-    only offline compatible profiles. Online workers drain eligible work before
-    reporting incomplete. Resume the exact plan with a compatible online
-    replacement and the inspected placement revision. Exact scalar
-    replacements on SQLite and dedicated local PostgreSQL can also retain
-    compatible offline profiles (see resume).
     Object resume requires the original accepted bytes in the same artifact
-    root and does not support ``retain_offline``.
-    In a scalar Python SQLite DAG, with or without placement, one root can
-    declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
-    A configured SQLite Python DAG can instead defer one scalar-returning
-    custom-object consumer without a retry policy. It resumes only on an
-    eligible replacement revision with its original receipts and checkpoint.
+    root.
+    In a scalar Python SQLite DAG, one root can declare
+    ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     With postgres=True, pass ``object_store=PATH`` instead of artifact_root to
     keep managed objects in a versioned S3-compatible bucket. PATH is an
     owner-private (mode 0600) JSON file with ``endpoint``, ``bucket``,
@@ -4647,7 +4239,7 @@ def run(
     Each accepted object reference pins its exact provider version, and every
     read verifies that version, length and digest. Separately provisioned
     runners with the same database and configuration can continue the run.
-    Unplaced, it accepts the same classified retries, ``max_attempts=1``,
+    It accepts the same classified retries, ``max_attempts=1``,
     ``all_done`` joins and cutoffs as a private artifact root; a retried
     attempt's accepted reference pins the version that attempt uploaded.
     Return the decoded native report, or raise LocalRunIncomplete with .report
@@ -4670,7 +4262,6 @@ def run(
         postgres=postgres,
         yaml=yaml,
         artifact_root=artifact_root,
-        placement=placement,
         max_attempts=max_attempts,
         config=config,
         expected_incarnation=expected_incarnation,
@@ -4688,7 +4279,6 @@ def run(
         result,
         running=True,
         allow_artifacts=storage is not None,
-        allow_placement=placement is not None,
         allow_objects=storage is not None,
         json_objects_only=postgres,
         allow_named=artifact_root is not None,
@@ -4702,8 +4292,7 @@ def inspect(db=None, *, postgres=False):
 
     SQLite and PostgreSQL reports may include the bounded lineage object
     described by rerun(). Local artifact references are reported without
-    opening the artifact store. Configured runs instead include their
-    current placement_revision.
+    opening the artifact store.
     Stock SQLite and dedicated local PostgreSQL named producers report their
     two retained ``named_outputs``.
     A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
@@ -4720,157 +4309,12 @@ def inspect(db=None, *, postgres=False):
         running=False,
         allow_rerun=True,
         allow_artifacts=True,
-        allow_placement=True,
         allow_objects=True,
         json_objects_only=postgres,
         allow_named=True,
         allow_keyed=not postgres,
         # A configured PostgreSQL run may retain versioned S3 references.
         s3_objects=None if postgres else False,
-    )
-
-
-def _placement_read(request, invocation, **selectors):
-    result = _native(request, capture=True)
-    if result.returncode != 0:
-        raise LocalCommandError(
-            f"local engine exited with status {result.returncode}; no usable placement report"
-        )
-    try:
-        report = _decode(result.stdout)
-        if not _version_one(report) or type(report.get("invocation")) is not dict:
-            raise ValueError
-        if any(report["invocation"].get(key) != value for key, value in invocation.items()):
-            raise ValueError
-        if any(report.get(key) != value for key, value in selectors.items()):
-            raise ValueError
-    except (ValueError, RecursionError):
-        raise LocalCommandError("local engine returned an invalid placement report") from None
-    return report
-
-
-def discover_placement(task, db=None, *, postgres=False):
-    """Read a configured task's policy compatibility and admitted attempts.
-
-    From one read-only snapshot, ``current_workers`` lists registered members,
-    ``compatible_registered_workers`` lists compatible incarnation IDs, and
-    ``offline_profiles`` lists declared offline slots with compatibility and
-    hard-policy reasons. Each ``registered_workers`` entry also carries the
-    incarnation's retained measured ``runtime``; a task's ``runtime`` pins add
-    reasons such as ``interpreter_mismatch``. The report requires no source or
-    placement file and makes no assertion about worker liveness.
-    """
-    return _placement_read(
-        _discover_placement_request(task, db, postgres=postgres), {"task": task},
-    )
-
-
-def discover_worker_placement(worker_incarnation, db=None, *, postgres=False):
-    """List which retained tasks one registered worker incarnation can execute.
-
-    From one read-only snapshot, each ``tasks`` row has the exact
-    ``invocation``, ``definition`` and this worker's admitted ``attempts``.
-    When the current policy accepts the incarnation (``accepted``), rows also
-    carry ``compatible`` and the hard-policy ``reasons``, including runtime
-    pin mismatches against the worker's retained measured ``runtime``. A
-    replaced incarnation reports ``accepted: False`` and only its own attempts.
-    The report requires no source or placement file and does not assess liveness.
-    """
-    result = _native(
-        _discover_worker_placement_request(worker_incarnation, db, postgres=postgres),
-        capture=True,
-    )
-    if result.returncode != 0:
-        raise LocalCommandError(
-            f"local engine exited with status {result.returncode}; no usable placement report"
-        )
-    try:
-        report = _decode(result.stdout)
-        if (not _version_one(report) or report.get("worker_incarnation") != worker_incarnation
-                or type(report.get("accepted")) is not bool or type(report.get("tasks")) is not list):
-            raise ValueError
-    except (ValueError, RecursionError):
-        raise LocalCommandError("local engine returned an invalid placement report") from None
-    return report
-
-
-def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
-                      postgres=False, attempt_epoch=None):
-    """Explain the current or originally admitted policy for an exact retained pair."""
-    return _placement_read(
-        _inspect_placement_request(
-            run, revision, task, worker_incarnation, db,
-            postgres=postgres, attempt_epoch=attempt_epoch,
-        ),
-        {"run": run, "revision": revision, "task": task},
-        worker_incarnation=worker_incarnation, attempt_epoch=attempt_epoch,
-    )
-
-
-def _placement_domain(operation, domain, token=None, worker_incarnation=None, *, worker_slot=None,
-                      retain_active=False):
-    request = _placement_domain_request(
-        operation, domain, token, worker_incarnation, worker_slot=worker_slot,
-        retain_active=retain_active,
-    )
-    result = _native(request, capture=True)
-    if result.returncode != 0:
-        raise LocalCommandError("placement domain operation not confirmed; inspect the domain")
-    try:
-        report = _decode(result.stdout)
-        if not _version_one(report) or report.get("domain") != domain:
-            raise ValueError
-        incarnation = report["deployment"]["incarnation"]
-        revision = report["placement_revision"]
-        generation = report["generation"]
-        active = report["active"]
-        if (
-            not _native_key(incarnation) or not _positive_i64(revision)
-            or not _positive_i64(generation)
-            or type(active) is not bool or (not active and operation != "inspect")
-            or report["token"] != (f"{incarnation}/{revision}/{domain}/{generation}" if active else None)
-            or type(report["draining"]) is not bool
-        ):
-            raise ValueError
-        if operation == "drain" and (not report["draining"] or report["token"] != token):
-            raise ValueError
-        if operation == "handoff":
-            owner = report["owner"]
-            if worker_slot is None:
-                expected_owner = worker_incarnation
-                prior_revision = revision
-            else:
-                expected_owner = report["eligible_registered_workers"][worker_slot]
-                prior_revision = revision - 1
-            if (report["draining"] or not _native_key(owner) or owner != expected_owner
-                    or token != f"{incarnation}/{prior_revision}/{domain}/{generation - 1}"):
-                raise ValueError
-    except (KeyError, TypeError, ValueError, RecursionError):
-        raise LocalCommandError("local engine returned an invalid placement domain report") from None
-    return report
-
-
-def inspect_placement_domain(domain):
-    """Inspect applied or inactive historical domain ownership without source."""
-    return _placement_domain("inspect", domain)
-
-
-def drain_placement_domain(domain, *, token):
-    """Stop new claims at the inspected generation without revoking admitted tasks."""
-    return _placement_domain("drain", domain, token)
-
-
-def handoff_placement_domain(domain, worker_incarnation=None, *, token, worker_slot=None,
-                             retain_active=False):
-    """Hand off a drained domain to an accepted incarnation or register a fresh one by slot.
-
-    By default every admitted member must first complete or settle through recovery.
-    With ``retain_active=True`` active members keep their own claims and fences; the
-    replacement cannot claim them while they remain active.
-    """
-    return _placement_domain(
-        "handoff", domain, token, worker_incarnation, worker_slot=worker_slot,
-        retain_active=retain_active,
     )
 
 
@@ -5168,7 +4612,6 @@ def _materialization_report(
     empty_asset=None,
     inspect_mixed=False,
     inspect_staging=False,
-    placement=None,
 ):
     expected = _MATERIALIZATION_STATUSES
     if inspect_subset:
@@ -5184,12 +4627,6 @@ def _materialization_report(
         )
     try:
         report = _decode(result.stdout)
-        placed = None
-        if placement is not None:
-            if type(report) is not dict or "placement" not in report:
-                raise ValueError
-            placed = report.pop("placement")
-            _check_materialization_placement(placed, placement["profiles"], task)
         if ordinary is None:
             _check_materialization_report(
                 report,
@@ -5210,8 +4647,6 @@ def _materialization_report(
                 report, task, declared_assets, ordinary, prerequisites, result.returncode,
                 artifact_prerequisite=artifact_prerequisite,
             )
-        if placed is not None:
-            report["placement"] = placed
     except (ValueError, RecursionError):
         raise LocalCommandError(
             f"local engine returned an invalid materialization report{unknown}"
@@ -5219,96 +4654,6 @@ def _materialization_report(
     if task is not None and result.returncode == 1:
         raise LocalRunIncomplete(report)
     return report
-
-
-# Fixed engine refusals that precede any store or artifact store write, or
-# whose single create-only transaction wrote nothing.
-_PLACEMENT_REFUSALS = (
-    "invalid placement configuration",
-    "could not confirm placement activation; inspect the current revision and check "
-    "the exact source and capability requirements",
-    "configured placement supports scalar/control tasks, managed objects (built-in JSON, "
-    "trusted pickle or a pinned custom codec) and stock named JSON on local SQLite or "
-    "dedicated-socket PostgreSQL, and fresh all-required materialization of one standalone "
-    "producer; owned domains require dedicated-socket PostgreSQL scalar or managed-object graphs",
-)
-_PLACEMENT_CAPACITY = (
-    "impossible configuration: no compatible profile for ",
-    "offline capacity: no online compatible profile for ",
-)
-_PLACEMENT_EXPLAINED = (
-    "invalid placement configuration: ",
-    "impossible configuration: owned domain ",
-)
-_PLACEMENT_EXPLANATION_LIMIT = 1 << 16
-
-
-def _placement_refusal(result):
-    if result.returncode != 2 or result.stdout:
-        return None
-    try:
-        text = result.stderr.decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    prefix = "flow-local: "
-    if not text.startswith(prefix) or not text.endswith("\n") or text.count("\n") != 1:
-        return None
-    message = text[len(prefix):-1]
-    if message in _PLACEMENT_REFUSALS or any(
-        message.startswith(start) and _identifier(message[len(start):])
-        for start in _PLACEMENT_CAPACITY
-    ):
-        return message
-    # Route, coverage and owned-domain explanations name only validated
-    # configuration keys and reason codes on one printable ASCII line.
-    if (
-        message.startswith(_PLACEMENT_EXPLAINED)
-        and len(message) <= _PLACEMENT_EXPLANATION_LIMIT
-        and all(" " <= character <= "~" for character in message)
-    ):
-        return message
-    return None
-
-
-def _check_materialization_placement(placed, profiles, task):
-    if (
-        type(placed) is not dict
-        or placed.keys() != {"placement_revision", "invocation", "workers"}
-        or placed["placement_revision"] != 1
-        or type(placed["placement_revision"]) is not int
-        or type(placed["invocation"]) is not dict
-        or placed["invocation"].keys() != {"run", "revision", "task"}
-        or placed["invocation"]["task"] != task
-        or not all(_native_key(value) for value in placed["invocation"].values())
-        or type(placed["workers"]) is not list
-    ):
-        raise ValueError
-    seen, admitted = set(), 0
-    for row in placed["workers"]:
-        if type(row) is not dict or type(row.get("worker")) is not str:
-            raise ValueError
-        online = profiles.get(row["worker"], {}).get("online", True)
-        fields = {"worker", "online", "compatible", "reasons", "admitted"}
-        if online:
-            fields.add("worker_incarnation")
-        if (
-            row.keys() != fields
-            or row["worker"] not in profiles
-            or row["worker"] in seen
-            or row["online"] is not online
-            or type(row["compatible"]) is not bool
-            or type(row["admitted"]) is not bool
-            or (online and not _native_key(row["worker_incarnation"]))
-            or (row["admitted"] and not (online and row["compatible"]))
-        ):
-            raise ValueError
-        _check_explain_reasons(row["reasons"])
-        if row["compatible"] != (not row["reasons"]):
-            raise ValueError
-        seen.add(row["worker"])
-        admitted += row["admitted"]
-    if seen != profiles.keys() or admitted != 1:
-        raise ValueError
 
 
 def _completed_empty_producer(tasks):
@@ -5500,7 +4845,7 @@ def preview_materialization(source, *, asset=None, assets=None):
 
 def materialize(
     source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
-    completed_empty=False, empty_asset=None, yaml=None, placement=None,
+    completed_empty=False, empty_asset=None, yaml=None,
 ):
     """Materialize a producer's declared assets in a fresh local database.
 
@@ -5599,21 +4944,6 @@ def materialize(
     If a submitted command has no usable report, inspect before taking further
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
-
-    Pass ``placement`` (the fresh run placement dict, without
-    ``expected_revision``, ``retain_offline`` or ``domains``) for one
-    standalone all-required producer on either backend, without selection,
-    alternate completion, YAML or ``semantic_yield``. The producer is one task
-    invocation, so policy applies to the whole executable unit; outputs have no
-    routes of their own. Its derived ``artifact:managed`` requirement can be
-    withheld with a profile's ``object_access``. Up to two online slots
-    register; each incompatible slot offers the native claim first and is
-    refused without an attempt, then one compatible slot claims and the batch
-    is accepted atomically as usual. The report adds ``placement`` with
-    ``placement_revision``, ``invocation`` and one ``workers`` row per profile
-    (``worker``, ``online``, ``compatible``, ``reasons``, ``admitted`` and,
-    for online slots, ``worker_incarnation``). An impossible or offline-only
-    configuration is refused before any store or artifact setup.
     """
     if type(completed_empty) is not bool:
         raise ValueError("completed_empty must be True or False")
@@ -5627,14 +4957,6 @@ def materialize(
     if yaml is not None and (postgres or completed_empty or
                             any(value is not None for value in (asset, assets, empty_asset))):
         raise ValueError("YAML materialization requires SQLite without output selection")
-    if placement is not None:
-        _check_placement(placement, "materialize")
-        if (completed_empty or yaml is not None
-                or any(value is not None for value in (asset, assets, empty_asset))):
-            raise ValueError(
-                "placement requires all-required materialization without selection, "
-                "alternate completion or YAML"
-            )
     parameter, selected = _materialization_selection(asset, assets)
     backend = _backend_args(db, postgres)
     if not completed_empty:
@@ -5673,12 +4995,6 @@ def materialize(
         plan["requested_asset"] = asset
     else:
         entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
-    if placement is not None:
-        if ordinary is not None or prerequisites or "semantic_yield" in entry:
-            raise ValueError(
-                "placement requires one standalone producer without semantic_yield"
-            )
-        plan["placement"] = placement
     declared = entry["assets"]
     artifact_prerequisite = (
         prerequisites[0] if len(prerequisites) == 1 and len(entry["inputs"]) == 1 else None
@@ -5697,10 +5013,6 @@ def materialize(
         raise LocalCommandError(
             f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
         ) from None
-    # Expose only the exact bundled engine diagnostic, never child or OS details.
-    refusal = _placement_refusal(result) if placement is not None else None
-    if refusal is not None:
-        raise LocalCommandError(refusal)
     if (
         result.returncode == 2
         and not result.stdout
@@ -5721,7 +5033,6 @@ def materialize(
         selected=selected,
         completed_empty=completed_empty,
         empty_asset=empty_asset,
-        placement=placement,
     )
 
 
@@ -6105,7 +5416,7 @@ def recovery_activate(
 
 
 def resume(
-    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
+    source, db=None, *, workers=1, postgres=False, artifact_root=None,
     yaml=None, max_attempts=None, config=None, keyed_child=None, object_store=None,
     slots=None, run_id=None, assets=None,
 ):
@@ -6118,22 +5429,6 @@ def resume(
     after a failure its retry policy names. An unconfigured scalar Python task that declared
     ``loss_policy="retry_safe"`` can also get a new attempt after its lost
     dispatch lease expires.
-    For a configured run pass the full placement dict, including the positive
-    expected_revision from inspect(). A replacement applies to new claims only.
-    For an exact configured scalar run on SQLite or a dedicated local
-    PostgreSQL socket, without owned domains, checkpoints or assets,
-    ``placement["retain_offline"] = True`` allows a revision to leave queued
-    tasks pending for compatible offline profiles. Keep the original per-task
-    capability requirements. Neither impossible coverage nor a stale
-    expected_revision can install a replacement.
-    For placed managed objects, use the original artifact root. Single-output
-    object replacement verifies required retained bytes and refuses if the task
-    cut has changed. A placed named JSON consumer verifies its selected slot
-    under its new claim and records ``input_read`` failure before its body
-    if those bytes are missing or corrupt.
-    Trusted pickle replacement requires compatible Python and installed packages.
-    Placed custom codec replacement also verifies the original installed codec
-    origin before admitting work.
     Unconfigured SQLite object plans and local PostgreSQL JSON object or
     stock named JSON plans with one worker may use ``max_attempts=1`` to
     bound this resume command.
@@ -6149,13 +5444,10 @@ def resume(
     For a YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     If run read asset roles with ``assets=PATH``, pass a file with the same roles.
-    For YAML managed objects, pass the original artifact root as well. If placed, pass
-    the complete replacement policy with the current expected revision.
+    For YAML managed objects, pass the original artifact root as well.
     For YAML checkpoint deferral, pass the exact original manifest and source.
 
-    A due deferral receives its retained checkpoint. With placement, the
-    continuation uses the current cohort and the checkpoint keeps its original
-    writer's placement revision. Without placement, any original absolute
+    A due deferral receives its retained checkpoint; any original absolute
     cutoff still applies. A future wake returns incomplete.
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
@@ -6164,7 +5456,7 @@ def resume(
     # deployment's one resumable run of this plan); nothing succeeded reruns.
     result = _native(_run_request(
         source, db, workers, postgres=postgres, command="resume", yaml=yaml,
-        artifact_root=artifact_root, placement=placement, max_attempts=max_attempts,
+        artifact_root=artifact_root, max_attempts=max_attempts,
         config=config, keyed_child=keyed_child, object_store=object_store,
         slots=slots, run_id=run_id, assets=assets,
     ), capture=True, diagnostic=True)
@@ -6175,7 +5467,6 @@ def resume(
         result,
         running=True,
         allow_artifacts=storage is not None,
-        allow_placement=placement is not None,
         allow_objects=storage is not None,
         json_objects_only=postgres,
         allow_named=artifact_root is not None,

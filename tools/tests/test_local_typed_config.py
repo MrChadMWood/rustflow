@@ -122,14 +122,11 @@ class TypedConfig(unittest.TestCase):
         cases = (
             ({"artifact_root": None}, "CONFIG_REQUEST_SCOPE"),
             ({"db": None, "postgres": True}, "CONFIG_REQUEST_SCOPE"),
-            ({"placement": {"profiles": {"local": {}}}}, "CONFIG_WITH_PLACEMENT"),
         )
         for method in (local.run, local.resume):
             for fields, code in cases:
                 with self.subTest(method=method.__name__, fields=fields):
                     kwargs = {"db": self.db, "artifact_root": self.cas, **fields}
-                    if "placement" in fields and method is local.resume:
-                        kwargs["placement"] = {**fields["placement"], "expected_revision": 1}
                     assert_refused(self, [code], method, self.source, config=self.snapshot, **kwargs)
         self.assertEqual(set(self.cwd.iterdir()), {self.source, self.cas})
 

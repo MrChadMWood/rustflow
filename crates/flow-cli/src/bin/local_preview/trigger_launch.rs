@@ -73,7 +73,6 @@ impl PreparedRoot {
         let retained: BTreeMap<String, Scalar> =
             serde_json::from_slice(retained_inputs).map_err(|_| Error::Contract)?;
         if plan.artifacts
-            || plan.placement.is_some()
             || plan.repair_source.is_some()
             || plan.has_objects()
             || plan.has_deadlines()

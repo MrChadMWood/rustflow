@@ -1,9 +1,8 @@
 use super::{Error, Result};
-use flow_core::worker_policy::prebound::{PolicySnapshot, TaskPlacement};
 use flow_model::{
     native_task::{
-        Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection,
-        RunCancellation, TaskCommands,
+        Cancellation, Completion, Deployment, Fence, Receipt, Rejection, RunCancellation,
+        TaskCommands,
     },
     ordinary_object::{AttemptFailure, ObjectPlan},
     preview_submission::{PreviewBudgets, PreviewSubmission, TerminalRules},
@@ -12,8 +11,7 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput,
-        RetainedPlacementDiscovery, RetainedPlacementExplanation, SqliteTaskStore,
+        CommandError, LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput, SqliteTaskStore,
         local_preview::{
             MAX_ARTIFACT_BYTES, NAMESPACE, OrdinaryInputBindings, PreviewEnvironment, PreviewRerun,
             TaskSnapshot,
@@ -82,14 +80,6 @@ pub(super) trait PreviewStore: TaskCommands {
         contract: &NamedReturnContract,
         dependencies: &NamedDependencies<'_>,
     ) -> Result<Vec<TaskSnapshot>>;
-    fn configure_local_named_placement(
-        &mut self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: Option<i64>,
-        snapshot: &PolicySnapshot,
-        named: flow_store::native_task::NamedSubmission<'_>,
-    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn claim_stock_named_producer(
         &mut self,
         invocation: &Invocation,
@@ -132,53 +122,6 @@ pub(super) trait PreviewStore: TaskCommands {
         bundle: Option<&ResultBundle>,
         failure: Option<AttemptFailure>,
     ) -> bool;
-    fn configure_local_preview(
-        &mut self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: Option<i64>,
-        snapshot: &PolicySnapshot,
-    ) -> Result<(i64, BTreeMap<String, String>)>;
-    fn configure_local_preview_deferral(
-        &mut self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: Option<i64>,
-        snapshot: &PolicySnapshot,
-        root: &InvocationId,
-    ) -> Result<(i64, BTreeMap<String, String>)>;
-    fn verify_local_object_placement(
-        &self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: i64,
-        objects: &ObjectPlan,
-    ) -> Result<Vec<TaskSnapshot>>;
-    fn configure_local_object_placement(
-        &mut self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: Option<(i64, &[TaskSnapshot])>,
-        snapshot: &PolicySnapshot,
-        objects: &ObjectPlan,
-        inputs: &OrdinaryInputBindings,
-    ) -> Result<(i64, BTreeMap<String, String>)>;
-    fn verify_local_object_checkpoint_placement(
-        &self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: i64,
-        objects: &ObjectPlan,
-        consumer: &InvocationId,
-    ) -> Result<Vec<TaskSnapshot>>;
-    fn configure_local_object_checkpoint_placement(
-        &mut self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: Option<(i64, &[TaskSnapshot])>,
-        snapshot: &PolicySnapshot,
-        inputs: (&ObjectPlan, &OrdinaryInputBindings, &InvocationId),
-    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
     fn submit_local_preview_plan(
         &mut self,
@@ -243,8 +186,8 @@ pub(super) trait PreviewStore: TaskCommands {
 
 macro_rules! impl_preview_store {
     (
-        $store:ty, $submit:ident, $verify:ident, $renewal:literal, $object_error:path,
-        $verify_placed:ident, $configure_placed:ident $(, $extra:item)*
+        $store:ty, $submit:ident, $verify:ident, $renewal:literal, $object_error:path
+        $(, $extra:item)*
     ) => {
         impl PreviewStore for $store {
             const ORDINARY_RENEWAL: bool = $renewal;
@@ -271,17 +214,6 @@ macro_rules! impl_preview_store {
             fn verify_stock_named_dependencies(&self, producer: &Invocation, contract: &NamedReturnContract, dependencies: &NamedDependencies<'_>) -> Result<Vec<TaskSnapshot>> {
                 <$store>::verify_stock_named_dependencies(self, producer, contract, dependencies).map_err(Into::into)
             }
-            fn configure_local_named_placement(
-                &mut self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: Option<i64>,
-                snapshot: &PolicySnapshot,
-                named: flow_store::native_task::NamedSubmission<'_>,
-            ) -> Result<(i64, BTreeMap<String, String>)> {
-                <$store>::configure_local_named_placement(self, tasks, bindings, expected, snapshot, named)
-                    .map_err(|_| Error::PlacementConflict)
-            }
             fn claim_stock_named_producer(&mut self, invocation: &Invocation, contract: &NamedReturnContract, worker: &str, lease: u32) -> Result<Option<LocalNamedAttempt>> {
                 <$store>::claim_stock_named_producer(self, invocation, contract, worker, lease).map_err(Into::into)
             }
@@ -302,83 +234,6 @@ macro_rules! impl_preview_store {
             }
             fn retains_local_named_consumer(&self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<AttemptFailure>) -> bool {
                 <$store>::retains_local_named_consumer(self, attempt, bundle, failure).unwrap_or(false)
-            }
-
-            fn configure_local_preview(
-                &mut self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: Option<i64>,
-                snapshot: &PolicySnapshot,
-            ) -> Result<(i64, BTreeMap<String, String>)> {
-                <$store>::configure_local_preview(self, tasks, bindings, expected, snapshot)
-                    .map_err(|_| Error::PlacementConflict)
-            }
-
-            fn configure_local_preview_deferral(
-                &mut self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: Option<i64>,
-                snapshot: &PolicySnapshot,
-                root: &InvocationId,
-            ) -> Result<(i64, BTreeMap<String, String>)> {
-                <$store>::configure_local_preview_deferral(self, tasks, bindings, expected, snapshot, root)
-                    .map_err(|_| Error::PlacementConflict)
-            }
-
-            fn verify_local_object_placement(
-                &self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: i64,
-                objects: &ObjectPlan,
-            ) -> Result<Vec<TaskSnapshot>> {
-                <$store>::$verify_placed(self, tasks, bindings, expected, objects)
-                    .map_err(|_| Error::PlacementConflict)
-            }
-
-            fn configure_local_object_placement(
-                &mut self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: Option<(i64, &[TaskSnapshot])>,
-                snapshot: &PolicySnapshot,
-                objects: &ObjectPlan,
-                inputs: &OrdinaryInputBindings,
-            ) -> Result<(i64, BTreeMap<String, String>)> {
-                <$store>::$configure_placed(
-                    self, tasks, bindings, expected, snapshot, objects, Some(inputs),
-                )
-                .map_err(|_| Error::PlacementConflict)
-            }
-
-            fn verify_local_object_checkpoint_placement(
-                &self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: i64,
-                objects: &ObjectPlan,
-                consumer: &InvocationId,
-            ) -> Result<Vec<TaskSnapshot>> {
-                <$store>::verify_local_object_checkpoint_placement(
-                    self, tasks, bindings, expected, objects, consumer,
-                )
-                .map_err(|_| Error::PlacementConflict)
-            }
-
-            fn configure_local_object_checkpoint_placement(
-                &mut self,
-                tasks: &[PreviewSubmission<'_>],
-                bindings: &BTreeMap<String, TaskPlacement>,
-                expected: Option<(i64, &[TaskSnapshot])>,
-                snapshot: &PolicySnapshot,
-                inputs: (&ObjectPlan, &OrdinaryInputBindings, &InvocationId),
-            ) -> Result<(i64, BTreeMap<String, String>)> {
-                <$store>::configure_local_object_checkpoint_placement(
-                    self, tasks, bindings, expected, snapshot, inputs,
-                )
-                .map_err(|_| Error::PlacementConflict)
             }
 
             fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
@@ -575,8 +430,6 @@ impl_preview_store!(
     verify_sqlite,
     true,
     Error::from,
-    verify_local_object_placement,
-    configure_local_object_placement,
     fn retains_exact_completion(
         &self,
         completion: &Completion,
@@ -599,9 +452,7 @@ impl_preview_store!(
     submit_postgres,
     verify_postgres,
     false,
-    postgres_object_error,
-    verify_local_json_placement,
-    configure_local_json_placement
+    postgres_object_error
 );
 
 fn postgres_object_error(error: flow_store_postgres::Error) -> Error {
@@ -615,7 +466,7 @@ fn postgres_object_error(error: flow_store_postgres::Error) -> Error {
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
         match error {
-            CommandError::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            CommandError::PlacementDenied(_) => Self::PlacementDenied,
             CommandError::OrderRefused(refusal) => Self::OrderRefused(refusal),
             CommandError::Rejected(Rejection::Stale) => Self::CompletionStale,
             CommandError::Artifact(_) => Self::Artifact,
@@ -628,7 +479,7 @@ impl From<flow_store_postgres::Error> for Error {
     fn from(error: flow_store_postgres::Error) -> Self {
         match error {
             flow_store_postgres::Error::PreviewSelection(reason) => reason.into(),
-            flow_store_postgres::Error::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            flow_store_postgres::Error::PlacementDenied(_) => Self::PlacementDenied,
             flow_store_postgres::Error::OrderRefused(refusal) => Self::OrderRefused(refusal),
             _ => Self::Postgres,
         }
@@ -651,78 +502,6 @@ pub(super) struct PreviewInspection {
 }
 
 impl Backend {
-    pub(super) fn discover_placement(&self, task: &str) -> Result<RetainedPlacementDiscovery> {
-        self.discover_placements(Some(task))?
-            .pop()
-            .ok_or(Error::PlacementInvocationMissing)
-    }
-
-    /// Every selected task's discovery from one read-only snapshot.
-    pub(super) fn discover_placements(
-        &self,
-        task: Option<&str>,
-    ) -> Result<Vec<RetainedPlacementDiscovery>> {
-        Ok(match self {
-            Self::Sqlite(db) => open_sqlite_read_only(db)?
-                .discover_local_preview_placements(task)
-                .map_err(|error| match error {
-                    CommandError::Rejected(Rejection::Conflict) => Error::PlacementNotConfigured,
-                    other => other.into(),
-                })?,
-            Self::Postgres => SocketEndpoint::from_env()?
-                .open_read_only()?
-                .discover_local_preview_placements(task)
-                .map_err(|error| match error {
-                    flow_store_postgres::Error::Rejected(Rejection::Conflict) => {
-                        Error::PlacementNotConfigured
-                    }
-                    other => other.into(),
-                })?,
-        })
-    }
-
-    pub(super) fn explain_retained_placement(
-        &self,
-        invocation: &InvocationId,
-        worker: &str,
-        epoch: Option<i64>,
-    ) -> Result<RetainedPlacementExplanation> {
-        let report = match self {
-            Self::Sqlite(db) => {
-                let store = open_sqlite_read_only(db)?;
-                if store.deployment().namespace != NAMESPACE {
-                    return Err(Error::Native);
-                }
-                let report = match epoch {
-                    Some(epoch) => store.explain_admitted_placement(invocation, worker, epoch),
-                    None => store.explain_retained_placement(invocation, worker),
-                };
-                report.map_err(|error| match error {
-                    CommandError::Rejected(Rejection::Stale) => Error::PlacementRegistrationStale,
-                    other => other.into(),
-                })?
-            }
-            Self::Postgres => {
-                let store = SocketEndpoint::from_env()?.open_read_only()?;
-                let report = match epoch {
-                    Some(epoch) => store.explain_admitted_placement(invocation, worker, epoch),
-                    None => store.explain_retained_placement(invocation, worker),
-                };
-                report.map_err(|error| match error {
-                    flow_store_postgres::Error::Rejected(Rejection::Stale) => {
-                        Error::PlacementRegistrationStale
-                    }
-                    other => other.into(),
-                })?
-            }
-        };
-        report.ok_or(if epoch.is_some() {
-            Error::PlacementAttemptMissing
-        } else {
-            Error::PlacementInvocationMissing
-        })
-    }
-
     /// Recorded lifecycle instants and the task states, read-only.
     pub(super) fn lifecycle(
         &self,

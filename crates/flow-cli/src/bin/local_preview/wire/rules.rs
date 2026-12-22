@@ -14,7 +14,7 @@
 //! that a legacy facet keeps there, and they leave the ledger.
 //!
 //! Phases:
-//! - `Request`: the SDK request matrix (backend, storage, placement,
+//! - `Request`: the SDK request matrix (backend, storage,
 //!   attempts, workers, authoring). `flow-local plan check` evaluates it; the
 //!   SDK calls that check before launching any execution command.
 //! - `Wire`: the plan reader (`Plan::read*`), for every command.
@@ -55,7 +55,6 @@ impl Phase {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Contract,
-    PlacementUnsupported,
     PlanLimitConfig,
     PlanTooLarge,
     RouteTooLarge,
@@ -276,7 +275,6 @@ struct Deferral<'a> {
     root: &'a Task,
     root_index: usize,
     supported: bool,
-    managed: bool,
     several: bool,
 }
 
@@ -296,28 +294,10 @@ fn deferral<'a>(input: &Input<'a>) -> Option<Deferral<'a>> {
         Some(OrdinaryExecution::Postgres) => plan.tasks.iter().all(|task| task.retry.is_none()),
         None => false,
     };
-    // A placed consumer of a custom-codec object, on SQLite or PostgreSQL
-    // (local CAS only: configured S3 graphs exclude object checkpoints).
-    let managed = ordinary.is_some()
-        && plan.placement.is_some()
-        && plan.artifacts
-        && root.output_codec.is_none()
-        && root.retry.is_none()
-        && !root.inputs.contains_key("checkpoint")
-        && root.inputs.values().any(|upstream| {
-            plan.tasks.iter().any(|producer| {
-                &producer.name == upstream
-                    && producer
-                        .output_codec
-                        .as_ref()
-                        .is_some_and(|codec| codec.id == CodecId::Custom)
-            })
-        });
     Some(Deferral {
         root,
         root_index,
         supported,
-        managed,
         several: opted_in.next().is_some(),
     })
 }
@@ -389,26 +369,17 @@ impl Sdk<'_> {
     fn storage(&self) -> bool {
         self.r.artifact_root || self.r.object_store
     }
-    fn placement(&self) -> bool {
-        self.plan.placement.is_some()
-    }
     fn unconfigured_scalar_sqlite(&self) -> bool {
-        self.run_resume() && !self.r.postgres && !self.storage() && !self.placement()
+        self.run_resume() && !self.r.postgres && !self.storage()
     }
     fn unconfigured_scalar_postgres(&self) -> bool {
-        self.run_resume() && self.r.postgres && !self.storage() && !self.placement()
-    }
-    fn placed_scalar(&self) -> bool {
-        self.run_resume() && !self.storage() && self.placement()
+        self.run_resume() && self.r.postgres && !self.storage()
     }
     fn unconfigured_object_sqlite(&self) -> bool {
-        self.run_resume() && !self.r.postgres && self.storage() && !self.placement()
+        self.run_resume() && !self.r.postgres && self.storage()
     }
     fn object_postgres(&self) -> bool {
         self.run_resume() && self.r.postgres && self.storage()
-    }
-    fn placed_objects(&self) -> bool {
-        self.placement() && self.storage()
     }
     fn linked_objects(&self) -> bool {
         match self.r.command {
@@ -445,14 +416,7 @@ impl Sdk<'_> {
         self.plan.has_deferral()
     }
     fn allow_deferral(&self) -> bool {
-        (self.unconfigured_scalar_sqlite()
-            || self.placed_scalar()
-            || self.unconfigured_scalar_postgres()
-            || (!self.r.yaml
-                && !self.r.object_store
-                && self.placement()
-                && self.storage()
-                && self.run_resume()))
+        (self.unconfigured_scalar_sqlite() || self.unconfigured_scalar_postgres())
             && !self.r.max_attempts
     }
     /// The SDK's `_checkpoint_reentry`.
@@ -472,7 +436,6 @@ impl Sdk<'_> {
     fn scheduled_objects(&self) -> bool {
         self.objects()
             && !self.named()
-            && !self.placement()
             && self.run_resume()
             && (self.unconfigured_object_sqlite() || self.object_postgres())
     }
@@ -485,8 +448,7 @@ impl Sdk<'_> {
         self.unconfigured_scalar_postgres() || self.scheduled_objects()
     }
     fn restricted_extended_retry(&self) -> bool {
-        (self.placed_objects() && !self.object_postgres())
-            || self.unconfigured_scalar_postgres()
+        self.unconfigured_scalar_postgres()
             || self.scheduled_objects()
             || (self.objects()
                 && self.linked_objects()
@@ -527,13 +489,7 @@ impl Run<'_> {
         self.r.postgres && self.plan.has_objects()
     }
     fn scheduled_objects(&self) -> bool {
-        self.plan.has_objects() && self.plan.placement.is_none() && self.has_storage()
-    }
-    fn owned_domains(&self) -> bool {
-        self.plan
-            .placement
-            .as_ref()
-            .is_some_and(super::super::placement::Config::has_owned_domains)
+        self.plan.has_objects() && self.has_storage()
     }
 }
 
@@ -575,7 +531,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(6),
         message: "keyed_child requires unconfigured Python SQLite with an artifact root",
-        hint: "run the keyed producer from Python on SQLite with artifact_root and no placement, config or expected_incarnation",
+        hint: "run the keyed producer from Python on SQLite with artifact_root and no config or expected_incarnation",
         check: |i| {
             let s = sdk(i)?;
             at(
@@ -584,7 +540,6 @@ pub static RULES: &[Rule] = &[
                     && (s.r.postgres
                         || s.r.yaml
                         || !s.storage()
-                        || s.placement()
                         || s.r.config
                         || s.r.expected_incarnation),
                 "/keyed_child",
@@ -606,72 +561,9 @@ pub static RULES: &[Rule] = &[
                     && (s.r.command != Command::Run
                         || !s.r.postgres
                         || !s.storage()
-                        || s.placement()
                         || s.r.max_attempts
                         || s.r.config),
                 "",
-            )
-        },
-    },
-    Rule {
-        code: "CONFIG_WITH_PLACEMENT",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "config requires unconfigured Python SQLite run or resume with artifact_root",
-        hint: "remove placement, or bind configuration values as task inputs",
-        check: |i| {
-            let s = sdk(i)?;
-            at(s.run_resume() && s.r.config && s.placement(), "/placement")
-        },
-    },
-    Rule {
-        code: "PLACEMENT_WITH_MAX_ATTEMPTS",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "placement with an artifact root or object store does not accept max_attempts",
-        hint: "remove max_attempts or placement",
-        check: |i| {
-            let s = sdk(i)?;
-            at(
-                s.run_resume() && s.placement() && s.storage() && s.r.max_attempts,
-                "/placement",
-            )
-        },
-    },
-    Rule {
-        code: "PLACEMENT_WITH_WORKERS",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "placement chooses the local workers; omit workers",
-        hint: "leave workers at its default with placement",
-        check: |i| {
-            let s = sdk(i)?;
-            at(
-                s.run_resume() && s.placement() && s.r.workers != 1,
-                "/placement",
-            )
-        },
-    },
-    Rule {
-        code: "PLACEMENT_DOMAINS_REQUIRE_POSTGRES",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "placement domains require dedicated PostgreSQL scalar or managed-object execution",
-        hint: "run owned domains on PostgreSQL, or remove placement domains",
-        check: |i| {
-            let s = sdk(i)?;
-            at(
-                s.run_resume()
-                    && !s.r.postgres
-                    && s.plan
-                        .placement
-                        .as_ref()
-                        .is_some_and(super::super::placement::Config::has_owned_domains),
-                "/placement/domains",
             )
         },
     },
@@ -682,7 +574,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(3),
         message: "config requires unconfigured Python SQLite run or resume with artifact_root",
-        hint: "run on SQLite with artifact_root, without YAML, placement or repair",
+        hint: "run on SQLite with artifact_root, without YAML or repair",
         check: |i| {
             let s = sdk(i)?;
             at(
@@ -691,7 +583,6 @@ pub static RULES: &[Rule] = &[
                         || !s.unconfigured_object_sqlite()
                         || !s.storage()
                         || s.r.yaml
-                        || s.placement()
                         || s.plan.repair_source.is_some()),
                 "",
             )
@@ -715,7 +606,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(5),
         message: "deferral requires a supported scalar run or resume",
-        hint: "defer only on run or resume without max_attempts: a scalar plan, or a placed Python object consumer with a local artifact root",
+        hint: "defer only a scalar plan, on run or resume without max_attempts",
         check: |i| {
             let s = sdk(i)?;
             if s.allow_deferral() {
@@ -770,38 +661,6 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
-        code: "NAMED_PLACEMENT_REQUEST_SCOPE",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "configured named outputs require local SQLite or dedicated-socket PostgreSQL, two JSON slots, distinct consumer slots, and an artifact root without max_attempts",
-        hint: "select distinct JSON slots with an artifact root, or remove placement",
-        check: |i| {
-            let s = sdk(i)?;
-            if !(s.named() && s.placement()) {
-                return None;
-            }
-            let slots: Vec<_> = s
-                .plan
-                .tasks
-                .iter()
-                .flat_map(|task| task.input_slots.values())
-                .collect();
-            let distinct = slots
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len();
-            at(
-                !s.run_resume()
-                    || !s.storage()
-                    || s.r.max_attempts
-                    || !s.json_slots()
-                    || distinct != slots.len(),
-                "/placement",
-            )
-        },
-    },
-    Rule {
         code: "NAMED_REQUEST_JSON_SLOTS",
         phase: Phase::Request,
         kind: Kind::Contract,
@@ -815,10 +674,7 @@ pub static RULES: &[Rule] = &[
                 && s.plan.repair_source.is_none()
                 && !s.r.max_attempts;
             at(
-                s.named()
-                    && !s.placement()
-                    && (s.object_postgres() || linked_named)
-                    && !s.json_slots(),
+                s.named() && (s.object_postgres() || linked_named) && !s.json_slots(),
                 "",
             )
         },
@@ -838,7 +694,6 @@ pub static RULES: &[Rule] = &[
                 && !s.r.max_attempts;
             at(
                 s.named()
-                    && !s.placement()
                     && !(s.object_postgres() || linked_named)
                     && (!s.unconfigured_object_sqlite() || s.r.config),
                 "",
@@ -863,13 +718,12 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(6),
         message: "record_assets requires a fresh unconfigured run or resume with --artifact-root",
-        hint: "run with a local artifact root, without placement, keyed_child, repair, max_attempts, object store or config",
+        hint: "run with a local artifact root, without keyed_child, repair, max_attempts, object store or config",
         check: |i| {
             let s = sdk(i)?;
             if !(s.recorded()
                 && (!s.run_resume()
                     || !s.storage()
-                    || s.placement()
                     || s.plan.keyed_child.is_some()
                     || s.plan.repair_source.is_some()
                     || s.r.max_attempts
@@ -879,18 +733,6 @@ pub static RULES: &[Rule] = &[
                 return None;
             }
             task_at(s.plan, "record_assets", |task| task.record_assets)
-        },
-    },
-    Rule {
-        code: "PLACED_STORAGE_WITHOUT_OBJECTS",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "placement with an artifact root requires managed objects (built-in JSON v1, trusted pickle or a packaged custom codec)",
-        hint: "declare output_codec, or remove the artifact root",
-        check: |i| {
-            let s = sdk(i)?;
-            at(s.placed_objects() && !s.objects(), "/placement")
         },
     },
     Rule {
@@ -920,26 +762,6 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
-        code: "PLACED_POSTGRES_OBJECT_RETRY",
-        phase: Phase::Request,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "placed PostgreSQL output_codec accepts only a fixed one-retry policy",
-        hint: "use a single fixed-delay retry, or run without placement",
-        check: |i| {
-            let s = sdk(i)?;
-            if !(s.objects()
-                && s.run_resume()
-                && s.object_postgres()
-                && !s.named()
-                && s.placed_objects())
-            {
-                return None;
-            }
-            task_at(s.plan, "retry", has_extended_retry)
-        },
-    },
-    Rule {
         code: "OBJECTS_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
@@ -952,9 +774,7 @@ pub static RULES: &[Rule] = &[
                 s.objects()
                     && s.run_resume()
                     && !(s.object_postgres() && !s.named())
-                    && !(s.unconfigured_object_sqlite()
-                        || s.placed_objects()
-                        || s.object_postgres()),
+                    && !(s.unconfigured_object_sqlite() || s.object_postgres()),
                 "",
             )
         },
@@ -976,14 +796,14 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Request,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "loss_policy on a checkpoint task requires a scalar root without an artifact root, or a placed object consumer with --artifact-root",
-        hint: "remove the artifact root or object store, or place the object consumer",
+        message: "loss_policy on a checkpoint task requires a scalar root without an artifact root",
+        hint: "remove the artifact root or object store",
         check: |i| {
             let s = sdk(i)?;
             if !(s.deferring() && s.checkpoint_reentry()) {
                 return None;
             }
-            if s.storage() && (!s.placement() || s.r.object_store) {
+            if s.storage() {
                 return task_at(s.plan, "loss_policy", |task| task.loss_policy.is_some());
             }
             None
@@ -1002,9 +822,7 @@ pub static RULES: &[Rule] = &[
                 return None;
             }
             if !(s.deferring()
-                || !(s.unconfigured_scalar_sqlite()
-                    || s.unconfigured_scalar_postgres()
-                    || (s.r.postgres && s.placed_scalar())))
+                || !(s.unconfigured_scalar_sqlite() || s.unconfigured_scalar_postgres()))
             {
                 return None;
             }
@@ -1017,13 +835,12 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(5),
         message: "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs",
-        hint: "run once-protected tasks without an artifact root or placement",
+        hint: "run once-protected tasks without an artifact root",
         check: |i| {
             let s = sdk(i)?;
             let rerun = matches!(s.r.command, Command::Rerun | Command::RerunPostgres)
                 && !s.storage()
-                && s.plan.repair_source.is_none()
-                && !s.placement();
+                && s.plan.repair_source.is_none();
             if s.unconfigured_scalar_sqlite() || s.unconfigured_scalar_postgres() || rerun {
                 return None;
             }
@@ -1053,7 +870,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(2),
         message: "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume",
-        hint: "run without placement or an artifact root, or remove deadline_at_ms",
+        hint: "run without an artifact root, or remove deadline_at_ms",
         check: |i| {
             let s = sdk(i)?;
             if !(s.restricted() && !s.restricted_scalar_postgres()) {
@@ -1070,7 +887,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(2),
         message: "all_done and on_success/on_failure hooks require unconfigured scalar run or resume on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)",
-        hint: "run without placement or an artifact root, or remove the trigger rule",
+        hint: "run without an artifact root, or remove the trigger rule",
         check: |i| {
             let s = sdk(i)?;
             if !(s.restricted() && !s.restricted_all_done()) {
@@ -1124,7 +941,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::RouteTooLarge,
         removal: Removal::Stage(6),
-        message: "placement, named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks",
+        message: "named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks",
         hint: "split the plan",
         check: |i| {
             at(
@@ -1155,7 +972,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::BudgetsUnsupported,
         removal: Removal::Stage(3),
-        message: "configured budgets apply to unconfigured run and resume without placement, deferral, named returns or materialization",
+        message: "configured budgets apply to unconfigured run and resume without deferral, named returns or materialization",
         hint: "remove budgets",
         check: |i| {
             at(
@@ -1212,11 +1029,11 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "a checkpoint root takes no data inputs and the plan no managed objects or artifacts, except a placed consumer of a custom-codec object",
-        hint: "make the deferral root a scalar root, or place the custom-object consumer",
+        message: "a checkpoint root takes no data inputs and the plan no managed objects or artifacts",
+        hint: "make the deferral root a scalar root",
         check: |i| {
             let d = deferral(i)?;
-            (!d.managed && (!d.root.inputs.is_empty() || i.plan.has_objects() || i.plan.artifacts))
+            (!d.root.inputs.is_empty() || i.plan.has_objects() || i.plan.artifacts)
                 .then(|| deferral_root_site(&d, "inputs"))
         },
     },
@@ -1352,7 +1169,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "once requires an unconfigured scalar run, resume or linked rerun without artifacts, placement, repair, keyed children or mappings",
+        message: "once requires an unconfigured scalar run, resume or linked rerun without artifacts, repair, keyed children or mappings",
         hint: "run once-protected tasks unconfigured without an artifact root",
         check: |i| {
             let plan = i.plan;
@@ -1364,7 +1181,6 @@ pub static RULES: &[Rule] = &[
             at(
                 !route
                     || plan.artifacts
-                    || plan.placement.is_some()
                     || plan.repair_source.is_some()
                     || plan.keyed_child.is_some()
                     || plan.monthly_window.is_some()
@@ -1453,7 +1269,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(6),
-        message: "keyed children require SQLite run or resume with artifacts, without placement, mappings or repair",
+        message: "keyed children require SQLite run or resume with artifacts, without mappings or repair",
         hint: "run the keyed producer unconfigured on SQLite with an artifact root",
         check: |i| {
             keyed_producer(i.plan)?;
@@ -1461,7 +1277,6 @@ pub static RULES: &[Rule] = &[
             at(
                 !sqlite(i)
                     || !plan.artifacts
-                    || plan.placement.is_some()
                     || plan.monthly_window.is_some()
                     || plan.all_mapping.is_some()
                     || plan.repair_source.is_some(),
@@ -1509,7 +1324,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(6),
         message: "recorded assets require a fresh unconfigured run or resume with an artifact root and no other specialized facet",
-        hint: "record assets in a plan without placement, repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections",
+        hint: "record assets in a plan without repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections",
         check: |i| {
             let plan = i.plan;
             if !plan.has_recorded_assets() {
@@ -1519,7 +1334,6 @@ pub static RULES: &[Rule] = &[
                 i.read.ordinary.is_none()
                     || i.read.materialization
                     || !plan.artifacts
-                    || plan.placement.is_some()
                     || plan.repair_source.is_some()
                     || plan.keyed_child.is_some()
                     || plan.monthly_window.is_some()
@@ -1640,29 +1454,11 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
-        code: "NAMED_PLACEMENT_SCOPE",
-        phase: Phase::Wire,
-        kind: Kind::PlacementUnsupported,
-        removal: Removal::Stage(4),
-        message: "configured named outputs require run or resume and distinct consumer slots",
-        hint: "select distinct slots, or remove placement",
-        check: |i| {
-            if !i.plan.has_named() || i.plan.placement.is_none() {
-                return None;
-            }
-            let (_, _, same_slot) = named_graph(i)?;
-            at(
-                i.read.ordinary.is_none() || i.read.allow_linked_named || same_slot,
-                "/placement",
-            )
-        },
-    },
-    Rule {
         code: "NAMED_CODEC_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
-        message: "placed, linked and PostgreSQL named outputs use built-in JSON slots; a linked named target has two consumers",
+        message: "linked and PostgreSQL named outputs use built-in JSON slots; a linked named target has two consumers",
         hint: "declare JSON named outputs",
         check: |i| {
             if !i.plan.has_named() {
@@ -1671,8 +1467,7 @@ pub static RULES: &[Rule] = &[
             let (consumers, non_json, _) = named_graph(i)?;
             at(
                 (i.read.allow_linked_named && consumers != 2)
-                    || ((i.plan.placement.is_some() || i.read.allow_linked_named || !sqlite(i))
-                        && non_json == 1),
+                    || ((i.read.allow_linked_named || !sqlite(i)) && non_json == 1),
                 "",
             )
         },
@@ -1765,7 +1560,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(5),
-        message: "loss_policy requires unconfigured scalar run or resume (or placed scalar PostgreSQL), without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
+        message: "loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
         hint: "run retry-safe tasks unconfigured without an artifact root",
         check: |i| {
             let plan = i.plan;
@@ -1777,8 +1572,6 @@ pub static RULES: &[Rule] = &[
             }
             if ordinary.is_none()
                 || plan.artifacts
-                || (plan.placement.is_some()
-                    && !matches!(ordinary, Some(OrdinaryExecution::Postgres)))
                 || plan.repair_source.is_some()
                 || plan.has_all_done()
                 || plan.has_objects()
@@ -1816,33 +1609,12 @@ pub static RULES: &[Rule] = &[
         },
     },
     Rule {
-        code: "OBJECTS_PLACEMENT_SCOPE",
-        phase: Phase::Wire,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "placed managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume, and built-in JSON elsewhere",
-        hint: "use a supported codec, or remove placement",
-        check: |i| {
-            let plan = i.plan;
-            at(
-                plan.has_objects()
-                    && plan.placement.is_some()
-                    && !(if i.read.ordinary.is_some() {
-                        plan.is_placed_object_plan()
-                    } else {
-                        plan.is_json_object_plan()
-                    }),
-                "/placement",
-            )
-        },
-    },
-    Rule {
         code: "OBJECTS_WITH_TRIGGER_RULE_OR_DEADLINE",
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
         message: "managed objects combine with trigger rules and deadlines only in an unconfigured object graph without hooks, assets, loss_policy, once, named outputs or deferral",
-        hint: "remove placement and the other facets, or the trigger rule and deadline",
+        hint: "remove the other facets, or the trigger rule and deadline",
         check: |i| {
             let plan = i.plan;
             at(
@@ -1912,20 +1684,6 @@ pub static RULES: &[Rule] = &[
             at(
                 i.plan.has_deadlines() && i.plan.artifacts && !i.plan.has_objects(),
                 "",
-            )
-        },
-    },
-    Rule {
-        code: "DEADLINE_WITH_PLACEMENT",
-        phase: Phase::Wire,
-        kind: Kind::Contract,
-        removal: Removal::Stage(4),
-        message: "deadlines do not combine with placement",
-        hint: "remove placement, or the deadline",
-        check: |i| {
-            at(
-                i.plan.has_deadlines() && i.plan.placement.is_some(),
-                "/placement",
             )
         },
     },
@@ -2331,8 +2089,7 @@ pub static RULES: &[Rule] = &[
                         || plan.keyed_child.is_some()
                         || plan.monthly_window.is_some()
                         || plan.all_mapping.is_some()
-                        || a.r.expected_incarnation
-                        || a.owned_domains()),
+                        || a.r.expected_incarnation),
                 "",
             )
         },
@@ -2343,12 +2100,11 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(4),
         message: "--expect-incarnation applies to an unconfigured PostgreSQL managed-object run with artifacts",
-        hint: "remove placement, or the expected incarnation",
+        hint: "remove the expected incarnation, or run a managed-object graph on PostgreSQL with artifacts",
         check: |i| {
             let a = run(i)?;
             at(
-                a.r.expected_incarnation
-                    && (!a.pg_local_json() || !a.plan.artifacts || a.plan.placement.is_some()),
+                a.r.expected_incarnation && (!a.pg_local_json() || !a.plan.artifacts),
                 "",
             )
         },
@@ -2373,7 +2129,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Admission,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "--max-attempts 1 applies to object, named or mapped plans with one worker, not placed PostgreSQL objects",
+        message: "--max-attempts 1 applies to object, named or mapped plans with one worker",
         hint: "use one worker, or omit --max-attempts",
         check: |i| {
             let a = run(i)?;
@@ -2384,8 +2140,7 @@ pub static RULES: &[Rule] = &[
                         || plan.has_named()
                         || plan.monthly_window.is_some()
                         || plan.all_mapping.is_some())
-                        || a.r.workers != 1
-                        || (a.pg_local_json() && plan.placement.is_some())),
+                        || a.r.workers != 1),
                 "",
             )
         },
@@ -2395,7 +2150,7 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Admission,
         kind: Kind::Contract,
         removal: Removal::Stage(3),
-        message: "PostgreSQL managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume; placed graphs pin one fixed retry; a pre-provisioned first run takes no trigger rules or deadlines",
+        message: "PostgreSQL managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume; a pre-provisioned first run takes no trigger rules or deadlines",
         hint: "adjust the retry policy or remove the expected incarnation",
         check: |i| {
             let a = run(i)?;
@@ -2403,8 +2158,7 @@ pub static RULES: &[Rule] = &[
             at(
                 a.pg_local_json()
                     && (!a.run_resume()
-                        || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
-                        || (plan.has_extended_retry() && plan.placement.is_some())
+                        || !(plan.is_json_object_plan() || plan.is_local_object_plan())
                         || (a.r.expected_incarnation
                             && (plan.has_all_done() || plan.has_deadlines()))),
                 "",
@@ -2417,13 +2171,12 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(2),
         message: "trigger rules run unconfigured, without byte artifacts (except an unconfigured object graph), and on PostgreSQL without assets",
-        hint: "remove placement or the artifact root",
+        hint: "remove the artifact root",
         check: |i| {
             let a = run(i)?;
             let plan = a.plan;
             if !(plan.has_all_done()
-                && (plan.placement.is_some()
-                    || ((plan.artifacts || a.r.artifact_root) && !a.scheduled_objects())
+                && (((plan.artifacts || a.r.artifact_root) && !a.scheduled_objects())
                     || (a.r.postgres && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
             {
                 return None;
@@ -2437,13 +2190,13 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(2),
         message: "an extended scalar retry budget runs unconfigured without artifacts",
-        hint: "use one fixed retry, or remove placement and the artifact root",
+        hint: "use one fixed retry, or remove the artifact root",
         check: |i| {
             let a = run(i)?;
             let plan = a.plan;
             if !(plan.has_extended_retry()
                 && !plan.has_objects()
-                && (plan.placement.is_some() || plan.artifacts || a.r.artifact_root))
+                && (plan.artifacts || a.r.artifact_root))
             {
                 return None;
             }
@@ -2456,7 +2209,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         removal: Removal::Stage(3),
         message: "deadlines with storage require an unconfigured managed-object graph",
-        hint: "remove placement or the storage",
+        hint: "remove the storage, or the deadline",
         check: |i| {
             let a = run(i)?;
             at(
@@ -2475,10 +2228,7 @@ pub static RULES: &[Rule] = &[
         check: |i| {
             let a = run(i)?;
             at(
-                a.r.environment
-                    && (a.plan.placement.is_some()
-                        || a.plan.has_named()
-                        || a.plan.keyed_child.is_some()),
+                a.r.environment && (a.plan.has_named() || a.plan.keyed_child.is_some()),
                 "",
             )
         },
@@ -2493,31 +2243,6 @@ pub static RULES: &[Rule] = &[
         check: |i| {
             run(i)?;
             at(i.plan.repair_source.is_some(), "/repair_source")
-        },
-    },
-    Rule {
-        code: "OWNED_DOMAIN_SCOPE",
-        phase: Phase::Admission,
-        kind: Kind::PlacementUnsupported,
-        removal: Removal::Stage(4),
-        message: "owned domains require dedicated-socket PostgreSQL scalar or placed managed-object graphs",
-        hint: "run owned domains on PostgreSQL without named outputs, deferral or --max-attempts",
-        check: |i| {
-            let a = run(i)?;
-            let plan = a.plan;
-            at(
-                a.owned_domains()
-                    && (!a.r.postgres
-                        || plan.has_named()
-                        || plan.has_deferral()
-                        || a.r.max_attempts
-                        || if plan.has_objects() {
-                            !plan.is_placed_object_plan() || !a.r.artifact_root
-                        } else {
-                            plan.artifacts || a.r.artifact_root
-                        }),
-                "/placement/domains",
-            )
         },
     },
 ];
@@ -2577,7 +2302,6 @@ pub const PLACED_CODEC_SOURCE_FILES: usize = 4096;
 /// of `python/flow_sdk/local.py`); `flow-local limits --json` adds the
 /// effective configured plan task limit.
 pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
-    use flow_core::worker_policy::prebound;
     use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, MAX_PLAN_TASKS};
     [
         ("artifact_bytes", super::MAX_ARTIFACT_BYTES),
@@ -2590,9 +2314,6 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
         ),
         ("once_scopes", super::MAX_ONCE_SCOPES),
         ("placed_codec_source_files", PLACED_CODEC_SOURCE_FILES),
-        ("placement_facts", prebound::MAX_FACTS),
-        ("placement_groups", prebound::MAX_GROUPS),
-        ("placement_profiles", prebound::MAX_WORKERS),
         ("plan_assets", PLAN_ASSETS),
         ("plan_source_bytes", MAX_PLAN_SOURCE_BYTES),
         ("plan_tasks_ceiling", MAX_PLAN_TASKS),

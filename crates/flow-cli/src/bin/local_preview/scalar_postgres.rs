@@ -1,16 +1,15 @@
-//! Dedicated Unix-socket owners for ordinary scalar and placed execution.
+//! Dedicated Unix-socket owners for ordinary scalar execution.
 
 use super::{
-    CohortMember, Error, Graph, Mode, ObjectPreflight, ObjectStore, OwnedObjectStore, Plan,
-    Preparation, Publication, Result, Workers,
+    Error, Graph, Mode, ObjectStore, Preparation, Publication, Result,
     admission::{Limits, LocalAdmission},
-    all_succeeded, artifact_store,
+    all_succeeded,
     child::LEASE_MS,
     lease::{
         Window,
         postgres::{CONTROL_FDS, EXCHANGE_BUDGET, ReservedControl},
     },
-    placement, postgres_cohort, preflight_objects, report, run_postgres_workers,
+    report,
     store::SocketEndpoint,
 };
 use flow_model::{
@@ -26,14 +25,14 @@ use flow_store::{
     native_task::local_preview::{DeferralWork, PreviewRerun, TaskSnapshot},
 };
 use flow_store_postgres::{
-    DomainGrant, Error as PgError, OwnedPlacement, PostgresTasks,
+    Error as PgError,
     owned_control::{Acceptance, Control, PreviewSchedule},
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::Path,
-    sync::{Arc, atomic::AtomicBool},
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 use tokio_postgres::Config;
@@ -51,141 +50,9 @@ pub(super) struct Cohort {
 pub(super) enum Route {
     Scalar,
     Bytes,
-    PlacedScalar,
-    PlacedCheckpoint,
-    Json {
-        placed: bool,
-    },
+    Json,
     /// Operator-approved ordinary runs in one shared local database.
     Approved,
-}
-
-pub(super) fn run_owned(
-    endpoint: &SocketEndpoint,
-    python: &Path,
-    mode: Mode,
-    (graph, plan, artifact_root): (&Graph<'_>, &Plan, Option<&Path>),
-    config: &placement::Prepared,
-) -> Result<u8> {
-    let tasks = graph.submissions();
-    let domains = config.domains.as_ref().ok_or(Error::Contract)?;
-    // An owned object graph uses the same retained object plan, input pins,
-    // claims, artifact verification and acceptance as shared placed objects.
-    let objects = graph.objects.as_ref();
-    let inputs = objects.map(|_| graph.input_bindings());
-    let (store, revision, cas) = match mode {
-        Mode::Run => {
-            PostgresTasks::validate_owned_local_objects(
-                &tasks,
-                &config.bindings,
-                &config.snapshot,
-                domains,
-                objects,
-            )
-            .map_err(|_| Error::PlacementConfig)?;
-            if objects.is_some() {
-                endpoint.require_fresh()?;
-            }
-            let cas = artifact_store(plan, artifact_root, true)?;
-            let mut store = endpoint.initialize()?;
-            let (revision, _) = match objects {
-                None => store.configure_owned_local_preview(
-                    &tasks,
-                    &config.bindings,
-                    &config.snapshot,
-                    domains,
-                ),
-                Some(objects) => store.configure_owned_local_objects(
-                    &tasks,
-                    &config.bindings,
-                    &config.snapshot,
-                    domains,
-                    objects,
-                    inputs.as_ref(),
-                ),
-            }
-            .map_err(|_| Error::PlacementConflict)?;
-            (store, revision, cas)
-        }
-        Mode::Resume => (
-            endpoint.open_read_only()?,
-            config.expected.ok_or(Error::PlacementConfig)?,
-            artifact_store(plan, artifact_root, false)?,
-        ),
-        Mode::LinkedResume => return Err(Error::Contract),
-    };
-    let (owned, cut) = store
-        .reopen_owned_local_objects(
-            &tasks,
-            &config.bindings,
-            &config.snapshot,
-            domains,
-            revision,
-            objects,
-        )
-        .map_err(|_| Error::PlacementConflict)?;
-    if objects.is_some() && matches!(mode, Mode::Resume) {
-        // Required predecessor bytes must still verify before any claim.
-        preflight_objects(
-            graph,
-            &cut,
-            cas.as_ref().map(OwnedObjectStore::view),
-            ObjectPreflight::PlacedReplacement,
-        )?;
-    }
-    let owned = Arc::new(owned);
-    let mut active = BTreeMap::<&str, BTreeSet<String>>::new();
-    for domain in owned
-        .domains
-        .values()
-        .filter(|domain| !domain.state.draining)
-    {
-        let owner = domain.state.owner.as_deref().ok_or(Error::Native)?;
-        active
-            .entry(owner)
-            .or_default()
-            .extend(domain.members.iter().cloned());
-    }
-    let workers = Workers::Configured(
-        revision,
-        active
-            .into_iter()
-            .map(|(id, eligible)| CohortMember {
-                id: id.into(),
-                eligible,
-                // Owned domains refuse per-slot interpreters.
-                python: None,
-            })
-            .collect(),
-        BTreeSet::new(),
-        None,
-    );
-    let route = if objects.is_some() {
-        Route::Json { placed: true }
-    } else {
-        Route::PlacedScalar
-    };
-    let mut cohort = postgres_cohort(endpoint, store, &workers, route)?;
-    if cohort.workers.is_empty() {
-        // A stopped/dormant cohort has no command workers to sweep expired
-        // attempts. Resolve those via the ordinary recovery authority.
-        for expired in cohort.launcher.preview_expired(deadline())? {
-            cohort
-                .launcher
-                .recover_preview_expired(&expired, deadline())?;
-        }
-    }
-    for worker in &mut cohort.workers {
-        worker.owned = Some(Arc::clone(&owned));
-    }
-    run_postgres_workers(
-        cohort,
-        python,
-        workers,
-        graph,
-        None,
-        cas.as_ref().map(OwnedObjectStore::view),
-    )
 }
 
 impl Cohort {
@@ -295,7 +162,7 @@ impl Cohort {
     ) -> Result<Self> {
         let (socket, config) = endpoint.owned_unix()?;
         let pool = capacity(workers)?;
-        let name = if matches!(route, Route::Json { .. }) {
+        let name = if matches!(route, Route::Json) {
             "rustflow-json-report"
         } else {
             "rustflow-scalar-report"
@@ -349,20 +216,14 @@ impl Cohort {
         if let Some(snapshot) = self.completed.take() {
             return Ok(u8::from(!report(snapshot, link, None)?));
         }
-        let (revision, tasks) = match self.route {
-            Route::Approved => return Err(Error::Contract),
-            Route::Scalar | Route::Bytes | Route::Json { placed: false } => {
-                return Ok(u8::from(!report(
-                    self.launcher.preview_snapshot(deadline())?,
-                    link,
-                    None,
-                )?));
-            }
-            Route::PlacedScalar => self.launcher.placed_scalar_snapshot(deadline())?,
-            Route::PlacedCheckpoint => self.launcher.placed_checkpoint_snapshot(deadline())?,
-            Route::Json { placed: true } => self.launcher.placed_json_snapshot(deadline())?,
-        };
-        Ok(u8::from(!report(tasks, link, Some(revision))?))
+        match self.route {
+            Route::Approved => Err(Error::Contract),
+            Route::Scalar | Route::Bytes | Route::Json => Ok(u8::from(!report(
+                self.launcher.preview_snapshot(deadline())?,
+                link,
+                None,
+            )?)),
+        }
     }
 }
 
@@ -482,7 +343,6 @@ pub(super) struct Worker {
     readback: RefCell<Acceptance>,
     retired: bool,
     route: Route,
-    owned: Option<Arc<OwnedPlacement>>,
     // The plan's budgets; configured values apply to unconfigured routes only.
     budgets: PreviewBudgets,
 }
@@ -493,11 +353,7 @@ impl Worker {
     }
 
     fn unconfigured(&self) -> bool {
-        self.owned.is_none()
-            && matches!(
-                self.route,
-                Route::Scalar | Route::Bytes | Route::Json { placed: false }
-            )
+        matches!(self.route, Route::Scalar | Route::Bytes | Route::Json)
     }
 
     fn attach(
@@ -508,7 +364,7 @@ impl Worker {
         route: Route,
     ) -> Result<Self> {
         let config_for = |name| {
-            let route = if matches!(route, Route::Json { .. }) {
+            let route = if matches!(route, Route::Json) {
                 "json"
             } else {
                 "scalar"
@@ -541,7 +397,6 @@ impl Worker {
             readback: RefCell::new(attach("readback")?),
             retired: false,
             route,
-            owned: None,
             budgets: PreviewBudgets::DEFAULT,
         })
     }
@@ -590,8 +445,7 @@ impl Worker {
     }
 
     pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {
-        // A placed managed-object graph may have a checkpoint consumer.
-        if self.route == (Route::Json { placed: false }) {
+        if self.route == Route::Json {
             return Err(Error::Contract);
         }
         Ok(self
@@ -605,14 +459,13 @@ impl Worker {
         id: &InvocationId,
         worker: &str,
         started: Instant,
-        revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
-        if self.route == (Route::Json { placed: false }) {
+        if self.route == Route::Json {
             return Err(Error::Contract);
         }
         self.commands
             .get_mut()
-            .claim_preview_continuation(id, worker, LEASE_MS, revision, started + EXCHANGE_BUDGET)
+            .claim_preview_continuation(id, worker, LEASE_MS, None, started + EXCHANGE_BUDGET)
             .map_err(|_| Error::LeaseLost)
     }
 
@@ -671,12 +524,6 @@ impl Worker {
     }
 
     pub(super) fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
-        if let Some(cohort) = &self.owned {
-            return Ok(self
-                .commands
-                .get_mut()
-                .owned_preview_has_work(cohort, deadline())?);
-        }
         Ok(self
             .commands
             .get_mut()
@@ -686,11 +533,9 @@ impl Worker {
     pub(super) fn claim(
         &mut self,
         id: &InvocationId,
-        expected: PreviewSubmission<'_>,
         once: bool,
         worker: &str,
         started: Instant,
-        revision: Option<i64>,
     ) -> Result<Option<Admission>> {
         let until = started
             + if self.unconfigured() {
@@ -704,67 +549,15 @@ impl Worker {
             LEASE_MS
         };
         let control = self.commands.get_mut();
-        if let Some(cohort) = &self.owned {
-            let Some((name, domain)) = cohort
-                .domains
-                .iter()
-                .find(|(_, domain)| domain.members.contains(&id.task))
-            else {
-                return Err(Error::Native);
-            };
-            if revision != Some(cohort.revision)
-                || domain.state.draining
-                || domain.state.owner.as_deref() != Some(worker)
-            {
-                return Ok(None);
-            }
-            return control
-                .claim_owned_ordinary(
-                    id,
-                    worker,
-                    LEASE_MS,
-                    DomainGrant {
-                        domain: name,
-                        placement_revision: cohort.revision,
-                        generation: domain.state.generation,
-                    },
-                    until,
-                )
-                .map_err(|_| Error::LeaseLost);
-        }
-        match (self.route, revision) {
-            (Route::PlacedScalar, Some(revision)) => {
-                control.claim_placed_scalar(id, expected, worker, LEASE_MS, revision, until)
-            }
-            (Route::Json { placed: true }, Some(revision)) => {
-                control.claim_placed_json(id, worker, LEASE_MS, revision, until)
-            }
-            (Route::PlacedCheckpoint, Some(revision)) => {
-                control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
-            }
+        match self.route {
             // A declared once-only task retains its guards with this claim.
-            (Route::Scalar, None) if once => {
-                control.claim_preview_once(id, worker, LEASE_MS, until)
-            }
-            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) if !once => {
+            Route::Scalar if once => control.claim_preview_once(id, worker, LEASE_MS, until),
+            Route::Scalar | Route::Bytes | Route::Json if !once => {
                 control.claim_ordinary(id, worker, lease_ms, until)
             }
             _ => return Err(Error::Contract),
         }
         .map_err(|_| Error::LeaseLost)
-    }
-
-    pub(super) fn placement_revision(&mut self) -> Result<i64> {
-        if matches!(
-            self.route,
-            Route::Scalar | Route::Bytes | Route::Json { placed: false }
-        ) {
-            return Err(Error::Contract);
-        }
-        Ok(self
-            .commands
-            .get_mut()
-            .placed_preview_revision(deadline())?)
     }
 
     pub(super) fn supervise<T>(
@@ -788,7 +581,7 @@ impl Worker {
             renewal.supervise_budgeted(claim, started, budgets, Some(stop), |watch| {
                 prepare(Preparation::Renewing(watch))
             })?;
-        if artifact && !matches!(self.route, Route::Bytes | Route::Json { .. }) {
+        if artifact && !matches!(self.route, Route::Bytes | Route::Json) {
             return Err(Error::Contract);
         }
         let window = renewal.for_completion(claim, window, cutoff, artifact)?;
@@ -806,8 +599,8 @@ impl Worker {
         };
         let cutoff = exchange_deadline(watch.window()?)?;
         let mut commands = self.commands.borrow_mut();
-        if let Route::Json { placed } = self.route {
-            commands.lookup_preview_json_predecessor(commit, with_bundle, placed, cutoff)?
+        if self.route == Route::Json {
+            commands.lookup_preview_json_predecessor(commit, with_bundle, false, cutoff)?
         } else if self.route == Route::Approved {
             commands.lookup_approved_predecessor(commit, with_bundle, cutoff)?
         } else if self.route == Route::Bytes {
@@ -831,28 +624,14 @@ impl Worker {
         bytes: &[u8],
         timing: Publication,
     ) -> Result<()> {
-        if self.route == (Route::Json { placed: false }) {
+        if self.route == Route::Json {
             return Err(Error::Contract);
         }
         let until = publication_deadline(timing)?;
         let result = self
             .acceptance
             .defer_ordinary_preview(fence, delay_ms, bytes, until);
-        let result = self.accepted_response(result).map(|_| ());
-        if matches!(
-            self.route,
-            Route::PlacedCheckpoint | Route::Json { placed: true }
-        ) && matches!(result, Err(Error::CompletionUnknown))
-            && matches!(
-                self.readback
-                    .get_mut()
-                    .lookup_preview_deferral(fence, delay_ms, bytes, deadline()),
-                Ok(Some(_))
-            )
-        {
-            return Ok(());
-        }
-        result
+        self.accepted_response(result).map(|_| ())
     }
 
     pub(super) fn complete(
@@ -867,7 +646,7 @@ impl Worker {
             return Err(Error::LeaseLost);
         };
         let result = match (self.route, artifact) {
-            (Route::Json { placed }, Some((store, Some(limit)))) => {
+            (Route::Json, Some((store, Some(limit)))) => {
                 // Verify the exact accepted bytes outside SQL: the durable
                 // local blob, or the pinned S3 version through EOF.
                 let verify = |reference: &flow_model::artifact_ref::ArtifactRef,
@@ -885,7 +664,7 @@ impl Worker {
                     completion,
                     bundle.ok_or(Error::Contract)?,
                     (&verify, limit),
-                    placed,
+                    false,
                     window.verification_deadline(),
                     || window.io_deadline().min(deadline()),
                 )
@@ -897,9 +676,9 @@ impl Worker {
                 window.verification_deadline(),
                 || window.io_deadline().min(deadline()),
             ),
-            (Route::Json { placed }, None) => self
+            (Route::Json, None) => self
                 .acceptance
-                .complete_preview_json_inline(completion, bundle, placed, until),
+                .complete_preview_json_inline(completion, bundle, false, until),
             (Route::Approved, None) => {
                 self.acceptance
                     .complete_approved_inline(completion, bundle, || {
@@ -974,8 +753,8 @@ impl Worker {
         bundle: Option<&ResultBundle>,
     ) -> bool {
         let mut readback = self.readback.borrow_mut();
-        let receipt = if let Route::Json { placed } = self.route {
-            readback.lookup_preview_json(completion, bundle, placed, deadline())
+        let receipt = if self.route == Route::Json {
+            readback.lookup_preview_json(completion, bundle, false, deadline())
         } else if self.route == Route::Approved {
             readback.lookup_approved_inline(completion, bundle, deadline())
         } else if self.route == Route::Bytes {

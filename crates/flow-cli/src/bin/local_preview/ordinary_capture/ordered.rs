@@ -33,8 +33,6 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 const LEASE_MS: u32 = 10_000;
 const PLAIN_READER: &[u8] = b"rustflow/local-orders-inbox-identity-reader/v1";
 
-#[path = "ordered_placement.rs"]
-mod ordered_placement;
 #[path = "reconcile.rs"]
 mod reconcile;
 #[path = "remote_postgres.rs"]
@@ -171,15 +169,6 @@ pub(super) fn execute(
         }
         _ => (None, args),
     };
-    let (worker_incarnation, args) = match args {
-        [mode, worker, rest @ ..] if mode == "placed-worker" => {
-            if operation != "ordered-deliver" || sensor.is_some() {
-                return Err(Error::Usage);
-            }
-            (Some(worker.as_str()), rest)
-        }
-        _ => (None, args),
-    };
     // An explicitly declared atomic group contract on the plain stock inbox:
     // `atomic-group <k>` names k further member plans in source order after
     // the first. Strict per-batch delivery stays the default.
@@ -195,7 +184,7 @@ pub(super) fn execute(
         _ => (None, args),
     };
     let grouped = group.is_some();
-    if remote && (target.is_some() || sensor.is_some() || worker_incarnation.is_some() || grouped) {
+    if remote && (target.is_some() || sensor.is_some() || grouped) {
         return Err(Error::InboxConfig);
     }
     // A strict plain-inbox scope rooted at an explicitly empty poll:
@@ -220,12 +209,6 @@ pub(super) fn execute(
     }
     let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
     let issued = load(plan.as_ref(), uid)?;
-    if operation == "ordered-placement" {
-        let ([config], None, None, "") = (rest, target, sensor, reader_name) else {
-            return Err(Error::Usage);
-        };
-        return ordered_placement::activate(&issued, Path::new(config), endpoint, uid);
-    }
     let deployment = &issued.plan.deployment;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
     let landing = Landing::read(&reader, &issued)?;
@@ -574,13 +557,7 @@ pub(super) fn execute(
     let cas = LocalArtifacts::open(&root.join("cas"), &deployment.namespace)
         .map_err(|_| Error::Artifact)?;
     let mut writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
-    // A placed delivery claims as an existing registered worker incarnation
-    // approved by the active placement revision (see `ordered-placement`).
-    let worker = match worker_incarnation {
-        Some(worker) => worker.to_owned(),
-        None => writer.register_worker("local-ordered-stock-inbox")?,
-    };
-    let mut denial = None;
+    let worker = writer.register_worker("local-ordered-stock-inbox")?;
     let result = dispatch_ordered_local_inbox(
         &mut writer,
         InboxBinding {
@@ -610,20 +587,7 @@ pub(super) fn execute(
                     boundary: boundary(),
                     writes: &writes,
                 };
-                if worker_incarnation.is_some() {
-                    store.submit_placed_grouped_ordered_gated_consumption(load)?;
-                } else {
-                    store.submit_grouped_ordered_gated_consumption(load)?;
-                }
-            } else if worker_incarnation.is_some() {
-                store.submit_placed_ordered_gated_consumption(
-                    id.clone(),
-                    definition.clone(),
-                    &scope,
-                    &exact,
-                    boundary(),
-                    &writes,
-                )?;
+                store.submit_grouped_ordered_gated_consumption(load)?;
             } else if sensor.is_none() {
                 store.submit_ordered_gated_consumption(
                     id.clone(),
@@ -634,27 +598,10 @@ pub(super) fn execute(
                     &writes,
                 )?;
             }
-            // A placement denial rolls back the whole claim: no attempt,
-            // epoch, operation key or reservation. Report it as not admitted.
-            match store
-                .reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, admission, intent)
-            {
-                Err(flow_store_postgres::Error::PlacementDenied(reason)) => {
-                    denial = Some(reason);
-                    Ok(None)
-                }
-                other => other,
-            }
+            store.reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, admission, intent)
         },
     )
     .map_err(definite_refusal)?;
-    if let Some(reason) = denial {
-        write_response(&json!({
-            "version": 1, "status": "not_admitted", "capture_receipt": landing.receipt,
-            "placement_denial": ordered_placement::denial_json(reason),
-        }))?;
-        return Ok(0);
-    }
     match result {
         DispatchResult::Accepted(receipt) => report(
             &landing.receipt,

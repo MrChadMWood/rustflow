@@ -26,7 +26,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | [`flow validate-asset-yaml`](validate-asset-yaml.md) | validate an AssetWorkflow YAML file without running it |
 | [`flow limits`](limits.md) | show the native plan, wire and request limits as JSON |
 | [`flow environment`](environment.md) | show local environment diagnostics as JSON |
-| [`flow explain`](explain.md) | explain prospective worker placement as JSON |
+| [`flow explain`](explain.md) | explain which workers may run one task of a run, as JSON |
 
 ## Materialize assets
 
@@ -48,9 +48,6 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | [`flow policy`](deploy.md) | publish or show a shared deployment's worker policy |
 | [`flow domains`](deploy.md) | list, assign or release placement-domain owners |
 | [`flow provision-postgres`](provision-postgres.md) | prepare one empty dedicated Unix-socket PostgreSQL deployment for its first JSON run |
-| [`flow discover-placement`](discover-placement.md) | find retained placement selectors for a configured task |
-| [`flow inspect-placement`](inspect-placement.md) | read current or originally admitted policy for an exact retained pair |
-| [`flow placement-domain`](placement-domain.md) | inspect, drain or hand off a retained PostgreSQL scheduling domain |
 
 ## Recover
 

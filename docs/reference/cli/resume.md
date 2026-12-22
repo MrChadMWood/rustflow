@@ -9,7 +9,7 @@ usage: flow resume [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                    --postgres) [--check] [--artifact-root PATH]
                    [--object-store FILE] [--keyed-child FUNCTION]
                    [--config FILE] [--max-attempts MAX_ATTEMPTS] [--slots N]
-                   [--run-id RUN] [--workers N | --placement FILE]
+                   [--run-id RUN] [--workers N]
                    SOURCE
 
 positional arguments:
@@ -51,5 +51,4 @@ options:
   --workers N           concurrent task bodies (1 to 64; 1 or 2 for a plan
                         that uses a feature the execution engine does not run
                         yet)
-  --placement FILE      UTF-8 JSON task group routes and local worker profiles
 ```

@@ -141,7 +141,6 @@ def _configured_execution(options):
         options.db is None
         or options.artifact_root is None
         or options.yaml is not None
-        or options.placement is not None
         or options.keyed_child is not None
         or getattr(options, "object_store", None) is not None
     ):
@@ -215,7 +214,7 @@ def build_parser():
     parser = _ArgumentParser(
         prog="flow",
         description=(
-            "Plan, list tasks, explain placement, run, resume, rerun, or inspect a local DAG, "
+            "Plan, list tasks, explain a task, run, resume, rerun, or inspect a local DAG, "
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "recover a local deployment, or operate a provisioned SQLite schedule or projection."
         ),
@@ -428,7 +427,6 @@ def build_parser():
         ("append-inbox-recover", "hold an expired inbox delivery without reapplying it"),
         ("ordered-init", "bind a fixed local inbox or PostgreSQL destination to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
-        ("ordered-placement", "activate one placement revision for the PostgreSQL ordered destinations"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing (or a declared group) to the bound inbox or PostgreSQL destination"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
@@ -491,10 +489,6 @@ def build_parser():
             operation.add_argument("--cut", type=int, required=True, help="exact accepted source revision")
             operation.add_argument("--expected-revision", type=int, required=True, help="original sensor cursor revision")
             operation.add_argument("--reader", choices=("orders-v1", "orders-v2"), required=True)
-        elif verb == "ordered-placement":
-            operation.add_argument("--plan", metavar="FILE", required=True, help="any issued plan of this workspace")
-            operation.add_argument("--placement", metavar="FILE", required=True,
-                                   help="private complete placement configuration")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
             destination_mode = operation.add_mutually_exclusive_group()
@@ -536,9 +530,6 @@ def build_parser():
                 operation.add_argument("--reader", metavar="VERSION",
                                        help="exact historical reader: orders-v1 or orders-v2")
                 operation.add_argument("--sensor-evaluation", help="require this retained merge sensor handoff")
-            if verb == "ordered-deliver":
-                operation.add_argument("--worker-incarnation",
-                                       help="placed delivery as this worker approved by ordered-placement")
             if verb == "ordered-reconcile":
                 operation.add_argument("--attempt", required=True)
                 operation.add_argument("--hold-generation", type=int, required=True)
@@ -606,20 +597,14 @@ def build_parser():
     _add_assets(listing)
     listing.add_argument("--json", action="store_true", help="show the task list as JSON")
     explain = commands.add_parser(
-        "explain", help="explain prospective worker placement as JSON", allow_abbrev=False
+        "explain", help="explain which workers may run one task of a run, as JSON",
+        allow_abbrev=False,
     )
-    explain.add_argument("source", metavar="SOURCE", nargs="?", help="trusted UTF-8 Python file")
-    _add_yaml(explain)
-    _add_assets(explain)
-    explain.add_argument("--placement", metavar="FILE", help="fresh UTF-8 JSON placement")
+    explain.add_argument("--run-id", metavar="RUN", required=True, help="execution-engine run")
+    _add_backend(explain, db_help="existing execution-engine SQLite database")
     explain.add_argument(
-        "--run-id", metavar="RUN",
-        help="explain one task of this execution-engine run instead (with --task and a backend)",
+        "--task", metavar="NAME", action="append", required=True, help="exact task name",
     )
-    _add_backend(explain, db_help="existing execution-engine SQLite database", required=False)
-    selector = explain.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--task", metavar="NAME", action="append", help="show matches for this task")
-    selector.add_argument("--worker", metavar="SLOT", action="append", help="show matches for this worker")
     materialize = commands.add_parser(
         "materialize",
         help="materialize one to four assets from one producer",
@@ -688,13 +673,6 @@ def build_parser():
         help="exact declared key (repeat once to select a pair)",
     )
     materialize.add_argument(
-        "--placement", metavar="FILE",
-        help=(
-            "fresh UTF-8 JSON placement for one standalone all-required producer: the whole "
-            "invocation runs on one eligible worker; the report adds placement"
-        ),
-    )
-    materialize.add_argument(
         "--dry-run", action="store_true", help="preview impact without execution"
     )
     inspect_materialization = commands.add_parser(
@@ -736,8 +714,7 @@ def build_parser():
             run = command
             run.epilog = (
                 "Runs with --postgres and --artifact-root support built-in JSON v1 task "
-                "objects. With --placement, a task may opt in "
-                "to one fixed-delay retry."
+                "objects."
             )
             backend.add_argument(
                 "--retained", metavar="NAME", action="append",
@@ -780,16 +757,10 @@ def build_parser():
             help="execution-engine run name; many runs share one deployment (without it, "
             "resume continues the deployment's one resumable run of this plan)",
         )
-        worker_selection = command.add_mutually_exclusive_group()
-        worker_selection.add_argument(
+        command.add_argument(
             "--workers", type=int, metavar="N",
             help="concurrent task bodies (1 to 64; 1 or 2 for a plan that uses a feature "
             "the execution engine does not run yet)",
-        )
-        worker_selection.add_argument(
-            "--placement",
-            metavar="FILE",
-            help="UTF-8 JSON task group routes and local worker profiles",
         )
     resume_linked = commands.add_parser(
         "resume-linked",
@@ -912,46 +883,6 @@ def build_parser():
         help="read recorded run, worker and attempt lifecycle instants instead of the task report",
     )
     inspect.add_argument("--run-id", metavar="RUN", help="read one execution-engine run")
-    discover_placement = commands.add_parser(
-        "discover-placement", help="find retained placement selectors for a configured task",
-        allow_abbrev=False,
-    )
-    discovery_selector = discover_placement.add_mutually_exclusive_group(required=True)
-    discovery_selector.add_argument("task", metavar="TASK", nargs="?", help="exact retained task key")
-    discovery_selector.add_argument(
-        "--worker", metavar="WORKER_INCARNATION",
-        help="list every retained task's policy result for one registered worker incarnation",
-    )
-    _add_backend(discover_placement, db_help="existing SQLite database")
-    inspect_placement = commands.add_parser(
-        "inspect-placement", help="read current or originally admitted policy for an exact retained pair",
-        allow_abbrev=False,
-    )
-    inspect_placement.add_argument("run", metavar="RUN", help="exact retained run ID")
-    inspect_placement.add_argument("revision", metavar="REVISION", help="exact retained plan revision")
-    inspect_placement.add_argument("task", metavar="TASK", help="exact retained task key")
-    inspect_placement.add_argument(
-        "worker_incarnation", metavar="WORKER_INCARNATION", help="exact registered incarnation",
-    )
-    inspect_placement.add_argument(
-        "--attempt-epoch", type=int, help="explain the policy recorded on this exact configured attempt",
-    )
-    _add_backend(inspect_placement, db_help="existing SQLite database")
-    placement_domain = commands.add_parser(
-        "placement-domain", help="inspect, drain or hand off a retained PostgreSQL scheduling domain",
-        allow_abbrev=False,
-    )
-    placement_domain.add_argument("operation", choices=("inspect", "drain", "handoff"))
-    placement_domain.add_argument("domain", metavar="DOMAIN")
-    placement_domain.add_argument("--postgres", action="store_true", required=True)
-    placement_domain.add_argument("--token", help="exact token from placement-domain inspect")
-    domain_worker = placement_domain.add_mutually_exclusive_group()
-    domain_worker.add_argument("--worker-incarnation", help="eligible accepted incarnation for handoff")
-    domain_worker.add_argument("--worker-slot", help="register a fresh incarnation for an eligible offline or incumbent slot")
-    placement_domain.add_argument(
-        "--retain-active", action="store_true",
-        help="hand off a drained domain while admitted tasks keep their own claims",
-    )
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task or the whole run",
         allow_abbrev=False,
@@ -1427,7 +1358,7 @@ def main(argv=None):
         elif len(options.retained) != 1 or any(
             getattr(options, option) is not None
             for option in (
-                "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
+                "source", "yaml", "workers", "artifact_root", "max_attempts", "config",
                 "expect_incarnation", "object_store",
                 "keyed_child", "slots", "run_id",
             )
@@ -1480,14 +1411,6 @@ def main(argv=None):
                 materialize.error("dry-run requires an asset and no backend or store")
         elif (options.db is None and not options.postgres) or options.artifact_root is None:
             materialize.error("execution requires a backend and artifact store")
-        if options.placement is not None and (
-            options.yaml is not None or options.asset is not None
-            or options.empty_asset is not None or options.completed_empty or options.dry_run
-        ):
-            materialize.error(
-                "--placement requires all-required execution without selection, "
-                "alternate completion, YAML or dry run"
-            )
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
@@ -1520,31 +1443,11 @@ def main(argv=None):
             else:
                 _print_task_summary(report, "DAG")
             return 0
-        if options.command == "explain" and options.run_id is not None:
-            if (
-                options.task is None or len(options.task) != 1 or options.source is not None
-                or options.placement is not None or options.yaml is not None
-                or options.assets is not None
-            ):
-                explain.error("--run-id requires exactly one --task and no SOURCE")
+        if options.command == "explain":
+            if len(options.task) != 1:
+                explain.error("explain requires exactly one --task")
             report = local.explain_run(
                 options.run_id, options.task[0], options.db, postgres=options.postgres,
-            )
-            print(json.dumps(report, separators=(",", ":")))
-            return 0
-        if options.command == "explain":
-            if (
-                options.source is None or options.placement is None
-                or options.db is not None or options.postgres
-            ):
-                explain.error("explain requires SOURCE and a FILE, or --run-id and a backend")
-            values = options.task if options.task is not None else options.worker
-            if len(values) != 1:
-                raise ValueError("select exactly one task or worker")
-            selection = {"task" if options.task is not None else "worker": values[0]}
-            report = local.explain(
-                options.source, yaml=options.yaml, assets=options.assets,
-                placement=local._read_placement(options.placement), **selection
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
@@ -1569,8 +1472,6 @@ def main(argv=None):
                     yaml=options.yaml,
                     completed_empty=options.completed_empty,
                     empty_asset=None if options.empty_asset is None else options.empty_asset[0],
-                    placement=None if options.placement is None
-                    else local._read_placement(options.placement),
                     **selection,
                 )
                 status = 0
@@ -1763,8 +1664,6 @@ def main(argv=None):
                 command=options.command,
                 yaml=options.yaml,
                 artifact_root=options.artifact_root,
-                placement=local._read_placement(options.placement)
-                if options.placement is not None else None,
                 max_attempts=options.max_attempts,
                 expected_incarnation=expected[0] if expected is not None else None,
                 keyed_child=options.keyed_child,
@@ -1835,25 +1734,6 @@ def main(argv=None):
                 request = ["inspect", "--retained", options.retained[0]], None
             else:
                 inspect.error("specify exactly one retained name")
-        elif options.command == "discover-placement":
-            if options.worker is not None:
-                request = local._discover_worker_placement_request(
-                    options.worker, options.db, postgres=options.postgres,
-                )
-            else:
-                request = local._discover_placement_request(
-                    options.task, options.db, postgres=options.postgres,
-                )
-        elif options.command == "inspect-placement":
-            request = local._inspect_placement_request(
-                options.run, options.revision, options.task, options.worker_incarnation, options.db,
-                postgres=options.postgres, attempt_epoch=options.attempt_epoch,
-            )
-        elif options.command == "placement-domain":
-            request = local._placement_domain_request(
-                options.operation, options.domain, options.token, options.worker_incarnation,
-                worker_slot=options.worker_slot, retain_active=options.retain_active,
-            )
         elif options.command == "observation":
             args = [
                 "observation", options.operation, options.workspace,
@@ -2119,15 +1999,12 @@ def main(argv=None):
             elif options.operation == "ordered-sensor-wake":
                 args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
                              options.target_incarnation, str(options.cut), str(options.expected_revision)))
-            elif options.operation == "ordered-placement":
-                args.extend((os.path.abspath(options.plan), os.path.abspath(options.placement)))
             elif options.operation.startswith("ordered-"):
                 reader = getattr(options, "reader", None)
                 remote = getattr(options, "destination_postgres", False)
                 if remote:
                     if (options.normalize_orders or options.merge_orders or options.grouped
-                            or getattr(options, "sensor_evaluation", None)
-                            or getattr(options, "worker_incarnation", None)):
+                            or getattr(options, "sensor_evaluation", None)):
                         raise ValueError("--destination-postgres supports strict plain delivery only")
                     args.append("remote-postgres")
                 if options.normalize_orders or options.merge_orders:
@@ -2140,10 +2017,6 @@ def main(argv=None):
                     if not options.merge_orders:
                         raise ValueError("--sensor-evaluation requires --merge-orders")
                     args.extend(("sensor-handoff", evaluation))
-                if worker := getattr(options, "worker_incarnation", None):
-                    if getattr(options, "sensor_evaluation", None):
-                        raise ValueError("--worker-incarnation cannot be combined with --sensor-evaluation")
-                    args.extend(("placed-worker", worker))
                 group_plans = getattr(options, "group_plan", [])
                 if group_plans and not options.grouped:
                     raise ValueError("--group-plan requires --grouped")

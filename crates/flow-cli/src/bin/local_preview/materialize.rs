@@ -1,11 +1,10 @@
 //! Explicit required outputs over the native scoped publication commands.
 
 use super::{
-    Args, AttemptResult, Backend, Entry, Error, Graph, MAX_ARTIFACT_BYTES, Mode, ObjectStore,
+    Args, AttemptResult, Backend, Entry, Error, MAX_ARTIFACT_BYTES, Mode, ObjectStore,
     OutcomeWriter, Plan, Preparation, Publication, Result, SocketEndpoint, StagedReply, child,
     exchange, finish,
     lease::postgres::{EXCHANGE_BUDGET, ReservedControl},
-    placement::PlacedMaterialization,
     prepare_attempt, scalar_postgres, store,
     wire::{AttemptReply, Scalar, Task, WireValue},
     write_response,
@@ -80,20 +79,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Contract);
     }
     validate_semantic_yield(&plan, task, &prerequisites)?;
-    // Placement covers one standalone all-required producer: one invocation
-    // and one executable unit, whatever its output count.
-    if plan.placement.is_some()
-        && (checked_publication.is_some()
-            || plan.completed_empty
-            || plan.empty_asset.is_some()
-            || selected_assets(&plan).is_some()
-            || !prerequisites.is_empty()
-            || !followers.is_empty()
-            || task.semantic_yield.is_some()
-            || artifact_root.is_none())
-    {
-        return Err(Error::PlacementUnsupported);
-    }
     if plan.completed_empty {
         if artifact_root.is_some() {
             return Err(Error::Contract);
@@ -188,20 +173,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     }) {
         return Err(Error::Contract);
     }
-    let mut placed = plan
-        .placement
-        .as_ref()
-        .map(|config| {
-            let mut graph = Graph::new(&plan)?;
-            // Bind the native materialization invocation, not the ordinary
-            // lowering: exact support names this definition revision.
-            let [entry] = graph.entries.as_mut_slice() else {
-                return Err(Error::PlacementUnsupported);
-            };
-            entry.invocation = publication.invocation.clone();
-            config.prepare_materialization(&graph)
-        })
-        .transpose()?;
     let chain = match prerequisites.as_slice() {
         [first, second] if !second.inputs.is_empty() => Some(DependentScalarPlan::new(
             &publication,
@@ -221,29 +192,12 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         .iter()
         .map(|task| (task.name.clone(), task.predecessors()))
         .collect::<Vec<_>>();
-    let ((completion, downstream), workers) = match &backend {
+    let (completion, downstream) = match &backend {
         Backend::Sqlite(db) => {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
             let mut store = store::initialize_sqlite(db)?;
-            let mut workers = Workers::Unplaced;
-            if let Some(placed) = placed.take() {
-                let (revision, incarnations) = match retry {
-                    Some(policy) => store.submit_placed_preview_materialization_with_retry(
-                        &publication,
-                        &placed.binding,
-                        &placed.snapshot,
-                        policy,
-                    ),
-                    None => store.submit_placed_preview_materialization(
-                        &publication,
-                        &placed.binding,
-                        &placed.snapshot,
-                    ),
-                }
-                .map_err(|_| Error::PlacementConflict)?;
-                workers = Workers::placed(placed, revision, incarnations)?;
-            } else if let Some(chain) = &chain {
+            if let Some(chain) = &chain {
                 store.submit_preview_dependent_scalar_materialization_dag(
                     &publication,
                     chain.clone(),
@@ -277,7 +231,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             let control = store::open_sqlite_worker(db, store.deployment())?;
             execute(
                 (store, Renewal::Standard(control)),
-                &mut workers,
                 &publication,
                 task,
                 inputs,
@@ -285,37 +238,14 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 &cas,
                 &plan,
                 &python,
-            )
-            .map(|outcome| (outcome, workers))?
+            )?
         }
         Backend::Postgres => {
             let endpoint = SocketEndpoint::from_env()?;
             PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
             let cas = initialize_cas(&root)?;
             let client = endpoint.connect(false)?;
-            let mut workers = Workers::Unplaced;
-            let store = if let Some(placed) = placed.take() {
-                let (store, revision, incarnations) = match retry {
-                    Some(policy) => {
-                        PostgresTasks::initialize_placed_preview_materialization_with_retry(
-                            client,
-                            &publication,
-                            &placed.binding,
-                            &placed.snapshot,
-                            policy,
-                        )
-                    }
-                    None => PostgresTasks::initialize_placed_preview_materialization(
-                        client,
-                        &publication,
-                        &placed.binding,
-                        &placed.snapshot,
-                    ),
-                }
-                .map_err(|_| Error::PlacementConflict)?;
-                workers = Workers::placed(placed, revision, incarnations)?;
-                store
-            } else if let Some(chain) = &chain {
+            let store = if let Some(chain) = &chain {
                 PostgresTasks::initialize_preview_dependent_scalar_materialization_dag(
                     client,
                     &publication,
@@ -361,7 +291,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             let renewal = Renewal::postgres(&endpoint, &store)?;
             execute(
                 (store, renewal),
-                &mut workers,
                 &publication,
                 task,
                 inputs,
@@ -369,8 +298,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 &cas,
                 &plan,
                 &python,
-            )
-            .map(|outcome| (outcome, workers))?
+            )?
         }
     };
     let accepted_commit = completion
@@ -437,12 +365,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Materialization);
     }
     let complete = succeeded && downstream.values().all(FollowerOutcome::succeeded);
-    if let Workers::Placed(placed) = workers {
-        write_response(&PlacedReport {
-            report,
-            placement: placed.report(&publication.invocation.id)?,
-        })?;
-    } else if downstream.is_empty() {
+    if downstream.is_empty() {
         write_response(&report)?;
     } else {
         write_response(&DagReport {
@@ -785,7 +708,6 @@ struct Prerequisites<'a> {
 #[allow(clippy::too_many_arguments)]
 fn execute<S: MaterializationStore + Send>(
     (mut store, mut control): (S, Renewal<S>),
-    workers: &mut Workers,
     publication: &PreviewMaterialization,
     producer: &Task,
     prerequisites: Prerequisites<'_>,
@@ -797,15 +719,7 @@ fn execute<S: MaterializationStore + Send>(
 where
     Error: From<S::Error>,
 {
-    let worker = match workers {
-        Workers::Unplaced => store.register_worker("local-materializer")?,
-        Workers::Placed(placed) => {
-            if !prerequisites.tasks.is_empty() || !followers.is_empty() {
-                return Err(Error::PlacementUnsupported);
-            }
-            placed.admit(&mut store, &publication.invocation.id)?
-        }
-    };
+    let worker = store.register_worker("local-materializer")?;
     let mut outcomes = BTreeMap::new();
     let mut completion = None;
     // The fresh one-shot plan has no retry queue. Walk it in dependency order,
@@ -1023,7 +937,7 @@ macro_rules! materialization_store {
             ) -> Result<Option<Admission>> {
                 self.$claim(id, worker, child::LEASE_MS)
                     .map_err(|error| match error {
-                        $denied(denial) => Error::PlacementDenied(denial),
+                        $denied(_) => Error::PlacementDenied,
                         _ => Error::Materialization,
                     })
             }
@@ -1064,127 +978,6 @@ materialization_store!(
     claim_preview_materialization,
     flow_store_postgres::Error::PlacementDenied
 );
-
-/// Local worker slots for one materialization run.
-enum Workers {
-    Unplaced,
-    Placed(PlacedWorkers),
-}
-
-impl Workers {
-    fn placed(
-        placed: PlacedMaterialization,
-        revision: i64,
-        mut incarnations: BTreeMap<String, String>,
-    ) -> Result<Self> {
-        let slots = placed
-            .rows
-            .into_iter()
-            .map(|row| {
-                let incarnation = if row.online {
-                    Some(
-                        incarnations
-                            .remove(&row.worker)
-                            .ok_or(Error::Materialization)?,
-                    )
-                } else {
-                    None
-                };
-                Ok(PlacedSlot {
-                    worker: row.worker,
-                    online: row.online,
-                    compatible: row.compatible,
-                    reasons: row.reasons,
-                    worker_incarnation: incarnation,
-                    admitted: false,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if revision != 1 || !incarnations.is_empty() {
-            return Err(Error::Materialization);
-        }
-        Ok(Self::Placed(PlacedWorkers { revision, slots }))
-    }
-}
-
-struct PlacedWorkers {
-    revision: i64,
-    slots: Vec<PlacedSlot>,
-}
-
-#[derive(Serialize)]
-struct PlacedSlot {
-    worker: String,
-    online: bool,
-    compatible: bool,
-    reasons: Vec<flow_core::worker_policy::prebound::CompatibilityReason>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    worker_incarnation: Option<String>,
-    admitted: bool,
-}
-
-impl PlacedWorkers {
-    /// Each online slot offers the native claim in the prepared order: every
-    /// incompatible slot first. The store must refuse each with exactly the
-    /// explained reasons, consuming no attempt, before one eligible slot
-    /// claims the whole invocation. Returns that slot's incarnation.
-    fn admit<S: MaterializationStore>(
-        &mut self,
-        store: &mut S,
-        id: &InvocationId,
-    ) -> Result<String> {
-        use flow_core::worker_policy::prebound::{CompatibilityReason, PlacementDenial};
-        for slot in self.slots.iter().filter(|slot| slot.online) {
-            let incarnation = slot
-                .worker_incarnation
-                .as_deref()
-                .ok_or(Error::Materialization)?;
-            if slot.compatible {
-                // The claim itself happens in the ordinary attempt path.
-                return Ok(incarnation.to_owned());
-            }
-            let Err(Error::PlacementDenied(PlacementDenial::Incompatible(reasons))) =
-                store.claim_materialization(id, incarnation)
-            else {
-                return Err(Error::Materialization);
-            };
-            let reasons: Vec<_> = reasons.into_iter().map(CompatibilityReason::from).collect();
-            if reasons != slot.reasons {
-                return Err(Error::Materialization);
-            }
-        }
-        Err(Error::Materialization)
-    }
-
-    fn report(mut self, id: &InvocationId) -> Result<PlacementReport> {
-        // The first compatible online slot is the one that offered the claim.
-        let admitted = self
-            .slots
-            .iter_mut()
-            .find(|slot| slot.online && slot.compatible)
-            .ok_or(Error::Materialization)?;
-        admitted.admitted = true;
-        Ok(PlacementReport {
-            placement_revision: self.revision,
-            invocation: id.clone(),
-            workers: self.slots,
-        })
-    }
-}
-
-#[derive(Serialize)]
-struct PlacementReport {
-    placement_revision: i64,
-    invocation: InvocationId,
-    workers: Vec<PlacedSlot>,
-}
-
-#[derive(Serialize)]
-struct PlacedReport {
-    #[serde(flatten)]
-    report: PreviewMaterializationReport,
-    placement: PlacementReport,
-}
 
 enum CompletionKind {
     Member,

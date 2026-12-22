@@ -45,7 +45,6 @@ pub(super) fn run(
     }
     let plan = Plan::read_linked(input)?;
     if !plan.artifacts
-        || plan.placement.is_some()
         || plan.repair_source.is_some()
         || plan.has_named()
         || plan.has_all_done()

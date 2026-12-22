@@ -183,7 +183,6 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
     // One virtual upstream transports the poll bytes. The worker invokes
     // only the selected ordinary task; there is no native predecessor edge.
     if evaluator.artifacts
-        || evaluator.placement.is_some()
         || evaluator.repair_source.is_some()
         || evaluator.monthly_window.is_some()
         || evaluator.requested_asset.is_some()

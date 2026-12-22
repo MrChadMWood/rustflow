@@ -149,10 +149,6 @@ class LocalDeadlineSDK(unittest.TestCase):
                 for db, kwargs, code in (
                     (None, {"postgres": True}, "POSTGRES_DEADLINE_WITH_RETRY"),
                     (self.db, {"artifact_root": self.folder}, "DEADLINE_REQUEST_SCOPE"),
-                    (self.db, {"placement": {
-                        "profiles": {"worker": {}},
-                        **({"expected_revision": 1} if command is local.resume else {}),
-                    }}, "DEADLINE_REQUEST_SCOPE"),
                 ):
                     with self.subTest(command=command.__name__, kwargs=kwargs):
                         assert_refused(self, [code], command, self.source, db, **kwargs)
@@ -322,13 +318,7 @@ class LocalPlanSDK(unittest.TestCase):
                 (local.resume_linked, (path,), {"postgres": True}),
             ]
             for operation in (local.run, local.resume):
-                placement = {"profiles": {"local": {}}}
-                if operation is local.resume:
-                    placement["expected_revision"] = 1
-                cases.extend((
-                    (operation, (path, db), {"artifact_root": folder}),
-                    (operation, (path, db), {"placement": placement}),
-                ))
+                cases.append((operation, (path, db), {"artifact_root": folder}))
             for extended in ('"backoff":"exponential"', '"max_retries":2'):
                 path.write_text(
                     _RETRY_ROOT.replace("POLICY", f'"delay_ms":25, {extended}'),
@@ -363,40 +353,16 @@ class LocalPlanSDK(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "extended retry requires"):
             _local_worker._request(local._encode({**frame, "source": extended}))
 
-    def test_placed_json_retry_preserves_backend_specific_budget(self):
+    def test_postgres_json_retry_pins_the_bounded_budget(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(local, "_native") as native:
             path = Path(folder) / "dag.py"
             db = Path(folder) / "db"
-            retry = {"delay_ms": 25, "max_retries": 2, "backoff": "exponential"}
-            source = _ROOT.replace("@task", f"@task(output_codec='json', retry={retry!r})")
+            fixed = {"delay_ms": 25}
+            path.write_text(
+                _ROOT.replace("@task", f"@task(output_codec='json', retry={fixed!r})"),
+                encoding="utf-8",
+            )
             for command in ("run", "resume"):
-                path.write_text(source, encoding="utf-8")
-                placement = {"profiles": {"local": {}}}
-                if command == "resume":
-                    placement["expected_revision"] = 1
-                _, frame = local._run_request(
-                    path, db, 1, command=command, artifact_root=folder, placement=placement,
-                )
-                plan = json.loads(frame)
-                self.assertEqual(plan["source"], source)
-                self.assertEqual(plan["placement"], placement)
-                self.assertEqual(plan["tasks"][0]["retry"], retry)
-                self.assertEqual(plan["tasks"][0]["output_codec"]["id"], "json")
-                assert_refused(
-                    self, ["PLACED_POSTGRES_OBJECT_RETRY"], getattr(local, command),
-                    path, postgres=True, artifact_root=folder, placement=placement,
-                )
-                assert_refused(
-                    self, ["PLACEMENT_WITH_MAX_ATTEMPTS"], getattr(local, command),
-                    path, postgres=True, artifact_root=folder, placement=placement, max_attempts=1,
-                )
-                fixed = {"delay_ms": 25}
-                path.write_text(source.replace(repr(retry), repr(fixed)), encoding="utf-8")
-                _, pg_frame = local._run_request(
-                    path, None, 1, postgres=True, command=command, artifact_root=folder,
-                    placement=placement,
-                )
-                self.assertEqual(json.loads(pg_frame)["tasks"][0]["retry"], fixed)
                 # The unconfigured PostgreSQL object route pins the bounded
                 # budget on an artifact root or an object store.
                 for storage in ({"artifact_root": folder}, {"object_store": Path(folder) / "s.json"}):
@@ -448,13 +414,9 @@ class LocalPlanSDK(unittest.TestCase):
                 (local.resume_linked, (path, db), {}),
             ]
             for operation in (local.run, local.resume):
-                placement = {"profiles": {"local": {}}}
-                if operation is local.resume:
-                    placement["expected_revision"] = 1
                 cases.extend((
                     (operation, (path,), {"postgres": True}),
                     (operation, (path, db), {"artifact_root": folder}),
-                    (operation, (path, db), {"placement": placement}),
                 ))
             for operation, args, kwargs in cases:
                 with self.subTest(command=operation.__name__, kwargs=kwargs):
