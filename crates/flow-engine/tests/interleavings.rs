@@ -61,6 +61,7 @@ impl World {
             slot: None,
             parameter: None,
             optional: false,
+            binding: 0,
         }];
         let plan = PlanSpec::new(vec![child, task("parent", loss_policy)]);
         let request = RunRequest {

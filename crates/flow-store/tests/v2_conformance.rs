@@ -183,6 +183,7 @@ fn plan(tasks: &[&str]) -> PlanSpec {
         code: None,
         placement: Default::default(),
         structure: Default::default(),
+        codecs: Default::default(),
     }
 }
 
@@ -228,7 +229,8 @@ fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
             Err(error @ StoreError::Format { .. }) => {
                 let text = error.to_string();
                 assert!(text.contains(expected), "{text}");
-                assert!(text.contains("execution format 205"), "{text}");
+                let current = format!("execution format {}", flow_store_api::schema::FORMAT);
+                assert!(text.contains(&current), "{text}");
             }
             other => panic!("expected a format refusal, got {:?}", other.err()),
         }

@@ -134,6 +134,15 @@ pub struct EdgeSpec {
     pub parameter: Option<String>,
     #[serde(default)]
     pub optional: bool,
+    /// Ordinal among this task's edges from one predecessor: 0, then 1, 2,
+    /// ... for further parameters bound to the same producer. Only the first
+    /// edge counts toward the trigger rule; the plan text omits 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub binding: i64,
+}
+
+fn is_zero(binding: &i64) -> bool {
+    *binding == 0
 }
 
 impl EdgeSpec {
@@ -144,6 +153,7 @@ impl EdgeSpec {
             slot: None,
             parameter: None,
             optional: false,
+            binding: 0,
         }
     }
 }
@@ -561,12 +571,17 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
         if task
             .after
             .windows(2)
-            .any(|pair| pair[0].predecessor >= pair[1].predecessor)
+            .any(|pair| match pair[0].predecessor.cmp(&pair[1].predecessor) {
+                std::cmp::Ordering::Less => pair[1].binding != 0,
+                std::cmp::Ordering::Equal => pair[1].binding != pair[0].binding + 1,
+                std::cmp::Ordering::Greater => true,
+            })
+            || task.after.first().is_some_and(|edge| edge.binding != 0)
         {
             found.push(diagnostic(
                 "EDGE_ORDER",
                 name,
-                "edges must be unique and ascending by predecessor",
+                "edges must be ascending by predecessor, then numbered 0, 1, ... per predecessor",
             ));
         }
         for edge in &task.after {

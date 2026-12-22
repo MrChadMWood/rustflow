@@ -40,6 +40,7 @@ fn data(predecessor: &str) -> EdgeSpec {
         slot: Some("return".into()),
         parameter: Some("rows".into()),
         optional: false,
+        binding: 0,
     }
 }
 

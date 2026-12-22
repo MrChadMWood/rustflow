@@ -279,6 +279,7 @@ fn python_tasks_run_through_the_same_child_path() {
         slot: Some(RETURN_SLOT.into()),
         parameter: Some(parameter.into()),
         optional,
+        binding: 0,
     };
     let mut two = task("two");
     two.after = vec![data("one", "x", false)];
@@ -460,6 +461,7 @@ fn a_bundle_is_imported_with_its_module_scope_once_per_worker_and_each_attempt_i
         slot: Some(RETURN_SLOT.into()),
         parameter: Some(parameter.into()),
         optional: false,
+        binding: 0,
     };
     let mut two = task("two");
     two.after = vec![data("one", "x")];
@@ -863,6 +865,7 @@ fn python_values_travel_through_codecs_and_the_artifact_store() {
             slot: Some(RETURN_SLOT.into()),
             parameter: Some("value".into()),
             optional: false,
+            binding: 0,
         },
         EdgeSpec {
             predecessor: "split".into(),
@@ -870,6 +873,7 @@ fn python_values_travel_through_codecs_and_the_artifact_store() {
             slot: Some("left".into()),
             parameter: Some("left".into()),
             optional: false,
+            binding: 0,
         },
     ];
     let mut plan = PlanSpec {

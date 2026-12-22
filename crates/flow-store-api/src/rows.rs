@@ -323,6 +323,9 @@ pub struct EdgeRow {
     /// Consumer parameter bound by a data edge.
     pub parameter: Option<String>,
     pub optional: bool,
+    /// Ordinal of this edge among the task's edges from one predecessor:
+    /// 0, or 1, 2, ... for further parameters bound to the same producer.
+    pub binding: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

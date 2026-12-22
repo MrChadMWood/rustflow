@@ -63,6 +63,10 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
     let codec = r#""output_codec":{"id":"json","version":1,"max_bytes":64}"#;
     let named = r#""named_outputs":{"l":{"id":"json","version":1,"max_bytes":64},"r":{"id":"pickle","version":1,"max_bytes":64}}"#;
     for raw in [
+        frame(&[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"b","inputs":{"x":"a","y":"a"}}"#,
+        ]),
         frame(&[&format!(r#"{{"name":"a","inputs":{{}},{codec}}}"#)]),
         frame(&[
             &format!(r#"{{"name":"a","inputs":{{}},{named}}}"#),
@@ -78,13 +82,6 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
         );
     }
     let legacy: &[(String, &[&str])] = &[
-        (
-            frame(&[
-                r#"{"name":"a","inputs":{}}"#,
-                r#"{"name":"b","inputs":{"x":"a","y":"a"}}"#,
-            ]),
-            &["repeated_input_binding"],
-        ),
         (
             frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]),
             &["loss_policy"],

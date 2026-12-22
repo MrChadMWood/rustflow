@@ -144,16 +144,8 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 17] = [
+    let checks: [(bool, Facet); 16] = [
         (plan.budgets.is_some(), facet("budgets", 3)),
-        (
-            any(|task| {
-                let mut upstream: Vec<&String> = task.inputs.values().collect();
-                upstream.sort_unstable();
-                upstream.windows(2).any(|pair| pair[0] == pair[1])
-            }),
-            facet("repeated_input_binding", 3),
-        ),
         (plan.placement.is_some(), facet("placement", 4)),
         (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
@@ -235,28 +227,33 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             None => flow_store_api::TriggerRule::AllSuccess,
             Some(rule) => rule.engine().ok_or(Error::Contract)?,
         };
-        let mut edges: BTreeMap<&str, EdgeSpec> = task
+        let mut edges: BTreeMap<(&str, i64), EdgeSpec> = task
             .after
             .iter()
-            .map(|predecessor| (predecessor.as_str(), EdgeSpec::control(predecessor)))
+            .map(|predecessor| ((predecessor.as_str(), 0), EdgeSpec::control(predecessor)))
             .collect();
+        let mut bound: BTreeMap<&str, i64> = BTreeMap::new();
         for (parameter, predecessor) in &task.inputs {
-            // `repeated_input_binding` keeps a second parameter of one
-            // predecessor on the old route; a data edge replaces `after`.
+            // The first parameter of a predecessor replaces its `after` edge;
+            // each further one is the next binding of the same producer.
             // A parameter bound to a named output reads that slot.
+            let binding = bound.entry(predecessor.as_str()).or_insert(0);
+            let ordinal = *binding;
+            *binding += 1;
             let slot = task
                 .input_slots
                 .get(parameter)
                 .cloned()
                 .unwrap_or_else(|| RETURN_SLOT.to_owned());
             edges.insert(
-                predecessor,
+                (predecessor.as_str(), ordinal),
                 EdgeSpec {
                     predecessor: predecessor.clone(),
                     kind: EdgeKind::Data,
                     slot: Some(slot),
                     parameter: Some(parameter.clone()),
                     optional: task.optional_inputs.binary_search(parameter).is_ok(),
+                    binding: ordinal,
                 },
             );
         }
