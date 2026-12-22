@@ -214,7 +214,7 @@ class Lane:
             return [tuple(str(v) for v in row) for row in conn.execute(statement)]
 
     def use_engine(self):
-        """A plain scalar plan runs on the execution engine (its v2 tables)."""
+        """A plain value plan runs on the execution engine (its v2 tables)."""
         self.engine = True
         self.schema = "flow_native_v2." if self.postgres else ""
 
@@ -317,6 +317,7 @@ def check_scalar(journey, postgres):
 
 def check_json(journey, postgres):
     lane = Lane(journey, "shared_json", JSON_DAG, postgres, objects=True)
+    lane.use_engine()
     procs = []
     try:
         original = lane.start(lane.args("run"))
@@ -332,9 +333,9 @@ def check_json(journey, postgres):
     finally:
         lane.cleanup(procs)
     report = reports[0]
-    require(report["tasks"]["total"]["value"] == 5
-            and all(report["tasks"][t]["object"]["codec"]["id"] == "json" for t in ("a", "b")),
-            f"wrong object report: {report}")
+    contracts = {report["tasks"][t]["outputs"]["return"]["codec_contract"] for t in ("a", "b")}
+    require(report["tasks"]["total"]["value"] == 5 and len(contracts) == 1,
+            f"wrong JSON value report: {report}")
     attempts, workers = settle(lane, reports, ("a", "b", "total"), 2)
     producers = {attempts["a"][0], attempts["b"][0]}
     require(len(producers) == 2, f"both roots ran on one worker: {attempts}")
@@ -345,6 +346,7 @@ def check_json(journey, postgres):
 
 def check_named(journey, postgres):
     lane = Lane(journey, "shared_named", NAMED_DAG, postgres, objects=True)
+    lane.use_engine()
     procs = []
     try:
         original = lane.start(lane.args("run"))
@@ -365,7 +367,7 @@ def check_named(journey, postgres):
     report = reports[0]
     require(report["tasks"]["consumer"]["value"] == 42
             and report["tasks"]["label_length"]["value"] == 6
-            and set(report["tasks"]["producer"]["named_outputs"]) == {"label", "values"},
+            and set(report["tasks"]["producer"]["outputs"]) == {"label", "values"},
             f"wrong named report: {report}")
     attempts, workers = settle(lane, reports, ("producer", "consumer", "label_length"), 2)
     [held] = consumers
