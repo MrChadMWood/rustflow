@@ -412,13 +412,6 @@ identity survive, the never-dispatched consumer accepts once, and neither the
 explicitly held nor the expired uncertain dispatch is replayed. The shared
 oracle also checks changed source/codec and missing/corrupt input refusals and
 read-only inspection with the engine stopped and source/CAS unavailable.
-The configured fixture replaces worker slots while the old JSON worker is
-still admitted, verifies its result and the replacement consumer's exact
-handoff, and checks unchanged registrations and receipts on refusal. It
-restores the missing accepted JSON from an exact backup with the source and
-placement file absent and PostgreSQL read-only, verifies safe replay and
-refusal of corrupt or unsafe occupied slots, then resumes without repeating the
-producer.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 
@@ -427,15 +420,17 @@ The `postgres-independent-hosts` journey
 root-free emulated hosts. Each node has its own namespaces, filesystem,
 installation and network address, and the nodes share only a declared
 PostgreSQL endpoint. It covers joining a running run, whole-host loss and a
-late stale completion refused by the native fence. It needs unprivileged user
+late stale completion refused by the native fence. Each node runs
+`flow worker` with a TLS `postgresql://` profile. It needs unprivileged user
 namespaces, `socat`, iproute2 and a C compiler. Its design is described in
 `docs/development/independent-host-emulation.md` in the source tree.
 
-The `ordinary_postgres_placed_json_retry` journey checks that configured
-Python JSON tasks may schedule one fixed-delay retry after raising `RetryTask`.
-It exercises replacement while an old worker holds an admitted attempt,
-refusal to dispatch before the retained eligibility time, exact input reuse,
-terminal exhaustion, and a hold after uncertain worker loss.
+The `shared_deployment_control` journey exercises worker policy on one shared
+deployment: group routes, a pinned task, soft preference fallback, ordered
+domain reassignment, policy publication racing claims, cancellation, held
+recovery through `flow recovery --backend` and a stale domain owner returning
+after a partition. `shared_deployment_modes` measures shared, affinity and
+owned modes on the same skewed DAG (see `benchmarks/shared-deployment-modes.md`).
 
 `ordinary_postgres_s3_objects` exchanges JSON, pickle and custom codec objects
 between two separately provisioned runner directories through a disposable

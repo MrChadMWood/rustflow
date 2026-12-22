@@ -24,7 +24,7 @@ from .local import (
     _ARTIFACT_LIMIT,
     _INPUT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
-    _PLACED_CODEC_ORIGIN_ERROR,
+    _CODEC_ORIGIN_ERROR,
     _FRAME_LIMIT,
     _SOURCE_LIMIT,
     _completed_empty_producer,
@@ -36,7 +36,7 @@ from .local import (
     _materialization_graph,
     _parse_source,
     _mixed_producer,
-    _placed_codec_origins,
+    _codec_origins,
     _plan,
     _reject_all_done,
     _reject_deadlines,
@@ -225,7 +225,7 @@ class _NamedCodecFinder:
                 continue
             name = ".".join(parts)
             if name in self.sources:
-                raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+                raise ValueError(_CODEC_ORIGIN_ERROR)
             self.sources[name] = str(source), data
         self.roots = {name.partition(".")[0] for name in self.sources}
 
@@ -240,13 +240,13 @@ class _NamedCodecFinder:
 
 def _pin_named_codec(modules, origins):
     snapshot = {}
-    if len(modules) != 1 or _placed_codec_origins(modules, snapshot=snapshot) != origins:
-        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+    if len(modules) != 1 or _codec_origins(modules, snapshot=snapshot) != origins:
+        raise ValueError(_CODEC_ORIGIN_ERROR)
     finder = _NamedCodecFinder(snapshot)
     if modules[0] not in finder.sources or any(
         name.partition(".")[0] in finder.roots for name in sys.modules
     ):
-        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        raise ValueError(_CODEC_ORIGIN_ERROR)
     sys.meta_path.insert(0, finder)
 
 

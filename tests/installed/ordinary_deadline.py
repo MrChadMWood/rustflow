@@ -448,8 +448,6 @@ def check_interrupted(journey):
 def check_preflight(journey, site_packages, parent):
     cwd, source = case(journey, "preflight")
     storage, env, snapshot = storage_for(journey, cwd, False)
-    placement = cwd / "placement.json"
-    placement.write_text(json.dumps({"profiles": {"worker": {"capabilities": []}}}))
     cas = cwd / "cas"
     cas.mkdir(mode=0o700)
     retained = parent.snapshot()
@@ -476,7 +474,7 @@ def check_preflight(journey, site_packages, parent):
         )
         require(not stdout.strip(), f"{label}: refusal returned a report")
         require(
-            untouched_source(cwd, source, placement, cas) and not list(cas.iterdir()),
+            untouched_source(cwd, source, cas) and not list(cas.iterdir()),
             f"{label}: imported source, launched native code or wrote files",
         )
         require(
@@ -517,10 +515,6 @@ def check_preflight(journey, site_packages, parent):
     # Route refusals are native admission-table rows: the bundled engine checks
     # the request before launch, reports the code and leaves no state.
     for verb in ("run", "resume"):
-        config = {"profiles": {"worker": {"capabilities": []}}}
-        if verb == "resume":
-            config["expected_revision"] = 1
-        placement.write_text(json.dumps(config))
         refuse(
             f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas,
             error="DEADLINE_REQUEST_SCOPE",

@@ -24,8 +24,8 @@ input, no other tasks or control edges). The transaction inserts the roots,
 sink, sink predecessor list, and sliced required-output and write declaration,
 then seals the versioned request in the ordinary input-plan field. A failure
 sealing or revalidating the graph rolls back all writes. This does not reserve
-a live generation. Subsequent generic graph submissions or placement changes
-cannot extend the sealed graph.
+a live generation. Subsequent generic graph submissions cannot extend the
+sealed graph.
 
 The retained request includes the graph revision, both input mapping pins,
 named DATA bindings, asset, selected day, anchor and TZif proof inputs. Its
@@ -69,7 +69,7 @@ checks the exact profile/graph pins and incarnation against this cut.
    exactly that asset and consumes only the selected inline scalar roots,
    including one unpartitioned side. This preview takes inline sparse
    membership (no live registry dependency) and does not admit added tasks,
-   control edges, subsettable tasks, codecs, configured placement or retries.
+   control edges, subsettable tasks, codecs or retries.
    Resolve the day against the same pinned TZif, using the
    native unique-boundary resolver and its horizon check. Keep the current
    selected sparse input slots and the independent unpartitioned side edge.

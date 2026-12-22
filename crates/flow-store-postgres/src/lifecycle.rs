@@ -56,7 +56,6 @@ pub(super) fn register(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     worker: &str,
-    runtime: Option<String>,
     host: &WorkerHost,
 ) -> Result<String, Error> {
     validate(valid_key(worker) && host.is_valid())?;
@@ -68,13 +67,12 @@ pub(super) fn register(
     Ok(tx
         .query_one(
             "INSERT INTO flow_native_v1.worker
-                 (deployment, logical_id, runtime, host, slot, slots, registered_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+                 (deployment, logical_id, host, slot, slots, registered_at_ms)
+             VALUES ($1, $2, $3, $4, $5, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)
              RETURNING incarnation",
             &[
                 &deployment.incarnation,
                 &worker,
-                &runtime,
                 &host.node,
                 &slot,
                 &slots,
@@ -292,7 +290,7 @@ impl PostgresTasks {
     ) -> Result<String, Error> {
         let host = WorkerHost::detect_slot(index, count);
         validate(host.slot.is_some())?;
-        self.command(|tx| register(tx, &self.deployment, worker, None, &host))
+        self.command(|tx| register(tx, &self.deployment, worker, &host))
     }
 
     /// Stage the worker's report for `attempt`; the next command transaction

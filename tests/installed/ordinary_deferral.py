@@ -130,7 +130,7 @@ class Case:
 def check_reentry(case):
     """A lost continuation of the RetrySafe root re-enters its checkpoint."""
     eligible = case.deferred()
-    require(case.read("SELECT task FROM unplaced_reentry_root") == [("poll",)],
+    require(case.read("SELECT task FROM reentry_root") == [("poll",)],
             "the unconfigured re-entry root was not recorded with the plan")
     wait_until(eligible)
     [writer] = case.attempts()
@@ -174,7 +174,7 @@ def check_default_hold(case):
             f"default Hold did not hold the lost continuation: {held}")
     require([row[:2] for row in case.attempts()] == [(1, "deferred"), (2, "held")],
             "the lost continuation was re-entered under Hold")
-    require(case.read("SELECT count(*) FROM unplaced_reentry_root") == [(0,)],
+    require(case.read("SELECT count(*) FROM reentry_root") == [(0,)],
             "a Hold root was recorded for re-entry")
     require(case.effects() == {"first": 1, "late_return": 1, "poll": 1},
             f"unexpected effects: {case.effects()}")

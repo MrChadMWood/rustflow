@@ -12,7 +12,6 @@ use flow_store::native_task::local_preview::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-mod configured_placement;
 #[cfg(target_os = "linux")]
 mod ordinary_ancestry;
 #[cfg(target_os = "linux")]
@@ -24,10 +23,7 @@ mod recovery;
 #[cfg(target_os = "linux")]
 pub use recovery::RetainedObjects;
 #[cfg(target_os = "linux")]
-pub(super) use recovery::{
-    read_passive_named_ancestry_at, validate_inactive_named_link_metadata,
-    validate_inactive_placed_named_metadata,
-};
+pub(super) use recovery::{read_passive_named_ancestry_at, validate_inactive_named_link_metadata};
 mod rerun_source;
 mod rerun_target;
 pub(super) mod stock_named;
@@ -37,7 +33,6 @@ pub(super) use rerun_target::initialize_preview;
 pub struct PreviewInspection {
     pub tasks: Vec<TaskSnapshot>,
     pub link: Option<flow_store::native_task::local_preview::PreviewRerun>,
-    pub placement_revision: Option<i64>,
     pub object_plan: Option<flow_model::ordinary_object::ObjectPlan>,
     /// The durable run-wide cancellation intent and each task's resolution.
     pub run_cancellation: Option<RunCancellation>,
@@ -53,21 +48,13 @@ impl PostgresTasks {
         require_preview_server(&mut tx)?;
         let (deployment, active) = preview_identity(&mut tx)?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
-        let owned = !active && placement::read_head_state(&mut tx)?.owned_domains;
         #[cfg(target_os = "linux")]
         let named = !active && stock_named::present(&mut tx)?;
         #[cfg(target_os = "linux")]
         let checkpoint = !active && !named && ordinary_deferral::has_evidence(&mut tx)?;
         #[cfg(not(target_os = "linux"))]
         let (named, checkpoint) = (false, false);
-        let tasks = if owned {
-            #[cfg(target_os = "linux")]
-            {
-                recovery::read_owned_history(&mut tx, &deployment, active)?
-            }
-            #[cfg(not(target_os = "linux"))]
-            return Err(Error::UnsupportedFormat);
-        } else if named {
+        let tasks = if named {
             #[cfg(target_os = "linux")]
             {
                 recovery::read_named_history(&mut tx, &deployment)?
@@ -91,7 +78,6 @@ impl PostgresTasks {
         let view = PreviewInspection {
             tasks,
             link: rerun_target::read_validated_link(&mut tx)?,
-            placement_revision: placement::read_head(&mut tx)?,
             object_plan: objects.map(|plan| plan.objects),
             run_cancellation: read_run_cancellation(&mut tx)?,
             budgets: read_budgets(&mut tx)?,
@@ -127,23 +113,6 @@ impl PostgresTasks {
             object_storage: Default::default(),
             report: Default::default(),
         })
-    }
-
-    /// Inspect applied domain ownership, or validated historical ownership on
-    /// an inactive copy. This read never attaches a command owner.
-    #[cfg(target_os = "linux")]
-    pub fn inspect_local_preview_owned(
-        client: &mut Client,
-    ) -> Result<(Deployment, bool, OwnedPlacement), Error> {
-        let mut tx = read_transaction(client)?;
-        require_preview_server(&mut tx)?;
-        let (deployment, active) = preview_identity(&mut tx)?;
-        if !active {
-            recovery::read_owned_history(&mut tx, &deployment, active)?;
-        }
-        let placement = owned_domain::read_placement(&mut tx)?;
-        tx.commit()?;
-        Ok((deployment, active, placement))
     }
 
     /// Register an entire ordinary DAG in an empty preview. No task is
@@ -213,8 +182,6 @@ impl PostgresTasks {
         validate(valid_key(task))?;
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;
-            // Use the native claim lock order: deployment, placement, invocation.
-            placement::lock_head(tx, false)?;
             let rows = tx.query(
                 "SELECT run, revision, task FROM flow_native_v1.invocation
                  WHERE run = $1 AND task = $2 LIMIT 2",
@@ -245,7 +212,6 @@ impl PostgresTasks {
     pub fn cancel_local_preview_run(&mut self) -> Result<RunCancellation, Error> {
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;
-            placement::lock_head(tx, false)?;
             let rows = tx.query(
                 "SELECT run, revision, task FROM flow_native_v1.invocation
                  ORDER BY run, revision, task LIMIT $1",
@@ -413,16 +379,15 @@ pub(super) fn submit_plan_in(
         // complete write declaration; they retain no retry policy.
         for task in tasks {
             let writes = once.get(&task.invocation.id.task);
-            if !placement::submit_bound_in(
+            if !submission::submit_bound_in(
                 tx,
                 task.invocation,
-                None,
                 task.predecessors,
                 writes,
                 None,
                 Some(match writes {
-                    Some(_) => placement::CompletionPin::Once { gated: false },
-                    None => placement::CompletionPin::PreviewRetry(task.retry),
+                    Some(_) => submission::CompletionPin::Once { gated: false },
+                    None => submission::CompletionPin::PreviewRetry(task.retry),
                 }),
             )? {
                 return Err(Rejection::Conflict.into());
@@ -430,15 +395,15 @@ pub(super) fn submit_plan_in(
         }
         return ordinary_inputs::pin(tx, deployment, &tasks[0].invocation.id.revision, inputs);
     }
-    insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
+    insert_plan_with(tx, tasks, |task| {
         if checkpoint == Some(&task.invocation.id) {
-            return placement::CompletionPin::PreviewDeferral(
+            return submission::CompletionPin::PreviewDeferral(
                 deadlines.get(&task.invocation.id.task).copied(),
             );
         }
         match deadlines.get(&task.invocation.id.task) {
-            Some(&cutoff) => placement::CompletionPin::PreviewCutoff(Some(cutoff)),
-            None => placement::CompletionPin::PreviewRetry(task.retry),
+            Some(&cutoff) => submission::CompletionPin::PreviewCutoff(Some(cutoff)),
+            None => submission::CompletionPin::PreviewRetry(task.retry),
         }
     })?;
     let revision = &tasks[0].invocation.id.revision;
@@ -483,7 +448,7 @@ pub(super) fn verify_plan_in(
     if let Some(once) = once {
         validate_once_plan(deployment, tasks, deadlines, checkpoint, rules, once)?;
     }
-    if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
+    if rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
     let objects = ordinary_object::read(tx, deployment)?;
@@ -522,7 +487,6 @@ pub(super) fn verify_plan_in(
                 task.invocation,
                 task.predecessors,
                 task.retry,
-                None,
                 deadlines.get(&task.invocation.id.task).copied(),
             )?;
         }
@@ -544,7 +508,6 @@ pub(super) fn verify_once_pins(
         || retained.gated_dispatch
         || retained.retry.is_some()
         || task.retry.is_some()
-        || retained.placement.is_some()
         || retained.deadline_at_ms.is_some()
         || retained.checkpoint_v1
         || !write_scope::matches_declaration(tx, &task.invocation.id, Some(writes))?
@@ -600,7 +563,7 @@ fn empty_control_input_pin() -> Result<String, Error> {
     input_bindings_digest(&BTreeMap::new()).map_err(|_| Error::Invariant)
 }
 
-// Only the owned unix-control preview schedule validates terminal-rule plans.
+// Only an `owned_control` preview session validates terminal-rule plans.
 #[cfg(unix)]
 pub(super) fn validate_control_plan(
     tasks: &[PreviewSubmission<'_>],
@@ -625,14 +588,12 @@ pub(super) fn claim_control(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     child: &LockedInvocation,
-    head: &placement::Head,
 ) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
     require_preview_socket(tx)?;
     require_unlinked_preview(tx, deployment)?;
     let objects = ordinary_object::read(tx, deployment)?;
     let invocation = &child.invocation;
-    if head.preview_revision()?.is_some()
-        || !child.ordinary
+    if !child.ordinary
         || !(if objects.is_some() {
             invocation.is_valid()
                 && invocation.id.run == RUN
@@ -649,7 +610,6 @@ pub(super) fn claim_control(
                 None => output_contract(),
             }
         || child.invocation.inputs != empty_control_input_pin()?
-        || child.placement.is_some()
         // A join in an object graph may carry its own cutoff; the claim caps
         // its lease and acceptance checks it like any other cutoff task.
         || (child.deadline_at_ms.is_some() && objects.is_none())
@@ -675,13 +635,9 @@ pub(super) fn require_scalar_cutoff(
         || !ordinary_retry::preview_invocation(&invocation.invocation)
         || invocation.invocation.output_contract != output_contract()
         || invocation.retry.is_some()
-        || invocation.placement.is_some()
         || invocation.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
         || (!invocation.checkpoint_v1 && invocation.deadline_at_ms.is_none())
         || !(0..=1 + i64::from(invocation.checkpoint_v1)).contains(&invocation.epoch)
-        || placement::read_head_state(tx)?
-            .preview_revision()?
-            .is_some()
         || rerun_target::check_link_presence(tx)?
     {
         return Err(Error::Invariant);
@@ -784,12 +740,6 @@ pub(super) fn prepare_fresh_plan(
     deployment: &Deployment,
 ) -> Result<(), Error> {
     require_preview(tx, deployment)?;
-    if placement::lock_head_state(tx, false)?
-        .preview_revision()?
-        .is_some()
-    {
-        return Err(Rejection::Conflict.into());
-    }
     // Serialize installation against all inserts while allowing plain reads.
     require_empty_invocations(tx)?;
     lock_plan_table(tx)?;
@@ -836,24 +786,21 @@ pub(super) fn has_cutoff_evidence(tx: &mut impl TransactionSql) -> Result<bool, 
 pub(super) fn insert_plan(
     tx: &mut impl TransactionSql,
     tasks: &[PreviewSubmission<'_>],
-    bindings: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Error> {
-    insert_plan_with(tx, tasks, bindings, |task| {
-        placement::CompletionPin::PreviewRetry(task.retry)
+    insert_plan_with(tx, tasks, |task| {
+        submission::CompletionPin::PreviewRetry(task.retry)
     })
 }
 
 pub(super) fn insert_plan_with(
     tx: &mut impl TransactionSql,
     tasks: &[PreviewSubmission<'_>],
-    bindings: &BTreeMap<String, Vec<u8>>,
-    pin: impl Fn(&PreviewSubmission<'_>) -> placement::CompletionPin<'static>,
+    pin: impl Fn(&PreviewSubmission<'_>) -> submission::CompletionPin<'static>,
 ) -> Result<(), Error> {
     for task in tasks {
-        if !placement::submit_bound_in(
+        if !submission::submit_bound_in(
             tx,
             task.invocation,
-            bindings.get(&task.invocation.id.task).map(Vec::as_slice),
             task.predecessors,
             None,
             None,
@@ -1014,7 +961,6 @@ pub(super) fn read_tasks_with_objects(
 }
 
 struct Route {
-    head: Option<i64>,
     named: Option<stock_named::Retained>,
     linked: bool,
     control_graph: bool,
@@ -1036,14 +982,8 @@ fn read_route(
     deployment: &Deployment,
     objects: Option<&ordinary_object::RetainedPlan>,
 ) -> Result<Route, Error> {
-    let head = placement::read_head_state(tx)?.preview_revision()?;
     let linked = rerun_target::check_link_presence(tx)?;
-    let named = stock_named::read_execution(tx, deployment)?;
-    if (head.is_some() && objects.is_some_and(|plan| !plan.runner_managed()))
-        || (head.is_some() && linked)
-    {
-        return Err(Error::Invariant);
-    }
+    let named = stock_named::read(tx, deployment)?;
     if linked && objects.is_some() {
         // A linked graph may omit codec producers. Only its checked manifest
         // can justify the full source descriptor on this selected graph.
@@ -1054,11 +994,7 @@ fn read_route(
     let empty_control_inputs = if control_graph {
         require_preview_socket(tx)?;
         require_active_snapshot(tx)?;
-        if head.is_some()
-            || linked
-            || named.is_some()
-            || objects.is_some_and(|plan| !plan.runner_managed())
-        {
+        if linked || named.is_some() || objects.is_some_and(|plan| !plan.runner_managed()) {
             return Err(Error::UnsupportedFormat);
         }
         Some(empty_control_input_pin()?)
@@ -1066,7 +1002,6 @@ fn read_route(
         None
     };
     Ok(Route {
-        head,
         named,
         linked,
         control_graph,
@@ -1083,7 +1018,6 @@ fn read_tasks_at(
     now: i64,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let Route {
-        head,
         named,
         linked,
         control_graph,
@@ -1098,7 +1032,6 @@ fn read_tasks_at(
             &contract,
             &i64::from(MAX_PLAN_TASKS + 1),
             &deployment.incarnation,
-            &head,
             &artifact_contract,
             &objects.map(|plan| plan.digest.as_str()),
             &ordinary_object::MAX_BUNDLE_BYTES,
@@ -1109,18 +1042,17 @@ fn read_tasks_at(
             &(ordinary_assets::MAX_BUNDLE_BYTES as i32),
         ],
     )?;
-    if rows.len() > MAX_PLAN_TASKS as usize || (head.is_some() && rows.is_empty()) {
+    if rows.len() > MAX_PLAN_TASKS as usize {
         return Err(Error::Invariant);
     }
     // Asset tasks join only a fresh, unconfigured scalar-bytes or local-CAS
-    // object graph: no placement, link, named returns, joins or cutoffs.
+    // object graph: no link, named returns, joins or cutoffs.
     let mut asset_graph = false;
     for row in &rows {
         asset_graph |= row.try_get::<_, bool>("asset")?;
     }
     if asset_graph
-        && (head.is_some()
-            || linked
+        && (linked
             || named.is_some()
             || control_graph
             || objects.is_some_and(|plan| !plan.local_cas()))
@@ -1151,10 +1083,8 @@ fn read_tasks_at(
             || *revision.get_or_insert_with(|| id.revision.clone()) != id.revision
             || !valid_digest(inputs)
             || !row.try_get::<_, bool>("ordinary")?
-            || (artifacts && head.is_some())
             // Asset tasks pin their own contract outside the shared mode.
             || (asset.is_none() && *artifact_mode.get_or_insert(artifacts) != artifacts)
-            || !valid_binding(&id, row.try_get("placement")?, head)?
             || canonical_predecessors(&id, &predecessors).as_ref() != Some(&predecessors)
         {
             return Err(Error::Invariant);
@@ -1163,11 +1093,8 @@ fn read_tasks_at(
         let checkpoint: bool = row.try_get("checkpoint_v1")?;
         let witness: bool = row.try_get("deferral_witness")?;
         let wake = if checkpoint || witness {
-            // Only a placed local-CAS object graph has a checkpoint consumer.
-            if objects.is_some_and(|plan| !plan.local_cas() || head.is_none())
-                || named.is_some()
-                || linked
-            {
+            // An object graph has no checkpoint consumer.
+            if objects.is_some() || named.is_some() || linked {
                 return Err(Error::Invariant);
             }
             ordinary_deferral::wake(tx, deployment, &id)?
@@ -1219,20 +1146,7 @@ fn read_tasks_at(
             return Err(Error::Invariant);
         }
         if let Some(plan) = objects
-            && (id.revision != plan.revision
-                || !plan.valid_attempt_history(
-                    head.is_some(),
-                    policy,
-                    epoch,
-                    checkpoint.then_some(if retry_safe {
-                        LossPolicy::RetrySafe
-                    } else {
-                        LossPolicy::Hold
-                    }),
-                )
-                || (plan.runner_managed()
-                    && head.is_some()
-                    && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
+            && (id.revision != plan.revision || !plan.valid_attempt_history(policy, epoch))
         {
             return Err(Error::Invariant);
         }
@@ -1449,23 +1363,6 @@ fn read_tasks_at(
     }
     validate_graph(&tasks)?;
     Ok(tasks)
-}
-
-fn valid_binding(
-    id: &InvocationId,
-    bytes: Option<&[u8]>,
-    head: Option<i64>,
-) -> Result<bool, Error> {
-    match (bytes, head) {
-        (None, None) => Ok(true),
-        (Some(bytes), Some(_)) => {
-            let binding: TaskPlacement =
-                serde_json::from_slice(bytes).map_err(|_| Error::Invariant)?;
-            Ok(binding.task == id.task
-                && binding.encode_for_submit().map_err(|_| Error::Invariant)? == bytes)
-        }
-        _ => Ok(false),
-    }
 }
 
 fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {

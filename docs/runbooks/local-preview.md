@@ -1,7 +1,7 @@
 # Local workflow guide
 
 This Linux preview runs a static DAG of Python tasks on one machine
-using native SQLite and local workers (one or two without placement). Use a wheel that matches
+using native SQLite and local workers (one or two). Use a wheel that matches
 your Linux platform and CPython interpreter. This is a bounded preview;
 the [roadmap](../roadmap.md) says what the first beta adds.
 

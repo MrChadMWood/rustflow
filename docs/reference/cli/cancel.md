@@ -17,5 +17,5 @@ options:
   --run-id RUN  cancel TASK, or with no TASK the whole run, of this execution-
                 engine run
   --db PATH     existing SQLite database
-  --postgres    trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  --postgres    PostgreSQL via RUSTFLOW_POSTGRES_DSN
 ```

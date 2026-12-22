@@ -129,7 +129,6 @@ fn plain_route(tx: &Connection, namespace: &str, id: &InvocationId, epoch: i64) 
         return Ok(false);
     };
     if stored.invocation.loss_policy != LossPolicy::RetrySafe
-        || stored.placement.is_some()
         || stored.retry.is_some()
         || super::late_report::is_pin(&stored.invocation.output_contract)
     {
@@ -141,7 +140,7 @@ fn plain_route(tx: &Connection, namespace: &str, id: &InvocationId, epoch: i64) 
             AND i.consumption_contract IS NULL AND i.protected_consumption IS NULL
             AND i.once_only = 0 AND i.gated_dispatch = 0 AND i.gated_recipe IS NULL
             AND i.combined_plan IS NULL AND i.preview_materialization_assets IS NULL
-            AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL AND a.state != 'retry_failed'
+            AND a.dispatch_gate IS NULL AND a.state != 'retry_failed'
             AND NOT EXISTS (SELECT 1 FROM declared_write WHERE (run,revision,task) = (?1,?2,?3))
             AND NOT EXISTS (SELECT 1 FROM write_reservation WHERE (run,revision,task) = (?1,?2,?3))
             AND NOT EXISTS (SELECT 1 FROM accepted WHERE (run,revision,task) = (?1,?2,?3) AND captured = 1)

@@ -24,8 +24,7 @@ options:
   --db PATH             SQLite database that holds many runs (a new file for a
                         plan that uses a feature the execution engine does not
                         run yet)
-  --postgres            trusted local PostgreSQL Unix socket via
-                        RUSTFLOW_POSTGRES_DSN
+  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --check               check the request against the native admission table;
                         print diagnostics as JSON and exit 1 if refused,
                         without running

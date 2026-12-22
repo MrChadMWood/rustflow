@@ -48,18 +48,18 @@ fn required_success_uses_only_committed_same_revision_evidence() {
     let edges = vec!["parent".to_owned()];
     producer.submit(&other_revision).unwrap();
     assert!(matches!(
-        producer.submit_after(&child, None, &edges),
+        producer.submit_after(&child, &edges),
         Err(Error::Rejected(Rejection::Invalid))
     ));
     producer.submit(&parent).unwrap();
-    producer.submit_after(&child, None, &edges).unwrap();
-    producer.submit_after(&child, None, &edges).unwrap();
+    producer.submit_after(&child, &edges).unwrap();
+    producer.submit_after(&child, &edges).unwrap();
     assert!(matches!(
         producer.submit(&child),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
-        producer.submit_after(&parent, None, &["parent".into()]),
+        producer.submit_after(&parent, &["parent".into()]),
         Err(Error::Rejected(Rejection::Invalid))
     ));
     producer.submit(&sibling).unwrap();
@@ -152,9 +152,7 @@ fn required_success_uses_only_committed_same_revision_evidence() {
     let failed = invocation("failed", "first");
     let waits = invocation("waits", "first");
     producer.submit(&failed).unwrap();
-    producer
-        .submit_after(&waits, None, &["failed".into()])
-        .unwrap();
+    producer.submit_after(&waits, &["failed".into()]).unwrap();
     let failed = producer
         .claim(&failed.id, &writer, 60_000)
         .unwrap()
@@ -226,7 +224,7 @@ fn ordinary_scalar_bundles_feed_exact_predecessor_results() {
         .iter()
         .map(|(name, _)| (*name).into())
         .collect::<Vec<_>>();
-    a.submit_after(&child, None, &edges).unwrap();
+    a.submit_after(&child, &edges).unwrap();
     let mut proposals = Vec::new();
     // Both workers claim their work before either publishes a result. No run
     // lock serializes these independent tasks, and the join is still blocked.
@@ -374,7 +372,7 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     producer.submit(&parent).unwrap();
     producer.submit(&held_parent).unwrap();
     producer
-        .submit_after(&child, None, std::slice::from_ref(&parent.id.task))
+        .submit_after(&child, std::slice::from_ref(&parent.id.task))
         .unwrap();
     producer.submit(&next_run).unwrap();
     let lost = producer
@@ -445,14 +443,13 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
         producer
             .submit_after(
                 &invocation(&format!("blocked-{n:04}"), "first"),
-                None,
                 std::slice::from_ref(&held_parent.id.task),
             )
             .unwrap();
     }
     producer.submit(&independent).unwrap();
     producer
-        .submit_after(&mixed_end, None, std::slice::from_ref(&held_parent.id.task))
+        .submit_after(&mixed_end, std::slice::from_ref(&held_parent.id.task))
         .unwrap();
     admin
         .batch_execute("ANALYZE flow_native_v1.invocation")

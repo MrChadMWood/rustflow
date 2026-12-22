@@ -21,7 +21,7 @@ impl Control {
                 local_preview::require_preview_server(tx)?;
                 let deployment = local_preview::preview_deployment(tx)?;
                 verify_attach_format(tx)?;
-                if placement::read_head(tx)?.is_some() || local_preview::has_link(tx)? {
+                if local_preview::has_link(tx)? {
                     return Err(Rejection::Conflict.into());
                 }
                 Ok(deployment)

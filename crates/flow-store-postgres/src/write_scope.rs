@@ -3,27 +3,13 @@ use super::*;
 use flow_model::protected_admission::{WriteScope, WriteSet};
 
 impl PostgresTasks {
-    /// Pin a nonempty write set for a prebound root invocation with hold-on-loss.
+    /// Pin a nonempty write set for a root invocation with hold-on-loss.
     pub fn submit_scoped(
         &mut self,
         invocation: &Invocation,
         writes: &WriteSet,
     ) -> Result<(), Error> {
-        self.submit_bound(invocation, None, &[], Some(writes), None, None)
-    }
-
-    /// Pin ordinary task placement and the complete write set atomically.
-    /// Placement governs eligibility, independently of write exclusion.
-    /// The same namespace, hold-on-loss and exact replay rules as
-    /// [`Self::submit_scoped`] apply.
-    pub fn submit_scoped_placed(
-        &mut self,
-        invocation: &Invocation,
-        writes: &WriteSet,
-        placement: &TaskPlacement,
-    ) -> Result<(), Error> {
-        let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes), &[], Some(writes), None, None)
+        self.submit_bound(invocation, &[], Some(writes), None, None)
     }
 }
 

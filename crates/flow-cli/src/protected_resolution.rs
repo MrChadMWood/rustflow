@@ -615,9 +615,9 @@ pub(crate) fn details(hold: &HoldDetails) -> Value {
 /// test below keeps current for the command-line reference.
 #[allow(dead_code, reason = "used by the installed adapter and a test")]
 pub(crate) const RECOVERY_HELP: &str = concat!(
-    "flow recovery list --db PATH|--postgres [--limit N] [--after RUN/TASK/EPOCH]\n",
-    "flow recovery inspect --db PATH|--postgres --run RUN --task TASK [--epoch N]\n",
-    "flow recovery resolve --db PATH|--postgres --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]\n",
+    "flow recovery list --db PATH|--postgres|--backend NAME|--profile FILE [--limit N] [--after RUN/TASK/EPOCH]\n",
+    "flow recovery inspect --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK [--epoch N]\n",
+    "flow recovery resolve --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]\n",
     "flow recovery authority NATIVE_DB [--json]\n",
     "flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
     "flow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]\n",

@@ -32,40 +32,21 @@ fn root_invocation(invocation: &flow_model::native_task::Invocation) -> bool {
             || invocation.output_contract == output_contract())
 }
 
-/// Whether the root is the placed scalar-output consumer of a retained
-/// local-CAS managed-object graph (`true`), or a scalar root with no object
-/// plan (`false`). Any other shape is not a checkpoint root.
-fn object_root(
+/// A checkpoint root is a scalar root without predecessors; no object plan
+/// has a checkpoint consumer.
+fn check_scalar_root(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
-    head: Option<i64>,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     let pins = &invocation.invocation;
-    let Some(plan) = ordinary_object::read(tx, deployment)? else {
-        validate(
-            root_invocation(pins)
-                && pins.output_contract == output_contract()
-                && invocation.predecessors.is_empty(),
-        )
-        .map_err(|_| Error::Invariant)?;
-        return Ok(false);
-    };
-    // The object plan's own reader checks the pins, placement and the
-    // bounded checkpoint attempt history.
-    if !plan.local_cas()
-        || head.is_none()
-        || plan.codec(tx, invocation)?.is_some()
-        || !pins.is_valid()
-        || invocation.predecessors.is_empty()
-        || !invocation
-            .predecessors
-            .iter()
-            .any(|name| plan.objects.outputs.contains_key(name))
-    {
-        return Err(Error::Invariant);
-    }
-    Ok(true)
+    validate(
+        ordinary_object::read(tx, deployment)?.is_none()
+            && root_invocation(pins)
+            && pins.output_contract == output_contract()
+            && invocation.predecessors.is_empty(),
+    )
+    .map_err(|_| Error::Invariant)
 }
 
 /// Loss policy applied when the root's dispatched attempt expires. A first
@@ -129,7 +110,7 @@ impl PostgresTasks {
         worker: &str,
         lease_ms: u32,
     ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
-        self.command(|tx| claim(tx, &self.deployment, id, worker, lease_ms, None))
+        self.command(|tx| claim(tx, &self.deployment, id, worker, lease_ms))
     }
 }
 
@@ -174,8 +155,7 @@ pub(super) fn end(
     if deployment != &fence.deployment {
         return Err(Rejection::Stale.into());
     }
-    // Same order as claim and cancellation: deployment, placement, invocation, attempt.
-    placement::lock_head_state(tx, false)?;
+    // Same order as claim and cancellation: deployment, invocation, attempt.
     let id = &fence.invocation;
     let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
     if !invocation.checkpoint_v1 {
@@ -222,12 +202,7 @@ pub(super) fn claim(
     id: &InvocationId,
     worker: &str,
     lease_ms: u32,
-    expected_policy: Option<i64>,
 ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
-    let head = placement::lock_head_state(tx, false)?.preview_revision()?;
-    if head != expected_policy {
-        return Ok(None);
-    }
     let mut checkpoint = None;
     let request = protected::ClaimRequest::new(
         id,
@@ -396,14 +371,11 @@ fn read(
             Ok(None)
         };
     }
-    let head = placement::read_head_state(tx)?.preview_revision()?;
     if deployment.namespace != NAMESPACE
         || !invocation.ordinary
         || (invocation.invocation.loss_policy == LossPolicy::RetrySafe
             && invocation.deadline_at_ms.is_some())
         || invocation.retry.is_some()
-        || invocation.placement.is_some() != head.is_some()
-        || (head.is_some() && invocation.deadline_at_ms.is_some())
         || !local_preview::has_marker(tx)?
         || local_preview::has_link(tx)?
         || !write_scope::matches_declaration(tx, id, None)?
@@ -411,18 +383,15 @@ fn read(
     {
         return Err(Error::Invariant);
     }
-    // Object inputs are the producers' immutable accepted receipts: the
-    // continuation's claim reads the same exact commits as the first segment.
-    // A managed-object graph pins its input bindings; a scalar root has none.
-    let objects = object_root(tx, deployment, invocation, head)?;
+    check_scalar_root(tx, deployment, invocation)?;
     if tx
         .query_opt(
             "SELECT 1 FROM flow_native_v1.local_preview_v1 p
              JOIN flow_native_v1.deployment d USING (singleton, incarnation)
-             WHERE singleton AND NOT linked AND ordinary_inputs_sealed = $2 AND
+             WHERE singleton AND NOT linked AND NOT ordinary_inputs_sealed AND
                (incarnation=$1 OR (NOT d.active AND EXISTS (
                   SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id=$1)))",
-            &[&deployment.incarnation, &objects],
+            &[&deployment.incarnation],
         )?
         .is_none()
     {
@@ -437,8 +406,7 @@ fn read(
                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.once_guard g WHERE g.attempt=a.id)
                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
                         WHERE (k.run,k.revision,k.task,k.epoch)=(a.run,a.revision,a.task,a.epoch)),
-                EXISTS (SELECT 1 FROM flow_native_v1.acceptance c WHERE c.attempt=a.id),
-                a.placement_revision, w.logical_id
+                EXISTS (SELECT 1 FROM flow_native_v1.acceptance c WHERE c.attempt=a.id)
          FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON a.worker=w.incarnation
          WHERE (a.run,a.revision,a.task)=($1,$2,$3) ORDER BY a.epoch LIMIT 5",
         &params(id),
@@ -475,7 +443,6 @@ fn read(
     if attempts.len() as i64 != invocation.epoch {
         return Err(Error::Invariant);
     }
-    let mut previous_policy = None;
     for (index, attempt) in attempts.iter().enumerate() {
         let state = if index == 0 && evidence.is_some() {
             Some("deferred")
@@ -485,7 +452,6 @@ fn read(
             expected_head
         };
         let deadline: i64 = attempt.try_get(4)?;
-        let policy: Option<i64> = attempt.try_get(8)?;
         // A live continuation belongs to the current incarnation. Ended and
         // held attempts stay attributed to the recorded incarnation whose
         // worker they were admitted under, including one before a restore.
@@ -496,9 +462,6 @@ fn read(
             || !valid_key(attempt.try_get(3)?)
             || !attempt.try_get::<_, bool>(6)?
             || attempt.try_get::<_, bool>(7)? != (state == Some("complete"))
-            || policy.is_some() != head.is_some()
-            || policy < previous_policy
-            || policy > head
             || deadline <= 0
             || invocation
                 .deadline_at_ms
@@ -506,18 +469,6 @@ fn read(
         {
             return Err(Error::Invariant);
         }
-        if let Some(policy) = policy {
-            // Evaluate each attempt against its own admitted declarations.
-            // Replacement cannot rebase the writer or the continuation.
-            placement::check_claim(
-                tx,
-                Some(policy),
-                invocation,
-                attempt.try_get(3)?,
-                attempt.try_get(9)?,
-            )?;
-        }
-        previous_policy = policy;
     }
     let Some(evidence) = evidence else {
         return Ok(None);

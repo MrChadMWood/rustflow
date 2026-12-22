@@ -154,12 +154,12 @@ fn supported_route(tx: &mut Transaction<'_>, writer: &Fence) -> Result<bool, Err
         "SELECT i.output_contract FROM flow_native_v1.invocation i
          JOIN flow_native_v1.attempt a USING (run,revision,task)
          WHERE (i.run,i.revision,i.task) = ($1,$2,$3) AND a.id = $4 AND a.epoch = $5
-           AND i.retry_safe AND i.placement IS NULL AND i.scope_count = 0
+           AND i.retry_safe AND i.scope_count = 0
            AND i.ordinary_retry_delay_ms IS NULL AND i.required_outputs IS NULL
            AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
            AND i.protected_binding IS NULL AND i.protected_consumption IS NULL
            AND NOT i.gated_dispatch AND NOT i.once_only
-           AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL
+           AND a.dispatch_gate IS NULL
            AND a.state <> 'retry_scheduled'
            AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d WHERE (d.run,d.revision,d.task) = ($1,$2,$3))
            AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r WHERE (r.run,r.revision,r.task) = ($1,$2,$3))

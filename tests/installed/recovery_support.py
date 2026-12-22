@@ -30,11 +30,10 @@ def read_cut(journey, db, postgres):
     if postgres:
         return json.loads(journey.sql(db, """
             SELECT json_build_object(
-                'head', (SELECT revision FROM flow_native_v1.placement_head WHERE singleton),
                 'states', (SELECT json_object_agg(task, json_build_array(state, epoch))
                     FROM flow_native_v1.invocation),
                 'attempts', (SELECT json_object_agg(a.task, json_build_array(
-                    a.state, a.epoch, a.id, a.worker, w.logical_id, a.placement_revision))
+                    a.state, a.epoch, a.id, a.worker, w.logical_id))
                     FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation=a.worker
                     WHERE a.epoch=1),
                 'count', (SELECT count(*) FROM flow_native_v1.attempt),
@@ -45,11 +44,10 @@ def read_cut(journey, db, postgres):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
         return {
-            "head": conn.execute("SELECT max(revision) FROM placement_policy").fetchone()[0],
             "states": {task: [state, epoch] for task, state, epoch in
                        conn.execute("SELECT task,state,epoch FROM invocation")},
             "attempts": {task: list(row) for task, *row in conn.execute("""
-                SELECT a.task,a.state,a.epoch,a.id,a.worker,w.logical_id,a.placement_revision
+                SELECT a.task,a.state,a.epoch,a.id,a.worker,w.logical_id
                 FROM attempt a JOIN worker w ON w.incarnation=a.worker WHERE a.epoch=1
             """)},
             "count": conn.execute("SELECT count(*) FROM attempt").fetchone()[0],
@@ -82,7 +80,7 @@ def retained_rows(journey, db):
     # expressions. Compare exact retained rows and let validation check DDL.
     tables = (
         "deployment", "deployment_incarnation", "local_preview_v1", "preview_object_plan",
-        "placement_head", "placement_policy", "worker", "invocation", "attempt",
+        "worker", "invocation", "attempt",
         "acceptance", "outcome_outbox",
     )
     fields = ", ".join(

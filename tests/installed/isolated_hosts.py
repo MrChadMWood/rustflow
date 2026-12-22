@@ -6,14 +6,24 @@ a bridge with no address of its own. Every emulated host is a separate child
 namespace set (network, mount, PID with its own /proc, UTS hostname and IPC)
 with one veth port on that bridge:
 
-* the database host relays TCP 5432 on its declared address to the private
-  Unix socket of a disposable PostgreSQL container that has no network;
+* the database host relays TCP 5432 on its declared address, byte for byte,
+  to one Unix socket: ``postgres_bridge`` (started before the lab) connects it
+  to the verified-TLS loopback port of the shared deployment fixture
+  (``tests/postgres_shared_deployment_fixture.sh``, run with
+  ``RUSTFLOW_SHARED_FIXTURE_SAN=IP:10.77.0.10``), so TLS runs end to end
+  between each worker and PostgreSQL;
 * each worker host gets its own private directory as ``/run/host``, its own
   tmpfs ``/tmp``, ``/run``, ``/var/tmp`` and ``/dev/shm``, and hides the lab
-  root, the PostgreSQL socket directory and ``/home``. A local relay exposes
-  the declared database address as the Unix socket the installed product
-  requires. Worker bridge ports are isolated from each other, so the only
-  shared channel is the declared database endpoint.
+  root, the fixture directory and ``/home``. Its workers connect to the
+  declared address with a ``postgresql://`` profile (``profile_env``). Worker
+  bridge ports are isolated from each other, so the only shared channel is
+  the declared database endpoint.
+
+``worker_host(..., socket_relay=True)`` adds the one exception: a host-local
+relay that exposes the declared address as a Unix socket, for the legacy
+capture commands of ``automation_independent_hosts.py`` (R32-E), which only
+reach PostgreSQL through a socket DSN (``socket_env``). It is removed with
+those commands (stage 7).
 
 Link latency: ``delay(one_way_ms)`` adds a netem qdisc to both directions of
 a host's switch link (the lab-side port and the host's own ``eth0``), so the
@@ -33,14 +43,13 @@ only (it does not change any real clock).
 Optional S3 service: ``s3_bridge`` runs *before* ``reexec_in_lab`` in the
 real network namespace and relays a private Unix socket to one loopback TCP
 port, where a disposable MinIO container is published later from inside the
-lab. The bridge dies with the lab (parent-death signal). ``Lab.s3_host`` then
+lab (no lane uses it yet: object exchange across hosts belongs to stage 3). The bridge dies with the lab (parent-death signal). ``Lab.s3_host`` then
 starts an S3 host that relays TCP 9000 on its declared address to that socket,
 so worker hosts reach the bucket only through the declared S3 endpoint, as
 they reach the database only through the declared database endpoint.
 
 Nothing outside the lab changes except the disposable PostgreSQL (and, when
-used, MinIO) containers; PostgreSQL uses the existing ``postgres_preview.Journey``
-socket-only fixture.
+used, MinIO) containers.
 """
 
 import json
@@ -68,6 +77,7 @@ S3_ADDRESS = f"{SUBNET}.11"
 S3_PORT = 9000
 S3_ENDPOINT = f"http://{S3_ADDRESS}:{S3_PORT}"
 S3_SOCKET = "s3.sock"
+PG_SOCKET = f".s.PGSQL.{PORT}"
 UNSHARE_LAB = (
     "unshare", "--user", "--map-root-user", "--net", "--mount", "--propagation", "private",
     "--pid", "--fork", "--kill-child", "--mount-proc",
@@ -165,13 +175,25 @@ def s3_bridge(directory):
     connects per accepted connection, so MinIO may start later. It receives
     SIGKILL when this process (which becomes the lab's ``unshare``) exits.
     """
-    require(not in_lab(), "start the S3 bridge before entering the lab")
-    require(shutil.which("socat") is not None, "socat is required")
-    import ctypes
-
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    _bridge(directory, S3_SOCKET, port)
+    return port
+
+
+def postgres_bridge(directory, port):
+    """Before entering the lab: relay ``directory/.s.PGSQL.5432`` to the
+    fixture's loopback TLS port. ``Lab.database_host(directory)`` serves it
+    at the declared database address; the relay never sees plaintext."""
+    _bridge(directory, PG_SOCKET, port)
+
+
+def _bridge(directory, name, port):
+    require(not in_lab(), "start a bridge before entering the lab")
+    require(shutil.which("socat") is not None, "socat is required")
+    import ctypes
+
     directory = Path(directory)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -180,16 +202,15 @@ def s3_bridge(directory):
         libc.prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
     subprocess.Popen(
-        ["socat", f"UNIX-LISTEN:{directory / S3_SOCKET},fork,mode=0600,unlink-early",
+        ["socat", f"UNIX-LISTEN:{directory / name},fork,mode=0600,unlink-early",
          f"TCP:127.0.0.1:{port},connect-timeout=3,nodelay"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=die_with_parent, env={"PATH": os.defpath},
     )
     until = monotonic() + 10
-    while not (directory / S3_SOCKET).exists():
-        require(monotonic() < until, "S3 bridge did not start")
+    while not (directory / name).exists():
+        require(monotonic() < until, f"{name} bridge did not start")
         sleep(0.02)
-    return port
 
 
 def run(args, **kwargs):
@@ -264,22 +285,25 @@ def host_init(name, own, hide, relay, own_root=False):
     if relay == "db":
         args = [
             "socat", f"TCP-LISTEN:{PORT},bind={DB_ADDRESS},fork,reuseaddr,nodelay",
-            "UNIX-CONNECT:/run/host/.s.PGSQL.5432",
+            f"UNIX-CONNECT:/run/host/{PG_SOCKET}",
         ]
     elif relay == "s3":
         args = [
             "socat", f"TCP-LISTEN:{S3_PORT},bind={S3_ADDRESS},fork,reuseaddr,nodelay",
             f"UNIX-CONNECT:/run/host/{S3_SOCKET}",
         ]
-    else:
+    elif relay == "socket-worker":
+        # Legacy capture commands only (see the module docstring).
         os.makedirs("/run/host/pg", 0o700, exist_ok=True)
         args = [
-            "socat", f"UNIX-LISTEN:/run/host/pg/.s.PGSQL.{PORT},fork,mode=0600,unlink-early",
+            "socat", f"UNIX-LISTEN:/run/host/pg/{PG_SOCKET},fork,mode=0600,unlink-early",
             f"TCP:{DB_ADDRESS}:{PORT},connect-timeout=3,nodelay",
         ]
-    relay_proc = subprocess.Popen(args, stdin=subprocess.DEVNULL)
+    else:
+        args = None
+    relay_proc = subprocess.Popen(args, stdin=subprocess.DEVNULL) if args else None
     until = monotonic() + 10
-    probe = f"/run/host/pg/.s.PGSQL.{PORT}" if relay not in ("db", "s3") else None
+    probe = f"/run/host/pg/{PG_SOCKET}" if relay == "socket-worker" else None
     while probe and not os.path.exists(probe):
         require(relay_proc.poll() is None and monotonic() < until, "host relay did not start")
         sleep(0.02)
@@ -324,7 +348,7 @@ class Host:
         run(["ip", "link", "add", self.port, "type", "veth", "peer", "name", "eth0",
              "netns", f"/proc/{self.pid}/ns/net"])
         run(["ip", "link", "set", self.port, "master", "br0", "up"])
-        if relay == "worker":
+        if relay in ("worker", "socket-worker"):
             # Workers cannot reach each other, only the non-isolated service ports.
             run(["bridge", "link", "set", "dev", self.port, "isolated", "on"])
         self.nsenter(["sh", "-ec",
@@ -396,16 +420,43 @@ class Host:
                       "--disable-pip-version-check", "install", "--no-index",
                       f"/run/host/{staged.name}"], capture=True, timeout=300)
         staged.unlink()
+        # The TMPDIR of profile_env and socket_env.
+        (self.dir / "tmp").mkdir(mode=0o700, exist_ok=True)
         return "/run/host/venv/bin/flow"
 
-    def flow_env(self, db, secret, extra=None):
+    def profile_env(self, extra=None):
+        """Environment of the installed ``flow`` with this host's own
+        deployment profiles (``/run/host/profiles``, see ``write_profile``)."""
         return {
             "PATH": os.pathsep.join(("/run/host/venv/bin", os.defpath)),
             "HOME": "/run/host",
             "TMPDIR": "/run/host/tmp",
             "LANG": "C.UTF-8",
-            "RUSTFLOW_POSTGRES_DSN": f"host='/run/host/pg' dbname={db} user=postgres password={secret}",
+            "RUSTFLOW_PROFILE_DIR": "/run/host/profiles",
             **(extra or {}),
+        }
+
+    def write_profile(self, name, root_cert, password_file, **fields):
+        """A verified-TLS profile for the declared database address. The
+        fixture's root certificate and password file are copied into the
+        host (they are the host's own credentials)."""
+        profiles = self.dir / "profiles"
+        profiles.mkdir(mode=0o700, exist_ok=True)
+        for source, target in ((root_cert, "root.crt"), (password_file, "password")):
+            shutil.copyfile(source, self.dir / target)
+            (self.dir / target).chmod(0o600)
+        url = (f"postgresql://rf_shared@{DB_ADDRESS}:{PORT}/rf_shared"
+               "?sslmode=verify-full&sslrootcert=/run/host/root.crt")
+        path = profiles / f"{name}.json"
+        path.write_text(json.dumps({"version": 1, "backend": "postgres", "url": url,
+                                    "password_file": "/run/host/password", **fields}))
+        path.chmod(0o600)
+
+    def socket_env(self, db, secret, extra=None):
+        """Legacy socket DSN of a ``socket_relay`` host (capture commands only)."""
+        return {
+            **self.profile_env(extra),
+            "RUSTFLOW_POSTGRES_DSN": f"host='/run/host/pg' dbname={db} user=postgres password={secret}",
         }
 
     def clock_env(self):
@@ -483,6 +534,8 @@ class Lab:
         run(["ip", "link", "set", "br0", "up"])
 
     def database_host(self, socket_dir):
+        """Serve ``socket_dir/.s.PGSQL.5432`` (a PostgreSQL socket, or the
+        ``postgres_bridge`` to the fixture's TLS port) at ``DB_ADDRESS``."""
         self.socket_dir = Path(socket_dir)
         host = Host(self, "db-host", DB_ADDRESS, "db")
         self.hosts[host.name] = host
@@ -495,10 +548,12 @@ class Lab:
         self.hosts[host.name] = host
         return host
 
-    def worker_host(self, name, index, own_root=False):
-        """Start a worker host; ``own_root`` gives it a root-owned ``/`` (see private_root)."""
+    def worker_host(self, name, index, own_root=False, socket_relay=False):
+        """Start a worker host; ``own_root`` gives it a root-owned ``/`` (see
+        private_root), ``socket_relay`` the legacy socket relay."""
         require(self.socket_dir is not None, "start the database host first")
-        host = Host(self, name, f"{SUBNET}.{20 + index}", "worker", own_root)
+        host = Host(self, name, f"{SUBNET}.{20 + index}",
+                    "socket-worker" if socket_relay else "worker", own_root)
         self.hosts[name] = host
         return host
 
@@ -530,11 +585,9 @@ def connect_ms(address):
     started = time.monotonic()
     with socket.create_connection((address, 5432), timeout=3):
         return (time.monotonic() - started) * 1000
-db = socket.socket(socket.AF_UNIX)
-db.settimeout(3)
-db.connect("/run/host/pg/.s.PGSQL.5432")
+db = socket.create_connection((hidden, 5432), timeout=3)
 db.sendall(b"\x00\x00\x00\x08\x04\xd2\x16\x2f")  # SSLRequest
-db_ok = db.recv(1) == b"N"
+db_reply = db.recv(1).decode("latin-1")
 db.close()
 print(json.dumps({
     "hostname": socket.gethostname(),
@@ -545,7 +598,7 @@ print(json.dumps({
     "checkout_visible": os.path.exists(sys.argv[4]),
     "docker_socket": os.path.exists("/var/run/docker.sock"),
     "system_postgres": os.path.exists("/run/rustflow"),
-    "db_unix_socket_answers": db_ok,
+    "db_ssl_reply": db_reply,
     "peer_tcp": {peer: reach(peer) for peer in peers},
     "declared_db_tcp": reach(hidden),
     "db_connect_ms": sorted(connect_ms(hidden) for _ in range(5)),
@@ -571,7 +624,7 @@ print(json.dumps({
             require(set(row["home_entries"]) <= allowed_home and not row["checkout_visible"],
                     f"{host.name}: /home or the source checkout is visible")
             require(not row["docker_socket"] and not row["system_postgres"], f"{host.name}: host sockets visible")
-            require(row["db_unix_socket_answers"], f"{host.name}: declared database unreachable")
+            require(row["db_ssl_reply"] in ("S", "N"), f"{host.name}: declared database unreachable")
             require(row["declared_db_tcp"], f"{host.name}: declared database address unreachable")
             require(not any(row["peer_tcp"].values()), f"{host.name}: reached another worker host")
             require(len(row["visible_pids"]) <= 8, f"{host.name}: PID namespace not private")

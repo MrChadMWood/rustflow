@@ -47,7 +47,6 @@ impl SqliteTaskStore {
         if active
             || super::ordered_consumption::present(&snapshot)?
             || super::executable_origin::present(&snapshot)?
-            || super::preview_placement::installed(&snapshot)?.is_some()
             || super::preview_materialization::exists(&snapshot)?
             || capture::present(&snapshot, &source.deployment.namespace)?
             || predecessors::object_graph(&snapshot)?
@@ -96,7 +95,6 @@ impl SqliteTaskStore {
             )
             .optional()?;
         if active != Some(false)
-            || super::preview_placement::installed(&tx)?.is_some()
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
             || predecessors::object_graph(&tx)?

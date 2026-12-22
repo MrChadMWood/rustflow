@@ -75,6 +75,12 @@ pub enum Refusal {
         generation: Option<i64>,
         owner: Option<String>,
     },
+    /// Guard 5, soft: the task prefers other workers and its fallback delay
+    /// has not passed on the database clock. Any eligible worker may claim
+    /// it from `fallback_at_ms`.
+    NotPreferred {
+        fallback_at_ms: i64,
+    },
     /// Guard 8: an input is in an artifact store this worker's capability
     /// does not register. The invocation stays ready for a worker that can
     /// read it.
@@ -86,7 +92,10 @@ impl Refusal {
     pub fn is_per_task(&self) -> bool {
         matches!(
             self,
-            Self::Ineligible(_) | Self::NotDomainOwner { .. } | Self::InputUnreachable
+            Self::Ineligible(_)
+                | Self::NotPreferred { .. }
+                | Self::NotDomainOwner { .. }
+                | Self::InputUnreachable
         )
     }
 }
@@ -178,11 +187,31 @@ fn guard_eligibility(ctx: &ClaimContext) -> Verdict {
         return Verdict::Refuse(Refusal::WorkerNotRegistered);
     };
     let eligibility = eligibility::evaluate(&ctx.invocation, worker, &ctx.placement);
-    if eligibility.reasons.is_empty() {
-        Verdict::Admit
-    } else {
-        Verdict::Refuse(Refusal::Ineligible(eligibility.reasons))
+    if !eligibility.reasons.is_empty() {
+        return Verdict::Refuse(Refusal::Ineligible(eligibility.reasons));
     }
+    match eligibility.preference {
+        Some(preference) if !preference.preferred => {
+            let fallback_at_ms =
+                ready_at_ms(ctx).saturating_add(i64::from(preference.fallback_after_ms));
+            if ctx.now_ms < fallback_at_ms {
+                Verdict::Refuse(Refusal::NotPreferred { fallback_at_ms })
+            } else {
+                Verdict::Admit
+            }
+        }
+        _ => Verdict::Admit,
+    }
+}
+
+/// When the invocation last became ready: its own not-before instant or
+/// its latest predecessor acceptance, whichever is later.
+pub fn ready_at_ms(ctx: &ClaimContext) -> i64 {
+    ctx.predecessors
+        .iter()
+        .filter_map(|predecessor| predecessor.acceptance.as_ref())
+        .map(|accepted| accepted.accepted_at_ms)
+        .fold(ctx.invocation.not_before_ms, i64::max)
 }
 
 /// The owned-domain row this admission is under, or the refusal.

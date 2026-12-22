@@ -892,7 +892,7 @@ trait MaterializationStore: store::PreviewStore {
 }
 
 macro_rules! materialization_store {
-    ($store:ty, $claim:ident, $denied:path $(, $observe:item)?) => {
+    ($store:ty, $claim:ident $(, $observe:item)?) => {
         impl MaterializationStore for $store {
             $($observe)?
             fn retry_staging(&mut self, fence: &Fence) -> Result<bool> {
@@ -936,10 +936,7 @@ macro_rules! materialization_store {
                 worker: &str,
             ) -> Result<Option<Admission>> {
                 self.$claim(id, worker, child::LEASE_MS)
-                    .map_err(|error| match error {
-                        $denied(_) => Error::PlacementDenied,
-                        _ => Error::Materialization,
-                    })
+                    .map_err(|_| Error::Materialization)
             }
             fn accept_local(
                 &mut self,
@@ -966,18 +963,13 @@ macro_rules! materialization_store {
 materialization_store!(
     SqliteTaskStore,
     claim,
-    flow_store::native_task::CommandError::PlacementDenied,
     fn observe_cas_staging_error(&mut self, fence: &Fence) {
         // A refused or unacknowledged recording is not proof of retention.
         // Keep the same immediate CAS error, irrespective of this write.
         let _ = self.record_preview_cas_staging_error(fence);
     }
 );
-materialization_store!(
-    PostgresTasks,
-    claim_preview_materialization,
-    flow_store_postgres::Error::PlacementDenied
-);
+materialization_store!(PostgresTasks, claim_preview_materialization);
 
 enum CompletionKind {
     Member,

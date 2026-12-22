@@ -66,10 +66,6 @@ SELECT NOT EXISTS (
            LEFT JOIN flow_native_v1.acceptance c
                ON (c.run, c.revision, c.task) = (parent.run, parent.revision, parent.task)
            WHERE p IS NULL OR p = i.task OR parent.task IS NULL OR (i.epoch > 0 AND c.succeeded IS NOT TRUE))
-) AND EXISTS (
-    SELECT 1 FROM flow_native_v1.placement_head h
-    CROSS JOIN (SELECT max(revision) AS last, count(*) AS n FROM flow_native_v1.placement_policy) p
-    WHERE h.singleton AND h.revision IS NOT DISTINCT FROM p.last AND p.n = coalesce(p.last, 0)
 ) AND NOT EXISTS (
     SELECT 1 FROM flow_native_v1.trigger_head h
     LEFT JOIN flow_native_v1.trigger_evaluation e USING (trigger_key)

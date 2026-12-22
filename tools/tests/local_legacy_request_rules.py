@@ -228,7 +228,7 @@ def _execution_request(
         plan["placement"] = placement
     if ((placed_objects or object_postgres or (named and not postgres))
             and (modules := _pinned_codec_modules(plan["tasks"]))):
-        plan["codec_origins"] = _probe_placed_codec_origins(modules)
+        plan["codec_origins"] = _probe_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
     if repair_source is not None:

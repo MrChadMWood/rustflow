@@ -8,7 +8,6 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.declared_write LIMIT 
                    WHERE NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
                                      WHERE (d.kind, d.name) = (a.kind, a.name)))
    AND to_regclass('flow_native_v1.preview_rerun_link') IS NULL
-   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_head)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_evaluation)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_request_intent)

@@ -248,7 +248,7 @@ fn workspace_source_exports_retained_predecessors_as_declared_edges() {
     let mut run = |task: &str, after: &[&str], accept: bool| {
         let invocation = invocation("nightly", task);
         let after: Vec<String> = after.iter().map(|t| t.to_string()).collect();
-        writer.submit_after(&invocation, None, &after).unwrap();
+        writer.submit_after(&invocation, &after).unwrap();
         if accept {
             let fence = writer
                 .claim(&invocation.id, &worker, 60_000)

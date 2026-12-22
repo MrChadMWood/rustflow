@@ -6,7 +6,7 @@ pub(super) const RUN_PREFIX: &str = "mapped-run-v1:";
 
 const CLAIM_ROW: &str = "origin_required = 1 AND executable_origin IS NULL
     AND scope_count = 1 AND retry_safe = 0 AND predecessors = '[]'
-    AND placement IS NULL AND deadline_at_ms IS NULL
+    AND deadline_at_ms IS NULL
     AND retry_delay_ms IS NULL AND retry_max IS NULL AND retry_exponential IS NULL
     AND required_outputs IS NULL AND preview_materialization_assets IS NULL
     AND capture_contract IS NULL AND consumption_contract IS NULL
@@ -200,8 +200,8 @@ mod binding {
                 }
 
                 Self::prepare_bound_submission(
-                    &invocation, None, &[], Some(&checked.writes), None,
-                    Some(placement::CompletionPin::MappedAdmission),
+                    &invocation, &[], Some(&checked.writes), None,
+                    Some(submission::CompletionPin::MappedAdmission),
                 )?(tx, deployment)?;
                 // The common declaration is already present, but invisible
                 // outside this transaction. Any refusal rolls it back with

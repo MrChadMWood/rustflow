@@ -11,7 +11,6 @@ use std::{
     thread,
 };
 
-mod placement;
 mod scale;
 
 fn task(name: &str) -> Invocation {
@@ -393,19 +392,6 @@ fn atomic_plan_requires_preview_pins_and_unconfigured_empty_storage() {
         store.ready(None, READY_PAGE).unwrap().ready,
         std::slice::from_ref(&other_run.id)
     );
-
-    let mut placed =
-        SqliteTaskStore::initialize(&scratch.path().join("placed.db"), NAMESPACE).unwrap();
-    let policy = PolicySnapshot {
-        tasks: [target.id.task.clone()].into(),
-        ..PolicySnapshot::default()
-    };
-    placed.activate_placement(None, &policy).unwrap();
-    assert!(matches!(
-        placed.submit_local_preview_plan(&[root(&target)]),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    assert_eq!(placed.ready(None, READY_PAGE).unwrap().scanned, 0);
 }
 
 #[test]

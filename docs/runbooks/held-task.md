@@ -268,7 +268,6 @@ for the `--postgres-socket` form.
 
 - None of these commands stops a process that is still running, or checks the
   destination for you.
-- `once=` applies to tasks that pass plain values (no `--artifact-root`) and
-  run without worker placement. It cannot be combined with `loss_policy`,
+- `once=` applies to tasks that pass plain values (no `--artifact-root`). It cannot be combined with `loss_policy`,
   deadlines or checkpoint deferral.
 - The hold belongs to the database. Keep one database per protected target.

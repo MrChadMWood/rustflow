@@ -14,8 +14,8 @@ use flow_model::{
     },
 };
 use flow_store_postgres::{
-    CatalogTaskCut, Error, PostgresTasks, TaskPlacement, TriggerCursor, TriggerEvaluation,
-    TriggerRequest, TriggerRun,
+    CatalogTaskCut, Error, PostgresTasks, TriggerCursor, TriggerEvaluation, TriggerRequest,
+    TriggerRun,
 };
 use postgres::{Client, Config, NoTls};
 
@@ -1194,15 +1194,9 @@ fn schedule_restarts_replays_and_finishes_without_runnable_work() {
         Err(Error::Rejected(Rejection::Conflict))
     ));
     let invocation = cut.invocation(&run.id).unwrap();
-    let placement = TaskPlacement {
-        runtime: None,
-        task: cut.task,
-        capabilities: Default::default(),
-    };
     for submission in [
         store.submit(&invocation),
-        store.submit_placed(&invocation, &placement),
-        store.submit_after(&invocation, Some(&placement), &[]),
+        store.submit_after(&invocation, &[]),
     ] {
         assert!(matches!(
             submission,

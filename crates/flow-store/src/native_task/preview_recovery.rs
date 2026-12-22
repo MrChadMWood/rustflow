@@ -23,7 +23,7 @@ use flow_model::{
 use std::{io, path::PathBuf, time::Instant};
 
 mod checkpoint_history;
-mod placed_objects;
+mod object_graph;
 
 impl SqliteTaskStore {
     /// Resolve one stock manual or scheduled landing for byte repair.
@@ -276,11 +276,6 @@ pub(super) fn validate_inactive_attested_capture_metadata(
 
 fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
     validate_preview_schema(conn)?;
-    // A configured object-input checkpoint grants no passive-copy authority,
-    // including before the first segment has written its checkpoint.
-    if ordinary_deferral::placed_root(conn)?.is_some() && predecessors::object_graph(conn)? {
-        return Err(CommandError::Format);
-    }
     if campaign_history::present(conn)? {
         let references = campaign_history::validate_history(conn, deployment)?;
         restore::validate_campaign_preview_history(conn)?;
@@ -309,12 +304,9 @@ fn validate_existing_preview(
         checkpoint_history::read(conn, deployment)?;
         return Ok(Vec::new());
     }
-    if let Some((installed, head)) = super::preview_placement::mode(conn)? {
-        return placed_objects::validate(conn, deployment, Some((&installed, head)));
-    }
     if predecessors::object_graph(conn)? {
         if read_link(conn)?.is_none() {
-            return placed_objects::validate(conn, deployment, None);
+            return object_graph::validate(conn, deployment);
         }
         return validate_linked_named_graph(conn, deployment);
     }
@@ -427,11 +419,8 @@ fn read_stock_named_graph(
     deployment: &Deployment,
 ) -> Result<(Vec<super::local_preview::TaskSnapshot>, Vec<ArtifactRef>)> {
     require(deployment.namespace == NAMESPACE)?;
-    let placement = preview_placement::mode(conn)?;
-    if placement.is_none() {
-        require(preview_retry::unconfigured_route(conn)?)?;
-    }
-    let (revision, tasks) = SqliteTaskStore::read_local_preview(conn)?;
+    require(preview_retry::unconfigured_route(conn)?)?;
+    let (_, tasks) = SqliteTaskStore::read_local_preview(conn)?;
     // StockNamedSucceeded requires the sealed plan, a complete pinned bundle,
     // and verification of each retained consumer link when a receipt exists.
     let producer = tasks
@@ -445,35 +434,17 @@ fn read_stock_named_graph(
         return Err(Rejection::Conflict.into());
     };
     require(flow_model::result_bundle::NamedReturnContract::is_builtin_pair(contract.slots()))?;
-    let mut cancelled = 0;
     for consumer in tasks.iter().filter(|row| row.name != producer.name) {
         match &consumer.state {
             TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary() => {}
             // Never dispatched. It can run only after deliberate activation.
             TaskState::Queued => {}
-            TaskState::Cancelled if placement.is_some() => cancelled += 1,
             _ => return Err(Rejection::Conflict.into()),
         }
     }
-    require(cancelled == 0 || (cancelled == 1 && tasks.len() == 3))?;
-    if let Some((installed, head)) = &placement {
-        require(revision.as_deref() == Some(installed.graph_revision.as_str()))?;
-        let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_objects::validate_admissions(conn, &names, &installed.graph_revision, *head)?;
-    }
-    check_settled_stock_named_metadata(conn, deployment, placement.is_some(), true)?;
+    check_settled_stock_named_metadata(conn, deployment, true)?;
     let references = bundle.artifacts().cloned().collect();
     Ok((tasks, references))
-}
-
-pub(super) fn read_inactive_placed_named_history(
-    conn: &Connection,
-    deployment: &Deployment,
-) -> Result<Vec<super::local_preview::TaskSnapshot>> {
-    require_inactive(conn, deployment, &deployment.incarnation)?;
-    validate_preview_schema(conn)?;
-    require(preview_placement::mode(conn)?.is_some())?;
-    Ok(read_stock_named_graph(conn, deployment)?.0)
 }
 
 /// Checks shared by stock named passive copy and selected source planning
@@ -482,22 +453,21 @@ pub(super) fn validate_settled_stock_named_metadata(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<()> {
-    check_settled_stock_named_metadata(conn, deployment, false, false)
+    check_settled_stock_named_metadata(conn, deployment, false)
 }
 
 fn check_settled_stock_named_metadata(
     conn: &Connection,
     deployment: &Deployment,
-    placed: bool,
     restorable: bool,
 ) -> Result<()> {
-    // Only a placed cancellation, or (for a recovery cut) a queued task that
-    // was never dispatched, may be at epoch zero. A recovery cut may span
+    // Only a queued task that was never dispatched (for a recovery cut) may
+    // be at epoch zero. A recovery cut may span
     // earlier restore activations; selected source planning keeps its single
     // original authority. The native history scan below ties every attempt
     // and acceptance to its invocation epoch and recorded incarnation.
     require(conn.query_row(
-        "SELECT CASE WHEN ?3 THEN EXISTS (SELECT 1 FROM deployment_history WHERE incarnation = ?1)
+        "SELECT CASE WHEN ?2 THEN EXISTS (SELECT 1 FROM deployment_history WHERE incarnation = ?1)
                 ELSE (SELECT count(*) FROM deployment_history) = 1
                     AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
                     AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
@@ -505,18 +475,17 @@ fn check_settled_stock_named_metadata(
             AND NOT EXISTS (SELECT 1 FROM preview_environment)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM invocation
-                WHERE NOT (epoch = 1 OR (?2 AND state = 'cancelled' AND epoch = 0)
-                    OR (?3 AND state = 'ready' AND epoch = 0)))
+                WHERE NOT (epoch = 1 OR (?2 AND state = 'ready' AND epoch = 0)))
             AND NOT EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1
                 OR NOT EXISTS (SELECT 1 FROM deployment_history h WHERE h.incarnation = attempt.deployment)
                 OR state <> 'accepted' OR deadline <= 0 OR named_input IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
                 WHERE a.commit_id <> 'local:' || t.id
                     OR (a.named_input IS NOT NULL) = a.named_bundle)",
-        params![&deployment.incarnation, placed, restorable],
+        params![&deployment.incarnation, restorable],
         |row| row.get::<_, bool>(0),
     )?)?;
-    check_ordinary_graph(conn, placed, false, true)?;
+    check_ordinary_graph(conn, false, true)?;
     restore::validate_stock_named_history(conn)
 }
 
@@ -702,26 +671,18 @@ pub(super) fn require_settled_checked_order(
 pub(super) fn read_unconfigured_graph(
     conn: &Connection,
 ) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
-    read_ordinary_graph(conn, false)
-}
-
-fn read_ordinary_graph(
-    conn: &Connection,
-    placed: bool,
-) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
-    check_ordinary_graph(conn, placed, false, false)?;
+    check_ordinary_graph(conn, false, false)?;
     SqliteTaskStore::read_local_preview(conn)
 }
 
 pub(super) fn check_ordinary_graph(
     conn: &Connection,
-    placed: bool,
     checkpoint: bool,
     stock_named: bool,
 ) -> Result<()> {
     let invalid: bool = conn.query_row(
         include_str!("preview_recovery.sql"),
-        params![placed, checkpoint, stock_named],
+        params![checkpoint, stock_named],
         |row| row.get(0),
     )?;
     if invalid {

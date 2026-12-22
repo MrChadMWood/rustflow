@@ -87,10 +87,10 @@ fn read_landings(conn: &Connection, deployment: &Deployment) -> Result<Vec<Accep
                     AND a.commit_id = (?2 || ':' || i.revision) AND i.inputs = a.digest
                     AND i.state = 'accepted' AND t.state = 'accepted'
                     AND i.retry_safe = 0 AND i.retry_delay_ms IS NULL
-                    AND i.predecessors = '[]' AND i.placement IS NULL
+                    AND i.predecessors = '[]'
                     AND i.protected_binding IS NULL
                    AND t.epoch = 1 AND t.deployment = ?4 AND t.deadline > 0
-                   AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+                   AND t.dispatch_gate IS NULL
                    AND w.logical_id = 'local-inbox-capture'
                    AND a.succeeded = 1 AND a.captured = 1 AND a.reconciled = 0
                    AND a.consumption IS NULL AND a.cutoff_accepted_at_ms IS NULL

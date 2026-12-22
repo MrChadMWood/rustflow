@@ -123,7 +123,7 @@ impl SqliteTaskStore {
                 Self::prepare_campaign_apply_submission(
                     &plan.invocation,
                     plan.admission.writes(),
-                    placement::CompletionPin::ProtectedConsumption {
+                    submission::CompletionPin::ProtectedConsumption {
                         binding: &binding,
                         contract: &plan.invocation.output_contract,
                         intent: &intent,

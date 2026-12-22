@@ -31,8 +31,7 @@ has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
 for a failure, its `failure` class and redacted `failure_message`. An accepted
 scalar appears in `value`, including JSON `null` when a task returned `None`.
 The exact shape is in the repository's `docs/formats/local-preview-native.md`.
-Plans that use a feature the execution engine does not run yet (artifact roots,
-placement, assets, once and others) keep the earlier report, whose tasks have a
+Plans that use a feature the execution engine does not run yet (artifact roots, assets, once and others) keep the earlier report, whose tasks have a
 `status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`).
 
 `flow run` and `flow resume` exit `0` when every task succeeded, `1` when the
@@ -231,8 +230,7 @@ back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 The same descriptors are available in
 [task YAML](yaml-dag-details.md#pass-a-json-result-by-name); keep
 both original authoring files for exact resume. Pickle and packaged custom
-codecs use local SQLite with or without placement, or dedicated local
-PostgreSQL with placement (including owned domains). Use the same private
+codecs use local SQLite. Use the same private
 artifact root for run and resume.
 
 On this SQLite route, add [an explicit retry policy](retry-details.md) to
@@ -250,8 +248,7 @@ and `deadline_at_ms` cutoffs in one plan, beside classified retries and
 `--max-attempts 1`. A retried attempt that commits its object is accepted in
 one transaction under the task's cutoff; a task that reaches its cutoff
 unaccepted is never retried and never settles a join. PostgreSQL does not
-combine a cutoff and a retry on the same task. Placement, linked rerun or
-resume and named outputs keep refusing joins and cutoffs on object plans. The [PostgreSQL preview](postgres-preview.md) runs the same
+combine a cutoff and a retry on the same task. Linked rerun or resume and named outputs keep refusing joins and cutoffs on object plans. The [PostgreSQL preview](postgres-preview.md) runs the same
 built-in JSON, trusted pickle and packaged custom codecs with local artifact
 storage on `run` and `resume`.
 Unconfigured built-in JSON plans, with or without classified retries, can use
@@ -312,7 +309,7 @@ template digest and callable, original successful producer receipt, and `childre
 as a key-to-task-ID map (`null` until sealed). The `tasks` map reports outcomes
 under those IDs. Inspection does not decode or expose the argument rows.
 This route covers one producer and one leaf template; YAML, linked and selected
-reuse, passive restore, configured placement, PostgreSQL, collection tasks and
+reuse, passive restore, PostgreSQL, collection tasks and
 nested expansion are outside this route.
 
 ### Run a control join after a known failure
@@ -335,7 +332,7 @@ resume preserves the rule and accepted receipts.
 
 The join itself cannot declare inputs, retries, or assets. The preview refuses
 other trigger rules and does not combine `all_done` with artifact mode,
-configured placement, materialization, or linked rerun or resume. A scalar
+materialization, or linked rerun or resume. A scalar
 plan does not combine `all_done` with deadlines anywhere in the plan. In a
 managed-object plan a parent's accepted object or a definitive body or object
 stage failure (input read, decode, encode, output write, size limit) settles
@@ -433,8 +430,7 @@ and [deliberate activation](recovery.md#activate-a-restored-cut).
 Use [`artifact-restore --slot`](rerun-details.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 A pair containing a custom codec supports unconfigured SQLite run, exact
-resume and metadata-only inspection. Configured placement, PostgreSQL, linked
-reuse, passive copy and slot restore are outside this custom route.
+resume and metadata-only inspection. PostgreSQL, linked reuse, passive copy and slot restore are outside this custom route.
 On [dedicated Unix-socket PostgreSQL](postgres-preview.md), use `--postgres`
 instead of `--db` (or `postgres=True` in the SDK), with a fresh dedicated
 database for `run` and the same trusted local artifact root. Use one or two
@@ -445,5 +441,5 @@ metadata-only `inspect`. After the producer succeeds and each consumer has
 succeeded or was never dispatched, a pair or fanout supports
 [passive copy and validation](recovery.md#passive-copy-of-settled-postgresql-named-json)
 and [deliberate activation](recovery.md#activate-a-restored-cut).
-Placement, linked selection, and shared workers or storage are outside this
+Linked selection and shared workers or storage are outside this
 PostgreSQL route.

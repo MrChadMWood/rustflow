@@ -86,10 +86,10 @@ _LIMITS = {
     "artifact_bytes": 2048,
     "asset_checks": 16,
     "assets_per_task": 16,
+    "codec_source_files": 4096,
     "keyed_child_bytes": 1048576,
     "materialization_assets": 4,
     "once_scopes": 8,
-    "placed_codec_source_files": 4096,
     "plan_assets": 64,
     "plan_source_bytes": 8388608,
     "plan_tasks_ceiling": 100000,
@@ -151,8 +151,8 @@ _ONCE_VALUE_ERROR = (
 )
 _ONCE_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
-_PLACED_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom codec package"
-_PLACED_CODEC_SOURCE_FILES = _LIMITS["placed_codec_source_files"]
+_CODEC_ORIGIN_ERROR = "execution requires the compatible installed custom codec package"
+_CODEC_SOURCE_FILES = _LIMITS["codec_source_files"]
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = (
     "pending", "in_flight", "retry_waiting", "held", "failed", "succeeded",
@@ -443,7 +443,7 @@ def task(
     may declare assets or ``all_done``, and for an unconfigured managed-object
     plan with a private artifact root (or a PostgreSQL object store) on run,
     ``max_attempts`` run and resume, where cutoffs, ``all_done`` joins and
-    retries can share the plan (no placement or assets). PostgreSQL does not allow a deadline
+    retries can share the plan (no assets). PostgreSQL does not allow a deadline
     and classified retry on the same task. On SQLite, a retry retains its
     original eligibility and cannot run at or after the deadline. Work that
     expires before admission reports ``deadline_expired``; an interrupted
@@ -486,7 +486,7 @@ def task(
 
     Set ``record_assets=True`` to record the declared keys (one to sixteen) as
     this task's outputs on ``flow run`` and ``resume`` with an artifact root
-    (fresh and unconfigured: no placement, object store, retry, loss policy,
+    (fresh: no object store, retry, loss policy,
     deadline, trigger rule, ``output_codec``, ``outputs`` or ``once``). The
     task returns bytes (one key), a dict of keys to bytes, or an
     ``AssetResult``; up to 2 KiB in total. All declared keys are required
@@ -2996,10 +2996,10 @@ def _pinned_codec_modules(tasks):
     })
 
 
-def _placed_codec_origins(modules, *, snapshot=None):
+def _codec_origins(modules, *, snapshot=None):
     """Pin wheel-owned Python sources without imports; optionally retain the hashed bytes."""
     if not sys.flags.isolated:
-        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        raise ValueError(_CODEC_ORIGIN_ERROR)
     result = []
     for module in modules:
         sources = []
@@ -3009,10 +3009,10 @@ def _placed_codec_origins(modules, *, snapshot=None):
             name = ".".join(components[:depth])
             spec = PathFinder.find_spec(name, search)
             if spec is None or not isinstance(spec.loader, SourceFileLoader):
-                raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+                raise ValueError(_CODEC_ORIGIN_ERROR)
             source = Path(spec.origin).resolve(strict=True)
             if not source.is_file() or (depth < len(components) and not spec.submodule_search_locations):
-                raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+                raise ValueError(_CODEC_ORIGIN_ERROR)
             sources.append(source)
             search = spec.submodule_search_locations
 
@@ -3026,13 +3026,13 @@ def _placed_codec_origins(modules, *, snapshot=None):
             if required.issubset(record.as_posix() for record in records):
                 owners.append((dist, records))
         if len(owners) != 1:
-            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            raise ValueError(_CODEC_ORIGIN_ERROR)
         dist, records = owners[0]
-        result.append([module, _placed_codec_wheel_pin(root, dist, records, snapshot)])
+        result.append([module, _codec_wheel_pin(root, dist, records, snapshot)])
     return result
 
 
-def _placed_codec_wheel_pin(root, dist, records, snapshot):
+def _codec_wheel_pin(root, dist, records, snapshot):
     wheel = (dist.read_text("WHEEL") or "").splitlines()
     tags = [line for line in wheel if line.startswith("Tag: ")]
     if (
@@ -3040,55 +3040,55 @@ def _placed_codec_wheel_pin(root, dist, records, snapshot):
         or any(not tag.endswith("-none-any") for tag in tags)
         or not dist.metadata["Name"] or not dist.version
     ):
-        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        raise ValueError(_CODEC_ORIGIN_ERROR)
     sources = []
     for record in records:
         if (not record.parts or record.is_absolute() or ".." in record.parts or "__pycache__" in record.parts
                 or record.parts[0].endswith(".dist-info")):
             continue
         if record.suffix in (".pyc", ".pyo", ".pth", ".so", ".pyd"):
-            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            raise ValueError(_CODEC_ORIGIN_ERROR)
         if record.suffix == ".py":
             sources.append(record)
-    if not 1 <= len(sources) <= _PLACED_CODEC_SOURCE_FILES or len(sources) != len(set(sources)):
-        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
-    pin = sha256(b"rustflow/placed-codec-origin/v1\0" + _encode([dist.metadata["Name"], dist.version]))
+    if not 1 <= len(sources) <= _CODEC_SOURCE_FILES or len(sources) != len(set(sources)):
+        raise ValueError(_CODEC_ORIGIN_ERROR)
+    pin = sha256(b"rustflow/codec-origin/v1\0" + _encode([dist.metadata["Name"], dist.version]))
     remaining = _OBJECT_BYTES
     for record in sorted(sources):
         source = root / record
         recorded = record.hash
         if (source.resolve(strict=True) != source or not source.is_file()
                 or recorded is None or recorded.mode != "sha256"):
-            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            raise ValueError(_CODEC_ORIGIN_ERROR)
         digest = sha256()
         verified = io.BytesIO() if snapshot is not None else None
         with source.open("rb") as stream:
             while data := stream.read(min(remaining + 1, 128 * 1024)):
                 remaining -= len(data)
                 if remaining < 0:
-                    raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+                    raise ValueError(_CODEC_ORIGIN_ERROR)
                 digest.update(data)
                 if verified is not None:
                     verified.write(data)
         if recorded.value != urlsafe_b64encode(digest.digest()).rstrip(b"=").decode("ascii"):
-            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            raise ValueError(_CODEC_ORIGIN_ERROR)
         pin.update(b"\0" + _encode([record.as_posix(), digest.hexdigest()]))
         if verified is not None:
             snapshot[record] = (source, verified.getvalue())
     return f"sha256:{pin.hexdigest()}"
 
 
-def _probe_placed_codec_origins(modules):
+def _probe_codec_origins(modules):
     try:
         result = subprocess.run(
             [_python_args()[1], "-I", "-c",
-             "import json, sys; from flow_sdk.local import _placed_codec_origins; "
-             "print(json.dumps(_placed_codec_origins(sys.argv[1:])))", *modules],
+             "import json, sys; from flow_sdk.local import _codec_origins; "
+             "print(json.dumps(_codec_origins(sys.argv[1:])))", *modules],
             stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5,
         )
         return _decode(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR) from None
+        raise ValueError(_CODEC_ORIGIN_ERROR) from None
 
 
 class PlanRefused(ValueError, LocalCommandError):
@@ -3290,7 +3290,7 @@ def _execution_request(
     # Which plans pin installed custom-codec origins is part of the frame.
     pinned = (command in ("run", "resume") and postgres and storage) or (named and not postgres)
     if pinned and (modules := _pinned_codec_modules(plan["tasks"])):
-        plan["codec_origins"] = _probe_placed_codec_origins(modules)
+        plan["codec_origins"] = _probe_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
     if repair_source is not None:
@@ -5309,7 +5309,7 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot
     ``artifact`` reference. A configured task with built-in JSON v1 on either
     backend or trusted pickle v1 on SQLite returns ``object`` containing its
     retained ``artifact`` and ``codec``. The engine verifies and restores those
-    bytes without decoding them or changing placement. For a stock named
+    bytes without decoding them. For a stock named
     producer, pass the exact ``slot``. PostgreSQL supports built-in JSON v1
     slots on a dedicated same-host PostgreSQL. The report includes ``slot``
     and ``object`` for that slot; sibling bytes are not read or restored.
@@ -5847,7 +5847,7 @@ _APPROVED_RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 _APPROVED_PLAN_LIMIT = 8
 _APPROVED_SCOPE_ERROR = (
     "approved runs support inline scalar Python or YAML tasks with Hold or "
-    "retry_safe loss policy; no retry, deadline, checkpoint, hook, asset, object or placement"
+    "retry_safe loss policy; no retry, deadline, checkpoint, hook, asset or object"
 )
 
 

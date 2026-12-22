@@ -162,17 +162,16 @@ pub(crate) fn insert_scheduled(
     let pin = capture.contract_digest().ok_or(Rejection::Invalid)?;
     let written = if invocation.output_contract == batch.digest() {
         let writes = batch.writes(namespace).map_err(|_| Rejection::Invalid)?;
-        placement::submit_bound_in(
+        submission::submit_bound_in(
             tx,
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&batch.canonical_json()),
-            Some(placement::CompletionPin::Capture(&pin)),
+            Some(submission::CompletionPin::Capture(&pin)),
         )?
     } else {
-        placement::submit_bound_in(tx, invocation, None, &[], None, None, None)?
+        submission::submit_bound_in(tx, invocation, &[], None, None, None)?
     };
     validate(written)
 }
@@ -294,7 +293,6 @@ fn validate_pins(
                 || invocation.id.stock_ordinary_orders_predecessor() == Some(predecessor.revision))
             && invocation.loss_policy == LossPolicy::Hold
             && invocation.inputs == owned_orders_inputs(predecessor, capture)?
-            && stored.placement.is_none()
             && stored.predecessors.is_empty()
             && !stored.protected
             && !stored.gated_dispatch

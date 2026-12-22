@@ -67,8 +67,7 @@ impl PostgresTasks {
         client: Client,
         plan: &PreviewMaterialization,
     ) -> Result<Self, Error> {
-        Self::initialize_materialization_graph(client, plan, None, None, None)
-            .map(|(store, _)| store)
+        Self::initialize_materialization_graph(client, plan, None, None)
     }
 
     /// Initialize a standalone all-required batch of 2–4 outputs with an
@@ -80,75 +79,7 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         retry: RetryPolicy,
     ) -> Result<Self, Error> {
-        Self::initialize_materialization_graph(client, plan, None, None, Some(retry))
-            .map(|(store, _)| store)
-    }
-
-    /// Atomically initialize one standalone all-required producer bound to a
-    /// fresh placement policy. The producer is one indivisible task whose
-    /// binding covers every output. The snapshot names logical slots, which
-    /// this transaction registers as fresh worker incarnations before
-    /// activating revision 1; native claim then enforces it and a denied
-    /// worker takes no attempt. Returns the revision and incarnations.
-    /// No replacement, selection, mixed, completed-empty or graph route.
-    pub fn initialize_placed_preview_materialization(
-        client: Client,
-        plan: &PreviewMaterialization,
-        binding: &TaskPlacement,
-        snapshot: &PolicySnapshot,
-    ) -> Result<(Self, i64, BTreeMap<String, String>), Error> {
-        Self::initialize_placed_preview_materialization_with(client, plan, binding, snapshot, None)
-    }
-
-    /// The placed standalone batch with the staging retry policy of
-    /// [`Self::initialize_preview_materialization_with_retry`].
-    pub fn initialize_placed_preview_materialization_with_retry(
-        client: Client,
-        plan: &PreviewMaterialization,
-        binding: &TaskPlacement,
-        snapshot: &PolicySnapshot,
-        retry: RetryPolicy,
-    ) -> Result<(Self, i64, BTreeMap<String, String>), Error> {
-        Self::initialize_placed_preview_materialization_with(
-            client,
-            plan,
-            binding,
-            snapshot,
-            Some(retry),
-        )
-    }
-
-    fn initialize_placed_preview_materialization_with(
-        client: Client,
-        plan: &PreviewMaterialization,
-        binding: &TaskPlacement,
-        snapshot: &PolicySnapshot,
-        retry: Option<RetryPolicy>,
-    ) -> Result<(Self, i64, BTreeMap<String, String>), Error> {
-        let id = &plan.invocation.id;
-        validate(
-            !plan.is_completed_empty()
-                && plan.selection().is_none()
-                && plan.mixed_empty_asset().is_none()
-                && binding.task == id.task
-                && snapshot.tasks.len() == 1
-                && snapshot.tasks.contains(&id.task)
-                && snapshot
-                    .workers
-                    .iter()
-                    .all(|(slot, facts)| slot == &facts.slot),
-        )?;
-        snapshot.verify_offline_definitions(&plan.invocation.definition)?;
-        let bytes = binding.encode_for_submit()?;
-        let (store, placed) = Self::initialize_materialization_graph(
-            client,
-            plan,
-            None,
-            Some((&bytes, snapshot)),
-            retry,
-        )?;
-        let (revision, incarnations) = placed.ok_or(Error::Invariant)?;
-        Ok((store, revision, incarnations))
+        Self::initialize_materialization_graph(client, plan, None, Some(retry))
     }
 
     /// Atomically install one required-output producer and up to three
@@ -167,9 +98,7 @@ impl PostgresTasks {
                 MaterializationGraphPlan::Shared(RetainedMaterializationDag::Root(dag)),
             )),
             None,
-            None,
         )
-        .map(|(store, _)| store)
     }
 
     /// Atomically install a scalar prerequisite, a required-output producer
@@ -190,9 +119,7 @@ impl PostgresTasks {
                 MaterializationGraphPlan::Shared(dag),
             )),
             None,
-            None,
         )
-        .map(|(store, _)| store)
     }
 
     /// Atomically install a required-output producer gated on one exact scalar or
@@ -213,9 +140,7 @@ impl PostgresTasks {
             plan,
             Some(InstalledMaterializationGraphPlan::Shared(dag)),
             None,
-            None,
         )
-        .map(|(store, _)| store)
     }
 
     /// Atomically install two scalar roots, a producer gated on both exact
@@ -229,8 +154,7 @@ impl PostgresTasks {
     ) -> Result<Self, Error> {
         let dag = InstalledMaterializationGraphPlan::two_scalar(plan, roots, followers)
             .map_err(|_| Rejection::Invalid)?;
-        Self::initialize_materialization_graph(client, plan, Some(dag), None, None)
-            .map(|(store, _)| store)
+        Self::initialize_materialization_graph(client, plan, Some(dag), None)
     }
 
     /// Atomically install the single required asset and its two named scalar
@@ -242,25 +166,21 @@ impl PostgresTasks {
     ) -> Result<Self, Error> {
         let dag = InstalledMaterializationGraphPlan::dependent(plan, chain)
             .map_err(|_| Rejection::Invalid)?;
-        Self::initialize_materialization_graph(client, plan, Some(dag), None, None)
-            .map(|(store, _)| store)
+        Self::initialize_materialization_graph(client, plan, Some(dag), None)
     }
 
-    #[allow(clippy::type_complexity, reason = "private initialization result")]
     fn initialize_materialization_graph(
         mut client: Client,
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
-        placed: Option<(&[u8], &PolicySnapshot)>,
         retry: Option<RetryPolicy>,
-    ) -> Result<(Self, Option<(i64, BTreeMap<String, String>)>), Error> {
+    ) -> Result<Self, Error> {
         validate(retry.is_none_or(|policy| dag.is_none() && plan.supports_staging_retry(policy)))?;
         validate(
-            (dag.is_none() && placed.is_none())
+            dag.is_none()
                 || (!plan.is_completed_empty()
                     && plan.selection().is_none()
-                    && plan.mixed_empty_asset().is_none()
-                    && (dag.is_none() || placed.is_none())),
+                    && plan.mixed_empty_asset().is_none()),
         )?;
         let id = &plan.invocation.id;
         let expected = if plan.is_completed_empty() {
@@ -316,14 +236,13 @@ impl PostgresTasks {
                 submit_ordinary(&mut tx, &invocation, after)?;
             }
         }
-        if !placement::submit_bound_in(
+        if !submission::submit_bound_in(
             &mut tx,
             &producer,
-            placed.map(|(bytes, _)| bytes),
             producer_after,
             Some(&writes),
             Some(&contract),
-            retry.map(|policy| placement::CompletionPin::PreviewRetry(Some(policy))),
+            retry.map(|policy| submission::CompletionPin::PreviewRetry(Some(policy))),
         )? {
             return Err(Error::Invariant);
         }
@@ -337,47 +256,13 @@ impl PostgresTasks {
              VALUES ($1, $2, $3, $4, $5)",
             &[&deployment.incarnation, &id.revision, &id.task, &expected.assets(), &canonical],
         )?;
-        let placed = match placed {
-            None => None,
-            Some((_, snapshot)) => {
-                // Not an installed ordinary preview: no replacement route.
-                let head = placement::lock_head_state(&mut tx, true)?;
-                if head.revision.is_some() || head.installed_preview || head.owned_domains {
-                    return Err(Error::Invariant);
-                }
-                let mut policy = snapshot.clone();
-                policy.workers.clear();
-                let mut incarnations = BTreeMap::new();
-                for (index, (slot, facts)) in snapshot.workers.iter().enumerate() {
-                    let incarnation = register_worker_in(
-                        &mut tx,
-                        &deployment,
-                        slot,
-                        snapshot.registration_runtimes.get(slot),
-                        &flow_model::native_lifecycle::WorkerHost::detect_slot(
-                            index,
-                            snapshot.workers.len(),
-                        ),
-                    )?;
-                    policy.workers.insert(incarnation.clone(), facts.clone());
-                    incarnations.insert(slot.clone(), incarnation);
-                }
-                let bytes = policy.encode_for_activation()?;
-                let revision =
-                    placement::publish_locked(&mut tx, &deployment, None, &policy, &bytes, false)?;
-                Some((revision, incarnations))
-            }
-        };
         tx.commit()?;
-        Ok((
-            Self {
-                client: RefCell::new(client),
-                deployment,
-                object_storage: Default::default(),
-                report: Default::default(),
-            },
-            placed,
-        ))
+        Ok(Self {
+            client: RefCell::new(client),
+            deployment,
+            object_storage: Default::default(),
+            report: Default::default(),
+        })
     }
 
     /// Take the fresh, one-shot claim. Ordinary discovery and claim do not
@@ -412,9 +297,8 @@ impl PostgresTasks {
             if fence.deployment != self.deployment {
                 return Err(Rejection::Stale.into());
             }
-            let head = placement::lock_head_state(tx, false)?;
             let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-            let graph = read_graph(tx, &self.deployment, &head)?;
+            let graph = read_graph(tx, &self.deployment)?;
             if graph.dag.is_some() || graph.binding(id)?.1 != Role::Producer {
                 return Err(Rejection::Conflict.into());
             }
@@ -479,9 +363,8 @@ impl PostgresTasks {
             if fence.deployment != self.deployment {
                 return Err(Rejection::Stale.into());
             }
-            let head = placement::lock_head_state(tx, false)?;
             let invocation = lock_invocation(tx, id)?;
-            if verify_route(tx, &self.deployment, id, &head)? != role {
+            if verify_route(tx, &self.deployment, id)? != role {
                 return Err(Rejection::Conflict.into());
             }
             let (attempt, _) = active_fence(tx, invocation.as_ref(), fence)?;
@@ -550,8 +433,7 @@ impl PostgresTasks {
         )?;
         let outputs = preview_outputs(bundle).ok_or(Rejection::Invalid)?;
         self.inspect(|tx| {
-            let head = placement::read_head_state(tx)?;
-            let graph = read_graph(tx, &self.deployment, &head)?;
+            let graph = read_graph(tx, &self.deployment)?;
             if graph.binding(&completion.fence.invocation)?.1 != Role::Producer {
                 return Err(Rejection::Conflict.into());
             }
@@ -664,8 +546,7 @@ fn inspect_snapshot<T>(
         incarnation: row.try_get(0)?,
     };
     let active = row.try_get(1)?;
-    let head = placement::read_head_state(&mut tx)?;
-    let graph = read_graph(&mut tx, &deployment, &head)?;
+    let graph = read_graph(&mut tx, &deployment)?;
     let result = read(&mut tx, &deployment, &graph, active)?;
     tx.commit()?;
     Ok(result)
@@ -690,8 +571,7 @@ pub(super) fn catalog_materialization_reports(
     if marked.is_none() {
         return Err(Rejection::Conflict.into());
     }
-    let head = placement::read_head_state(tx)?;
-    let graph = read_graph(tx, deployment, &head)?;
+    let graph = read_graph(tx, deployment)?;
     assets
         .iter()
         .map(|asset| inspect(tx, deployment, &graph, asset, true))
@@ -717,8 +597,7 @@ pub(super) fn catalog_dag_reports(
         return Ok(None);
     }
     local_preview::require_preview_server(tx)?;
-    let head = placement::read_head_state(tx)?;
-    let graph = match read_graph(tx, deployment, &head) {
+    let graph = match read_graph(tx, deployment) {
         Ok(graph) => graph,
         Err(Error::Rejected(_)) => return Ok(None),
         Err(error) => return Err(error),
@@ -813,7 +692,7 @@ fn submit_ordinary(
     invocation: &Invocation,
     after: &[String],
 ) -> Result<(), Error> {
-    if !placement::submit_bound_in(tx, invocation, None, after, None, None, None)? {
+    if !submission::submit_bound_in(tx, invocation, after, None, None, None)? {
         return Err(Error::Invariant);
     }
     Ok(())
@@ -841,8 +720,6 @@ pub(super) fn has_route(tx: &mut impl TransactionSql) -> Result<bool, Error> {
 
 struct Graph {
     plan: PreviewMaterialization,
-    /// The sole policy revision of a placed standalone all-required producer.
-    placement_revision: Option<i64>,
     producer: LockedInvocation,
     ordinary: Vec<(LockedInvocation, Role)>,
     dag: Option<InstalledMaterializationGraphPlan>,
@@ -909,9 +786,8 @@ pub(super) fn verify_route(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
-    head: &placement::Head,
 ) -> Result<Role, Error> {
-    let graph = read_graph(tx, deployment, head)?;
+    let graph = read_graph(tx, deployment)?;
     let role = graph.binding(id)?.1;
     graph.validate_standalone_authority(tx, deployment)?;
     Ok(role)
@@ -921,10 +797,9 @@ pub(super) fn verify_mixed_request(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
-    head: &placement::Head,
     bundle: &ResultBundle,
 ) -> Result<(), Error> {
-    let graph = read_graph(tx, deployment, head)?;
+    let graph = read_graph(tx, deployment)?;
     if graph.binding(id)?.1 != Role::MixedProducer
         || mixed_reference(bundle).is_none()
         || !graph
@@ -943,13 +818,12 @@ pub(super) fn claim_predecessors(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
-    head: &placement::Head,
 ) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
     let id = &invocation.invocation.id;
     // Read acceptance first: under READ COMMITTED, reading the root invocation
     // first could see it in flight and then observe its newly committed receipt.
     let evidence = predecessors::successful(tx, id, &invocation.predecessors)?;
-    let graph = read_graph(tx, deployment, head)?;
+    let graph = read_graph(tx, deployment)?;
     let (bound, _) = graph.binding(id)?;
     if bound.predecessors != invocation.predecessors {
         return Err(Error::Invariant);
@@ -990,11 +864,10 @@ pub(super) fn verify_bundle(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     id: &InvocationId,
-    head: &placement::Head,
     commit: &str,
     bundle: &ResultBundle,
 ) -> Result<(), Error> {
-    let graph = read_graph(tx, deployment, head)?;
+    let graph = read_graph(tx, deployment)?;
     let (invocation, role) = graph.binding(id)?;
     graph.validate_standalone_authority(tx, deployment)?;
     let valid = match role {
@@ -1016,7 +889,7 @@ pub(super) fn verify_bundle(
         return Err(Error::Invariant);
     }
     if role == Role::ArtifactPrerequisite {
-        let attempt = read_attempt(tx, deployment, id, None)?.ok_or(Error::Invariant)?;
+        let attempt = read_attempt(tx, deployment, id)?.ok_or(Error::Invariant)?;
         if invocation.epoch != 1
             || invocation.state != "complete"
             || attempt.try_get::<_, &str>(2)? != "complete"
@@ -1035,15 +908,9 @@ pub(super) fn verify_bundle(
     Ok(())
 }
 
-fn read_graph(
-    tx: &mut impl TransactionSql,
-    deployment: &Deployment,
-    head: &placement::Head,
-) -> Result<Graph, Error> {
+fn read_graph(tx: &mut impl TransactionSql, deployment: &Deployment) -> Result<Graph, Error> {
     if deployment.namespace != NAMESPACE
         || !valid_deployment(deployment)
-        || head.installed_preview
-        || head.owned_domains
         || !has_marker(tx)?
         || local_preview::has_marker(tx)?
     {
@@ -1093,9 +960,8 @@ fn read_graph(
         return Err(Error::Invariant);
     }
     let (writes, contract) = output_pin(&plan)?;
-    // Only a standalone all-required producer can carry a placement binding,
-    // under the single policy activated by its initialization.
-    let placeable = dag.is_none()
+    // Only a standalone all-required producer can carry a staging retry.
+    let standalone = dag.is_none()
         && plan.selection().is_none()
         && !plan.is_completed_empty()
         && plan.mixed_empty_asset().is_none();
@@ -1105,7 +971,7 @@ fn read_graph(
         producer_after,
         Some(&writes),
         Some(&contract),
-        placeable,
+        standalone,
     )?;
     if producer
         .retry
@@ -1113,12 +979,6 @@ fn read_graph(
     {
         return Err(Error::Invariant);
     }
-    let placement_revision = match (producer.placement.is_some(), head.revision) {
-        (false, None) => None,
-        (true, Some(1)) => Some(1),
-        (false, Some(_)) => return Err(Rejection::Conflict.into()),
-        (true, _) => return Err(Error::Invariant),
-    };
     let ordinary = prerequisites
         .into_iter()
         .map(|(invocation, after)| (invocation, after, prerequisite_role))
@@ -1133,7 +993,6 @@ fn read_graph(
         .collect::<Result<_, _>>()?;
     Ok(Graph {
         plan,
-        placement_revision,
         producer,
         ordinary,
         dag,
@@ -1203,15 +1062,14 @@ fn check_binding(
     after: &[String],
     writes: Option<&WriteSet>,
     outputs: Option<&str>,
-    placeable: bool,
+    standalone: bool,
 ) -> Result<LockedInvocation, Error> {
     let id = &expected.id;
     let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
     let scope_count = writes.map_or(0, |w| w.scopes().len() as i32);
     if &invocation.invocation != expected
-        || (invocation.placement.is_some() && !placeable)
         || invocation.predecessors != after
-        || (invocation.retry.is_some() && !placeable)
+        || (invocation.retry.is_some() && !standalone)
         || invocation.protected
         || invocation.gated_dispatch
         || invocation.once_only
@@ -1255,9 +1113,8 @@ fn read_attempt(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
-    placement_revision: Option<i64>,
 ) -> Result<Option<Row>, Error> {
-    read_attempt_at(tx, deployment, id, 1, placement_revision)
+    read_attempt_at(tx, deployment, id, 1)
 }
 
 /// The attempt of one epoch with the invocation's sole reservation, which a
@@ -1267,7 +1124,6 @@ fn read_attempt_at(
     deployment: &Deployment,
     id: &InvocationId,
     epoch: i64,
-    placement_revision: Option<i64>,
 ) -> Result<Option<Row>, Error> {
     let row = tx.query_opt(
         "SELECT t.id, t.worker, t.state, t.deadline_ms, r.released, a.commit_id
@@ -1276,10 +1132,9 @@ fn read_attempt_at(
             ON (t.run, t.revision, t.task) = (r.run, r.revision, r.task)
          LEFT JOIN (flow_native_v1.acceptance a JOIN flow_native_v1.outcome_outbox o USING (commit_id))
             ON a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
-         WHERE (t.run, t.revision, t.task, t.epoch) = ($1, $2, $3, $6)
-           AND w.deployment = $4 AND t.placement_revision IS NOT DISTINCT FROM $5::bigint
-           AND t.dispatch_gate IS NULL",
-        &[&id.run, &id.revision, &id.task, &deployment.incarnation, &placement_revision, &epoch],
+         WHERE (t.run, t.revision, t.task, t.epoch) = ($1, $2, $3, $5)
+           AND w.deployment = $4 AND t.dispatch_gate IS NULL",
+        &[&id.run, &id.revision, &id.task, &deployment.incarnation, &epoch],
     )?;
     if let Some(row) = &row
         && (!valid_key(row.try_get(0)?)
@@ -1364,7 +1219,7 @@ fn ordinary_state(
     role: Role,
 ) -> Result<(bool, Option<Completion>), Error> {
     let id = &node.invocation.id;
-    let row = read_attempt(tx, deployment, id, None)?;
+    let row = read_attempt(tx, deployment, id)?;
     match (node.epoch, node.state.as_str(), row) {
         (0, "ready" | "cancelled", None) => Ok((false, None)),
         (1, state, Some(row)) => {
@@ -1528,7 +1383,7 @@ fn read_producer(
         return Err(Error::Invariant);
     }
     // A retried standalone batch: the first attempt is the immutable scheduled
-    // audit of the classified staging failure, under the same placement.
+    // audit of the classified staging failure.
     let scheduled = ordinary_retry::scheduled(tx, invocation)?;
     let retried = match (invocation.retry, invocation.epoch, scheduled.is_some()) {
         (None, 0 | 1, false) | (Some(_), 0 | 1, false) => false,
@@ -1544,8 +1399,7 @@ fn read_producer(
     if retried {
         {
             let audit = scheduled.as_ref().ok_or(Error::Invariant)?;
-            let first = read_attempt(tx, deployment, id, graph.placement_revision)?
-                .ok_or(Error::Invariant)?;
+            let first = read_attempt(tx, deployment, id)?.ok_or(Error::Invariant)?;
             if audit.deployment != deployment.incarnation
                 || first.try_get::<_, &str>(0)? != audit.attempt
                 || first.try_get::<_, &str>(2)? != "retry_scheduled"
@@ -1557,13 +1411,7 @@ fn read_producer(
             }
         }
     }
-    let row = read_attempt_at(
-        tx,
-        deployment,
-        id,
-        invocation.epoch,
-        graph.placement_revision,
-    )?;
+    let row = read_attempt_at(tx, deployment, id, invocation.epoch)?;
     let mut materialized = None;
     let mut completed_empty = None;
     let mut mixed_outputs = None;

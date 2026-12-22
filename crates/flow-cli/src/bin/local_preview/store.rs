@@ -122,7 +122,6 @@ pub(super) trait PreviewStore: TaskCommands {
         bundle: Option<&ResultBundle>,
         failure: Option<AttemptFailure>,
     ) -> bool;
-    fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
     fn submit_local_preview_plan(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -234,10 +233,6 @@ macro_rules! impl_preview_store {
             }
             fn retains_local_named_consumer(&self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<AttemptFailure>) -> bool {
                 <$store>::retains_local_named_consumer(self, attempt, bundle, failure).unwrap_or(false)
-            }
-
-            fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
-                <$store>::local_preview_placement_revision(self).map_err(Into::into)
             }
 
             fn record_budgets(&mut self, revision: &str, budgets: PreviewBudgets) -> Result<()> {
@@ -466,7 +461,6 @@ fn postgres_object_error(error: flow_store_postgres::Error) -> Error {
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
         match error {
-            CommandError::PlacementDenied(_) => Self::PlacementDenied,
             CommandError::OrderRefused(refusal) => Self::OrderRefused(refusal),
             CommandError::Rejected(Rejection::Stale) => Self::CompletionStale,
             CommandError::Artifact(_) => Self::Artifact,
@@ -479,7 +473,6 @@ impl From<flow_store_postgres::Error> for Error {
     fn from(error: flow_store_postgres::Error) -> Self {
         match error {
             flow_store_postgres::Error::PreviewSelection(reason) => reason.into(),
-            flow_store_postgres::Error::PlacementDenied(_) => Self::PlacementDenied,
             flow_store_postgres::Error::OrderRefused(refusal) => Self::OrderRefused(refusal),
             _ => Self::Postgres,
         }
@@ -494,7 +487,6 @@ pub(super) enum Backend {
 pub(super) struct PreviewInspection {
     pub tasks: Vec<TaskSnapshot>,
     pub link: Option<PreviewRerun>,
-    pub placement_revision: Option<i64>,
     pub keyed: Option<flow_store::native_task::keyed_children::KeyedChildInspection>,
     pub run_cancellation: Option<RunCancellation>,
     /// The plan's recorded task, exchange and staging budgets, if configured.
@@ -524,14 +516,6 @@ impl Backend {
     }
 
     pub(super) fn snapshot(&self) -> Result<PreviewInspection> {
-        self.read_snapshot(false)
-    }
-
-    pub(super) fn snapshot_for_slot_restore(&self) -> Result<PreviewInspection> {
-        self.read_snapshot(true)
-    }
-
-    fn read_snapshot(&self, slot_restore: bool) -> Result<PreviewInspection> {
         match self {
             Self::Sqlite(db) => {
                 let store = open_sqlite_read_only(db)?;
@@ -539,7 +523,6 @@ impl Backend {
                     return Ok(PreviewInspection {
                         tasks,
                         link: None,
-                        placement_revision: None,
                         keyed: Some(keyed),
                         run_cancellation: None,
                         budgets: None,
@@ -548,7 +531,6 @@ impl Backend {
                 Ok(PreviewInspection {
                     tasks: store.snapshot()?,
                     link: store.local_preview_rerun_link()?,
-                    placement_revision: store.local_preview_placement_revision()?,
                     keyed: None,
                     run_cancellation: store.local_preview_run_cancellation()?,
                     budgets: store.local_preview_budgets()?,
@@ -558,23 +540,9 @@ impl Backend {
                 let endpoint = SocketEndpoint::from_env()?;
                 let mut client = endpoint.connect(true)?;
                 let view = PostgresTasks::inspect_local_preview(&mut client)?;
-                // Configured named repair needs a SQL reader even though the
-                // operator owns and writes the local CAS.
-                if slot_restore
-                    && view.placement_revision.is_some()
-                    && !crate::private_postgres_reader::is_read_only_role(
-                        &mut client,
-                        endpoint.socket()?.get_user().ok_or(Error::Postgres)?,
-                        endpoint.socket()?.get_dbname().ok_or(Error::Postgres)?,
-                    )
-                    .map_err(|_| Error::Postgres)?
-                {
-                    return Err(Error::Postgres);
-                }
                 Ok(PreviewInspection {
                     tasks: view.tasks,
                     link: view.link,
-                    placement_revision: view.placement_revision,
                     keyed: None,
                     run_cancellation: view.run_cancellation,
                     budgets: view.budgets,

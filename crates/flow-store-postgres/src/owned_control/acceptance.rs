@@ -64,13 +64,7 @@ impl Acceptance {
     ) -> Result<Receipt, Error> {
         let prepared = checkpoint::prepare_preview_materialization(completion, bundle)?;
         self.0.snapshot(sql_deadline(), |tx, deployment| {
-            let head = placement::read_head_state(tx)?;
-            preview_materialization::verify_route(
-                tx,
-                deployment,
-                &completion.fence.invocation,
-                &head,
-            )?;
+            preview_materialization::verify_route(tx, deployment, &completion.fence.invocation)?;
             Ok(())
         })?;
         if let Some(bundle) = bundle {
@@ -93,13 +87,7 @@ impl Acceptance {
     ) -> Result<Option<Receipt>, Error> {
         checkpoint::prepare_preview_materialization(completion, bundle)?;
         self.0.snapshot(until, |tx, deployment| {
-            let head = placement::read_head_state(tx)?;
-            preview_materialization::verify_route(
-                tx,
-                deployment,
-                &completion.fence.invocation,
-                &head,
-            )?;
+            preview_materialization::verify_route(tx, deployment, &completion.fence.invocation)?;
             checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
         })
     }
@@ -205,16 +193,15 @@ impl Acceptance {
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        placed: bool,
         until: Instant,
     ) -> Result<Receipt, Error> {
         let prepared = checkpoint::prepare_preview_json(completion, bundle, false)?;
         self.0.command(until, |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, placed)?;
+            ordinary_object::preview_json(tx, deployment)?;
             prepared.retain_preview(tx, deployment)
         })?;
         self.0.command(until, |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, placed)?;
+            ordinary_object::preview_json(tx, deployment)?;
             prepared.decide(tx, deployment)
         })
     }
@@ -227,7 +214,6 @@ impl Acceptance {
         completion: &Completion,
         bundle: &ResultBundle,
         (artifacts, byte_limit): (&flow_store::native_artifacts::LocalArtifacts, u64),
-        placed: bool,
         artifact_deadline: Instant,
         sql_deadline: impl Fn() -> Instant,
     ) -> Result<Receipt, Error> {
@@ -243,7 +229,6 @@ impl Acceptance {
                 },
                 byte_limit,
             ),
-            placed,
             artifact_deadline,
             sql_deadline,
         )
@@ -261,7 +246,6 @@ impl Acceptance {
         completion: &Completion,
         bundle: &ResultBundle,
         (verify, byte_limit): (&ManagedObjectVerifier<'_>, u64),
-        placed: bool,
         artifact_deadline: Instant,
         sql_deadline: impl Fn() -> Instant,
     ) -> Result<Receipt, Error> {
@@ -269,17 +253,17 @@ impl Acceptance {
         let reference = bundle::managed_return(bundle).ok_or(Rejection::Invalid)?;
         // The retained plan's storage decides which reference kind matches.
         let limit = self.0.snapshot(sql_deadline(), |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, placed)?
+            ordinary_object::preview_json(tx, deployment)?
                 .return_limit(tx, deployment, completion, bundle, byte_limit)
         })?;
         verify(reference, limit, artifact_deadline).map_err(Error::Artifact)?;
         self.0.command(sql_deadline(), |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, placed)?;
+            ordinary_object::preview_json(tx, deployment)?;
             prepared.retain_preview(tx, deployment)
         })?;
         self.0
             .command(sql_deadline(), |tx, deployment| {
-                ordinary_object::preview_json(tx, deployment, placed)?;
+                ordinary_object::preview_json(tx, deployment)?;
                 prepared.decide(tx, deployment)
             })
             .map_err(after_preparation)
@@ -292,13 +276,12 @@ impl Acceptance {
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
-        placed: bool,
         until: Instant,
     ) -> Result<Option<Receipt>, Error> {
         let managed = bundle.and_then(bundle::managed_return).is_some();
         checkpoint::prepare_preview_json(completion, bundle, managed)?;
         self.0.snapshot(until, |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, placed)?;
+            ordinary_object::preview_json(tx, deployment)?;
             checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
         })
     }

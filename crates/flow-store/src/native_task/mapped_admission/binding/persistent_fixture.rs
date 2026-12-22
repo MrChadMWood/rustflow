@@ -125,7 +125,7 @@ fn mapped_stock_claim_rollback_ack_loss_and_hold() {
     ));
     assert!(matches!(
         store.write(|tx, deployment| protected::begin_attempt(
-            tx, deployment, id, 1, &worker, 60_000, None, None
+            tx, deployment, id, 1, &worker, 60_000, None
         )),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
@@ -440,32 +440,11 @@ fn mapped_stock_attachment_rejects_invalid_join_on_exact_schema() {
 
 #[test]
 #[ignore = "requires checked producer and independent loader handoff"]
-fn mapped_stock_reuses_placement_and_unreleased_overlap_checks() {
+fn mapped_stock_reuses_unreleased_overlap_checks() {
     let exact = origin();
     let fresh = revalidated();
     let verifier = verifier(&fresh, SINK);
     let operation = key(OPERATION);
-    let (_scratch, path, mut store) = tests::fixture("mapped-claim-placement");
-    let id = admit(&mut store, &exact);
-    let deployment = store.deployment().clone();
-    let worker = store.register_worker("placement-launcher").unwrap();
-    let binding = verifier
-        .verify(&store, &deployment, &operation, &worker)
-        .unwrap();
-    let mut peer = SqliteTaskStore::open(&path).unwrap();
-    peer.activate_placement(None, &PolicySnapshot::default())
-        .unwrap();
-    assert!(matches!(
-        binding.claim(&mut store),
-        Err(CommandError::PlacementDenied(_))
-    ));
-    empty_attempt(&store, &id);
-    peer.deactivate().unwrap();
-    assert!(matches!(
-        binding.claim(&mut store),
-        Err(CommandError::Rejected(Rejection::Inactive))
-    ));
-
     let (_scratch, path, mut store) = tests::fixture("mapped-claim-overlap");
     let id = admit(&mut store, &exact);
     let deployment = store.deployment().clone();

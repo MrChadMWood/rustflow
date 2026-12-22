@@ -1,7 +1,6 @@
 //! Read-only proof of supplied ordinary task inputs, including direct rerun pins.
 
 use super::*;
-use flow_core::worker_policy::prebound::check_accepted;
 use flow_model::result_bundle::stock_capture_landing_slot;
 use local_preview::{NAMESPACE, OrdinaryInputBindings, PreviewRerun, RUN, TaskSnapshot, TaskState};
 use ordinary_inputs::StockNamed;
@@ -24,8 +23,6 @@ pub struct OrdinaryAncestry {
     receipt_origin: Option<Deployment>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     inactive_linked: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    inactive_placed_named: bool,
     root: InvocationId,
     nodes: Vec<OrdinaryNode>,
     edges: Vec<DataEdge>,
@@ -90,8 +87,6 @@ struct OrdinaryNode {
     outcome: String,
     control_only: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    placement_revision: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     deployment: Option<Deployment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     retained_control_only: Vec<String>,
@@ -111,11 +106,7 @@ struct DataEdge {
 enum GraphScope<'a> {
     SameRun,
     Linked(&'a PreviewRerun),
-    Named {
-        producer: &'a str,
-        slot: &'a str,
-        inactive_placed: bool,
-    },
+    Named { producer: &'a str, slot: &'a str },
 }
 
 impl SqliteTaskStore {
@@ -138,8 +129,7 @@ impl SqliteTaskStore {
         let (read, _, inputs) =
             self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
                 require(
-                    preview_placement::mode(tx)?.is_none()
-                        && preview_rerun_target::read_validated_link(tx)?.is_none()
+                    preview_rerun_target::read_validated_link(tx)?.is_none()
                         && preview_retry::unconfigured_route(tx)?
                         && !predecessors::control_graph(tx)?
                         && !predecessors::deadline_graph(tx)?
@@ -172,7 +162,7 @@ impl SqliteTaskStore {
                             && fence.epoch == 1
                             && completion.status == OutcomeStatus::Succeeded
                             && completion.commit == format!("local:{}", fence.attempt)
-                            && accepted(tx, &read.deployment, id, None, None)?.0 == *completion,
+                            && accepted(tx, &read.deployment, id, None)? == *completion,
                     )?;
                     let bindings = inputs.get(&id.task).ok_or(Rejection::Conflict)?;
                     require(bindings.iter().all(|(input, upstream)| {
@@ -256,7 +246,7 @@ impl SqliteTaskStore {
             )?;
             let receipt = if let TaskState::Succeeded { bundle, .. } = &task.state {
                 require(bundle.is_inline_ordinary())?;
-                let (completion, _) = accepted(&tx, &self.deployment, &id, None, None)?;
+                let completion = accepted(&tx, &self.deployment, &id, None)?;
                 require(
                     completion.fence.invocation == id
                         && completion.fence.deployment == self.deployment,
@@ -277,7 +267,7 @@ impl SqliteTaskStore {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let ancestry = self.read_ordinary_ancestry_at(&tx, task, attempt, None, false)?;
+        let ancestry = self.read_ordinary_ancestry_at(&tx, task, attempt, None)?;
         tx.commit()?;
         Ok(ancestry)
     }
@@ -288,15 +278,11 @@ impl SqliteTaskStore {
         task: &str,
         attempt: &str,
         catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
-        inactive_placed: bool,
     ) -> Result<OrdinaryAncestry> {
         require(self.deployment.namespace == NAMESPACE && valid_key(task) && valid_key(attempt))?;
         let link = preview_rerun_target::read_validated_link(tx)?;
-        // ordinary_inputs::read checks the retained built-in object plan for
-        // configured graphs before returning a verified input map.
-        let head = preview_placement::mode(tx)?.map(|(_, head)| head);
         require(
-            (link.is_some() || head.is_some() || preview_retry::unconfigured_route(tx)?)
+            (link.is_some() || preview_retry::unconfigured_route(tx)?)
                 && !predecessors::control_graph(tx)?
                 && !predecessors::deadline_graph(tx)?
                 && !local_preview::loss_recovery_graph(tx)?,
@@ -314,7 +300,7 @@ impl SqliteTaskStore {
                     &read.tasks,
                     link,
                     |id| -> Result<Completion> {
-                        let (completion, _) = accepted(tx, &self.deployment, id, None, None)?;
+                        let completion = accepted(tx, &self.deployment, id, None)?;
                         if let Some((selected, run)) = catalog {
                             if link.owned_capture().is_some() {
                                 require(
@@ -365,10 +351,8 @@ impl SqliteTaskStore {
                         attempt,
                         &read.tasks,
                         (&named.producer, &binding.parameter, &binding.slot),
-                        inactive_placed,
                         |id| {
-                            let (completion, revision) =
-                                accepted(tx, &self.deployment, id, head, Some(named))?;
+                            let completion = accepted(tx, &self.deployment, id, Some(named))?;
                             if let Some((_, run)) = catalog {
                                 require(
                                     run.tasks
@@ -376,7 +360,7 @@ impl SqliteTaskStore {
                                         .any(|task| task.receipt.completion == completion),
                                 )?;
                             }
-                            Ok((completion, revision))
+                            Ok(completion)
                         },
                     )
                 } else {
@@ -387,10 +371,7 @@ impl SqliteTaskStore {
                         attempt,
                         &read.tasks,
                         read.inputs.as_ref().ok_or(Rejection::Conflict)?,
-                        |id| {
-                            accepted(tx, &self.deployment, id, head, None)
-                                .map(|(receipt, _)| receipt)
-                        },
+                        |id| accepted(tx, &self.deployment, id, None),
                     )
                 }
             }
@@ -475,10 +456,6 @@ impl OrdinaryAncestry {
     ) -> std::result::Result<Self, Rejection> {
         if self.receipt_origin.is_some()
             || self.parent.is_some()
-            || self
-                .nodes
-                .iter()
-                .any(|node| node.placement_revision.is_some())
             || copy.namespace != self.deployment.namespace
             || copy.incarnation == self.deployment.incarnation
             || self.edges.len() != 1
@@ -500,8 +477,7 @@ impl OrdinaryAncestry {
         attempt: &str,
         tasks: &[TaskSnapshot],
         (producer, parameter, slot): (&str, &str, &str),
-        inactive_placed: bool,
-        accepted: impl FnMut(&InvocationId) -> std::result::Result<(Completion, Option<i64>), E>,
+        accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
         let bindings = BTreeMap::from([
             (producer.into(), BTreeMap::new()),
@@ -516,19 +492,14 @@ impl OrdinaryAncestry {
             attempt,
             tasks,
             &bindings,
-            GraphScope::Named {
-                producer,
-                slot,
-                inactive_placed,
-            },
+            GraphScope::Named { producer, slot },
             accepted,
         )
     }
 
     /// Traverse already verified graph pins. The adapter resolves each DATA
     /// node's precise accepted receipt in the same read-only store snapshot.
-    /// Adapters only allow a later epoch with a verified configured JSON
-    /// retry prefix; linked and unconfigured graphs require epoch one.
+    /// Every receipt is of epoch one.
     #[doc(hidden)]
     pub fn project<E: From<Rejection>>(
         deployment: &Deployment,
@@ -536,7 +507,7 @@ impl OrdinaryAncestry {
         attempt: &str,
         tasks: &[TaskSnapshot],
         bindings: &OrdinaryInputBindings,
-        mut accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
+        accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
         Self::project_cut(
             deployment,
@@ -545,7 +516,7 @@ impl OrdinaryAncestry {
             tasks,
             bindings,
             GraphScope::SameRun,
-            |id| accepted(id).map(|receipt| (receipt, None)),
+            accepted,
         )
     }
 
@@ -559,7 +530,7 @@ impl OrdinaryAncestry {
         attempt: &str,
         tasks: &[TaskSnapshot],
         link: &PreviewRerun,
-        mut accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
+        accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
         let inputs = link.supplied_inputs.as_ref().ok_or(Rejection::Conflict)?;
         let root = InvocationId {
@@ -574,7 +545,7 @@ impl OrdinaryAncestry {
             tasks,
             &inputs.bindings,
             GraphScope::Linked(link),
-            |id| accepted(id).map(|receipt| (receipt, None)),
+            accepted,
         )
     }
 
@@ -585,16 +556,12 @@ impl OrdinaryAncestry {
         tasks: &[TaskSnapshot],
         bindings: &OrdinaryInputBindings,
         scope: GraphScope<'_>,
-        mut accepted: impl FnMut(&InvocationId) -> std::result::Result<(Completion, Option<i64>), E>,
+        mut accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
-        let (link, named, inactive_placed) = match scope {
-            GraphScope::SameRun => (None, None, false),
-            GraphScope::Linked(link) => (Some(link), None, false),
-            GraphScope::Named {
-                producer,
-                slot,
-                inactive_placed,
-            } => (None, Some((producer, slot)), inactive_placed),
+        let (link, named) = match scope {
+            GraphScope::SameRun => (None, None),
+            GraphScope::Linked(link) => (Some(link), None),
+            GraphScope::Named { producer, slot } => (None, Some((producer, slot))),
         };
         let tasks: BTreeMap<_, _> = tasks.iter().map(|row| (row.name.as_str(), row)).collect();
         let linked_tasks: BTreeMap<_, _> = link
@@ -620,7 +587,7 @@ impl OrdinaryAncestry {
             if !succeeded(row, named_producer) {
                 return Err(Rejection::Conflict.into());
             }
-            let (completion, placement_revision) = accepted(&id)?;
+            let completion = accepted(&id)?;
             if completion.fence.deployment.namespace != deployment.namespace
                 || (link.is_none() && completion.fence.deployment != *deployment)
                 || completion.fence.invocation != id
@@ -690,7 +657,6 @@ impl OrdinaryAncestry {
                 commit: completion.commit,
                 outcome: completion.outcome,
                 control_only,
-                placement_revision: placement_revision.map(|revision| revision.to_string()),
                 deployment: link.map(|_| completion.fence.deployment),
                 retained_control_only: linked_tasks
                     .get(name)
@@ -700,18 +666,6 @@ impl OrdinaryAncestry {
                     .cloned()
                     .collect(),
             });
-        }
-        if let Some((producer, _)) = named
-            && (inactive_placed || nodes.iter().any(|node| node.placement_revision.is_some()))
-            && !(nodes.iter().all(|node| node.placement_revision.is_some())
-                && tasks.values().all(|row| {
-                    succeeded(row, Some(producer))
-                        || (inactive_placed
-                            && row.name != producer
-                            && matches!(row.state, TaskState::Cancelled))
-                }))
-        {
-            return Err(Rejection::Conflict.into());
         }
         let capture = if let (Some(pin), Some((alias, _))) = (
             link.and_then(PreviewRerun::owned_capture),
@@ -739,7 +693,6 @@ impl OrdinaryAncestry {
             deployment: deployment.clone(),
             receipt_origin: None,
             inactive_linked: false,
-            inactive_placed_named: inactive_placed,
             root,
             nodes,
             edges,
@@ -785,9 +738,8 @@ fn accepted(
     tx: &Connection,
     deployment: &Deployment,
     id: &InvocationId,
-    head: Option<i64>,
     named: Option<&StockNamed>,
-) -> Result<(Completion, Option<i64>)> {
+) -> Result<Completion> {
     let named_producer = named.is_some_and(|plan| plan.is_producer(id));
     let named_consumer = named.is_some() && !named_producer;
     let commit: String = tx
@@ -798,97 +750,20 @@ fn accepted(
              JOIN attempt t USING (run, revision, task, epoch)
              WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
                AND i.state = 'accepted' AND t.state = 'accepted'
-                AND (a.epoch = 1 OR ?4) AND a.succeeded = 1 AND a.bundled = 1
+               AND a.epoch = 1 AND a.succeeded = 1 AND a.bundled = 1
                AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
-               AND (a.named_input IS NOT NULL) = ?5 AND a.named_bundle = ?6
-               AND (NOT (?5 OR ?6) OR (a.commit_id = 'local:' || t.id
-                   AND (t.placement_revision IS NOT NULL) = ?4 AND t.dispatch_gate IS NULL
+               AND (a.named_input IS NOT NULL) = ?4 AND a.named_bundle = ?5
+               AND (NOT (?4 OR ?5) OR (a.commit_id = 'local:' || t.id
+                   AND t.dispatch_gate IS NULL
                    AND t.named_input IS NULL AND t.deadline > 0))
                AND a.cutoff_accepted_at_ms IS NULL
                AND i.origin_required = 0 AND i.executable_origin IS NULL",
-            params![
-                id.run,
-                id.revision,
-                id.task,
-                head.is_some(),
-                named_consumer,
-                named_producer
-            ],
+            params![id.run, id.revision, id.task, named_consumer, named_producer],
             |r| r.get(0),
         )
         .optional()?
         .ok_or(Rejection::Conflict)?;
-    let completion = lookup(tx, &deployment.namespace, &commit)?
+    Ok(lookup(tx, &deployment.namespace, &commit)?
         .ok_or(CommandError::Format)?
-        .completion;
-    let revision = head
-        .map(|head| verify_admissions(tx, deployment, &completion, head))
-        .transpose()?;
-    Ok((completion, revision))
-}
-
-fn verify_admissions(
-    tx: &Connection,
-    deployment: &Deployment,
-    completion: &Completion,
-    head: i64,
-) -> Result<i64> {
-    let fence = &completion.fence;
-    let id = &fence.invocation;
-    require(completion.commit == format!("local:{}", fence.attempt))?;
-    // The closed preview reader has already verified the JSON object plan,
-    // sealed inputs, and retry policy, budget and recorded backoff. Bind the
-    // complete prefix to the workers and policy revisions that admitted it.
-    let mut stmt = tx.prepare(
-        "SELECT t.epoch, t.id, t.worker, w.logical_id, t.placement_revision, p.snapshot,
-                i.placement, i.definition, t.deadline, f.eligible_at_ms,
-                t.deployment = ?4 AND w.deployment = t.deployment AND t.dispatch_gate IS NULL
-                AND t.named_input IS NULL AND CASE WHEN t.epoch = i.epoch
-                    THEN t.state = 'accepted' AND f.epoch IS NULL
-                    ELSE t.state = 'retry_failed' AND f.epoch IS NOT NULL END
-         FROM attempt t JOIN invocation i USING (run, revision, task)
-         LEFT JOIN worker w ON w.incarnation = t.worker
-         LEFT JOIN placement_policy p ON p.revision = t.placement_revision
-         LEFT JOIN preview_retry_failure f ON (f.run, f.revision, f.task, f.epoch) =
-                                             (t.run, t.revision, t.task, t.epoch)
-         WHERE (t.run, t.revision, t.task) = (?1, ?2, ?3) ORDER BY t.epoch LIMIT ?5",
-    )?;
-    let mut rows = stmt.query(params![
-        id.run,
-        id.revision,
-        id.task,
-        deployment.incarnation,
-        fence.epoch + 1
-    ])?;
-    let (mut epoch, mut revision, mut eligible) = (0, 0, 0);
-    while let Some(row) = rows.next()? {
-        let next_epoch: i64 = row.get(0)?;
-        let next_revision: i64 = row.get(4)?;
-        let attempt: String = row.get(1)?;
-        require(
-            row.get::<_, bool>(10)?
-                && valid_key(&attempt)
-                && next_epoch == epoch + 1
-                && next_epoch <= fence.epoch
-                && next_revision > 0
-                && next_revision >= revision
-                && next_revision <= head
-                && row.get::<_, i64>(8)? > eligible
-                && check_accepted(
-                    &row.get::<_, Vec<u8>>(5)?,
-                    Some(&row.get::<_, Vec<u8>>(6)?),
-                    &row.get::<_, String>(7)?,
-                    &row.get::<_, String>(2)?,
-                    &row.get::<_, String>(3)?,
-                )
-                .is_ok(),
-        )?;
-        (epoch, revision, eligible) = (
-            next_epoch,
-            next_revision,
-            row.get::<_, Option<i64>>(9)?.unwrap_or(0),
-        );
-    }
-    require(epoch == fence.epoch)?;
-    Ok(revision)
+        .completion)
 }

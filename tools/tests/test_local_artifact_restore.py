@@ -97,7 +97,7 @@ class LocalArtifactRestore(unittest.TestCase):
                     local.restore_artifact(_TASK, "copy", artifact_root="root", **kwargs)
             run.assert_not_called()
 
-    def test_placed_json_acknowledgement_uses_the_retained_codec_limit(self):
+    def test_json_acknowledgement_uses_the_retained_codec_limit(self):
         codec = {"id": "json", "version": 1, "max_bytes": 8192}
         artifact = {**_REF, "byte_count": "4096"}
         obj = {"artifact": artifact, "codec": codec}

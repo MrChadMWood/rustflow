@@ -42,16 +42,8 @@ pub(super) fn object_graph(conn: &Connection) -> Result<bool> {
 impl SqliteTaskStore {
     /// Submit after already registered tasks in the same run and revision.
     /// The complete edge set is immutable, including on a submit replay.
-    pub fn submit_after(
-        &mut self,
-        invocation: &Invocation,
-        placement: Option<&TaskPlacement>,
-        tasks: &[String],
-    ) -> Result<()> {
-        let bytes = placement
-            .map(TaskPlacement::encode_for_submit)
-            .transpose()?;
-        self.submit_bound(invocation, bytes.as_deref(), tasks, None, None, None)
+    pub fn submit_after(&mut self, invocation: &Invocation, tasks: &[String]) -> Result<()> {
+        self.submit_bound(invocation, tasks, None, None, None)
     }
 }
 
@@ -118,7 +110,7 @@ pub(super) fn terminal(
     let objects = super::ordinary_object::read(tx)?;
     if objects
         .as_ref()
-        .is_some_and(|plan| !plan.supports_placement() || plan.revision != id.revision)
+        .is_some_and(|plan| plan.linked || plan.revision != id.revision)
     {
         return Err(CommandError::Format);
     }
@@ -133,9 +125,9 @@ pub(super) fn terminal(
          JOIN attempt t USING (run, revision, task, epoch)
          WHERE a.run = ?1 AND a.revision = ?2 AND a.task IN (SELECT value FROM json_each(?3))
            AND i.state = 'accepted' AND t.state = 'accepted' AND i.definition = i.revision
-           AND i.output_contract = ?4 AND i.placement IS NULL AND i.retry_safe = 0
+           AND i.output_contract = ?4 AND i.retry_safe = 0
            AND i.scope_count = 0 AND i.gated_dispatch = 0
-           AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+           AND t.dispatch_gate IS NULL
            AND a.reconciled = 0 AND a.captured = 0 AND a.consumption IS NULL
          ORDER BY a.task",
     )?;

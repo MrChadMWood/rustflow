@@ -68,15 +68,7 @@ fn cutoff_plan_rejects_omission_and_other_native_routes() {
     );
     assert!(store.verify_preview_retry(&root, &[], None).is_err());
     assert!(store.submit(&root).is_err());
-    assert!(
-        store
-            .submit_after(&invocation("extra"), None, &parents)
-            .is_err()
-    );
-    assert!(matches!(
-        store.activate_placement(None, &PolicySnapshot::default()),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
+    assert!(store.submit_after(&invocation("extra"), &parents).is_err());
     assert!(
         store
             .prepare_local_preview_rerun_with_selection(&tasks, &parents, false, false)

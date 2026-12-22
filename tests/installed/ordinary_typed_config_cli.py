@@ -1,10 +1,12 @@
 """Exercise public --config run/resume with a matching installed stock wheel."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 
@@ -189,6 +191,18 @@ def journey(cwd, flow, env):
           "one attempt per task and source/config/CAS-free inspect.", flush=True)
 
 
+def engine_facts(db):
+    """A plain run takes the execution engine: read its own rows."""
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        return (
+            con.execute("SELECT namespace, incarnation FROM deployment").fetchall(),
+            con.execute("SELECT run, revision FROM run").fetchall(),
+            con.execute("SELECT task, commit_id, outcome FROM acceptance "
+                        "WHERE status = 'succeeded' ORDER BY task").fetchall(),
+            con.execute("SELECT task, epoch FROM attempt ORDER BY task, epoch").fetchall(),
+        )
+
+
 def omitted(cwd, flow, env):
     cwd.mkdir()
     (cwd / "config.json").write_text("not JSON; never read implicitly", encoding="utf-8")
@@ -201,11 +215,11 @@ def omitted(cwd, flow, env):
     )
     original = command("unconfigured CLI run", [flow, "run", source, "--db", db], cwd, env)
     check_report(original, {"ordinary": ("succeeded", False)})
-    before = facts(db)
+    before = engine_facts(db)
     resumed = command("unconfigured CLI resume", [flow, "resume", source, "--db", db], cwd, env)
     require(
         json.loads(original) == json.loads(resumed)
-        and facts(db) == before and attempts(db) == [("ordinary", 1)],
+        and engine_facts(db) == before and before[3] == [("ordinary", 1)],
         "omitting --config altered ordinary continuation or repeated an attempt",
     )
     print("Omitted --config: plain False success, identical receipt on resume.", flush=True)

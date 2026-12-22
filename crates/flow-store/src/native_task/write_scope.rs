@@ -6,22 +6,7 @@ impl SqliteTaskStore {
     /// Pin a nonempty write set before dispatch. Scoped invocations must hold
     /// on loss; aliases must be resolved by the trusted submitter.
     pub fn submit_scoped(&mut self, invocation: &Invocation, writes: &WriteSet) -> Result<()> {
-        self.submit_bound(invocation, None, &[], Some(writes), None, None)
-    }
-
-    /// Pin ordinary task placement and the complete write set atomically.
-    /// Capabilities determine worker eligibility; the separate write set
-    /// determines exclusion for all participating claims in this namespace.
-    /// The same namespace, hold-on-loss and exact replay rules as
-    /// [`Self::submit_scoped`] apply.
-    pub fn submit_scoped_placed(
-        &mut self,
-        invocation: &Invocation,
-        writes: &WriteSet,
-        placement: &TaskPlacement,
-    ) -> Result<()> {
-        let bytes = placement.encode_for_submit()?;
-        self.submit_bound(invocation, Some(&bytes), &[], Some(writes), None, None)
+        self.submit_bound(invocation, &[], Some(writes), None, None)
     }
 }
 

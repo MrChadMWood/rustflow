@@ -35,9 +35,7 @@ impl SqliteTaskStore {
     ) -> Result<String> {
         let host = WorkerHost::detect_slot(index, count);
         require(host.slot.is_some())?;
-        self.write(|tx, deployment| {
-            register_worker_in_transaction(tx, deployment, worker, None, &host)
-        })
+        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker, &host))
     }
 
     /// Stage the worker's report for `attempt`. The next write transaction

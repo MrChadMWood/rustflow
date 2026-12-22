@@ -92,7 +92,7 @@ fn origin(
     let deployment = &completion.fence.deployment;
     let bundle = SqliteTaskStore::read_bundle_at(tx, &deployment.namespace, &completion.commit)?;
     require(matches!(
-        read_state(tx, deployment, &task, capture, bundle.as_ref(), None)?,
+        read_state(tx, deployment, &task, capture, bundle.as_ref())?,
         SealedJsonCaptureState::Accepted(original, _) if *original == *receipt
     ))?;
     Ok(None)

@@ -194,7 +194,6 @@ pub(crate) fn source(
                 invocation: at,
                 epoch: a.epoch,
                 worker: a.worker_incarnation.clone(),
-                placement_revision: None,
                 state,
                 retry_failed_at_ms: retry.then_some(a.ended_at_ms).flatten(),
                 retry_eligible_at_ms: (retry && last && row.state == InvocationState::RetryWait)
@@ -283,7 +282,6 @@ pub(crate) fn source(
             .map(|w| CatalogWorkspaceWorker {
                 incarnation: w.incarnation.clone(),
                 logical_id: w.logical_id.clone(),
-                runtime: None,
                 host: Some(w.host.clone()),
                 slot: None,
                 slots: None,

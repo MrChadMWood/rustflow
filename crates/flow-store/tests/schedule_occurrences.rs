@@ -16,7 +16,7 @@ use flow_model::{
     },
     partition::window::WeekStart,
 };
-use flow_store::native_task::{CommandError, SqliteTaskStore, TaskPlacement};
+use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::{
     fs,
     path::PathBuf,
@@ -2312,15 +2312,9 @@ fn native_sqlite_is_the_only_progress_boundary_and_replay_keeps_exact_intents() 
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     let invocation = target.invocation(&run.id).unwrap();
-    let placement = TaskPlacement {
-        runtime: None,
-        task: target.task,
-        capabilities: Default::default(),
-    };
     for submission in [
         store.submit(&invocation),
-        store.submit_placed(&invocation, &placement),
-        store.submit_after(&invocation, Some(&placement), &[]),
+        store.submit_after(&invocation, &[]),
     ] {
         assert!(matches!(
             submission,

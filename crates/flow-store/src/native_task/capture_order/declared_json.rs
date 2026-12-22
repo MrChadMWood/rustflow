@@ -54,7 +54,7 @@ impl SqliteTaskStore {
         )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let state = read_state(&tx, &self.deployment, invocation, capture, bundle, None)?;
+        let state = read_state(&tx, &self.deployment, invocation, capture, bundle)?;
         tx.commit()?;
         Ok(state)
     }
@@ -66,7 +66,6 @@ pub(in crate::native_task) fn read_state(
     invocation: &Invocation,
     capture: &EmptyCapture,
     bundle: Option<&ResultBundle>,
-    placement: Option<&[u8]>,
 ) -> Result<SealedJsonCaptureState> {
     let commit = format!("{}:accepted", invocation.id.run);
     let retained = lookup(tx, &deployment.namespace, &commit)?;
@@ -76,7 +75,6 @@ pub(in crate::native_task) fn read_state(
     };
     require(
         stored.invocation == *invocation
-            && stored.placement.as_deref() == placement
             && stored.predecessors == "[]"
             && stored.retry.is_none()
             && !stored.all_done

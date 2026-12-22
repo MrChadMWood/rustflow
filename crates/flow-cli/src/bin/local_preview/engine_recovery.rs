@@ -1,7 +1,8 @@
 //! `flow recovery list | inspect | resolve` on the execution engine.
 //!
-//! Selected by `--db PATH` or `--postgres`; the older positional recovery
-//! verbs of the route-based stores are untouched. The commands only read
+//! Selected by `--db PATH`, `--postgres` or a shared deployment's
+//! `--backend NAME | --profile FILE`; the older positional recovery verbs of
+//! the route-based stores are untouched. The commands only read
 //! holds and record one resolution action: every rule about what an action
 //! may do is `flow_engine::protect::decide_resolve`.
 
@@ -27,7 +28,7 @@ pub fn owns(args: &[OsString]) -> bool {
         Some("list" | "inspect" | "resolve")
     ) && args[1..]
         .iter()
-        .any(|arg| arg == "--db" || arg == "--postgres")
+        .any(|arg| arg == "--db" || arg == "--postgres" || arg == "--backend" || arg == "--profile")
 }
 
 #[derive(Default)]
@@ -476,10 +477,9 @@ fn inspect<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<(Value
 const BACKEND: [&str; 2] = ["--db", "--postgres"];
 
 /// The command after `recovery`, for the lines [`owns`] selected.
-pub fn dispatch(args: Vec<OsString>) -> Result<Outcome> {
-    let mut args = args.into_iter();
-    let verb = args.next().and_then(|verb| verb.into_string().ok());
-    let allowed: &[&str] = match verb.as_deref() {
+/// The flags of one recovery verb, after the backend flags.
+fn verb_flags(verb: Option<&str>) -> Result<&'static [&'static str]> {
+    Ok(match verb {
         Some("list") => &["--after", "--limit"],
         Some("inspect") => &["--run", "--task", "--epoch"],
         Some("resolve") => &[
@@ -494,19 +494,52 @@ pub fn dispatch(args: Vec<OsString>) -> Result<Outcome> {
             "--result",
         ],
         _ => return Err(Error::Usage),
-    };
+    })
+}
+
+fn run<S: Store>(engine: &mut Engine<S>, verb: &str, options: &Options) -> Result<(Value, u8)> {
+    match verb {
+        "list" => Ok((list(engine, options)?, 0)),
+        "inspect" => inspect(engine, options),
+        _ => Ok((resolve(engine, options)?, 0)),
+    }
+}
+
+/// One recovery verb on a shared deployment's engine.
+struct OnDeployment {
+    verb: String,
+    options: Options,
+}
+
+impl super::super::deployment::EngineJob for OnDeployment {
+    type Output = (Value, u8);
+
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<(Value, u8)> {
+        run(engine, &self.verb, &self.options)
+    }
+}
+
+pub fn dispatch(args: Vec<OsString>) -> Result<Outcome> {
+    let mut args = args.into_iter();
+    let verb = args.next().and_then(|verb| verb.into_string().ok());
+    let allowed = verb_flags(verb.as_deref())?;
+    let verb = verb.unwrap_or_default();
+    let (profile, args) = super::super::deployment::profile_args(args.collect())?;
+    if let Some(profile) = profile {
+        let options = parse(args.into_iter(), allowed)?;
+        let (response, code) =
+            super::super::deployment::with_engine(&profile, OnDeployment { verb, options })?;
+        return Ok(Outcome::Reply(response, code));
+    }
     let allowed: Vec<&str> = BACKEND.iter().chain(allowed).copied().collect();
-    let options = parse(args, &allowed)?;
+    let options = parse(args.into_iter(), &allowed)?;
     if options.sqlite.is_some() == options.postgres {
         return Err(usage(
-            "name the deployment with exactly one of --db PATH and --postgres",
+            "name the deployment with exactly one of --db PATH, --postgres, --backend NAME \
+             and --profile FILE",
         ));
     }
     let target = Target::from_backend(options.sqlite.clone(), options.postgres)?;
-    let (response, code) = with_engine!(&target, false, |engine| match verb.as_deref() {
-        Some("list") => (list(engine, &options)?, 0),
-        Some("inspect") => inspect(engine, &options)?,
-        _ => (resolve(engine, &options)?, 0),
-    })?;
+    let (response, code) = with_engine!(&target, false, |engine| run(engine, &verb, &options)?)?;
     Ok(Outcome::Reply(response, code))
 }

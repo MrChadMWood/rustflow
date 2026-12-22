@@ -85,7 +85,7 @@ response still requires lookup or exact replay. The reader's I/O budget is
 separate from both the renewable lease and the absolute cutoff.
 
 This is a native API only. The standalone scalar plan API is unchanged.
-There is no bounded composition with retry, configured placement, linked
+There is no bounded composition with retry, linked
 selection, private CAS, protected/materialization routes, or shared-object
 restore. Both PostgreSQL restore paths refuse the shared-object plan: native
 metadata validation alone cannot qualify recovery of the retained objects.
@@ -218,8 +218,8 @@ acknowledged read-only `REPEATABLE READ` snapshot, whose fingerprint and
 catalog reads come from one MVCC snapshot. A later transaction reuses it only
 when its own first-statement fingerprint is identical. Otherwise it runs the
 full checks again, so a changed format is refused before any decision, also on
-a connection that verified the old one. Deployment identity, task data and
-placement are always read in the transaction.
+a connection that verified the old one. Deployment identity and task data
+are always read in the transaction.
 `owned_exchange_round_trips_and_format_reverification` in
 `tests/local_preview_postgres.rs` records the counts on PostgreSQL 16.4 and
 asserts them as ceilings:
@@ -431,8 +431,8 @@ deployment incarnation history are unsupported. Use an administrative client.
    survive. A physical clone (base backup, PITR, storage snapshot or promoted
    replica) keeps that identity and must be fenced externally.
    `stage_restore` clears the stored flag; validation, activation and the
-   inactive catalog ancestry pins (`inactive_linked`, `inactive_placed_named`
-   and a passive named copy) refuse until it is cleared.
+   inactive catalog ancestry pins (`inactive_linked` and a passive named
+   copy) refuse until it is cleared.
 3. Call `PostgresTasks::stage_restore(&mut admin, &copied)` with the exact
    dumped namespace/incarnation. It durably disables native writes on the
    copy without changing task/history rows. Then call
@@ -451,9 +451,7 @@ deployment incarnation history are unsupported. Use an administrative client.
    deployment is still staged; otherwise confirm the intended fresh active
    identity or stop and inspect.
 5. Route workers only to the activated copy, with the fresh identity and new
-   registrations. An existing placement head and its revision history are
-   preserved; if configured, publish a higher revision approving the new
-   registrations before claims. No new attach or subsequent adapter read or
+   registrations. No new attach or subsequent adapter read or
    write works under the copied identity. This does not revoke credentials
    or interrupt passive reads that began before activation.
 
@@ -461,13 +459,13 @@ Activation holds every active task and every READY task with dispatch history,
 including retry-safe tasks. It ends active attempts as held but leaves
 already-ended attempts untouched. Never-dispatched READY tasks keep epoch zero.
 Existing holds, cancellation, receipts and outbox and trigger delivery state
-stay as recorded. Attempts retain their epochs, IDs, policy revision and
-historical worker identities. Lookup and exact replay via the new deployment
+stay as recorded. Attempts retain their epochs, IDs and historical worker
+identities. Lookup and exact replay via the new deployment
 return original receipt provenance, not a new acceptance.
 
 Validation uses the restored SQL constraints plus offline scans of attempt
 continuity and current state, receipts/outbox, predecessor references and
-dispatched predecessor success, placement generations, trigger history,
+dispatched predecessor success, trigger history,
 typed catalog bindings, checkpoint history, canonical bundles and declared write
 reservations. This verifies retained metadata
 consistency, not the authenticity or freshness of a cut, opaque payload contents,
@@ -477,9 +475,8 @@ to retained history. There is no artifact backup or retention policy change,
 automatic reconciliation, PITR or distributed failover in this slice.
 
 `READ COMMITTED` writers share-lock deployment. Claims then share-lock the
-placement head and registered worker before locking the invocation. Renewal,
-recovery, and completion use the invocation/attempt fence, not the latest
-placement head. Neither a deployment-wide exclusive lock nor a run lock is
+registered worker before locking the invocation. Renewal, recovery, and
+completion use the invocation/attempt fence. Neither a deployment-wide exclusive lock nor a run lock is
 taken by ordinary commands. The deployment predicate is rechecked
 on every write, and the deadline uses `clock_timestamp()` after row lock
 acquisition. A committed attempt row is durable dispatch intent, not proof that
@@ -490,19 +487,9 @@ the invocation lock, before writing an attempt or advancing the epoch. This
 does not establish the content or availability of bytes behind a digest. No
 `SKIP LOCKED` is used.
 
-The [prebound placement API](worker-policy.md) uses a singleton head row even
-before first activation. Only policy activation takes the head exclusively,
-verifies its expected revision and approved registrations, and publishes the new
-immutable snapshot and head in one commit. A waiting claim reads the current head
-under a shared lock, then reads that immutable snapshot in a new statement. This
-matters in `READ COMMITTED` because the new snapshot may have committed during the
-lock wait. A successful attempt records the accepted revision. The head also
-marks an installed configured local preview, which generic activation refuses
-under the same lock. Configured resume verifies the exact retained graph and
-pins before registering a fresh worker cohort or publishing a new head; it does
-not change admitted fences. Generic non-preview placement can still approve
-existing registrations. Earlier prototype schemas without the current head
-format are refused on attach; initialize a fresh dedicated database.
+Worker routing policy belongs to the shared deployment schema, not this
+native schema; see [worker policy](worker-policy.md) for its claim guards and
+transactional order.
 
 `expired(limit)` uses a partial index over active dispatches to find the oldest
 expired deadlines first, breaking ties by the binary invocation key. It needs
@@ -791,7 +778,7 @@ individual accepted intent and use separate transactions. Reopening between
 them rediscovers the pending intent and finds the same run. Each operation
 checks the exact payload, and no acknowledgement advances a global watermark.
 Run creation records identity only. Generic task submission always refuses the
-reserved run prefix, including submissions with placement or predecessors.
+reserved run prefix, including submissions with predecessors.
 
 `trigger_delivery_postgres` verifies that racing dispatchers converge on one
 run, a process exit after creation but before acknowledgement leaves the request
@@ -817,9 +804,7 @@ stored run ID and exact request bytes, then reads and verifies that exact cut.
 If it has not arrived, it returns `None` without submitting anything; a newer
 or different cut never substitutes. If it has arrived, the command persists one
 READY invocation with the cut digest as its revision, the pinned task name and
-digests, and `LossPolicy::Hold`. Its placement binds the pinned task name with
-no extra capabilities, so ordinary placement policy still applies. There are no
-predecessors or caller-supplied plans. Replay verifies all immutable task facts
+digests, and `LossPolicy::Hold`. There are no predecessors or caller-supplied plans. Replay verifies all immutable task facts
 and returns the same invocation without resetting its execution state.
 
 Typed acknowledgement is stale until the matching task is durable. It checks
@@ -832,7 +817,7 @@ retention policy, or a sensor/dispatcher process.
 
 The `catalog_task_postgres` fixture tests catalog lag, reconnection, exact-cut
 and stored-task mismatch rejection, reserved-ID refusal, planner replay and
-placement-aware claim and completion. It observes a real per-intent lock wait
+claim and completion. It observes a real per-intent lock wait
 while an independent intent plans and acknowledges on the same trigger.
 
 ## Real-server verification
@@ -985,9 +970,8 @@ Before allocating an attempt, the configured scalar command compares the
 selected plan task's invocation, predecessor list and retry policy with the
 locked invocation row. The runner supplies those pins from its verified
 graph, rather than from discovery. The transaction still checks the active
-deployment, configured placement revision, worker registration and all hard
-eligibility predicates. A stale policy gives a miss; crossed or mismatching
-plan pins refuse before allocating a fence. The normal Python child and
+deployment and worker registration. Crossed or mismatching plan pins refuse
+before allocating a fence. The normal Python child and
 fenced acceptance continue to use the original plan and evidence.
 
 **Approved runs.** One deployment operator owns plan approval for a local
@@ -996,7 +980,7 @@ direct Python launcher is for mutually trusted code, and they would need a
 reviewed isolation and credential boundary). The route covers ordinary
 inline scalar plans of up to 64 tasks with Hold or `retry_safe` loss policy
 and data or `after` predecessors. Classified retry, deadlines, checkpoints,
-hooks, assets, objects, named outputs, resources and placement are refused.
+hooks, assets, objects, named outputs and resources are refused.
 
 - Native run IDs are `approved:NAME` (`NAME` is 1–63 of `[a-z0-9_-]`,
   starting alphanumeric); no reserved preview, materialization, trigger or
@@ -1023,7 +1007,7 @@ hooks, assets, objects, named outputs, resources and placement are refused.
   path or digest.
 - Every claim of an `approved:` run, by any route, runs
   `plan_approval::require_current` under the active deployment lock and
-  before the placement and invocation locks: it share-locks the approval row,
+  before the invocation lock: it share-locks the approval row,
   compares the worker's pin digest, then checks for a revocation in a fresh
   statement. Revocation locks the row `FOR UPDATE` first, so a claim either
   commits before the revocation or observes it. Missing or revoked approval
@@ -1061,9 +1045,7 @@ is still live. Stock `flow resume` verifies the same retained plan, runs an
 independent task before expiry, and polls until it can claim and accept a new
 epoch for the retry-safe task. The default Hold control retains the held
 attempt and blocks its dependent without stopping independent progress.
-Separately, `postgres-placed-scalar-prepared` uses the Unix-socket bridge to
-cancel an original fence after preparation and observes exact native stale
-refusal on its final completion, with the original envelope retained.
+
 
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
@@ -1212,8 +1194,6 @@ unexecuted group is not a predecessor until its exact original confirmation or
 reconciliation. The retained ordered recipe adds `atomic_group` only for
 grouped loads, so strict recipe bytes are unchanged. The stock merge scope
 refuses the grouped contract.
-`submit_placed_grouped_ordered_gated_consumption` declares the group with the
-plain inbox kind's fixed placement binding; the group is one invocation, so
-its claim validates the active placement revision once and a denial rolls back
-every member. Native coverage:
+`submit_grouped_ordered_gated_consumption` declares the group as one
+invocation, so one claim admits every member. Native coverage:
 `crates/flow-store-postgres/tests/grouped_order_postgres.rs`.

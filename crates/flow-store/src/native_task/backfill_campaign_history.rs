@@ -46,10 +46,10 @@ pub(in crate::native_task) fn validate_history(
             AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?3)
             AND NOT EXISTS (SELECT 1 FROM consumption_reconciliation WHERE authority <> ?3 OR finality_digest IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM attempt a JOIN invocation i USING (run,revision,task)
-                WHERE a.deployment <> ?3 OR a.deadline <= 0 OR a.placement_revision IS NOT NULL
+                WHERE a.deployment <> ?3 OR a.deadline <= 0
                    OR a.state <> CASE WHEN a.epoch = i.epoch THEN 'accepted' ELSE 'expired' END)
             AND NOT EXISTS (SELECT 1 FROM invocation i
-                WHERE i.state <> 'accepted' OR i.placement IS NOT NULL OR i.predecessors <> '[]'
+                WHERE i.state <> 'accepted' OR i.predecessors <> '[]'
                    OR i.retry_delay_ms IS NOT NULL OR i.required_outputs IS NOT NULL OR i.named_only
                    OR i.once_only OR i.combined_plan IS NOT NULL OR i.gated_recipe IS NOT NULL
                    OR i.epoch <> (SELECT count(*) FROM attempt a

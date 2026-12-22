@@ -67,15 +67,6 @@ pub(super) fn json_pair(contract: &NamedReturnContract) -> bool {
 }
 
 impl Pin {
-    fn has_distinct_slots(&self) -> bool {
-        self.consumers
-            .values()
-            .map(|binding| &binding.slot)
-            .collect::<BTreeSet<_>>()
-            .len()
-            == self.consumers.len()
-    }
-
     #[cfg(target_os = "linux")]
     fn new(
         producer: &Invocation,
@@ -175,72 +166,32 @@ fn validate_producer(producer: &Invocation, contract: &NamedReturnContract) -> R
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn validate_placed_submission(
-    tasks: &[PreviewSubmission<'_>],
-    (producer, contract, dependencies): NamedSubmission<'_>,
-) -> Result<(), Error> {
-    flow_model::preview_submission::validate_named_preview_plan(tasks, producer)?;
-    let pin = Pin::new(producer, contract, dependencies)?;
-    validate(
-        pin.has_distinct_slots()
-            && tasks.len() == dependencies.len() + 1
-            && tasks.iter().all(|task| {
-                task.retry.is_none()
-                    && if task.invocation == producer {
-                        task.predecessors.is_empty()
-                    } else {
-                        task.predecessors == [producer.id.task.as_str()]
-                            && dependencies
-                                .iter()
-                                .any(|(consumer, _)| task.invocation == *consumer)
-                    }
-            }),
-    )
-}
-
-#[cfg(target_os = "linux")]
 pub(super) fn insert(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     (producer, contract, dependencies): NamedSubmission<'_>,
-    placements: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<(), Error> {
     let pin = Pin::new(producer, contract, dependencies)?;
-    let binding = |task: &str| {
-        placements
-            .map(|entries| {
-                entries
-                    .get(task)
-                    .map(Vec::as_slice)
-                    .ok_or(Rejection::Invalid)
-            })
-            .transpose()
-    };
-    validate(placement::submit_bound_in(
+    validate(submission::submit_bound_in(
         tx,
         producer,
-        binding(&producer.id.task)?,
         &[],
         None,
         None,
-        Some(placement::CompletionPin::StockNamed {
-            contract,
-            placed: placements.is_some(),
-        }),
+        Some(submission::CompletionPin::StockNamed(contract)),
     )?)?;
     for (consumer, _) in dependencies {
-        validate(placement::submit_bound_in(
+        validate(submission::submit_bound_in(
             tx,
             consumer,
-            binding(&consumer.id.task)?,
             std::slice::from_ref(&producer.id.task),
             None,
             None,
-            Some(placement::CompletionPin::PreviewRetry(None)),
+            Some(submission::CompletionPin::PreviewRetry(None)),
         )?)?;
     }
     ordinary_inputs::write(tx, &pin.encode()?)?;
-    read_execution(tx, deployment)?.ok_or(Error::Invariant)?;
+    read(tx, deployment)?.ok_or(Error::Invariant)?;
     Ok(())
 }
 
@@ -260,10 +211,6 @@ impl Retained {
 
     pub(super) fn producer_name(&self) -> &str {
         &self.pin.producer.task
-    }
-
-    pub(super) fn revision(&self) -> &str {
-        &self.pin.producer.revision
     }
 
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
@@ -378,21 +325,6 @@ pub(super) fn read(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
 ) -> Result<Option<Retained>, Error> {
-    read_plan(tx, deployment, false)
-}
-
-pub(super) fn read_execution(
-    tx: &mut impl TransactionSql,
-    deployment: &Deployment,
-) -> Result<Option<Retained>, Error> {
-    read_plan(tx, deployment, true)
-}
-
-fn read_plan(
-    tx: &mut impl TransactionSql,
-    deployment: &Deployment,
-    allow_placed: bool,
-) -> Result<Option<Retained>, Error> {
     let Some(bytes) = ordinary_inputs::read_bytes(tx)?.filter(|bytes| has_prefix(bytes)) else {
         return Ok(None);
     };
@@ -405,13 +337,6 @@ fn read_plan(
         return Err(Error::Invariant);
     }
     let pin = encoded.normalize()?;
-    let head = placement::read_head_state(tx)?.preview_revision()?;
-    if head.is_some() {
-        require_preview_socket(tx)?;
-        if !allow_placed || !pin.has_distinct_slots() {
-            return Err(Error::Invariant);
-        }
-    }
     if tx
         .query_one(
             "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 4) i",
@@ -425,7 +350,7 @@ fn read_plan(
     let producer = &pin.producer;
     let contract = named_returns::read_contract(tx, producer)?.ok_or(Error::Invariant)?;
     let root = read_invocation(tx, producer, false)?.ok_or(Error::Invariant)?;
-    if !ordinary_member(&root, &[], head)? {
+    if !ordinary_member(&root, &[]) {
         return Err(Error::Invariant);
     }
     validate_producer(&root.invocation, &contract).map_err(|_| Error::Invariant)?;
@@ -435,7 +360,7 @@ fn read_plan(
             let consumer = pin.consumer_id(task);
             let follower = read_invocation(tx, &consumer, false)?.ok_or(Error::Invariant)?;
             if named_returns::read_raw(tx, &consumer)?.is_some()
-                || !ordinary_member(&follower, std::slice::from_ref(&producer.task), head)?
+                || !ordinary_member(&follower, std::slice::from_ref(&producer.task))
             {
                 return Err(Error::Invariant);
             }
@@ -447,24 +372,6 @@ fn read_plan(
     }
     #[cfg(not(target_os = "linux"))]
     Err(Error::UnsupportedFormat)
-}
-
-fn ordinary_member(
-    invocation: &LockedInvocation,
-    predecessors: &[String],
-    head: Option<i64>,
-) -> Result<bool, Error> {
-    Ok(invocation.ordinary
-        && invocation.predecessors == predecessors
-        && valid_binding(
-            &invocation.invocation.id,
-            invocation.placement.as_deref(),
-            head,
-        )?
-        && invocation.retry.is_none()
-        && invocation.deadline_at_ms.is_none()
-        && !invocation.checkpoint_v1
-        && (0..=1).contains(&invocation.epoch))
 }
 
 pub(crate) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
@@ -507,9 +414,7 @@ fn route_plan(
     if !stock {
         return Ok(None);
     }
-    read_execution(tx, deployment)?
-        .ok_or(Error::Invariant)
-        .map(Some)
+    read(tx, deployment)?.ok_or(Error::Invariant).map(Some)
 }
 
 pub(crate) fn check_claim(
@@ -590,12 +495,7 @@ impl PostgresTasks {
         self.command(|tx| {
             prepare_fresh_plan(tx, &self.deployment)?;
             require_unlinked_preview(tx, &self.deployment)?;
-            insert(
-                tx,
-                &self.deployment,
-                (producer, contract, dependencies),
-                None,
-            )
+            insert(tx, &self.deployment, (producer, contract, dependencies))
         })
     }
 
@@ -672,4 +572,13 @@ impl PostgresTasks {
             reference,
         )))
     }
+}
+
+fn ordinary_member(invocation: &LockedInvocation, predecessors: &[String]) -> bool {
+    invocation.ordinary
+        && invocation.predecessors == predecessors
+        && invocation.retry.is_none()
+        && invocation.deadline_at_ms.is_none()
+        && !invocation.checkpoint_v1
+        && (0..=1).contains(&invocation.epoch)
 }

@@ -2,12 +2,11 @@
 
 `PostgresTasks::submit_local_preview_plan` registers one complete
 [ordinary preview plan](atomic-preview-plan.md) in an initialized PostgreSQL
-preview. The database must have the exact active preview deployment and marker,
-no placement policy, and no native invocations (including invocations outside
+preview. The database must have the exact active preview deployment and marker and no native invocations (including invocations outside
 the preview run). An exact repeat is rejected, not adopted or appended.
 
 The command validates the bounded, topologically ordered plan before writing.
-It keeps the placement head stable and takes a transaction-scoped `SHARE ROW
+It takes a transaction-scoped `SHARE ROW
 EXCLUSIVE` lock on the native invocation table. The authoritative empty-store
 check is a fresh `READ COMMITTED` statement after locking. This serializes
 competing initial submissions even when their revisions or task keys differ,

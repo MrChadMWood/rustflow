@@ -278,7 +278,6 @@ class ObjectTests(unittest.TestCase):
                 plan = json.loads(frame)
                 self.assertEqual(plan["tasks"][0]["output_codec"], _JSON)
                 self.assertIs(plan["artifacts"], True)
-                self.assertNotIn("placement", plan)
         opts = {"command": "resume", "artifact_root": self.root}
         for maximum in (None, 1):
             args, frame = local._run_request(self.source, self.db, 1, max_attempts=maximum, **opts)
@@ -319,7 +318,7 @@ class ObjectTests(unittest.TestCase):
                         self, ["OBJECT_STORE_REQUEST_SCOPE"],
                         local._run_request(self.source, db, 1, **request),
                     )
-                # The unplaced store route takes the artifact root's bounded
+                # The store route takes the artifact root's bounded
                 # attempts, classified retries, joins and cutoffs.
                 args, _ = local._run_request(
                     self.source, None, 1, postgres=True, object_store=config, command=command,
@@ -753,9 +752,6 @@ def echo(obj):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(local.LocalCommandError):
                 report(invalid)
-        # The deleted placement route's report field is now refused.
-        with self.assertRaises(local.LocalCommandError):
-            report(row, placement_revision=1)
         with self.assertRaises(local.LocalCommandError):
             report({**row, "object": {**obj, "codec": {**_JSON, "id": "custom"}}})
         for codec in (_JSON, {**_JSON, "id": "pickle"},

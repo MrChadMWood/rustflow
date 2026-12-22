@@ -19,18 +19,13 @@ use std::{
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 const INACTIVE_LINKED: &str = "--inactive-linked-incarnation";
-const INACTIVE_PLACED_NAMED: &str = "--inactive-placed-named-incarnation";
 const RETAINED_UPSTREAM: &str = "--retained-upstream";
 #[cfg(target_os = "linux")]
 const INACTIVE_ATTESTED_CAPTURE: &str = "--inactive-attested-capture";
 
 fn has_ordinary_ancestry(args: &[OsString]) -> bool {
-    args.iter().any(|arg| {
-        arg == "--ancestry"
-            || arg == INACTIVE_LINKED
-            || arg == INACTIVE_PLACED_NAMED
-            || arg == RETAINED_UPSTREAM
-    })
+    args.iter()
+        .any(|arg| arg == "--ancestry" || arg == INACTIVE_LINKED || arg == RETAINED_UPSTREAM)
 }
 
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
@@ -395,12 +390,6 @@ fn export_sqlite(
             ),
             [flag, incarnation] if flag == INACTIVE_LINKED => (
                 CatalogAncestryScope::InactiveLinked(
-                    incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
-                ),
-                None,
-            ),
-            [flag, incarnation] if flag == INACTIVE_PLACED_NAMED => (
-                CatalogAncestryScope::InactivePlacedNamed(
                     incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
                 ),
                 None,

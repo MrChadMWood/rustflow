@@ -13,6 +13,7 @@ usage:
   flow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
                      (--backend NAME | --profile FILE)
   flow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
+  flow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   flow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
               [--logical-id ID] [--lease-ms MS] [--idle-exit SECONDS]
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
@@ -37,6 +38,7 @@ commands:
   deploy status         show the deployment, its workers and its run count
   deploy submit         compile SOURCE and submit it as run RUN, unexecuted
   deploy inspect        show the state of run RUN and its tasks
+  deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
   workers list          list worker incarnations and their drain state
@@ -69,7 +71,14 @@ Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a
 task only if it has every required capability, its allow/exclude lists and
 the policy's routes admit the task, and, for a task of an owned domain, it is
-the domain's owner.
+the domain's owner. A route may also `prefer` some of its eligible workers:
+  {"group_routes": {"etl": {"pools": ["etl"],
+    "prefer": {"pools": ["warm"], "fallback_after_ms": 30000}}}}
+A ready task then waits up to fallback_after_ms (database clock) for a
+preferred worker before any other eligible worker may claim it.
+
+Holds of a shared deployment are resolved with `flow recovery list|inspect|
+resolve (--backend NAME | --profile FILE)`.
 
 --backend NAME reads $RUSTFLOW_PROFILE_DIR/NAME.json (default
 $XDG_CONFIG_HOME/rustflow/backends, else ~/.config/rustflow/backends).

@@ -92,7 +92,6 @@ These remain outside the compared routes:
 | Area | SQLite | Dedicated PostgreSQL |
 | --- | --- | --- |
 | Scheduled once scopes | [Scheduled roots](../runbooks/recovery.md#once-scopes-on-a-scheduled-root) declare once scopes per occurrence. | Refused; once scopes and their resolution are compared above. |
-| Placed retry | `max_retries` 1–3 and exponential backoff | One fixed-delay retry |
 | Inbox delivery | `capture append-inbox-*` | `capture ordered-*`. These are separate journeys with no shared comparison. |
 
 Rerun revisions and materialization IDs digest each store's own commit

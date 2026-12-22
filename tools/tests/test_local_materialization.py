@@ -461,7 +461,6 @@ class LocalMaterialization(unittest.TestCase):
                     [], ["--db", _DB, "--postgres"],
                     [*self.cli_backend, "--artifact-root", str(self.root)],
                     [*self.cli_backend, "--asset", _ASSET], [*self.cli_backend, "--dry-run"],
-                    [*self.cli_backend, "--placement", "placement.json"],
                 ):
                     with self.subTest(flags=flags), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
                         _local_cli.main(["local", "materialize", str(self.source), "--completed-empty", *flags])
@@ -570,7 +569,7 @@ class LocalMaterialization(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, error):
                         local.materialize(self.source, artifact_root=self.root, asset=asset, **self.selection)
             self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
-            for flags in (("--asset", _ASSET, "--asset", _OTHER), ("--workers", "2"), ("--placement", "config.json")):
+            for flags in (("--asset", _ASSET, "--asset", _OTHER), ("--workers", "2")):
                 self._assert_invalid_cli_args([*self.cli, "--asset", _OTHER, *flags])
             backend = self.inspect_cli[2:]
             for args in (
@@ -681,7 +680,7 @@ class LocalMaterialization(unittest.TestCase):
                         local.preview_materialization(self.source, **selection)
                     with self.assertRaises(ValueError):
                         local.materialize(self.source, artifact_root=self.root, **selection, **self.selection)
-            for flags in (("--asset", _THIRD), ("--workers", "2"), ("--placement", "config.json")):
+            for flags in (("--asset", _THIRD), ("--workers", "2")):
                 self._assert_invalid_cli_args([*self.cli, *_PAIR_FLAGS, *flags])
 
             for source in (
@@ -866,13 +865,10 @@ class LocalMaterialization(unittest.TestCase):
                     ("--from-db", "parent.db"), ("--target-database", "target"),
                 )),
                 [*self.inspect_cli, "--artifact-root", str(self.root)],
-                [*self.inspect_cli, "--placement", "placement.json"],
             ):
                 self._assert_invalid_cli_args(command)
             with self.assertRaises(TypeError):
                 local.materialize(self.source, artifact_root=self.root, **self.selection, workers=2)
-            with self.assertRaises(TypeError):
-                local.materialize(self.source, artifact_root=self.root, **self.selection, placement={})
             run.assert_not_called()
 
     @_both_backends

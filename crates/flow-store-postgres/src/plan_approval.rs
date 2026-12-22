@@ -89,7 +89,7 @@ fn read_record(
 }
 
 /// Claim-time authority. The caller holds the active deployment lock and
-/// takes the placement and invocation locks after this returns.
+/// takes the invocation lock after this returns.
 pub(super) fn require_current(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -146,9 +146,6 @@ pub(super) fn submit_in(
     let first = &tasks[0].invocation.id;
     // Serialize plan installation against all inserts; plain reads continue.
     tx.batch_execute("LOCK TABLE flow_native_v1.invocation IN SHARE ROW EXCLUSIVE MODE")?;
-    if placement::lock_head_state(tx, false)?.revision.is_some() {
-        return Err(Rejection::Conflict.into());
-    }
     // A database used for approved runs holds no other route's invocations,
     // so stock single-plan run and resume refuse it and vice versa.
     let row = tx.query_one(
@@ -168,15 +165,8 @@ pub(super) fn submit_in(
         let predecessors = canonical_predecessors(&task.invocation.id, task.predecessors)
             .ok_or(Rejection::Invalid)?;
         validate(predecessors == task.predecessors)?;
-        inserted |= placement::submit_bound_in(
-            tx,
-            task.invocation,
-            None,
-            task.predecessors,
-            None,
-            None,
-            None,
-        )?;
+        inserted |=
+            submission::submit_bound_in(tx, task.invocation, task.predecessors, None, None, None)?;
     }
     let count: i64 = tx
         .query_one(
@@ -394,7 +384,7 @@ pub(super) fn validate_history(tx: &mut impl TransactionSql, namespace: &str) ->
         let count: i32 = approval.try_get(3)?;
         let rows = tx.query(
             "SELECT task, definition, inputs, output_contract, retry_safe, predecessors,
-                    placement IS NULL AND scope_count = 0 AND required_outputs IS NULL
+                    scope_count = 0 AND required_outputs IS NULL
                     AND capture_contract IS NULL AND consumption_contract IS NULL
                     AND protected_binding IS NULL AND protected_consumption IS NULL
                     AND NOT gated_dispatch AND NOT once_only AND ordinary_retry_delay_ms IS NULL

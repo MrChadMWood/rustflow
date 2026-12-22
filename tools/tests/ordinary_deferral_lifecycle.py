@@ -30,7 +30,6 @@ _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
 # observed state (see gate failures on a45f64a7 and 5ebe3792).
 _WAKE_MS = 6000
 _RETRY_MS = 4000
-_PLACED_RETRY_MS = 6000
 _INDEPENDENT_RETRY_MS = 13000
 
 _FIXTURE = (

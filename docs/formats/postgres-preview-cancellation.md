@@ -27,8 +27,7 @@ evidence to claim; the runner projects downstream blocking.
 
 ## Run-wide intent
 
-`PostgresTasks::cancel_local_preview_run()` locks the placement head and every
-preview invocation in key order. It validates the retained preview after
+`PostgresTasks::cancel_local_preview_run()` locks every preview invocation in key order. It validates the retained preview after
 acquiring those locks. It sets the preview marker's
 `local_preview_v1.run_cancel_requested_ms` once, then applies the per-task
 transition to each task in the same transaction. Accepted tasks report

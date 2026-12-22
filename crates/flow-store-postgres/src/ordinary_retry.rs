@@ -22,11 +22,10 @@ impl PostgresTasks {
         )?;
         self.submit_bound(
             invocation,
-            None,
             predecessors,
             None,
             None,
-            Some(placement::CompletionPin::PreviewRetry(retry)),
+            Some(submission::CompletionPin::PreviewRetry(retry)),
         )
     }
 
@@ -41,12 +40,7 @@ impl PostgresTasks {
         validate(preview_invocation(invocation) && retry.is_none_or(|p| p.is_valid()))?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
-        self.inspect_preview(|tx| {
-            if placement::read_head(tx)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            verify_preview_pins(tx, invocation, &predecessors, retry, None)
-        })
+        self.inspect_preview(|tx| verify_preview_pins(tx, invocation, &predecessors, retry))
     }
 
     /// Schedule the next pinned retry for a known failure of a live, fenced
@@ -73,11 +67,9 @@ pub(super) fn record_preview_retry(
         return Err(Rejection::Stale.into());
     }
     local_preview::require_preview(tx, deployment)?;
-    // Match claim's placement-before-invocation lock order.
-    let head = placement::lock_head_state(tx, false)?.preview_revision()?;
     let id = &fence.invocation;
     let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-    check_retry_route(tx, deployment, &invocation, head.is_some())?;
+    check_retry_route(tx, deployment, &invocation)?;
     if !write_scope::matches_declaration(tx, id, None)? {
         return Err(Rejection::Conflict.into());
     }
@@ -133,9 +125,8 @@ pub(super) fn verify_preview_pins(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
-    binding: Option<&[u8]>,
 ) -> Result<(), Error> {
-    verify_preview_pins_with_cutoff(tx, invocation, predecessors, retry, binding, None)
+    verify_preview_pins_with_cutoff(tx, invocation, predecessors, retry, None)
 }
 
 pub(super) fn verify_preview_pins_with_cutoff(
@@ -143,7 +134,6 @@ pub(super) fn verify_preview_pins_with_cutoff(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
-    binding: Option<&[u8]>,
     cutoff: Option<i64>,
 ) -> Result<(), Error> {
     let prior = read_invocation(tx, &invocation.id, false)?.ok_or(Rejection::Stale)?;
@@ -154,7 +144,6 @@ pub(super) fn verify_preview_pins_with_cutoff(
             retry,
         })
         || prior.deadline_at_ms != cutoff
-        || prior.placement.as_deref() != binding
         || !write_scope::matches_declaration(tx, &invocation.id, None)?
     {
         return Err(Rejection::Conflict.into());
@@ -175,17 +164,11 @@ fn check_retry_route(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
-    placed: bool,
 ) -> Result<(), Error> {
-    if !invocation.ordinary || invocation.checkpoint_v1 || invocation.placement.is_some() != placed
-    {
+    if !invocation.ordinary || invocation.checkpoint_v1 {
         return Err(Rejection::Conflict.into());
     }
-    if preview_invocation(&invocation.invocation) {
-        if placed && invocation.invocation.output_contract == artifact_output_contract() {
-            return Err(Rejection::Conflict.into());
-        }
-    } else {
+    if !preview_invocation(&invocation.invocation) {
         let plan = ordinary_object::read(tx, deployment)?
             .filter(ordinary_object::RetainedPlan::allows_retry)
             .ok_or(Rejection::Conflict)?;
@@ -275,7 +258,6 @@ pub(super) fn claimable(
     tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
     deployment: &Deployment,
-    placement: &placement::Head,
     scoped: bool,
 ) -> Result<bool, Error> {
     if invocation.retry.is_none() {
@@ -300,12 +282,7 @@ pub(super) fn claimable(
     if scoped {
         return Err(Rejection::Conflict.into());
     }
-    check_retry_route(
-        tx,
-        deployment,
-        invocation,
-        placement.preview_revision()?.is_some(),
-    )?;
+    check_retry_route(tx, deployment, invocation)?;
     let budget = invocation
         .retry
         .map_or(0, |policy| i64::from(policy.max_retries));
@@ -313,12 +290,9 @@ pub(super) fn claimable(
         ("ready", 0) => Ok(true),
         ("retry_waiting", epoch) if (1..=budget).contains(&epoch) => {
             let audit = scheduled_at(tx, invocation, epoch)?.ok_or(Error::Invariant)?;
-            // The audit is historical evidence, not dispatch authority. An
-            // unconfigured preview can retain it across local recovery; the
-            // new claim still requires a current-incarnation worker.
-            if placement.revision.is_some() && audit.deployment != deployment.incarnation {
-                return Err(Error::Invariant);
-            }
+            // The audit is historical evidence, not dispatch authority. A
+            // preview can retain it across local recovery; the new claim
+            // still requires a current-incarnation worker.
             Ok(clock_ms(tx)? >= audit.eligible)
         }
         _ => Err(Error::Invariant),
@@ -339,7 +313,6 @@ pub(super) fn validate_completion(
             OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
                 bundle.is_inline_ordinary()
                     || invocation.ordinary
-                        && invocation.placement.is_none()
                         && preview_invocation(&invocation.invocation)
                         && invocation.invocation.output_contract == artifact_output_contract()
                         && preview_artifact(bundle).is_some()

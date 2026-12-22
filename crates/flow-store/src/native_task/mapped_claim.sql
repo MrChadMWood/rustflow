@@ -62,7 +62,7 @@ WHEN (NEW.run GLOB 'mapped-run-v1:*' AND NOT EXISTS (
         AND i.epoch = 0 AND i.state = 'ready'
         AND i.origin_required = 1 AND i.executable_origin IS NULL
         AND NEW.epoch = 1 AND NEW.state = 'dispatch' AND NEW.deadline > 0
-        AND NEW.dispatch_gate IS NULL AND NEW.placement_revision IS NULL AND NEW.named_input IS NULL
+        AND NEW.dispatch_gate IS NULL AND NEW.named_input IS NULL
         AND NOT EXISTS (SELECT 1 FROM attempt a WHERE a.run = m.run)
 )) OR EXISTS (SELECT 1 FROM attempt a WHERE a.id = NEW.id AND a.run GLOB 'mapped-run-v1:*')
 BEGIN SELECT RAISE(ABORT, 'invalid mapped first attempt'); END;
@@ -75,7 +75,7 @@ AND NOT (
     AND NEW.run IS OLD.run AND NEW.revision IS OLD.revision AND NEW.task IS OLD.task
     AND NEW.epoch IS OLD.epoch AND NEW.id IS OLD.id
     AND NEW.deployment IS OLD.deployment AND NEW.worker IS OLD.worker
-    AND NEW.placement_revision IS OLD.placement_revision AND NEW.dispatch_gate IS OLD.dispatch_gate
+    AND NEW.dispatch_gate IS OLD.dispatch_gate
     AND NEW.named_input IS OLD.named_input
     AND OLD.state = 'dispatch'
     AND (NEW.state = 'dispatch'

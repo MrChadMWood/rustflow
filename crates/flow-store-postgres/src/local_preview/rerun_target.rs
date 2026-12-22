@@ -36,9 +36,9 @@ impl PostgresTasks {
         ))?;
         if let Some(objects) = &link.objects {
             ordinary_object::ObjectPlanPins::linked_local_json(&deployment, &tasks, objects)?
-                .insert(&mut tx, &BTreeMap::new())?;
+                .insert(&mut tx)?;
         } else {
-            insert_plan(&mut tx, &tasks, &BTreeMap::new())?;
+            insert_plan(&mut tx, &tasks)?;
         }
         if tx.execute(
             "INSERT INTO flow_native_v1.preview_rerun_link (plan) VALUES ($1)",
@@ -83,16 +83,9 @@ impl PostgresTasks {
 
     pub(crate) fn require_unlinked_preview_restore(tx: &mut Transaction<'_>) -> Result<(), Error> {
         // The generic restore path is not the dedicated local-preview protocol.
-        let head = placement::read_head_state(tx)?;
-        if head.installed_preview {
-            return Err(Error::UnsupportedFormat);
-        }
         if has_marker(tx)? {
             check_preview_objects(tx)?;
-            if check_link_presence(tx)?
-                || head.revision.is_some()
-                || has_loss_recovery(tx)?
-                || predecessors::has_controls(tx)?
+            if check_link_presence(tx)? || has_loss_recovery(tx)? || predecessors::has_controls(tx)?
             {
                 return Err(Error::UnsupportedFormat);
             }
@@ -123,7 +116,7 @@ pub(super) fn read_validated_link(
                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation
                     WHERE epoch > 1 OR named_only OR checkpoint_v1)
                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt
-                    WHERE epoch <> 1 OR placement_revision IS NOT NULL OR dispatch_gate IS NOT NULL)
+                    WHERE epoch <> 1 OR dispatch_gate IS NOT NULL)
                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.acceptance
                     WHERE captured OR reconciled OR named_bundle OR consumption IS NOT NULL)
              FROM flow_native_v1.local_preview_v1 WHERE singleton",
@@ -152,8 +145,6 @@ pub(super) fn read_validated_link(
     // them into Rust. Task progress does not change these declarations.
     let closed: bool = tx.query_one(
         "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id = $1)
-             AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head WHERE singleton AND revision IS NULL)
-             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
              AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write)
              AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
              AND $2::bigint = (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT $2::bigint + 1) bounded)
@@ -175,7 +166,6 @@ pub(super) fn read_validated_link(
             task.invocation,
             task.predecessors,
             task.retry,
-            None,
         ) {
             Ok(()) => (),
             Err(Error::Rejected(_)) => return Err(Error::Invariant),

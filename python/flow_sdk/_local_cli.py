@@ -83,14 +83,16 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().error("invalid command arguments; see --help")
 
 
-def _add_backend(parser, *, db_help, required=True):
+# Execution-engine commands also accept a postgresql:// URL; the older
+# per-route stores accept only a Unix-socket keyword DSN.
+_SOCKET_ONLY = "trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN"
+
+
+def _add_backend(parser, *, db_help, required=True,
+                 postgres_help="PostgreSQL via RUSTFLOW_POSTGRES_DSN"):
     backend = parser.add_mutually_exclusive_group(required=required)
     backend.add_argument("--db", metavar="PATH", help=db_help)
-    backend.add_argument(
-        "--postgres",
-        action="store_true",
-        help="trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
-    )
+    backend.add_argument("--postgres", action="store_true", help=postgres_help)
     return backend
 
 
@@ -323,10 +325,6 @@ def build_parser():
     inactive_ancestry.add_argument(
         "--inactive-linked-incarnation", action="append", metavar="INCARNATION",
         help="with --ancestry, pin the inactive named-rerun target's original incarnation",
-    )
-    inactive_ancestry.add_argument(
-        "--inactive-placed-named-incarnation", action="append", metavar="INCARNATION",
-        help="with --ancestry, pin the inactive configured named graph's original incarnation",
     )
     inactive_ancestry.add_argument(
         "--inactive-attested-capture", action="append", nargs=4,
@@ -650,7 +648,7 @@ def build_parser():
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     materialize.add_argument("--yaml", metavar="ASSETS.yaml", help="one required asset on SQLite")
-    _add_backend(materialize, db_help="new SQLite database", required=False)
+    _add_backend(materialize, db_help="new SQLite database", required=False, postgres_help=_SOCKET_ONLY)
     materialize.add_argument(
         "--artifact-root", metavar="ABS", help="existing private artifact store"
     )
@@ -681,7 +679,7 @@ def build_parser():
     inspect_materialization.add_argument(
         "asset", metavar="ASSET", help="exact declared asset key"
     )
-    _add_backend(inspect_materialization, db_help="existing SQLite database")
+    _add_backend(inspect_materialization, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
     for verb, help_text, source_help, db_help in (
         (
             "run",
@@ -780,7 +778,7 @@ def build_parser():
         help="check the request against the native admission table; print diagnostics "
         "as JSON and exit 1 if refused, without running",
     )
-    _add_backend(resume_linked, db_help="existing linked SQLite target")
+    _add_backend(resume_linked, db_help="existing linked SQLite target", postgres_help=_SOCKET_ONLY)
     resume_linked.add_argument(
         "--repair-source",
         metavar="EDITED",
@@ -899,13 +897,13 @@ def build_parser():
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
-        help="restore exact bytes for an accepted local artifact, placed object, or SQLite named slot",
+        help="restore exact bytes for an accepted local artifact, managed object, or SQLite named slot",
         allow_abbrev=False,
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")
     restore.add_argument("file", metavar="FILE", help="file containing an exact copy")
     restore.add_argument("--slot", action="append", metavar="SLOT", help="exact accepted named output slot")
-    _add_backend(restore, db_help="existing SQLite database")
+    _add_backend(restore, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
     restore.add_argument(
         "--artifact-root",
         metavar="ROOT",
@@ -923,7 +921,7 @@ def build_parser():
     restore_materialization.add_argument(
         "file", metavar="FILE", help="file containing an exact copy"
     )
-    _add_backend(restore_materialization, db_help="existing SQLite database")
+    _add_backend(restore_materialization, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
     restore_materialization.add_argument(
         "--artifact-root",
         metavar="ROOT",
@@ -940,7 +938,7 @@ def build_parser():
     )
     for verb, help_text in _RECOVERY_HELP.items():
         recovery = commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        _add_backend(recovery, db_help="existing SQLite database")
+        _add_backend(recovery, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
         if verb == "recovery-copy":
             recovery.add_argument(
                 "--target-db", metavar="PATH", help="fresh target path (SQLite only)"
@@ -1848,7 +1846,7 @@ def main(argv=None):
             if any(asset in ("--archive", "--invocations", "--observation", "--transform-metadata",
                              "--supplied-inputs", "--ancestry", "--receipt-lineage",
                              "--retained-upstream", "--inactive-linked-incarnation",
-                             "--inactive-placed-named-incarnation", "--inactive-attested-capture",
+                             "--inactive-attested-capture",
                              "--attested-capture-pins")
                    for asset in options.assets):
                 export_sqlite.error("expected asset keys")
@@ -1860,7 +1858,7 @@ def main(argv=None):
                 if (len(options.receipt_lineage) != 1 or options.assets or options.observation
                         or options.invocations or options.ancestry or options.supplied_inputs
                         or options.retained_upstream or options.inactive_linked_incarnation
-                        or options.inactive_placed_named_incarnation or options.inactive_attested_capture
+                        or options.inactive_attested_capture
                         or options.attested_capture_pins):
                     export_sqlite.error("--receipt-lineage requires one exact selection without other selectors")
                 [pins] = options.receipt_lineage
@@ -1905,13 +1903,11 @@ def main(argv=None):
                     export_sqlite.error("--retained-upstream requires one --ancestry selection")
                 [(parameter, pin)] = options.retained_upstream
                 args.extend(("--retained-upstream", parameter, os.path.abspath(pin)))
-            for flag, pins in (("--inactive-linked-incarnation", options.inactive_linked_incarnation),
-                               ("--inactive-placed-named-incarnation", options.inactive_placed_named_incarnation)):
-                if pins is not None:
-                    if options.ancestry is None or len(pins) != 1:
-                        export_sqlite.error(f"{flag} requires one --ancestry selection")
-                    [incarnation] = pins
-                    args.extend((flag, incarnation))
+            if options.inactive_linked_incarnation is not None:
+                if options.ancestry is None or len(options.inactive_linked_incarnation) != 1:
+                    export_sqlite.error("--inactive-linked-incarnation requires one --ancestry selection")
+                [incarnation] = options.inactive_linked_incarnation
+                args.extend(("--inactive-linked-incarnation", incarnation))
             if options.supplied_inputs is not None:
                 if len(options.supplied_inputs) != 1 or options.assets or options.observation or options.invocations:
                     export_sqlite.error("--supplied-inputs requires one exact selection without other selectors")

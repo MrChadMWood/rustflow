@@ -1,9 +1,7 @@
 use super::*;
-use flow_core::worker_policy::{DefinitionRevision, Ineligible, WorkerFacts};
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 
 const WS: &str = "workspace:r128:00000000000000000000000000000001";
-const CAPABILITY: &str = "sqlite:write";
 
 fn invocation(task: &str, run: &str) -> Invocation {
     Invocation {
@@ -54,55 +52,11 @@ fn ordinary_compaction_and_ingestion_share_resource_admission() {
     let mut loader = SqliteTaskStore::open(&control).unwrap();
     let maintain = invocation("compact", "maintenance");
     let ingest = invocation("ingest", "ingestion");
-    let mut policy = PolicySnapshot {
-        tasks: [maintain.id.task.clone(), ingest.id.task.clone()].into(),
-        ..PolicySnapshot::default()
-    };
     let maintenance_worker = maintainer.register_worker("maintenance").unwrap();
     let ingestion_worker = loader.register_worker("ingestion").unwrap();
-    let unqualified_worker = loader.register_worker("without-capability").unwrap();
-    for (worker, slot, qualified) in [
-        (&maintenance_worker, "maintenance", true),
-        (&ingestion_worker, "ingestion", true),
-        (&unqualified_worker, "without-capability", false),
-    ] {
-        policy.workers.insert(
-            worker.clone(),
-            WorkerFacts {
-                slot: slot.into(),
-                supported: [&maintain, &ingest]
-                    .map(|inv| DefinitionRevision {
-                        task: inv.id.task.clone(),
-                        revision: inv.definition.clone(),
-                    })
-                    .into(),
-                capabilities: if qualified {
-                    [CAPABILITY.into()].into()
-                } else {
-                    Default::default()
-                },
-                ..WorkerFacts::default()
-            },
-        );
-    }
-    maintainer.activate_placement(None, &policy).unwrap();
     let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
-    let placement = |inv: &Invocation| TaskPlacement {
-        runtime: None,
-        task: inv.id.task.clone(),
-        capabilities: [CAPABILITY.into()].into(),
-    };
-    maintainer
-        .submit_scoped_placed(&maintain, &writes, &placement(&maintain))
-        .unwrap();
-    loader
-        .submit_scoped_placed(&ingest, &writes, &placement(&ingest))
-        .unwrap();
-    assert!(matches!(
-        loader.claim(&ingest.id, &unqualified_worker, 60_000),
-        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(reasons)))
-        if reasons == [Ineligible::MissingCapability(CAPABILITY.into())]
-    ));
+    maintainer.submit_scoped(&maintain, &writes).unwrap();
+    loader.submit_scoped(&ingest, &writes).unwrap();
 
     let maintenance = maintainer
         .claim(&maintain.id, &maintenance_worker, 60_000)
@@ -110,12 +64,10 @@ fn ordinary_compaction_and_ingestion_share_resource_admission() {
         .unwrap();
     let other = WriteSet::new(key(WS), &[WriteScope::Resource(key("elsewhere"))]).unwrap();
     assert!(matches!(
-        loader.submit_scoped_placed(&ingest, &other, &placement(&ingest)),
+        loader.submit_scoped(&ingest, &other),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    loader
-        .submit_scoped_placed(&ingest, &writes, &placement(&ingest))
-        .unwrap();
+    loader.submit_scoped(&ingest, &writes).unwrap();
     assert!(
         loader
             .claim(&ingest.id, &ingestion_worker, 60_000)

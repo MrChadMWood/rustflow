@@ -77,8 +77,7 @@ options:
   --upstream       also re-execute the selected tasks' predecessors
   --dry-run        print the decision without writing anything
   --db PATH        execution-engine SQLite database
-  --postgres       trusted local PostgreSQL Unix socket via
-                   RUSTFLOW_POSTGRES_DSN
+  --postgres       PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --slots N        concurrent task bodies (default 1)
   --yaml DAG.yaml  YAML DAG used with SOURCE
   --assets FILE    asset roles (an assets: mapping) used with SOURCE

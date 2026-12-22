@@ -25,20 +25,11 @@ struct Outcome {
     pending: bool,
 }
 
-enum NamedHistory<'a> {
-    Unconfigured { failed_consumer: Option<&'a str> },
-    Placed { head: i64 },
-}
-
 pub(in crate::local_preview) fn read_tasks(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
 ) -> Result<Vec<TaskSnapshot>, Error> {
-    let cut = match placement::read_head_state(tx)?.preview_revision()? {
-        Some(head) => read_placed(tx, deployment, head, false)?,
-        None => read(tx, deployment, false)?,
-    };
-    Ok(cut.tasks)
+    Ok(read(tx, deployment, false)?.tasks)
 }
 
 /// Read a closed or partly queued cut. A passive load or staged copy keeps
@@ -51,27 +42,7 @@ pub(super) fn read(
     active: bool,
 ) -> Result<Cut, Error> {
     let (origin, single) = history_origin(tx, deployment, active, true)?;
-    read_cut(
-        tx,
-        origin,
-        single,
-        NamedHistory::Unconfigured {
-            failed_consumer: None,
-        },
-    )
-}
-
-/// A passive configured load keeps its original incarnation and is never
-/// staged; only a deliberate activation gives it a fresh one.
-pub(super) fn read_placed(
-    tx: &mut Transaction<'_>,
-    deployment: &Deployment,
-    head: i64,
-    active: bool,
-) -> Result<Cut, Error> {
-    let (origin, single) = history_origin(tx, deployment, active, false)?;
-    validate(origin == *deployment)?;
-    read_cut(tx, origin, single, NamedHistory::Placed { head })
+    read_cut(tx, origin, single, None)
 }
 
 fn history_origin(
@@ -122,17 +93,9 @@ fn read_cut(
     tx: &mut Transaction<'_>,
     origin: Deployment,
     single: bool,
-    history: NamedHistory<'_>,
+    failed_consumer: Option<&str>,
 ) -> Result<Cut, Error> {
-    let (plan, head, failed_consumer) = match history {
-        NamedHistory::Unconfigured { failed_consumer } => {
-            (stock_named::read(tx, &origin)?, None, failed_consumer)
-        }
-        NamedHistory::Placed { head } => {
-            (stock_named::read_execution(tx, &origin)?, Some(head), None)
-        }
-    };
-    let plan = plan.ok_or(Error::Invariant)?;
+    let plan = stock_named::read(tx, &origin)?.ok_or(Error::Invariant)?;
     validate(
         !outbox::local_history_bound(tx)?
             && !ordered_consumption::present(tx)?
@@ -142,7 +105,7 @@ fn read_cut(
             && tx
                 .query_one(
                     include_str!("../recovery.sql"),
-                    &[&false, &head.is_some(), &false],
+                    &[&false, &false],
                 )?
                 .try_get(0)?
             && tx
@@ -174,12 +137,11 @@ fn read_cut(
     });
     // The full history scan proves that a cancelled or queued invocation is
     // at epoch zero and has neither attempts nor acceptance. The sealed plan
-    // still accounts for its input binding and the placement history for its
-    // task. A queued consumer follows an accepted producer and has never
+    // still accounts for its input binding. A queued consumer follows an accepted producer and has never
     // been dispatched; only a deliberate activation can admit it.
     validate(
         producer_accepted
-            && (cancelled == 0 || (head.is_some() && tasks.len() == 3 && cancelled == 1))
+            && cancelled == 0
             && (failed_consumer.is_none() || accepted_tasks.len() == tasks.len()),
     )?;
     let rows = tx.query(
@@ -243,10 +205,6 @@ fn read_cut(
             pending: row.try_get(2)?,
         });
     }
-    if let Some(head) = head {
-        let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_json::validate_admissions(tx, &names, plan.revision(), head)?;
-    }
     Ok(Cut {
         origin,
         plan,
@@ -276,14 +234,7 @@ impl PostgresTasks {
         self.inspect_preview(|tx| {
             require_preview_socket(tx)?;
             let origin = passive_origin(tx, &self.deployment, true)?;
-            let cut = read_cut(
-                tx,
-                origin,
-                true,
-                NamedHistory::Unconfigured {
-                    failed_consumer: Some(selected),
-                },
-            )?;
+            let cut = read_cut(tx, origin, true, Some(selected))?;
             cut.plan.verify_expected(producer, contract, dependencies)?;
             let completion = |name| {
                 cut.outcomes
@@ -340,12 +291,11 @@ impl Cut {
             attempt,
             &self.tasks,
             self.plan.ancestry_binding(root)?,
-            false,
             |id| {
                 self.outcomes
                     .iter()
                     .find(|outcome| outcome.receipt.completion.fence.invocation == *id)
-                    .map(|outcome| (outcome.receipt.completion.clone(), None))
+                    .map(|outcome| outcome.receipt.completion.clone())
                     .ok_or(Error::from(Rejection::Conflict))
             },
         )?;

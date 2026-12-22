@@ -50,11 +50,10 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         self.submit_bound(
             invocation,
-            None,
             &[],
             None,
             None,
-            Some(placement::CompletionPin::Named(contract)),
+            Some(submission::CompletionPin::Named(contract)),
         )
     }
 

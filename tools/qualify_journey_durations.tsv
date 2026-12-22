@@ -23,6 +23,7 @@ ordinary_named_fanout	92.095
 yaml-postgres-retry-safe-loss	91.486
 ordinary_objects	88.943
 ordinary_postgres_retry_safe_loss	88.745
+shared_deployment_control	88.569
 shared_deployment_workers	86.000
 postgres-ordinary_scalar_materialization	81.086
 postgres-control_all_done	78.39
@@ -62,6 +63,7 @@ postgres-ordinary_materialization_artifact_restore	38.027
 ordinary_hold	37.988
 postgres-once-only-repeat-refusal	37.523
 ordinary_scalar_batch_materialization	37.22
+shared_deployment_modes	37.000
 postgres-ordinary_linked_json	35.942
 ordinary_postgres_preprovision	35.737
 manual_orders_capture_recovery	35.673
@@ -139,6 +141,7 @@ dependent_materialization	10.495
 daily_backfill_stage_repair	10.177
 ordinary_cancel	10.117
 ordinary_resume	9.874
+ordinary_typed_config_cli	9.000
 postgres-ordered-correction	8.99
 ordinary_materialization	8.753
 ordinary_artifact_restore	8.738

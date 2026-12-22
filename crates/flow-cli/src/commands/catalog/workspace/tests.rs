@@ -99,7 +99,6 @@ fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
         workers: vec![CatalogWorkspaceWorker {
             incarnation: worker.clone(),
             logical_id: "worker".into(),
-            runtime: None,
             host: Some("host-a".into()),
             slot: Some(0),
             slots: Some(4),
@@ -126,7 +125,6 @@ fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
                 invocation: n,
                 epoch: k as i64 + 1,
                 worker: worker.clone(),
-                placement_revision: None,
                 state: *state,
                 retry_failed_at_ms: None,
                 retry_eligible_at_ms: None,
@@ -1228,7 +1226,6 @@ fn workspace_scale_measurement() {
         .map(|n| CatalogWorkspaceWorker {
             incarnation: format!("worker-{n:03}"),
             logical_id: format!("worker-{n:03}"),
-            runtime: None,
             host: Some(format!("host-{}", n / 8)),
             slot: Some(n % 8),
             slots: Some(8),

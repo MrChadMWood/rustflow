@@ -99,11 +99,10 @@ impl PostgresTasks {
         validate(invocation.inputs == selection.digest() && invocation.output_contract == pin)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(writes),
             None,
-            Some(placement::CompletionPin::Consumption(&pin)),
+            Some(submission::CompletionPin::Consumption(&pin)),
         )
     }
 
@@ -159,11 +158,10 @@ impl PostgresTasks {
             protected_admission(&selection, operation, writes.clone()).map_err(Error::Selection)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(admission.writes()),
             None,
-            Some(placement::CompletionPin::ProtectedConsumption {
+            Some(submission::CompletionPin::ProtectedConsumption {
                 consumption: &pin,
                 binding: &admission.binding_pin(),
                 intent: &intent.canonical_json(),

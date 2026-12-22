@@ -27,15 +27,14 @@ external effects or capture a Python stack.
 
 This route uses one or two workers with the existing bounded scalar exchange.
 It excludes managed objects/artifacts, named and asset work, non-default
-trigger rules, loss-policy opt-ins and linked rerun. Configured SQLite placement
-has the narrower [replacement contract](../runbooks/resume-details.md#resume-an-authored-checkpoint).
+trigger rules, loss-policy opt-ins and linked rerun.
 `flow cancel poll --db poll.sqlite` cancels a waiting continuation without
 rewriting its ended attempt; cancellation during a dispatch follows the ordinary
 hold path. [Recovery](../runbooks/recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
 checks the original closed prefix, and the continuation receipt of a settled
 cut, in the native read snapshot. A waiting cut qualifies too. Recovery gives
-the inactive copy a fresh incarnation without rewriting either attempt or its
-placement revision. Activation without an absolute cutoff leaves the ended
+the inactive copy a fresh incarnation without rewriting either attempt.
+Activation without an absolute cutoff leaves the ended
 writer attributed to its admitting incarnation; the continuation is a fresh
 attempt of a worker registered under the new one. Reopening the original database
 after runner exit is ordinary resume.
@@ -90,37 +89,23 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
 - An epoch-one loss (no committed checkpoint) and an epoch-four loss stay
   held. The closed-prefix check requires each middle attempt to be `expired`
   without a classified failure, and the plan to have no retry or cutoff.
-- On SQLite the root is identified either by `placed_deferral_root`
-  (configured placement) or, for an unconfigured scalar plan, by the
-  immutable singleton `unplaced_reentry_root` (format 106). The unplaced row
-  is written only at fresh submission by `submit_local_preview_reentry_plan`,
-  and its insert trigger requires a fresh, ready, unplaced, retry-safe root
-  without predecessors, retry or cutoff, no other RetrySafe task, and no
-  placement, placed root or object plan; later placement or object-plan rows
-  are refused. Either root is excluded from the generic RetrySafe
-  loss-recovery graph (cold restart), so a checkpoint root never restarts
-  from its first segment. An object re-entry waits for a replacement
-  placement revision newer than every earlier attempt's. An unconfigured
-  plan with an artifact root (object checkpoints) still refuses the
+- On SQLite the root is identified by the immutable singleton
+  `reentry_root` (format 106). The row is written only at fresh submission
+  by `submit_local_preview_reentry_plan`, and its insert trigger requires a
+  fresh, ready, retry-safe root without predecessors, retry or cutoff, no
+  other RetrySafe task and no object plan; later object-plan rows are
+  refused. The root is excluded from the generic RetrySafe loss-recovery
+  graph (cold restart), so a checkpoint root never restarts from its first
+  segment. A plan with an artifact root (object checkpoints) refuses the
   declaration.
 - Lost first segment: epoch 1 has not committed a checkpoint, so there is
   nothing to re-enter and re-running it would repeat effects the user has
   not declared idempotent. It stays held for an operator on every route.
   Users who want a first-segment restart declare a separate RetrySafe task
   before the checkpoint task instead.
-- PostgreSQL uses `invocation_checkpoint_placement_v4`, which admits
-  `retry_safe` on `checkpoint_v1` roots, up to epoch 4, and the ready state
-  only at epochs 2–3 with no cutoff. A root with predecessors must be placed:
-  that is the configured local-CAS object consumer. Its object plan pins the
-  consumer as the checkpoint root (`ObjectPlanPins::placed_local_checkpoint`):
-  a scalar-output consumer with at least one custom-codec input, no retry or
-  deadline, under a configured local artifact root (not S3 or an owned
-  domain). `ordinary_deferral::object_root` revalidates the plan and its
-  pinned inputs before a deferral or continuation, and the continuation claim
-  reads the same immutable accepted predecessor receipts. The ignored
-  `configured_placement::object_checkpoint` tests in `local_preview_postgres`
-  cover Hold, epoch-3 re-entry with exact inputs, the stale epoch-2
-  completion, exact replay and the epoch-4 ceiling.
+- PostgreSQL uses `invocation_checkpoint_v5`, which admits `retry_safe` on
+  `checkpoint_v1` roots without predecessors, up to epoch 4, and the ready
+  state only at epochs 2–3 with no cutoff.
 - Restore: both checkpoint-history readers accept a scalar re-entered
   history, settled (accepted at epoch 2–4 after expired continuations) or
   waiting (ready at epoch 2–3 with every continuation expired). Expired
@@ -129,10 +114,8 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
   and lease order. SQLite activation leaves a waiting re-entry ready instead
   of holding it, and the re-entry is claimed afresh under the new
   incarnation. PostgreSQL recovery admits `retry_safe` only on the
-  checkpoint root (`has_ordinary_loss_recovery`). Configured object-input
-  checkpoints still have no passive-copy route on either store: PostgreSQL
-  recovery status refuses a checkpoint graph with an object plan as an
-  unsupported format.
+  checkpoint root (`has_ordinary_loss_recovery`). PostgreSQL recovery status
+  refuses a checkpoint graph with an object plan as an unsupported format.
   `reentered_checkpoint_histories_restore_and_activate` (SQLite) and the
   ignored `reentered_checkpoint_cuts_restore_and_activate` (PostgreSQL)
   cover both cuts.
@@ -141,23 +124,17 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
 `ordinary_object::tests::checkpoint_reentry` unit test, and the ignored
 `local_preview_postgres` cases `checkpoint_root_reenters_after_lost_continuation`
 and `checkpoint_reentry_holds_first_segment_and_last_epoch` cover the native
-paths, both for the placed root and for the unconfigured SQLite root
-(`unplaced_*` cases). The installed `tests/installed/ordinary_deferral.py
---reentry` selector kills the engine during an unconfigured SQLite
-continuation and verifies re-entry, the default hold, and a held first
-segment. The installed `tests/installed/ordinary_objects.py
---placed-custom-checkpoint-worker-loss` selector SIGKILLs a real worker in
-the continuation of a placed custom-object checkpoint and verifies both the
-default hold and the opted-in re-entry; `tests/installed/ordinary_postgres_deferral.py
---reentry` does the same for a scalar PostgreSQL root.
+paths. The installed `tests/installed/ordinary_deferral.py --reentry`
+selector kills the engine during a SQLite continuation and verifies
+re-entry, the default hold, and a held first segment;
+`tests/installed/ordinary_postgres_deferral.py --reentry` does the same for
+a scalar PostgreSQL root.
 
 ## Dedicated PostgreSQL
 
 On a dedicated PostgreSQL 16+ Unix-socket database, one ordinary scalar
-Python root may use the same authored contract, with or without configured
-placement. A placed continuation uses the current admitted policy and exact
-placement revision; the checkpoint retains its original writer and policy.
-Classified retry, RetrySafe replacement (other than checkpoint re-entry),
+Python root may use the same authored contract; the checkpoint retains its
+original writer. Classified retry, RetrySafe replacement (other than checkpoint re-entry),
 artifacts and linked rerun are outside this PostgreSQL route. Absolute cutoffs are supported on
 the unconfigured path. Use one or two local workers.
 The existing PostgreSQL worker checkpoint pins a versioned S3 object for
@@ -168,8 +145,8 @@ admissions. Without an absolute cutoff it can then be activated; the reader
 attributes each attempt to its worker's recorded incarnation and requires a
 live continuation to belong to the current one.
 
-The bounded acceptance owner locks the active deployment, placement head,
-invocation and active attempt, then samples the database clock. It commits the
+The bounded acceptance owner locks the active deployment, invocation and
+active attempt, then samples the database clock. It commits the
 closed epoch-one fence, immutable checkpoint bytes and digest, database-clock
 eligibility, and the waiting state together. If the reply to that commit is
 lost, the writer abandons the exchange only after one exchange budget (one
@@ -186,7 +163,7 @@ reopens through retained state, and lost live continuation authority follows
 the ordinary Hold path. A waiting cancellation preserves the ended fence.
 
 The PostgreSQL format requires `invocation_state_v4`,
-`invocation_absolute_cutoff_v2`, `invocation_checkpoint_placement_v4`,
+`invocation_absolute_cutoff_v2`, `invocation_checkpoint_v5`,
 `attempt_state_v3`, the `checkpoint_v1` root pin and immutable
 `ordinary_deferral` evidence. Attach refuses the previous layout or a
 disabled deferral guard.
@@ -201,11 +178,6 @@ wheel, use `python3.14 -B tests/installed/ordinary_postgres_deferral.py "$wheel"
 The fixture runs cached PostgreSQL 16.4 over a private socket and kills only
 its own installed runner. It includes a committed cooperative end whose
 reply is withheld, observing and preserving the record on fresh connections.
-Run the same installed fixture with `--placed` to check exact reply
-readback, replacement before due time, original attempt placement and
-competing continuation claims. The native
-`configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation`
-case uses its own fresh PostgreSQL database.
 
 ## Focused source verification
 

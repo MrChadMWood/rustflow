@@ -32,7 +32,6 @@ pub(in crate::local_preview) fn read_cut(
         None
     };
     let history = origin.as_ref().unwrap_or(deployment);
-    let head = placement::read_head_state(tx)?.preview_revision()?;
     let captured_at_ms = clock_ms(tx)?;
     validate(
         !outbox::local_history_bound(tx)?
@@ -45,7 +44,7 @@ pub(in crate::local_preview) fn read_cut(
             && tx
                 .query_one(
                     include_str!("../recovery.sql"),
-                    &[&false, &head.is_some(), &true],
+                    &[&false, &true],
                 )?
                 .try_get(0)?
             && tx
@@ -95,9 +94,5 @@ pub(in crate::local_preview) fn read_cut(
     // The deferral reader attributes the writer to its admitting incarnation.
     let waiting = ordinary_deferral::retained_cut(tx, deployment, &root)?;
     let tasks = read_tasks_at(tx, deployment, Some(&root), None, captured_at_ms)?;
-    if let Some(head) = head {
-        let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_json::validate_admissions(tx, &names, &root.revision, head)?;
-    }
     Ok((tasks, waiting))
 }

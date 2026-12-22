@@ -39,7 +39,7 @@ pub(super) fn read(
     let Some(row) = tx.query_opt(
         "SELECT required_outputs, output_contract,
                 NOT once_only AND scope_count > 0 AND NOT gated_dispatch
-                AND placement IS NULL AND ordinary_retry_delay_ms IS NULL AND NOT retry_safe
+                AND ordinary_retry_delay_ms IS NULL AND NOT retry_safe
                 AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_binding IS NULL AND protected_consumption IS NULL
                 AND NOT named_only AND named_returns IS NULL AND deadline_at_ms IS NULL
@@ -149,10 +149,7 @@ pub(super) fn validate_completion(
     bundle: Option<&ResultBundle>,
     verified: bool,
 ) -> Result<(), Error> {
-    let head = placement::read_head_state(tx)?;
     let valid = deployment.namespace == NAMESPACE
-        && head.revision.is_none()
-        && !head.installed_preview
         && match completion.status {
             OutcomeStatus::Failed => {
                 !verified
@@ -230,7 +227,7 @@ mod plan {
             if assets.contains_key(&invocation.id.task) {
                 validate(task.retry.is_none() && invocation.loss_policy == LossPolicy::Hold)?;
             } else {
-                // The runner-managed placement retry is not part of this route.
+                // Runner-managed retries are not part of this route.
                 validate(
                     task.retry.is_none()
                         && *shared.get_or_insert(&invocation.output_contract)
@@ -262,8 +259,8 @@ mod plan {
         /// Install one fresh ordinary graph with its asset contracts, declared
         /// write scopes and (optionally) local-CAS object descriptor map
         /// atomically. No task can dispatch before the whole plan commits.
-        /// Placement, retries, joins, cutoffs and linked reruns are not part
-        /// of this route.
+        /// Retries, joins, cutoffs and linked reruns are not part of this
+        /// route.
         pub fn submit_local_asset_plan(
             &mut self,
             tasks: &[PreviewSubmission<'_>],
@@ -287,22 +284,18 @@ mod plan {
             }
             self.command(|tx| {
                 local_preview::prepare_fresh_plan(tx, &self.deployment)?;
-                if placement::lock_head(tx, false)?.is_some()
-                    || local_preview::has_link(tx)?
-                    || ordinary_object::exists(tx)?
-                {
+                if local_preview::has_link(tx)? || ordinary_object::exists(tx)? {
                     return Err(Rejection::Conflict.into());
                 }
                 for task in tasks {
                     let pin = declared.get(task.invocation.id.task.as_str());
-                    if !placement::submit_bound_in(
+                    if !submission::submit_bound_in(
                         tx,
                         task.invocation,
-                        None,
                         task.predecessors,
                         pin.map(|(writes, _)| writes),
                         pin.map(|(_, raw)| raw.as_str()),
-                        Some(placement::CompletionPin::PreviewRetry(None)),
+                        Some(submission::CompletionPin::PreviewRetry(None)),
                     )? {
                         return Err(Rejection::Conflict.into());
                     }
@@ -333,7 +326,7 @@ mod plan {
                 assets,
             )?;
             self.inspect_preview(|tx| {
-                if placement::read_head(tx)?.is_some() || local_preview::has_link(tx)? {
+                if local_preview::has_link(tx)? {
                     return Err(Rejection::Conflict.into());
                 }
                 let retained = ordinary_object::read(tx, &self.deployment)?;
@@ -370,12 +363,10 @@ mod plan {
                             task.predecessors,
                             None,
                             None,
-                            None,
                         )?,
                         Some(contract) => {
                             let stored = read_invocation(tx, id, false)?.ok_or(Rejection::Stale)?;
                             if !stored.matches_submission(*task)
-                                || stored.placement.is_some()
                                 || read(tx, id)?.as_ref() != Some(contract)
                             {
                                 return Err(Rejection::Conflict.into());

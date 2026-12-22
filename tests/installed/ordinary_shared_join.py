@@ -219,16 +219,16 @@ class Lane:
         self.schema = "flow_native_v2." if self.postgres else ""
 
     def attempts(self):
-        """task -> (worker, epoch, state, placement revision) for every attempt."""
+        """task -> (worker, epoch, state) for every attempt."""
         rows = self.rows(
-            f"SELECT task, worker_incarnation, epoch, state, 0 FROM {self.schema}attempt "
+            f"SELECT task, worker_incarnation, epoch, state FROM {self.schema}attempt "
             "ORDER BY task, epoch" if self.engine else
-            f"SELECT task, worker, epoch, state, coalesce(placement_revision, 0) "
+            f"SELECT task, worker, epoch, state "
             f"FROM {self.schema}attempt ORDER BY task, epoch")
         result = {}
-        for task, worker, epoch, state, revision in rows:
+        for task, worker, epoch, state in rows:
             require(task not in result, f"{task} has more than one attempt: {rows}")
-            result[task] = (worker, int(epoch), state, int(revision))
+            result[task] = (worker, int(epoch), state)
         return result
 
     def workers(self):
@@ -259,14 +259,14 @@ def settle(lane, reports, expected_tasks, participants):
             f"unexpected outcomes: {first}")
     attempts = lane.attempts()
     require(set(attempts) == set(expected_tasks)
-            and all(epoch == 1 for _, epoch, _, _ in attempts.values()),
+            and all(epoch == 1 for _, epoch, _ in attempts.values()),
             f"a task did not run exactly once at epoch 1: {attempts}")
     for task, entry in first["tasks"].items():
         # The engine report names no worker; its attempt rows are the record.
         require("worker" not in entry if lane.engine else entry["worker"] == attempts[task][0],
                 f"report and attempt disagree for {task}")
     workers = lane.workers()
-    used = {worker for worker, _, _, _ in attempts.values()}
+    used = {worker for worker, _, _ in attempts.values()}
     require(len(used) == participants and used <= set(workers),
             f"expected {participants} distinct registered participants: {attempts} {workers}")
     require(lane.entered() == set(expected_tasks), "a body did not run exactly once")
@@ -296,7 +296,7 @@ def check_scalar(journey, postgres):
         roots = lane.wait_entered(3, procs)
         require(roots == {"a", "b", "c"}, f"joiners did not claim the ready roots: {roots}")
         live = lane.attempts()
-        require(len({worker for worker, _, _, _ in live.values()}) == 3,
+        require(len({worker for worker, _, _ in live.values()}) == 3,
                 f"three participants did not hold concurrent attempts: {live}")
         lane.release("a", "b", "c")
         lane.wait_entered(4, procs)

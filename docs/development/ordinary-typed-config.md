@@ -104,7 +104,7 @@ existing staging check records a durable `input_read` failure without
 invoking the consumer or accepting a consumer receipt.
 
 This cut is for unconfigured Python SQLite `run` and exact `resume` only.
-YAML, PostgreSQL, placement, deferral, retained launch and linked execution
+YAML, PostgreSQL, deferral, retained launch and linked execution
 do not accept the option. Ordinary object-plan restrictions still apply,
 including no assets, deadlines or `all_done`. First-class graph literal dispatch
 and environment/secret references remain separate work.

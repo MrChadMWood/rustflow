@@ -1,8 +1,7 @@
-//! Installed recovery for dedicated preview databases. Unconfigured and
-//! configured scalar graphs, stock local-CAS JSON cuts (configured or not) and
-//! stock named JSON cuts can be activated under a fresh incarnation. Linked
-//! JSON and scalar cutoff graphs support passive validation, and owned scalar
-//! graphs passive rekey. Settled or waiting checkpoint graphs can be rekeyed
+//! Installed recovery for dedicated preview databases. Scalar graphs, stock
+//! managed JSON cuts and stock named JSON cuts can be activated under a fresh
+//! incarnation. Linked JSON and scalar cutoff graphs support passive
+//! validation. Settled or waiting checkpoint graphs can be rekeyed
 //! passively and, without an absolute cutoff, activated.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
@@ -22,17 +21,14 @@ use std::{
 
 mod checkpoint_history;
 mod linked_json;
+mod managed_json;
 mod named_json;
-mod owned_scalar;
-mod placed_json;
 mod scalar_cutoff;
 
 #[derive(PartialEq, Eq)]
 struct Preview {
     deployment: Deployment,
     active: bool,
-    placed: Option<i64>,
-    owned: bool,
     cutoff: bool,
     linked_json: bool,
     checkpoint: bool,
@@ -53,19 +49,6 @@ pub enum RetainedObjects<'a> {
 }
 
 impl Preview {
-    /// A stock local-CAS JSON cut, configured or not, or a configured scalar
-    /// cut, whose activation needs its complete placement and object proof
-    /// rather than the unconfigured scalar recovery history.
-    fn json_cut(&self) -> bool {
-        self.managed_json
-            || (self.placed.is_some()
-                && !(self.named_json
-                    || self.checkpoint
-                    || self.owned
-                    || self.cutoff
-                    || self.linked_json))
-    }
-
     /// A settled or waiting scalar checkpoint cut without an absolute cutoff.
     /// Its waiting continuation is claimed afresh under the new incarnation.
     fn checkpoint_cut(&self) -> bool {
@@ -73,33 +56,20 @@ impl Preview {
     }
 
     fn passive_only(&self) -> bool {
-        self.placed.is_some()
-            || self.managed_json
-            || self.cutoff
-            || self.linked_json
-            || self.checkpoint
-            || self.named_json
+        self.managed_json || self.cutoff || self.linked_json || self.checkpoint || self.named_json
     }
 
     fn validate_history(
         &self,
         tx: &mut Transaction<'_>,
     ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
-        if self.owned {
-            owned_scalar::read(tx, &self.deployment, self.active)?;
-            Ok(BTreeMap::new())
-        } else if self.named_json {
-            let cut = if let Some(head) = self.placed {
-                named_json::read_placed(tx, &self.deployment, head, self.active)?
-            } else {
-                named_json::read(tx, &self.deployment, self.active)?
-            };
-            Ok(cut.references)
+        if self.named_json {
+            Ok(named_json::read(tx, &self.deployment, self.active)?.references)
         } else if self.checkpoint {
             checkpoint_history::read(tx, &self.deployment, self.active)?;
             Ok(BTreeMap::new())
-        } else if self.json_cut() {
-            placed_json::validate_settled(tx, &self.deployment, self.placed)
+        } else if self.managed_json {
+            managed_json::validate_settled(tx, &self.deployment)
         } else if self.cutoff {
             scalar_cutoff::validate_settled(tx, &self.deployment)?;
             Ok(BTreeMap::new())
@@ -126,16 +96,12 @@ impl PostgresTasks {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
         require_inactive(&preview.deployment, expected, preview.active)?;
-        if !preview.checkpoint && !preview.owned {
+        if !preview.checkpoint {
             return Err(Error::UnsupportedFormat);
         }
         preview.validate_history(&mut tx)?;
         let fresh = rekey_preview(&mut tx, preview.deployment, false)?;
-        if preview.owned {
-            owned_scalar::read(&mut tx, &fresh, false)?;
-        } else {
-            checkpoint_history::read(&mut tx, &fresh, false)?;
-        }
+        checkpoint_history::read(&mut tx, &fresh, false)?;
         tx.commit()?;
         Ok(fresh)
     }
@@ -213,8 +179,7 @@ impl PostgresTasks {
         tx.commit()?;
         // Validation proves the pinned bytes for the captured inactive cut.
         // It is not an activation grant and does not hold SQL open during CAS reads.
-        if copied.placed.is_some() || copied.linked_json || copied.named_json || copied.managed_json
-        {
+        if copied.linked_json || copied.named_json || copied.managed_json {
             verify_retained(&references, copied.s3, objects)?;
         } else {
             verify_objects(references, local_only(copied.s3, objects)?)?;
@@ -243,7 +208,7 @@ impl PostgresTasks {
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
-        if preview.json_cut() || preview.named_json || preview.checkpoint_cut() {
+        if preview.managed_json || preview.named_json || preview.checkpoint_cut() {
             require_inactive(&preview.deployment, expected, preview.active)?;
             // Hold the deployment lock while proving the exact retained
             // bytes, so no native writer can change the cut being activated.
@@ -290,7 +255,7 @@ fn stage_named_json_copy(
         expected,
         deployment_activity(&mut tx)?.0,
     )?;
-    if !preview.named_json || preview.placed.is_some() {
+    if !preview.named_json {
         return Err(Error::UnsupportedFormat);
     }
     let cut = named_json::read(&mut tx, &preview.deployment, false)?;
@@ -376,10 +341,6 @@ fn rekey_preview(
 fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     require_preview_server(tx)?;
     let (deployment, active) = preview_identity(tx)?;
-    let head = placement::read_head_state(tx)?;
-    let placed = head
-        .preview_revision()
-        .map_err(|_| Error::UnsupportedFormat)?;
     let cutoff = has_cutoff_evidence(tx)?;
     let checkpoint = ordinary_deferral::has_evidence(tx)?;
     let named_json = stock_named::present(tx)?;
@@ -387,35 +348,26 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         || ordered_consumption::present(tx)?
         || has_ordinary_loss_recovery(tx)?
         || predecessors::has_controls(tx)?
-        || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
+        || (cutoff && rerun_target::check_link_presence(tx)?)
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
         || (named_json && (cutoff || checkpoint))
-        || (head.owned_domains && (cutoff || checkpoint || named_json))
-        // Owned managed-object graphs have no exercised passive copy route.
-        // Trusted pickle and packaged custom codecs are verified by digest
-        // like JSON; recovery never decodes or imports them.
-        || (head.owned_domains && ordinary_object::exists(tx)?)
     {
         return Err(Error::UnsupportedFormat);
     }
     // Accepted bytes in a configured versioned bucket restore only through the
     // stock managed or configured object cut, verified against exact versions.
     let s3 = ordinary_object::has_configured_s3(tx, &deployment)?;
-    if s3 && (cutoff || checkpoint || named_json || head.owned_domains) {
+    if s3 && (cutoff || checkpoint || named_json) {
         return Err(Error::UnsupportedFormat);
     }
-    let linked_json =
-        placed.is_none() && rerun_target::read_link(tx)?.is_some_and(|link| link.objects.is_some());
-    let managed_json =
-        placed.is_none() && !linked_json && !named_json && ordinary_object::exists(tx)?;
+    let linked_json = rerun_target::read_link(tx)?.is_some_and(|link| link.objects.is_some());
+    let managed_json = !linked_json && !named_json && ordinary_object::exists(tx)?;
     if managed_json && (cutoff || checkpoint || rerun_target::check_link_presence(tx)?) {
         return Err(Error::UnsupportedFormat);
     }
     Ok(Preview {
         deployment,
         active,
-        placed,
-        owned: head.owned_domains,
         cutoff,
         linked_json,
         checkpoint,
@@ -461,7 +413,7 @@ fn recovery_history(
     active: bool,
 ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
     if !tx
-        .query_one(include_str!("recovery.sql"), &[&active, &false, &false])?
+        .query_one(include_str!("recovery.sql"), &[&active, &false])?
         .try_get::<_, bool>(0)?
     {
         return Err(Error::Invariant);
@@ -497,7 +449,6 @@ fn recovery_history(
 
 pub(super) use checkpoint_history::read as read_checkpoint_history;
 pub(super) use named_json::read_tasks as read_named_history;
-pub(super) use owned_scalar::read as read_owned_history;
 
 pub(crate) fn validate_inactive_named_link_metadata(
     tx: &mut Transaction<'_>,
@@ -507,21 +458,6 @@ pub(crate) fn validate_inactive_named_link_metadata(
     validate(preview.deployment == *target && !preview.active && preview.linked_json)?;
     validate(rerun_target::read_link(tx)?.is_some_and(|link| link.named_input.is_some()))?;
     linked_json::validate_settled(tx, target)?;
-    Ok(())
-}
-
-pub(crate) fn validate_inactive_placed_named_metadata(
-    tx: &mut Transaction<'_>,
-    target: &Deployment,
-) -> Result<(), Error> {
-    let preview = recovery_identity(tx)?;
-    validate(preview.deployment == *target && !preview.active && preview.named_json)?;
-    named_json::read_placed(
-        tx,
-        target,
-        preview.placed.ok_or(Rejection::Conflict)?,
-        false,
-    )?;
     Ok(())
 }
 

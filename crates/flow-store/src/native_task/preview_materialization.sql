@@ -18,9 +18,7 @@ SELECT d.active, coalesce((
     AND (SELECT count(*) FROM accepted) = (i.state = 'accepted') + ?9
     AND (SELECT count(*) FROM outcome_outbox) = (i.state = 'accepted') + ?9
     AND NOT EXISTS (SELECT 1 FROM preview_rerun_link)
-    AND NOT EXISTS (SELECT 1 FROM preview_placement)
-    AND (SELECT count(*) FROM placement_policy) = ?12
-    AND (SELECT count(*) FROM preview_retry_failure) = ?13
+    AND (SELECT count(*) FROM preview_retry_failure) = ?12
     AND NOT EXISTS (SELECT 1 FROM hold_release)
     AND NOT EXISTS (SELECT 1 FROM held_resolution)
     AND NOT EXISTS (SELECT 1 FROM source_capture)

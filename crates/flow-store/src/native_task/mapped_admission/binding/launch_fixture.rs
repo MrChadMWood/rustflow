@@ -306,8 +306,7 @@ impl<'a> Launch<'a, '_> {
             {
                 return Err(Rejection::Stale.into());
             }
-            let slot = placement::registered_slot(tx, deployment, binding.worker)?;
-            placement::check_claim(tx, &binding.invocation, None, binding.worker, &slot)?;
+            submission::registered_slot(tx, deployment, binding.worker)?;
             endpoint.running().map_err(CommandError::Io)?;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             attempted = true;

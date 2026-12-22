@@ -11,8 +11,7 @@ usage: flow inspect [-h] (--db PATH | --postgres | --retained NAME)
 options:
   -h, --help       show this help message and exit
   --db PATH        existing SQLite database
-  --postgres       trusted local PostgreSQL Unix socket via
-                   RUSTFLOW_POSTGRES_DSN
+  --postgres       PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --retained NAME  read one owner-provisioned retained named execution (Linux
                    SQLite)
   --attempts       read recorded run, worker and attempt lifecycle instants

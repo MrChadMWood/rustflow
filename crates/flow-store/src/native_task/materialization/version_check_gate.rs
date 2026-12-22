@@ -46,7 +46,7 @@ impl SqliteTaskStore {
                 .map_err(|_| Rejection::Invalid)?,
         );
         bound.inputs = blob_digest(&input);
-        self.submit_after(&bound, None, &[predecessor])?;
+        self.submit_after(&bound, &[predecessor])?;
         Ok(true)
     }
 

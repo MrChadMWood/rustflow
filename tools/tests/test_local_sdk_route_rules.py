@@ -25,7 +25,7 @@ PACKAGE = ROOT / "python/flow_sdk"
 
 ROUTE = re.compile(
     r"PostgreSQL|SQLite|--postgres|artifact.root|object.store|byte artifacts|"
-    r"\bplacement|\bplaced\b|materializ|\blinked\b|\broute|unconfigured|dedicated-socket|\bS3\b",
+    r"materializ|\blinked\b|\broute|unconfigured|dedicated-socket|\bS3\b",
     re.IGNORECASE,
 )
 MESSAGE_SECOND_ARG = {"_declaration_error"}
@@ -62,7 +62,6 @@ ALLOWED = {
     ("local.py", "restore_materialization_artifact"): (2, "stage 6: materialization restore"),
     ("local.py", "_recovery"): (2, "stage 5: restore and recovery"),
     ("local.py", "provision_postgres"): (1, "stage 4: shared deployments"),
-    ("local.py", "_approved_plan"): (1, "stage 7: approved runs"),
 }
 
 
@@ -165,7 +164,6 @@ class SdkRouteRules(unittest.TestCase):
             "once requires an unconfigured scalar SQLite or PostgreSQL run",
             "output_codec requires a supported object run/resume with --artifact-root",
             "object_store requires PostgreSQL run or resume",
-            "placement domains require dedicated PostgreSQL",
             "linked output_codec requires built-in JSON",
         ):
             self.assertRegex(message, ROUTE)

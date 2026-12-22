@@ -33,7 +33,7 @@ SELECT NOT EXISTS (
            OR (i.epoch >= 1 AND i.state = 'ready')
            OR EXISTS (SELECT 1 FROM flow_native_v1.attempt a
                       WHERE (a.run, a.revision, a.task) = (i.run, i.revision, i.task)
-                        AND (a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))
+                        AND a.dispatch_gate IS NOT NULL)
            OR (c.attempt IS NOT NULL AND (c.captured OR c.reconciled OR c.consumption IS NOT NULL
                OR (c.succeeded AND NOT c.bundled)
                OR (NOT c.succeeded AND c.outcome <> ALL($4::text[]))))

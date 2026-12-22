@@ -10,7 +10,10 @@
 //! - `deploy init` creates the deployment (never adopts an existing schema);
 //! - `deploy status` reads it and its workers;
 //! - `deploy submit --run RUN` submits a plan (stdin, from the SDK) without
-//!   executing it, and `deploy inspect --run RUN` reports a run;
+//!   executing it, `deploy inspect --run RUN` reports a run and
+//!   `deploy cancel --run RUN [--task TASK]` cancels it or one task;
+//! - `recovery list | inspect | resolve` with a profile flag resolve the
+//!   deployment's holds (`engine_recovery`);
 //! - `worker` registers this node with its measured capability and serves
 //!   every run of the deployment until it is drained, stopped or idle;
 //! - `workers list` and `workers drain INCARNATION` operate the registry;
@@ -299,6 +302,56 @@ macro_rules! with_profile {
 // After `with_profile!`, which it uses.
 mod eligibility;
 
+/// Work on a deployment's engine, whichever backend its profile names.
+pub(crate) trait EngineJob {
+    type Output;
+    fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<Self::Output>;
+}
+
+/// Run `job` on the engine of `profile`'s deployment.
+pub(crate) fn with_engine<J: EngineJob>(profile: &Profile, job: J) -> Result<J::Output> {
+    with_profile!(profile, |engine| job.run(engine))
+}
+
+/// Split `--backend NAME | --profile FILE` (at most one) off a command line.
+/// A relative profile path is taken from the current directory.
+pub(crate) fn profile_args(args: Vec<OsString>) -> Result<(Option<Profile>, Vec<OsString>)> {
+    let (mut profile, mut backend, mut rest) = (None, None, Vec::new());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.to_str() {
+            Some("--profile") => &mut profile,
+            Some("--backend") => &mut backend,
+            _ => {
+                rest.push(arg);
+                continue;
+            }
+        };
+        let value = args
+            .next()
+            .filter(|value| !value.is_empty())
+            .ok_or(Error::Usage)?;
+        if slot.replace(value).is_some() {
+            return Err(Error::Usage);
+        }
+    }
+    let profile = match (profile, backend) {
+        (None, None) => None,
+        (profile, backend) => {
+            let profile = profile
+                .map(|path| std::env::current_dir().map(|cwd| cwd.join(path)))
+                .transpose()
+                .map_err(|_| Error::Usage)?;
+            let backend = backend
+                .map(|name| name.into_string().ok().filter(|name| valid_key(name)))
+                .map(|name| name.ok_or(Error::Usage))
+                .transpose()?;
+            Some(Profile::load(&Profile::locate(profile, backend)?)?)
+        }
+    };
+    Ok((profile, rest))
+}
+
 /// Commands this module owns.
 pub fn owns(args: &[OsString]) -> bool {
     matches!(
@@ -505,6 +558,20 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         with_profile!(profile, |engine| engine::report_with(engine, &run))?;
                     write_response(&report.json)?;
                     Ok(0)
+                }
+                Some("cancel") => {
+                    let mut options = parse(args, &with_flags(&["--run", "--task"]), false)?;
+                    let run = options.run.take().ok_or(Error::Usage)?;
+                    let task = options.task.take();
+                    let profile = options.profile()?;
+                    let response = with_profile!(profile, |engine| engine::cancel(
+                        engine,
+                        &run,
+                        task.as_deref()
+                    ))?;
+                    let found = response["found"] == true;
+                    write_response(&response)?;
+                    Ok(u8::from(!found))
                 }
                 _ => Err(Error::Usage),
             }

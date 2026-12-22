@@ -107,7 +107,7 @@ SQLite and dedicated PostgreSQL run or resume, where no task in the plan
 may declare assets or `all_done`, and for an unconfigured managed-object
 plan with a private artifact root (or a PostgreSQL object store) on run,
 `max_attempts` run and resume, where cutoffs, `all_done` joins and
-retries can share the plan (no placement or assets). PostgreSQL does not allow a deadline
+retries can share the plan (no assets). PostgreSQL does not allow a deadline
 and classified retry on the same task. On SQLite, a retry retains its
 original eligibility and cannot run at or after the deadline. Work that
 expires before admission reports `deadline_expired`; an interrupted
@@ -150,7 +150,7 @@ For two keys on SQLite, declare three to four keys and take only
 
 Set `record_assets=True` to record the declared keys (one to sixteen) as
 this task's outputs on `flow run` and `resume` with an artifact root
-(fresh and unconfigured: no placement, object store, retry, loss policy,
+(fresh: no object store, retry, loss policy,
 deadline, trigger rule, `output_codec`, `outputs` or `once`). The
 task returns bytes (one key), a dict of keys to bytes, or an
 `AssetResult`; up to 2 KiB in total. All declared keys are required
@@ -1123,7 +1123,7 @@ Return a version-1 report with the exact task name and its retained local
 `artifact` reference. A configured task with built-in JSON v1 on either
 backend or trusted pickle v1 on SQLite returns `object` containing its
 retained `artifact` and `codec`. The engine verifies and restores those
-bytes without decoding them or changing placement. For a stock named
+bytes without decoding them. For a stock named
 producer, pass the exact `slot`. PostgreSQL supports built-in JSON v1
 slots on a dedicated same-host PostgreSQL. The report includes `slot`
 and `object` for that slot; sibling bytes are not read or restored.

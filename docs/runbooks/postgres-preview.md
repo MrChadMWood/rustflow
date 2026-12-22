@@ -70,7 +70,7 @@ cancellation, or a blocked parent cannot satisfy it. Use `flow resume
 dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
 original source and database. Success-only consumers stay blocked by failed
 parents, and the run still reports incomplete if any task failed. This route
-excludes YAML, placement, linked execution, ancestry projection
+excludes YAML, linked execution, ancestry projection
 and passive restore. An unconfigured `flow run --artifact-root DIR` DAG of
 `output_codec` tasks (built-in JSON, trusted pickle or a packaged custom
 codec) can also declare such a join, beside cutoffs and classified retries:
@@ -103,9 +103,7 @@ TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_object_schedule.py "$wh
 ```
 
 [Authored checkpoint deferral](resume-details.md#resume-an-authored-checkpoint)
-is available for one scalar Python root on this socket route, with or without
-configured placement. For configured resume, supply the complete replacement
-profile and its current expected revision.
+is available for one scalar Python root on this socket route.
 The continuation needs the original database and source; a future wake returns
 incomplete and can be resumed after the reported eligibility time.
 
@@ -135,8 +133,7 @@ pass `max_attempts=1` to bound either command and catch `LocalRunIncomplete`
 to read its report. Resume uses the original source, database and required
 CAS bytes. It reuses accepted producer receipts and leaves uncertain attempts
 under the normal recovery hold. The bound applies to this command only; it
-does not cancel a dispatch or permit it to be repeated. Configured placement
-and pre-provisioned first launch do not accept this option.
+does not cancel a dispatch or permit it to be repeated. Pre-provisioned first launch does not accept this option.
 
 ## Pre-provision one JSON first run
 
@@ -164,8 +161,7 @@ and `active` state. The launch pin applies only to the first unconfigured
 built-in JSON v1 graph; inline scalar tasks can participate in
 that graph, and tasks can declare the bounded classified retry of the
 unconfigured route. The local worker, graph and result restrictions
-still apply. Before any state, the launch refuses configured placement,
-`all_done` joins, cutoffs and a shared artifact provider or object store;
+still apply. Before any state, the launch refuses `all_done` joins, cutoffs and a shared artifact provider or object store;
 run such a graph with a normal fresh `flow run`.
 
 The exact active incarnation must still be pristine in the original database
@@ -241,10 +237,7 @@ the runner does not send final acceptance.
 If acceptance's reply is lost, the worker may confirm the exact original
 receipt and result from its readback connection. It retires after that attempt.
 Other workers may continue; if queued work remains after the cohort exits, use
-`flow resume dag.py --postgres` with the original source. For configured runs,
-supply the replacement placement file, and keep the same artifact root for JSON.
-Replacement changes future claims; the old worker can finish only its original
-admission while that fence remains live. If exact readback
+`flow resume dag.py --postgres` with the original source, and keep the same artifact root for JSON. If exact readback
 cannot confirm the reply, the runner exits with an error. Use `flow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
@@ -301,7 +294,6 @@ can share the plan with `all_done` joins (on the join or a parent) and with
 classified retries on other tasks, including `--max-attempts 1` bounded
 commands; a cutoff task still takes no retry. A parent accepted before its
 cutoff settles a join; one that expires unaccepted leaves it blocked.
-Placement refuses cutoffs on object plans.
 Configured scalar runs, linked runs, and materialization retain their separate
 execution limits.
 
@@ -327,7 +319,7 @@ without a current approval is refused at claim, reported as `refused`, and
 gets no attempt. Revocation is final for that plan revision and does not
 stop an attempt admitted before it. Plans may use Hold or `retry_safe` loss
 policy and task inputs or `after` edges; retry, deadlines, checkpoints,
-hooks, assets, objects and placement are not supported here. The exit status
+hooks, assets and objects are not supported here. The exit status
 is 0 only when every supplied run has succeeded. The SDK offers
 `flow_sdk.local.approve_run`, `submit_run`, `revoke_run`, `approved_runs`
 and `work_approved_runs`.
@@ -503,8 +495,7 @@ ancestry need neither the original database nor the CAS.
 
 An original hold, an unsettled sibling, a changed binding or codec, and
 selection expansion are refused. This route uses only the dedicated local
-artifact store; it does not support placement, versioned storage, or
-protected work.
+artifact store; it does not support versioned storage or protected work.
 
 ## Rerun named tasks in a separate database
 
@@ -575,7 +566,7 @@ linked rerun with `--target-database`; the new revision records prior receipt
 provenance without using the old bytes. `inspect` reads metadata only and does
 not need the artifact root.
 
-Configured placement with raw byte artifacts, distributed storage on this path
+Distributed storage on this path
 (other than the [versioned S3 store](#share-managed-objects-through-a-versioned-s3-bucket)),
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](recovery.md) for the latter.
@@ -671,13 +662,11 @@ and one of these codes:
 | `ORDERED_BATCH_OUT_OF_ORDER` | names a `--prior-plan` that is not earlier than the landing, for example an accepted landing redeclared after a later one |
 | `ORDERED_CONTRACT_MISMATCH` | uses strict delivery on a grouped target, or a group on a strict target |
 | `ORDERED_SELECTION_MISMATCH` | names landings that are not the adjacent nonempty landings up to `--cut`, for example a group that skips a landing |
-| `ORDERED_DECLARATION_REFUSED` | is otherwise refused by the native declaration or claim, for example a declared delivery requested again with another `--prior-plan`, cut, empty origin, predicate or placement binding; no attempt was reserved. `ordered-status`, `ordered-recover` and `ordered-reconcile` report it for pins other than the retained declaration's |
+| `ORDERED_DECLARATION_REFUSED` | is otherwise refused by the native declaration or claim, for example a declared delivery requested again with another `--prior-plan`, cut, empty origin or predicate; no attempt was reserved. `ordered-status`, `ordered-recover` and `ordered-reconcile` report it for pins other than the retained declaration's |
 
 Correct the pins and request again. An unregistered or stale
 `--worker-incarnation`, or an inactive deployment, is refused definitely with
-`worker registration or deployment is stale or absent` (exit 2). A worker that
-placement does not accept is not an error: it is a
-`not_admitted` report with its `placement_denial` (exit 0). Only `inbox
+`worker registration or deployment is stale or absent` (exit 2). Only `inbox
 delivery not confirmed; resolve the exact retained plan, do not repeat` leaves
 the outcome uncertain. Then use `ordered-status` with the original pins.
 
@@ -1146,7 +1135,7 @@ lost or an acknowledgement is missing, inspect the same database instead of
 retrying. A hold on both scopes does not prove the task stopped or authorize
 another attempt. As on SQLite, there is no selection (`--asset`),
 `--completed-empty`, dry run, subsettable producer, larger batch, additional
-task, dependency, retry, placement, continuation or restore, partition,
+task, dependency, retry, continuation or restore, partition,
 check, logical version, historical satisfaction, distributed storage, or
 protected operation in this mode.
 
@@ -1222,7 +1211,7 @@ arrives, inspect rather than retrying. The read does not authorize repeat,
 and atomic acceptance cannot roll back effects of user code.
 
 Selected execution does not support more than two keys, dependencies,
-retries, placement, continuation or restore, partitions, checks, logical
+retries, continuation or restore, partitions, checks, logical
 versions, historical asset satisfaction, distributed storage, or protected
 operations.
 
@@ -1308,9 +1297,7 @@ placeholders. The scenarios cover:
 - a repaired linked rerun;
 - task and run-wide cancellation, including a refused late completion after
   which queued independent work still runs;
-- built-in JSON, trusted pickle and packaged custom codec objects without
-  placement, trusted pickle under configured placement, named JSON outputs,
-  placement routes and an asset materialization;
+- built-in JSON, trusted pickle and packaged custom codec objects, named JSON outputs and an asset materialization;
 - a declared once-only scope that is held after loss and never repeated;
 - manual resolution of held once tasks through `flow recovery
   --postgres-socket` on an owner-private socket: a reconciled result,

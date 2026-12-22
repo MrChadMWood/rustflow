@@ -16,18 +16,6 @@ fn all_done_rules(tasks: &[String]) -> Result<TerminalRules> {
     Ok(rules)
 }
 
-pub(super) fn stock_schema(schema: String) -> Result<String> {
-    // Private SQLite schemas keep their original retry constraint. The stock
-    // store also checks the retained built-in JSON plan in native transitions.
-    const BASE: &str = "AND ((retry_max = 1 AND retry_exponential = 0) OR placement IS NULL)";
-    const STOCK: &str = "AND ((retry_max = 1 AND retry_exponential = 0) OR placement IS NULL
-             OR (run = 'local-preview-v1' AND definition = revision AND deadline_at_ms IS NULL))";
-    if schema.matches(BASE).count() != 1 {
-        return Err(CommandError::Format);
-    }
-    Ok(schema.replace(BASE, STOCK))
-}
-
 impl SqliteTaskStore {
     /// Compare the complete retained graph in one read-only snapshot.
     pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
@@ -147,13 +135,8 @@ impl SqliteTaskStore {
         validate_deadline_plan(tasks, rules, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let placed: bool =
-            tx.query_row("SELECT EXISTS (SELECT 1 FROM placement_policy)", [], |r| {
-                r.get(0)
-            })?;
         let read = Self::read_preview_with_inputs(&tx, deferral_scope, now(&tx)?)?;
-        if placed
-            || super::preview_rerun_target::read_link(&tx)?.is_some()
+        if super::preview_rerun_target::read_link(&tx)?.is_some()
             || read.tasks.len() != tasks.len()
             || read.inputs.as_ref() != inputs
             || !read
@@ -170,7 +153,6 @@ impl SqliteTaskStore {
                 task.invocation,
                 task.predecessors,
                 task.retry,
-                None,
                 rules.contains_key(&task.invocation.id.task),
                 deadlines.get(&task.invocation.id.task).copied(),
             )?;
@@ -342,7 +324,7 @@ impl SqliteTaskStore {
                 require_fresh(tx)?;
             } else {
                 let occupied: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM invocation) OR EXISTS (SELECT 1 FROM placement_policy)",
+                    "SELECT EXISTS (SELECT 1 FROM invocation)",
                     [],
                     |r| r.get(0),
                 )?;
@@ -354,11 +336,10 @@ impl SqliteTaskStore {
                 let writes = once.and_then(|scopes| scopes.get(&task.invocation.id.task));
                 Self::prepare_bound_submission(
                     task.invocation,
-                    None,
                     task.predecessors,
                     writes,
                     None,
-                    Some(placement::CompletionPin::FreshPreview(task.retry)),
+                    Some(submission::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
                 if writes.is_some() {
                     let id = &task.invocation.id;
@@ -394,7 +375,7 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 tx.execute(
-                    "INSERT INTO unplaced_reentry_root VALUES (1, ?1, ?2, ?3)",
+                    "INSERT INTO reentry_root VALUES (1, ?1, ?2, ?3)",
                     params![root.run, root.revision, root.task],
                 )?;
                 Self::read_preview(tx, Some((deployment, Some(root))), now(tx)?)?;
@@ -414,11 +395,10 @@ impl SqliteTaskStore {
         validate_request(&self.deployment, invocation, retry)?;
         self.submit_bound(
             invocation,
-            None,
             predecessors,
             None,
             None,
-            retry.map(placement::CompletionPin::PreviewRetry),
+            retry.map(submission::CompletionPin::PreviewRetry),
         )
     }
 
@@ -435,7 +415,7 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         super::keyed_children::attachment(&tx)?;
-        verify_pins(&tx, invocation, &keys, retry, None)?;
+        verify_pins(&tx, invocation, &keys, retry)?;
         tx.commit()?;
         Ok(())
     }
@@ -464,21 +444,10 @@ impl SqliteTaskStore {
                 require(stored.retry.is_none())?;
                 return Ok(false);
             }
-            let installed = super::preview_placement::installed(tx)?.is_some();
-            if stored.placement.is_some() != installed {
-                return Err(Rejection::Conflict.into());
-            }
             if stored.retry.is_some_and(|policy| policy.is_extended())
                 && (stored.all_done || !supports_extended_retry(tx, objects.as_ref())?)
             {
                 return Err(Rejection::Conflict.into());
-            }
-            if installed {
-                if let Some(root) = super::ordinary_deferral::placed_root(tx)? {
-                    Self::read_preview(tx, Some((deployment, Some(&root))), now(tx)?)?;
-                } else {
-                    Self::read_local_preview(tx)?;
-                }
             }
             let ordinal = {
                 let deferred = super::ordinary_deferral::read(tx, deployment, &stored)?.is_some();
@@ -592,9 +561,8 @@ pub(super) fn verify_pins(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
-    placement: Option<&[u8]>,
 ) -> Result<()> {
-    verify_pins_once(tx, invocation, predecessors, retry, placement, None)
+    verify_pins_once(tx, invocation, predecessors, retry, None)
 }
 
 /// Like `verify_pins`, also matching any declared once-only scope exactly.
@@ -603,10 +571,9 @@ pub(super) fn verify_pins_once(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
-    placement: Option<&[u8]>,
     once: Option<&super::preview_once::PreviewOnceScopes>,
 ) -> Result<()> {
-    verify_pins_inner(tx, invocation, predecessors, retry, placement, false, None)?;
+    verify_pins_inner(tx, invocation, predecessors, retry, false, None)?;
     if !super::preview_once::matches(tx, &invocation.id, once)? {
         return Err(Rejection::Conflict.into());
     }
@@ -628,7 +595,6 @@ pub(super) fn verify_scheduled_pins(
         invocation,
         predecessors,
         retry,
-        None,
         all_done,
         deadline_at_ms,
     )
@@ -639,7 +605,6 @@ fn verify_pins_inner(
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
-    placement: Option<&[u8]>,
     all_done: bool,
     deadline_at_ms: Option<i64>,
 ) -> Result<()> {
@@ -648,7 +613,6 @@ fn verify_pins_inner(
     if &stored.invocation != invocation
         || stored.predecessors != keys
         || stored.retry != retry
-        || stored.placement.as_deref() != placement
         || stored.all_done != all_done
         || stored.deadline_at_ms != deadline_at_ms
         || !ordinary_route(tx, &invocation.id)?
@@ -667,7 +631,7 @@ pub(super) fn validate_request(
     validate_ordinary_request(deployment, invocation, retry, None, false)
 }
 
-/// The placed scalar checkpoint root: `RetrySafe` without a classified retry
+/// The scalar checkpoint root: `RetrySafe` without a classified retry
 /// permits only re-entry from its committed checkpoint.
 pub(super) fn validate_checkpoint_request(
     deployment: &Deployment,
@@ -740,27 +704,17 @@ pub(super) fn has_extended_retry(tx: &Connection) -> Result<bool> {
 }
 
 pub(super) fn unconfigured_route(tx: &Connection) -> Result<bool> {
-    let placed: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM placement_policy) OR EXISTS (SELECT 1 FROM preview_placement)",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(!placed && super::preview_rerun_target::read_link(tx)?.is_none())
+    Ok(super::preview_rerun_target::read_link(tx)?.is_none())
 }
 
 pub(super) fn supports_extended_retry(
     tx: &Connection,
     objects: Option<&RetainedPlan>,
 ) -> Result<bool> {
-    if objects.is_some_and(RetainedPlan::supports_placement)
-        && super::preview_placement::mode(tx)?.is_some()
-    {
-        return Ok(true);
-    }
-    // A linked object target is unconfigured and keeps the bounded budget of
-    // its source object plan; a linked scalar target keeps one fixed retry.
+    // A linked object target keeps the bounded budget of its source object
+    // plan; a linked scalar target keeps one fixed retry.
     if objects.is_some_and(|plan| plan.linked) {
-        return Ok(super::preview_placement::mode(tx)?.is_none());
+        return Ok(true);
     }
     unconfigured_route(tx)
 }
@@ -797,8 +751,6 @@ pub(super) fn validate_projected_history(
                OR (f.epoch IS NOT NULL AND (
                    i.retry_delay_ms IS NULL OR a.deadline <= f.failed_at_ms
                    OR a.dispatch_gate IS NOT NULL
-                   OR (a.placement_revision IS NOT NULL) != (i.placement IS NOT NULL)
-                   OR (i.placement IS NOT NULL AND NOT EXISTS (SELECT 1 FROM preview_placement))
                    OR (i.deferred AND NOT EXISTS (
                      SELECT 1 FROM attempt first JOIN worker w ON w.incarnation = a.worker
                      WHERE (first.run,first.revision,first.task,first.epoch) =
@@ -829,8 +781,7 @@ pub(super) fn validate_projected_history(
                              WHERE (j.run, j.revision, j.task) = (i.run, i.revision, i.task))
                      OR EXISTS (SELECT 1 FROM attempt p WHERE
                          (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
-                         AND (p.dispatch_gate IS NOT NULL
-                              OR (p.placement_revision IS NOT NULL) != (i.placement IS NOT NULL))))
+                         AND p.dispatch_gate IS NOT NULL))
              )
          )",
         binding,

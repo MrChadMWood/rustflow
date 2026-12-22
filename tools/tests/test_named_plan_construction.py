@@ -748,7 +748,7 @@ class NamedPlanConstruction(unittest.TestCase):
         for args in (
             ("--retained",), (*run[2:], *run[2:]), (*run[2:], "--db", db),
             ("--db", db, *run[2:]), (*run[2:], "--postgres"), (*run[2:], "project.py"),
-            (*run[2:], "--yaml", "project.yaml"), (*run[2:], "--placement", "placement.json"),
+            (*run[2:], "--yaml", "project.yaml"),
             (*run[2:], "--artifact-root", path), (*run[2:], "--workers", "1"),
             (*run[2:], "--max-attempts", "1"),
         ):
@@ -1263,11 +1263,11 @@ class NamedPlanConstruction(unittest.TestCase):
             self.assertEqual(
                 db.execute(
                     """SELECT id, worker, deployment, task, epoch, state,
-                              placement_revision, dispatch_gate, named_input
+                              dispatch_gate, named_input
                        FROM attempt"""
                 ).fetchall(),
                 [(fence["attempt"], fence["worker_incarnation"],
-                  fence["deployment"]["incarnation"], "producer", 1, "held", None, None, None)],
+                  fence["deployment"]["incarnation"], "producer", 1, "held", None, None)],
             )
             (pin,) = db.execute(
                 "SELECT executable_origin FROM invocation WHERE task = 'producer'"

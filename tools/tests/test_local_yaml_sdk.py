@@ -437,16 +437,6 @@ class LocalYamlSDK(unittest.TestCase):
                     "--artifact-root", "private-path-not-in-output",
                 ], other=self.native)
                 self.assertNotIn("private-path-not-in-output", stderr)
-            # The deleted placement route's option is not accepted.
-            with (
-                self.subTest(verb=verb), redirect_stderr(io.StringIO()),
-                self.assertRaises(SystemExit) as exit_,
-            ):
-                _local_cli.main([
-                    verb, str(self.source), "--yaml", str(self.yaml),
-                    "--db", str(self.db), "--placement", "private-path-not-in-output",
-                ])
-            self.assertEqual(exit_.exception.code, 2)
         # A bounded authoring projection may have run to detect whether the
         # manifest declares a codec. Invalid file shapes must stop before it.
         self.native.reset_mock()

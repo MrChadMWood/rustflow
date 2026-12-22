@@ -151,9 +151,8 @@ impl SqliteTaskStore {
                 return Ok(None);
             }
             coverage::validate_pin(tx, &replacement.invocation, &deployment.namespace)?;
-            let slot = placement::registered_slot(tx, deployment, worker)?;
-            let policy = placement::check_claim(tx, &replacement.invocation, replacement.placement.as_deref(), worker, &slot)?;
-            let (fence, _) = protected::begin_attempt(tx, deployment, id, 1, worker, lease_ms, policy, Some(DispatchGate::Reserved.label()))?;
+            submission::registered_slot(tx, deployment, worker)?;
+            let (fence, _) = protected::begin_attempt(tx, deployment, id, 1, worker, lease_ms, Some(DispatchGate::Reserved.label()))?;
             let replacement_generation = write_scope::reserve(tx, id, fence.epoch)?;
             if tx.execute("INSERT INTO non_start_use VALUES (?1,?2,?3)",
                 params![request.attempt.as_str(), fence.attempt, replacement_generation])? != 1

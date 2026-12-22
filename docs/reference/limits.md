@@ -9,10 +9,10 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `flow limit
 | `artifact_bytes` | 2,048 (2 KiB) | Largest inline materialization output, in bytes (`flow materialize` and mapped windows). |
 | `asset_checks` | 16 | Declared asset checks of one task. |
 | `assets_per_task` | 16 | Declared assets of one `flow run` task. |
+| `codec_source_files` | 4,096 | Source files hashed for one pinned custom-codec package. |
 | `keyed_child_bytes` | 1,048,576 (1 MiB) | Largest keyed-children result of one task, in bytes. |
 | `materialization_assets` | 4 | Declared assets of one task materialized with `flow materialize`. |
 | `once_scopes` | 8 | Once-only write scopes (`once=`) of one task. |
-| `placed_codec_source_files` | 4,096 | Source files hashed for one pinned custom-codec package. |
 | `plan_assets` | 64 | Declared assets of one plan. |
 | `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt imports the plan's module and runs its top level. |
 | `plan_tasks_ceiling` | 100,000 | Highest task limit a deployment may configure for one plan. |

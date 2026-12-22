@@ -1,4 +1,4 @@
-//! Owned SQL for installed ordinary scalar and placed previews.
+//! Owned SQL for installed ordinary scalar previews.
 
 use super::*;
 use flow_model::preview_submission::{
@@ -20,72 +20,7 @@ pub struct PreviewSchedule<'a> {
     pub once: &'a flow_store::native_task::PreviewOnceScopes,
 }
 
-fn require_placed_scalar(
-    tx: &mut impl TransactionSql,
-    deployment: &Deployment,
-) -> Result<(), Error> {
-    local_preview::require_unlinked_preview(tx, deployment)?;
-    if ordinary_deferral::root(tx)?.is_some()
-        || ordinary_object::exists(tx)?
-        || local_preview::stock_named::present(tx)?
-    {
-        return Err(Rejection::Conflict.into());
-    }
-    Ok(())
-}
-
 impl Control {
-    /// A reopened cohort may finish old admissions, but it cannot adopt new
-    /// grants. Ignore ready work whose original owner was drained or replaced.
-    pub fn owned_preview_has_work(
-        &mut self,
-        cohort: &OwnedPlacement,
-        until: Instant,
-    ) -> Result<bool, Error> {
-        self.snapshot(until, |tx, deployment| {
-            let current = owned_domain::read_placement(tx)?;
-            if current.revision != cohort.revision {
-                return Ok(false);
-            }
-            let mut uncovered = BTreeSet::new();
-            let mut admitting = false;
-            for (name, domain) in &cohort.domains {
-                if !domain.state.draining
-                    && domain.state.owner.is_some()
-                    && current
-                        .domains
-                        .get(name)
-                        .is_some_and(|now| now.state == domain.state)
-                {
-                    admitting = true;
-                } else {
-                    uncovered.extend(domain.members.iter().cloned());
-                }
-            }
-            if admitting {
-                local_preview::has_work_in(tx, deployment, &uncovered)
-            } else {
-                Ok(false)
-            }
-        })
-    }
-
-    /// Claim from an explicitly owned ordinary domain with a bounded exchange.
-    /// A stale or draining grant is a miss and does not hand out a task fence.
-    pub fn claim_owned_ordinary(
-        &mut self,
-        id: &InvocationId,
-        worker: &str,
-        lease_ms: u32,
-        grant: DomainGrant<'_>,
-        until: Instant,
-    ) -> Result<Option<Admission>, Error> {
-        let request = owned_domain::claim_request(id, worker, lease_ms, grant)?;
-        self.command(until, |tx, deployment| {
-            owned_domain::admit_in(tx, deployment, request, grant)
-        })
-    }
-
     /// Bind a launcher owner before any worker can claim. Fresh schema and
     /// plan commit together; resume verifies the supplied exact graph and the
     /// active incarnation in one read-only snapshot.
@@ -222,7 +157,7 @@ impl Control {
     ) -> Result<String, Error> {
         validate(valid_key(worker))?;
         self.command(until, |tx, deployment| {
-            register_worker_in(tx, deployment, worker, None, host)
+            register_worker_in(tx, deployment, worker, host)
         })
     }
 
@@ -265,11 +200,10 @@ impl Control {
         id: &InvocationId,
         worker: &str,
         lease_ms: u32,
-        expected_policy: Option<i64>,
         until: Instant,
     ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
         self.command(until, |tx, deployment| {
-            ordinary_deferral::claim(tx, deployment, id, worker, lease_ms, expected_policy)
+            ordinary_deferral::claim(tx, deployment, id, worker, lease_ms)
         })
     }
 
@@ -317,138 +251,15 @@ impl Control {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn placed_json_snapshot(
-        &mut self,
-        until: Instant,
-    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
-        self.snapshot(until, |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, true)?;
-            let revision = placement::read_head(tx)?.ok_or(Error::Invariant)?;
-            Ok((revision, local_preview::snapshot_in(tx, deployment)?))
-        })
-    }
-
-    pub fn placed_preview_revision(&mut self, until: Instant) -> Result<i64, Error> {
-        self.snapshot(until, |tx, deployment| {
-            local_preview::require_preview(tx, deployment)?;
-            placement::read_head_state(tx)?
-                .preview_revision()?
-                .ok_or(Error::Invariant)
-        })
-    }
-
-    pub fn placed_checkpoint_snapshot(
-        &mut self,
-        until: Instant,
-    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
-        self.snapshot(until, |tx, deployment| {
-            local_preview::require_preview(tx, deployment)?;
-            let head = placement::read_head_state(tx)?
-                .preview_revision()?
-                .ok_or(Error::Invariant)?;
-            validate(ordinary_deferral::root(tx)?.is_some())?;
-            Ok((head, local_preview::snapshot_in(tx, deployment)?))
-        })
-    }
-
-    pub fn placed_scalar_snapshot(
-        &mut self,
-        until: Instant,
-    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
-        self.snapshot(until, |tx, deployment| {
-            let revision = placement::read_head_state(tx)?
-                .preview_revision()?
-                .ok_or(Rejection::Conflict)?;
-            require_placed_scalar(tx, deployment)?;
-            Ok((revision, local_preview::snapshot_in(tx, deployment)?))
-        })
-    }
-
-    pub fn claim_placed_scalar(
-        &mut self,
-        id: &InvocationId,
-        expected: PreviewSubmission<'_>,
-        worker: &str,
-        lease_ms: u32,
-        revision: i64,
-        until: Instant,
-    ) -> Result<Option<Admission>, Error> {
-        validate(id.run == RUN && revision > 0)?;
-        if id != &expected.invocation.id {
-            return Err(Rejection::Conflict.into());
-        }
-        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
-            return Ok(None);
-        };
-        self.command(until, |tx, deployment| {
-            let head = placement::lock_head_state(tx, false)?;
-            if head.preview_revision()? != Some(revision) {
-                return Ok(None);
-            }
-            require_placed_scalar(tx, deployment)?;
-            request.decide_with_submission(tx, deployment, Some(expected))
-        })
-    }
-
-    pub fn claim_placed_checkpoint(
-        &mut self,
-        id: &InvocationId,
-        worker: &str,
-        lease_ms: u32,
-        revision: i64,
-        until: Instant,
-    ) -> Result<Option<Admission>, Error> {
-        validate(id.run == RUN && revision > 0)?;
-        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
-            return Ok(None);
-        };
-        self.command(until, |tx, deployment| {
-            let head = placement::lock_head_state(tx, false)?;
-            if head.preview_revision()? != Some(revision) {
-                return Ok(None);
-            }
-            local_preview::require_unlinked_preview(tx, deployment)?;
-            validate(ordinary_deferral::root(tx)?.is_some() && !ordinary_object::exists(tx)?)?;
-            request.decide(tx, deployment)
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn claim_placed_json(
-        &mut self,
-        id: &InvocationId,
-        worker: &str,
-        lease_ms: u32,
-        revision: i64,
-        until: Instant,
-    ) -> Result<Option<Admission>, Error> {
-        validate(id.run == RUN && revision > 0)?;
-        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
-            return Ok(None);
-        };
-        self.command(until, |tx, deployment| {
-            let head = placement::lock_head_state(tx, false)?;
-            ordinary_object::preview_json(tx, deployment, true)?;
-            // Replacement is a harmless miss, not a denied claim that would
-            // retire the command session before the worker can observe the head.
-            if head.preview_revision()? != Some(revision) {
-                return Ok(None);
-            }
-            request.decide(tx, deployment)
-        })
-    }
-
-    #[cfg(target_os = "linux")]
     pub fn lookup_preview_json_predecessor(
         &mut self,
         commit: &str,
         with_bundle: bool,
-        placed: bool,
         until: Instant,
     ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
         validate(valid_key(commit))?;
         self.snapshot(until, |tx, deployment| {
-            ordinary_object::preview_json(tx, deployment, placed)?;
+            ordinary_object::preview_json(tx, deployment)?;
             checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
         })
     }

@@ -154,10 +154,7 @@ mod ordinary_object;
 #[cfg(target_os = "linux")]
 pub use ordinary_deferral::DeferredOrdinary;
 mod outbox;
-mod placement;
 mod predecessors;
-#[cfg(target_os = "linux")]
-mod preview_placement;
 #[cfg(target_os = "linux")]
 mod preview_recovery;
 #[cfg(target_os = "linux")]
@@ -172,6 +169,7 @@ mod protected;
 mod reconciliation;
 mod repeat;
 mod retention_gap;
+mod submission;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
 pub mod mapped_admission;
@@ -194,11 +192,6 @@ pub use sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin
 mod trigger;
 mod worker_checkpoint;
 mod write_scope;
-pub use placement::{
-    AdmittedPlacementSelector, PlacementDenial, PlacementWorkerSelector, PolicySnapshot,
-    RetainedPlacementDiscovery, RetainedPlacementExplanation, RetainedPlacementStatus,
-    RuntimeCompatibility, RuntimeMismatch, RuntimeObservation, RuntimeRequirement, TaskPlacement,
-};
 #[cfg(target_os = "linux")]
 pub use trigger::ScheduledEmptyCapture;
 #[cfg(target_os = "linux")]
@@ -310,11 +303,8 @@ fn install_schema(conn: &Connection) -> Result<()> {
         let schema = mapped_admission::schema(schema)?;
         let schema = ordered_consumption::checked_scope_schema(schema)?;
         let schema = trigger::catalog::disposition::schema(schema)?;
-        let schema = preview_retry::stock_schema(schema)?;
         let schema = preview_materialization::retry::schema(schema)?;
-        let schema = preview_placement::stock_schema(schema)?;
         conn.execute_batch(&schema)?;
-        conn.execute_batch(include_str!("native_task/preview_placement_named.sql"))?;
         conn.execute_batch(ordinary_inputs::SCHEMA)?;
         conn.execute_batch(checkpoint::LANDING_CLOCK_SCHEMA)?;
         conn.execute_batch(include_str!(
@@ -336,7 +326,6 @@ fn install_schema(conn: &Connection) -> Result<()> {
 
 pub enum CommandError {
     Rejected(Rejection),
-    PlacementDenied(PlacementDenial),
     /// A definite ordered-declaration refusal, decided before any write.
     OrderRefused(flow_core::capture_order::OrderRefusal),
     Sqlite(rusqlite::Error),
@@ -358,7 +347,6 @@ impl fmt::Display for CommandError {
         // SQL/data and paths aren't part of the error surfaced by this boundary.
         match self {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
-            Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::OrderRefused(reason) => {
                 write!(f, "ordered declaration refused: {}", reason.code())
             }
@@ -732,7 +720,6 @@ struct StoredInvocation {
     invocation: Invocation,
     epoch: i64,
     state: String,
-    placement: Option<Vec<u8>>,
     predecessors: String,
     retry: Option<RetryPolicy>,
     all_done: bool,
@@ -764,33 +751,35 @@ fn read_retry_policy(row: &rusqlite::Row<'_>, offset: usize) -> Result<Option<Re
 fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInvocation>> {
     let row = c
         .query_row(
-            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors,
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, predecessors,
                 retry_delay_ms, retry_max, retry_exponential,
                 EXISTS (SELECT 1 FROM preview_all_done WHERE (run, revision, task) = (?1, ?2, ?3)),
                 deadline_at_ms
              FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
-                Ok((StoredInvocation {
-                    invocation: Invocation {
-                        id: id.clone(),
-                        definition: r.get(0)?,
-                        inputs: r.get(1)?,
-                        output_contract: r.get(2)?,
-                        loss_policy: if r.get(3)? {
-                            LossPolicy::RetrySafe
-                        } else {
-                            LossPolicy::Hold
+                Ok((
+                    StoredInvocation {
+                        invocation: Invocation {
+                            id: id.clone(),
+                            definition: r.get(0)?,
+                            inputs: r.get(1)?,
+                            output_contract: r.get(2)?,
+                            loss_policy: if r.get(3)? {
+                                LossPolicy::RetrySafe
+                            } else {
+                                LossPolicy::Hold
+                            },
                         },
+                        epoch: r.get(4)?,
+                        state: r.get(5)?,
+                        predecessors: r.get(6)?,
+                        retry: None,
+                        all_done: r.get(10)?,
+                        deadline_at_ms: r.get(11)?,
                     },
-                    epoch: r.get(4)?,
-                    state: r.get(5)?,
-                    placement: r.get(6)?,
-                    predecessors: r.get(7)?,
-                    retry: None,
-                    all_done: r.get(11)?,
-                    deadline_at_ms: r.get(12)?,
-                }, read_retry_policy(r, 8)))
+                    read_retry_policy(r, 7),
+                ))
             },
         )
         .optional()?;
@@ -872,13 +861,11 @@ impl TaskCommands for SqliteTaskStore {
 
     fn register_worker(&mut self, worker: &str) -> Result<String> {
         let host = WorkerHost::detect();
-        self.write(|tx, deployment| {
-            register_worker_in_transaction(tx, deployment, worker, None, &host)
-        })
+        self.write(|tx, deployment| register_worker_in_transaction(tx, deployment, worker, &host))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<()> {
-        self.submit_bound(invocation, None, &[], None, None, None)
+        self.submit_bound(invocation, &[], None, None, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
@@ -991,19 +978,16 @@ fn register_worker_in_transaction(
     tx: &Connection,
     deployment: &Deployment,
     worker: &str,
-    runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
     host: &WorkerHost,
 ) -> Result<String> {
     require(valid_key(worker) && host.is_valid())?;
-    let runtime = runtime.map(|observed| observed.encode()).transpose()?;
     Ok(tx.query_row(
-        "INSERT INTO worker (incarnation, deployment, logical_id, runtime, host, slot, slots, registered_at_ms)
-         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6,
+        "INSERT INTO worker (incarnation, deployment, logical_id, host, slot, slots, registered_at_ms)
+         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5,
                  CAST(round(unixepoch('subsec') * 1000) AS INTEGER)) RETURNING incarnation",
         params![
             deployment.incarnation,
             worker,
-            runtime,
             host.node,
             host.slot.map(|slot| slot.index),
             host.slot.map(|slot| slot.count)

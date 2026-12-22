@@ -112,26 +112,22 @@ fn validate_bindings(
     bindings: &OrdinaryInputBindings,
     objects: Option<&ordinary_object::RetainedPlan>,
 ) -> Result<(), Error> {
-    let placed = placement::read_head_state(tx)?
-        .preview_revision()?
-        .is_some();
     validate(
         !bindings.is_empty()
             && bindings.len() <= MAX_PLAN_TASKS as usize
             && valid_digest(revision)
             && deployment.namespace == NAMESPACE
-            && (!placed || objects.is_some())
             && !rerun_target::check_link_presence(tx)?
             && objects.is_none_or(|plan| plan.runner_managed() && plan.revision == revision),
     )?;
     let rows = tx.query(
         "SELECT run, revision, task, inputs, predecessors,
-                (NOT retry_safe OR (checkpoint_v1 AND $2)) AND NOT named_only
-                AND named_returns IS NULL AND (placement IS NOT NULL) = $2 AND deadline_at_ms IS NULL
+                NOT retry_safe AND NOT named_only
+                AND named_returns IS NULL AND deadline_at_ms IS NULL
          FROM flow_native_v1.invocation
          -- A derived once replacement reuses its original's bound inputs.
          WHERE run <> 'local-preview-repeat-v1' LIMIT $1",
-        &[&i64::from(MAX_PLAN_TASKS + 1), &placed],
+        &[&i64::from(MAX_PLAN_TASKS + 1)],
     )?;
     validate(rows.len() == bindings.len())?;
     for row in rows {

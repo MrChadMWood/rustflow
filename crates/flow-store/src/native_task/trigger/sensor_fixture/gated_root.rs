@@ -2,7 +2,7 @@
 //! planned gated consumption route. Admission is not reservation or dispatch.
 
 use super::{super::dispatch, version_check::ExactPass, *};
-use crate::native_task::{InvocationId, checkpoint, placement::CompletionPin};
+use crate::native_task::{InvocationId, checkpoint, submission::CompletionPin};
 use flow_model::{
     native_consumption::{ProtectedConsumptionIntent, protected_admission},
     native_task::trigger_run_id,
@@ -46,7 +46,7 @@ impl Load<'_> {
             let cut = catalog::read_cut(tx, pin)?.ok_or(Rejection::Stale)?;
             let id = trigger_run_id(&deployment.namespace, self.trigger, key)
                 .ok_or(Rejection::Invalid)?;
-            let (root, placement) = catalog::catalog_root(&cut, &id)?;
+            let root = catalog::catalog_root(&cut, &id)?;
             let selection = checkpoint::plan_capture_inputs(
                 tx,
                 &deployment.namespace,
@@ -91,14 +91,13 @@ impl Load<'_> {
                 }
                 Some(saved) if !binding.pending && saved == id => {
                     // Never fix up a missing declaration during replay.
-                    catalog::check_planned(tx, &root, &placement)?;
+                    catalog::check_planned(tx, &root)?;
                     false
                 }
                 _ => return Err(Rejection::Conflict.into()),
             };
             SqliteTaskStore::prepare_sensor_root_submission(
                 &root,
-                &placement,
                 admission.writes(),
                 CompletionPin::ProtectedConsumption {
                     binding: &admission.binding_pin(),

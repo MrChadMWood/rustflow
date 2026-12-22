@@ -1745,7 +1745,11 @@ fn cancellation_name(outcome: &Cancellation) -> &'static str {
 }
 
 /// `cancel --run RUN [TASK]`: the durable intent and each task's resolution.
-fn cancel<S: Store>(engine: &mut Engine<S>, run: &str, task: Option<&str>) -> Result<Value> {
+pub(super) fn cancel<S: Store>(
+    engine: &mut Engine<S>,
+    run: &str,
+    task: Option<&str>,
+) -> Result<Value> {
     let exists = engine
         .run_page(run, None, 1)
         .map_err(engine_error)?

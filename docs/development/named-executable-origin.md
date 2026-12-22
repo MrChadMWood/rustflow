@@ -552,7 +552,7 @@ flow run --retained named-example-01
 ```
 
 Do not combine `--retained` with a source, YAML, backend, artifact-root,
-placement, worker-count, or attempt option. The candidate does not build a
+worker-count, or attempt option. The candidate does not build a
 pair, register a worker, or accept a plan from standard input.
 
 The deployment owner provisions a separate owner-only `.named-launch`
@@ -626,15 +626,11 @@ The trusted runner resolves `named-example-01` in its configured deployment
    check still prevents the release if observed at the permission gate;
    this does not undo a claim or a previously consumed release.
 3. **Join authority at the worker boundary.** For this first slice approve
-   only a provisioned local worker in unconfigured native placement mode;
-   check the active registration and absence of configured placement at claim.
-   Registration alone is not eligibility or launch approval.
-   `submit_sdk_named_origin` has no `TaskPlacement` and the named pair expects
-   no placement revision or dispatch gate. `claim_inner` calls
-   `placement::check_claim`; a configured store must not fall back to
-   unrestricted mode. Future configured support needs each role's own hard
-   eligibility against the accepted task/Definition and capability facts in
-   the claim transaction, not a route for `right` or an inheritance from
+   only a provisioned local worker; check the active registration at claim.
+   Registration alone is not eligibility or launch approval. The named pair
+   expects no dispatch gate. Shared deployment support would need each role's
+   own eligibility against the accepted task/Definition and capability facts
+   in the claim transaction, not a route for `right` or an inheritance from
    the producer to the consumer. See [worker policy](worker-policy.md).
    [`PreparedSdkNamedProducer::prepare_installed`](../../crates/flow-runtime/src/task_worker/sdk_named.rs)
    checks the interpreter image identity and ABI, captured source, shipped SDK
@@ -698,8 +694,8 @@ release. Passive inspect confirms only exact receipts and does not change
 durable state or grant another execution. A matching wheel and installed
 public-path qualification remain separate. Named slots do not enter
 `wire::Plan`; the separate [named YAML Definition](scopes/python.md#named-yaml-definition-construction)
-adapter preserves slot identity but does not grant dispatch. Configured
-placement, PostgreSQL, YAML run selection, resume/retry, historical reuse,
+adapter preserves slot identity but does not grant dispatch. PostgreSQL,
+YAML run selection, resume/retry, historical reuse,
 restore and arbitrary process-tree custody are outside this candidate.
 
 ## Test boundary

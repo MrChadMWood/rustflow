@@ -10,7 +10,6 @@ enum CatalogReadCut<'a> {
     Active,
     AttachedReadOnly,
     InactiveNamedLink(&'a str),
-    InactivePlacedNamed(&'a str),
 }
 
 /// Exact ordinary ancestry attachment, selected before opening the read cut.
@@ -19,7 +18,6 @@ enum CatalogReadCut<'a> {
 pub enum CatalogAncestryScope<'a> {
     Active,
     InactiveLinked(&'a str),
-    InactivePlacedNamed(&'a str),
     PassiveNamedCopy(&'a str),
 }
 
@@ -547,19 +545,11 @@ impl SqliteTaskStore {
             CatalogAncestryScope::InactiveLinked(expected) => {
                 CatalogReadCut::InactiveNamedLink(expected)
             }
-            CatalogAncestryScope::InactivePlacedNamed(expected) => {
-                CatalogReadCut::InactivePlacedNamed(expected)
-            }
             CatalogAncestryScope::PassiveNamedCopy(_) => return Err(Rejection::Conflict.into()),
         };
         self.read_catalog_run_selection_at(&root.run, &[], &[], &[], cut, |tx, read| {
-            let ancestry = self.read_ordinary_ancestry_at(
-                tx,
-                &root.task,
-                attempt,
-                Some((root, read)),
-                matches!(scope, CatalogAncestryScope::InactivePlacedNamed(_)),
-            )?;
+            let ancestry =
+                self.read_ordinary_ancestry_at(tx, &root.task, attempt, Some((root, read)))?;
             if matches!(scope, CatalogAncestryScope::InactiveLinked(_)) {
                 Ok(ancestry.with_inactive_linked_target()?)
             } else {
@@ -668,12 +658,6 @@ impl SqliteTaskStore {
                     &self.deployment,
                     expected,
                 )?;
-            }
-            CatalogReadCut::InactivePlacedNamed(expected) => {
-                require(
-                    tx.is_readonly(rusqlite::MAIN_DB)? && self.deployment.incarnation == expected,
-                )?;
-                preview_recovery::read_inactive_placed_named_history(&tx, &self.deployment)?;
             }
         }
         let captured_at = std::time::SystemTime::now()

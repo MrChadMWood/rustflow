@@ -7,8 +7,7 @@ Export static catalogs of runs, assets and lineage that work with the engine sto
 
 A plain `flow run tasks.py --db runs.sqlite` runs on the execution engine, and
 every such run, under its own run ID, is kept in that one database. Plans that
-use a feature the engine does not run yet (artifact roots, assets, placement and
-the others in the [current implementation](../reference/current-implementation.md))
+use a feature the engine does not run yet (artifact roots, assets and the others in the [current implementation](../reference/current-implementation.md))
 keep their old route, whose database holds
 one run under a reused run ID. To search runs, tasks and assets, inspect
 partitions and follow lineage across several databases of either kind, publish
@@ -185,22 +184,6 @@ a stock unconfigured PostgreSQL named JSON graph with one or two scalar
 consumers. The named edge shows the selected consumer's slot and original
 producer receipt. A producer attempt cannot
 select the named view.
-
-Settled configured stock named JSON uses the same exact profile. The view
-includes each selected receipt's historical placement revision, even if the
-consumer and its producer were admitted under different revisions. Export
-requires the active target and rechecks the original admissions under their
-recorded policies. It does not establish current worker liveness or replay
-authority.
-
-For a settled configured named target after
-[passive validation](recovery.md#passive-validation-of-configured-postgresql-json),
-point the same SELECT-only profile at the inactive database. Keep the
-original `deployment_incarnation`, put `"inactive_placed_named": true`
-inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
-`inactive_linked`. Export rechecks inactive metadata and historical
-placement only. An epoch-zero cancelled consumer has no attempt to select;
-its accepted sibling can still be selected.
 
 For the exact stock JSON [selected rerun](rerun-details.md#recover-one-failed-named-slot-consumer),
 point the profile at the **active target** database and pin its incarnation,

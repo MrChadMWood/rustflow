@@ -297,7 +297,7 @@ impl SdkProducerResult<'_> {
         let (phase, peer) = if replay {
             ((1, "accepted"), None)
         } else {
-            placement::registered_slot(
+            submission::registered_slot(
                 tx,
                 &attempt.fence.deployment,
                 &attempt.fence.worker_incarnation,

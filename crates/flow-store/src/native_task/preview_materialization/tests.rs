@@ -7,7 +7,6 @@ mod check_binding;
 mod completed_empty;
 mod mixed;
 mod partial_physical;
-mod placed;
 mod restore_target;
 mod staging_retry;
 mod workspace_catalog;
@@ -986,7 +985,7 @@ fn gated_dag_requires_committed_scalar_success_before_reserving_and_keeps_exact_
     assert!(store.submit(&prerequisite).is_err());
     assert!(
         store
-            .submit_after(&plan.invocation, None, &[PREREQUISITE.into()])
+            .submit_after(&plan.invocation, &[PREREQUISITE.into()])
             .is_err()
     );
     store
@@ -1159,7 +1158,7 @@ fn dag_submission_is_atomic_and_only_accepts_a_connected_control_graph() {
     }
     assert!(
         store
-            .submit_after(&plan.follower("left"), None, &["producer".into()])
+            .submit_after(&plan.follower("left"), &["producer".into()])
             .is_err()
     );
     store
@@ -1202,7 +1201,7 @@ fn dag_submission_is_atomic_and_only_accepts_a_connected_control_graph() {
     assert!(store.submit_preview_materialization(&plan).is_err());
     assert!(
         store
-            .submit_after(&plan.follower("left"), None, &["producer".into()])
+            .submit_after(&plan.follower("left"), &["producer".into()])
             .is_err()
     );
     let mut unrelated = plan.follower("other");

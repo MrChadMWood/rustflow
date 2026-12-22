@@ -167,8 +167,7 @@ pub(crate) enum Error {
     RetainedDecoder,
     Materialization,
     MaterializationStaging,
-    PlacementDenied,
-    PlacementRegistrationStale,
+    RegistrationStale,
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
@@ -209,7 +208,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement (TASK | --worker WORKER_INCARNATION) (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
             }
             Self::Engine(message) => return message.clone().into(),
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) | Self::AllMapping(error) => {
@@ -272,8 +271,7 @@ impl Error {
             Self::ObjectStoreUnsupported => "--object-store supports PostgreSQL run and resume of a managed-object graph (unconfigured built-in JSON); it excludes named outputs, byte artifacts, preprovisioned first runs, max-attempts, linked execution, restore and passive copy",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::MaterializationStaging => "materialization output staging failed in the local artifact store",
-            Self::PlacementDenied => "native claim denied by the store",
-            Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",
+            Self::RegistrationStale => "worker registration or deployment is stale or absent",
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
@@ -288,7 +286,7 @@ impl Error {
                 };
                 return format!("{}: ordered delivery refused before any write; nothing was declared, reserved or delivered: {reason}", refusal.code()).into();
             }
-            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the native store refused the declaration or claim, for example pins other than the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin, predicate or placement binding) or an unregistered worker",
+            Self::OrderedDeclarationRefused => "ORDERED_DECLARATION_REFUSED: ordered delivery refused before any dispatch; nothing was reserved or delivered: the native store refused the declaration or claim, for example pins other than the target's bound order or retained declaration (its previous accepted nonempty batch, empty origin or predicate) or an unregistered worker",
             Self::MemberConsumed => "INBOX_MEMBER_ALREADY_CONSUMED: inbox delivery refused before any write; nothing was declared, reserved or delivered: a group member is already consumed by another delivery to this target",
             Self::HandoffClaimed(status) => return format!("HANDOFF_ALREADY_CLAIMED: another attempt already owns this request and it is {status}; this command claimed nothing and read no source; repeat the handoff later to read its original receipt").into(),
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
@@ -1508,7 +1506,6 @@ fn command() -> Result<u8> {
             report_inspection(
                 view.tasks,
                 view.link.as_ref(),
-                view.placement_revision,
                 view.keyed,
                 view.run_cancellation.as_ref(),
                 view.budgets,
@@ -2047,11 +2044,7 @@ fn restore_artifact(
     backend: &Backend,
     root: &Path,
 ) -> Result<u8> {
-    let view = if slot.is_some() {
-        backend.snapshot_for_slot_restore()?
-    } else {
-        backend.snapshot()?
-    };
+    let view = backend.snapshot()?;
     let state = view
         .tasks
         .into_iter()
@@ -2539,8 +2532,7 @@ where
             if matches!(mode, Mode::Resume) && graph.deferral_root().is_none() {
                 let snapshot = store.snapshot()?;
                 if all_succeeded(&snapshot) {
-                    let revision = store.local_preview_placement_revision()?;
-                    return Ok(u8::from(!report(snapshot, None, revision)?));
+                    return Ok(u8::from(!report(snapshot, None)?));
                 }
             }
             Workers::Unconfigured(workers)
@@ -2651,7 +2643,6 @@ where
         return Ok(u8::from(!report(
             store.sqlite()?.local_preview_deferral_snapshot(id)?,
             None,
-            store.local_preview_placement_revision()?,
         )?));
     }
     if let Some(pin) = &graph.mapped_sink {
@@ -2662,12 +2653,7 @@ where
             .sqlite()?
             .inspect_local_keyed_children()?
             .ok_or(Error::Native)?;
-        return Ok(u8::from(!report_with_keyed(
-            tasks,
-            None,
-            None,
-            Some(keyed),
-        )?));
+        return Ok(u8::from(!report_with_keyed(tasks, None, Some(keyed))?));
     }
     let all_succeeded = report_run(store, link)?;
     if let Some(cause) = worker_error {
@@ -2855,11 +2841,7 @@ fn run_worker_cohort<W: Send>(
 }
 
 fn report_run(store: &impl PreviewStore, link: Option<&PreviewRerun>) -> Result<bool> {
-    report(
-        store.snapshot()?,
-        link,
-        store.local_preview_placement_revision()?,
-    )
+    report(store.snapshot()?, link)
 }
 
 fn all_succeeded(snapshot: &[TaskSnapshot]) -> bool {
@@ -2904,7 +2886,7 @@ impl Entry<'_> {
 
 struct Graph<'a> {
     artifacts: bool,
-    /// Pinned project origins of custom codec modules (SQLite placed objects).
+    /// Pinned project origins of custom codec modules.
     codec_origins: &'a [(String, String)],
     objects: Option<ObjectPlan>,
     named: Option<named::Graph>,
@@ -4950,8 +4932,6 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     rerun: Option<RerunReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    placement_revision: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     keyed_children: Option<KeyedChildInspection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancellation: Option<RunCancellationReport>,
@@ -5183,34 +5163,21 @@ struct ReportObject {
     codec: ObjectCodec,
 }
 
-fn report(
-    snapshot: Vec<TaskSnapshot>,
-    link: Option<&PreviewRerun>,
-    placement_revision: Option<i64>,
-) -> Result<bool> {
-    report_with_keyed(snapshot, link, placement_revision, None)
+fn report(snapshot: Vec<TaskSnapshot>, link: Option<&PreviewRerun>) -> Result<bool> {
+    report_with_keyed(snapshot, link, None)
 }
 
 fn report_with_keyed(
     snapshot: Vec<TaskSnapshot>,
     link: Option<&PreviewRerun>,
-    placement_revision: Option<i64>,
     keyed_children: Option<KeyedChildInspection>,
 ) -> Result<bool> {
-    report_inspection(
-        snapshot,
-        link,
-        placement_revision,
-        keyed_children,
-        None,
-        None,
-    )
+    report_inspection(snapshot, link, keyed_children, None, None)
 }
 
 fn report_inspection(
     snapshot: Vec<TaskSnapshot>,
     link: Option<&PreviewRerun>,
-    placement_revision: Option<i64>,
     keyed_children: Option<KeyedChildInspection>,
     cancellation: Option<&RunCancellation>,
     budgets: Option<PreviewBudgets>,
@@ -5371,7 +5338,6 @@ fn report_inspection(
         tasks,
         follow_ups,
         rerun: link.map(RerunReport::new).transpose()?,
-        placement_revision,
         keyed_children,
         cancellation: cancellation.map(RunCancellationReport::new),
         budgets,

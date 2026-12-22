@@ -137,8 +137,7 @@ For an [YAML DAG](yaml-dag-details.md#select-tasks-in-a-separate-run), add `--ya
 (`yaml="dag.yaml"` in the SDK) to dry-run, execution and linked continuation.
 Pass the exact original manifest and Python implementation; editing either
 file is refused before the target is created or tasks are dispatched. Task
-selection and expansion work as above. YAML does not support repair, asset
-seeds, configured placement or deferral on this route. For YAML JSON, use
+selection and expansion work as above. YAML does not support repair, asset seeds or deferral on this route. For YAML JSON, use
 an unconfigured SQLite or dedicated PostgreSQL parent and its original
 `--artifact-root`.
 
@@ -243,8 +242,7 @@ execution after its first attempt, on the `rerun` launch and on
 `resume-linked`; continue pending work with `resume-linked`. The bound is per
 command. It is not checkpointing or recovery of an interrupted body and does
 not make an uncertain attempt retryable. The managed slice excludes custom
-codecs, shared storage and shared PostgreSQL, asset selection, configured
-placement, deadlines, and `all_done`.
+codecs, shared storage and shared PostgreSQL, asset selection, deadlines, and `all_done`.
 
 ### Retry tasks inside a linked object rerun
 

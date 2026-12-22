@@ -145,7 +145,6 @@ pub struct CatalogWorkspaceAttempt {
     pub epoch: i64,
     /// Incarnation of the worker that claimed the attempt.
     pub worker: String,
-    pub placement_revision: Option<i64>,
     pub state: WorkspaceAttemptState,
     /// Retained classified-failure instants of a retry-scheduled attempt.
     pub retry_failed_at_ms: Option<i64>,
@@ -194,8 +193,6 @@ pub struct CatalogWorkspaceReceipt {
 pub struct CatalogWorkspaceWorker {
     pub incarnation: String,
     pub logical_id: String,
-    /// Launcher-measured runtime JSON bound at registration.
-    pub runtime: Option<String>,
     pub host: Option<String>,
     pub slot: Option<i64>,
     pub slots: Option<i64>,
@@ -734,18 +731,17 @@ impl SqliteTaskStore {
         let captured_at_ms = u64::try_from(now(tx)?).map_err(|_| CommandError::Format)?;
         let workers = tx
             .prepare(
-                "SELECT incarnation, logical_id, runtime, host, slot, slots, registered_at_ms
+                "SELECT incarnation, logical_id, host, slot, slots, registered_at_ms
                  FROM worker ORDER BY incarnation LIMIT ?1",
             )?
             .query_map([MAX_WORKSPACE_WORKERS as i64 + 1], |row| {
                 Ok(CatalogWorkspaceWorker {
                     incarnation: row.get(0)?,
                     logical_id: row.get(1)?,
-                    runtime: row.get(2)?,
-                    host: row.get(3)?,
-                    slot: row.get(4)?,
-                    slots: row.get(5)?,
-                    registered_at_ms: row.get(6)?,
+                    host: row.get(2)?,
+                    slot: row.get(3)?,
+                    slots: row.get(4)?,
+                    registered_at_ms: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -779,7 +775,7 @@ impl SqliteTaskStore {
         let mut attempts = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker, a.placement_revision,
+                "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker,
                         a.state, f.failed_at_ms, f.eligible_at_ms, a.deployment,
                         l.ready_at_ms, l.claimed_at_ms, l.ended_at_ms, l.last_renewed_at_ms,
                         l.renewals, l.ended_as, l.reported, l.worker_started_at_ms,
@@ -797,8 +793,8 @@ impl SqliteTaskStore {
                     at += 1;
                 }
                 require(invocations.get(at).is_some_and(|i| i.id == id))?;
-                let state: String = row.get(7)?;
-                let deployment: String = row.get(10)?;
+                let state: String = row.get(6)?;
+                let deployment: String = row.get(9)?;
                 // Attempts of an earlier incarnation would need their own scope.
                 require(&deployment == incarnation)?;
                 attempts.push(CatalogWorkspaceAttempt {
@@ -806,24 +802,23 @@ impl SqliteTaskStore {
                     invocation: at,
                     epoch: row.get(4)?,
                     worker: row.get(5)?,
-                    placement_revision: row.get(6)?,
                     state: WorkspaceAttemptState::from_sqlite(&state)
                         .ok_or(CommandError::Format)?,
-                    retry_failed_at_ms: row.get(8)?,
-                    retry_eligible_at_ms: row.get(9)?,
+                    retry_failed_at_ms: row.get(7)?,
+                    retry_eligible_at_ms: row.get(8)?,
                     lifecycle: CatalogWorkspaceLifecycle {
-                        ready_at_ms: row.get(11)?,
-                        claimed_at_ms: row.get(12)?,
-                        ended_at_ms: row.get(13)?,
-                        last_renewed_at_ms: row.get(14)?,
-                        renewals: row.get(15)?,
-                        ended_as: row.get(16)?,
-                        reported: row.get(17)?,
-                        worker_started_at_ms: row.get(18)?,
-                        worker_finished_at_ms: row.get(19)?,
-                        cpu_ms: row.get(20)?,
-                        peak_rss_bytes: row.get(21)?,
-                        failure: row.get(22)?,
+                        ready_at_ms: row.get(10)?,
+                        claimed_at_ms: row.get(11)?,
+                        ended_at_ms: row.get(12)?,
+                        last_renewed_at_ms: row.get(13)?,
+                        renewals: row.get(14)?,
+                        ended_as: row.get(15)?,
+                        reported: row.get(16)?,
+                        worker_started_at_ms: row.get(17)?,
+                        worker_finished_at_ms: row.get(18)?,
+                        cpu_ms: row.get(19)?,
+                        peak_rss_bytes: row.get(20)?,
+                        failure: row.get(21)?,
                     },
                 });
                 require(attempts.len() <= MAX_WORKSPACE_ATTEMPTS)?;

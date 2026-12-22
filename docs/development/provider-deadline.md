@@ -491,7 +491,7 @@ renewal or acceptance capacity. The preceding mapped miss still uses the
 synchronous session.
 
 Both wrappers use the entire native `ClaimRequest` decision via
-`TransactionSql`, not ordinary-only SQL: active deployment, placement/worker,
+`TransactionSql`, not ordinary-only SQL: active deployment, worker,
 invocation/cutoff/route and pins, predecessor evidence, scope and coverage,
 consumption/retry, protected keys, attempt/lease insertion and once retention.
 The same savepoint rolls back **all** newly inserted keys on a partial key
@@ -502,7 +502,7 @@ The Unix-only, opt-in one-shot owner shares startup and transaction framing
 with renewal/acceptance, using one absolute deadline from connect through
 final `ReadyForQuery`. It preserves `READ COMMITTED` and native write settings.
 It exposes an admission or a database miss only after acknowledged commit,
-and a database domain/placement rejection only after acknowledged rollback.
+and a database worker rejection only after acknowledged rollback.
 Pure request/route checks can return before any exchange. An unknown outcome
 retires the local owner; neither a timeout nor an independently observed row
 authorizes dispatch or retry. Even an acknowledged decision is not an

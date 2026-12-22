@@ -28,7 +28,7 @@ def a(): return 1
 def b(x): return x + 1
 """
 
-_PLACED = """\
+_ELIGIBLE = """\
 from flow_sdk.local import task
 @task(requires=["gpu", "os:linux"], groups=["train"])
 def fit(): return 1
@@ -43,7 +43,7 @@ class Eligibility(unittest.TestCase):
     def test_declarations_travel_beside_the_plan_only_for_deploy_submit(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "dag.py"
-            source.write_text(_PLACED, encoding="utf-8")
+            source.write_text(_ELIGIBLE, encoding="utf-8")
             plan = local._execution_plan(str(source), eligibility=True)
             self.assertEqual(plan["eligibility"], {
                 "fit": {"requires": ["gpu", "os:linux"], "groups": ["train"]},
@@ -56,7 +56,7 @@ class Eligibility(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "flow deploy submit"):
                 local._execution_plan(str(source))
         # The worker child accepts the source it is given.
-        _, tasks = local._plan(_PLACED, eligibility_out={})
+        _, tasks = local._plan(_ELIGIBLE, eligibility_out={})
         self.assertNotIn("requires", tasks["fit"])
 
     def test_malformed_declarations_are_refused(self):
@@ -173,8 +173,8 @@ class SqliteProfile(unittest.TestCase):
 
     def test_policy_explain_inspect_and_domains(self):
         self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)
-        source = self.directory / "placed.py"
-        source.write_text(_PLACED, encoding="utf-8")
+        source = self.directory / "eligible.py"
+        source.write_text(_ELIGIBLE, encoding="utf-8")
         policy = self.directory / "policy.json"
         policy.write_text(json.dumps({
             "groups": {"etl": {"tasks": ["extract"]}},
@@ -194,17 +194,17 @@ class SqliteProfile(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(self.flow("policy", "publish", str(overlap), "--backend", "team")[0], 2)
-        code, report = self.flow("deploy", "submit", str(source), "--run-id", "placed",
+        code, report = self.flow("deploy", "submit", str(source), "--run-id", "eligible",
                                  "--backend", "team")
         self.assertEqual(code, 0)
-        code, explained = self.flow("tasks", "explain", "--run-id", "placed", "--task", "fit",
+        code, explained = self.flow("tasks", "explain", "--run-id", "eligible", "--task", "fit",
                                     "--backend", "team")
         self.assertEqual(code, 0)
         self.assertEqual(explained["declared"], {"requires": ["gpu", "os:linux"],
                                                  "groups": ["train"]})
         self.assertEqual((explained["groups"], explained["workers"]), (["train"], []))
         self.assertEqual(explained["admitting_workers"], 0)
-        code, plain = self.flow("tasks", "explain", "--run-id", "placed", "--task", "plain",
+        code, plain = self.flow("tasks", "explain", "--run-id", "eligible", "--task", "plain",
                                 "--backend", "team")
         self.assertEqual(plain["domain"], {"name": "ledger", "generation": None, "owner": None})
         code, domains = self.flow("domains", "list", "--backend", "team")
@@ -213,7 +213,7 @@ class SqliteProfile(unittest.TestCase):
             self.assertEqual(self.flow("domains", "assign", "ledger", "--owner", "nobody",
                                        "--backend", "team")[0], 2)
             self.assertEqual(self.flow("workers", "inspect", "nobody", "--backend", "team")[0], 2)
-            self.assertEqual(self.flow("tasks", "explain", "--run-id", "placed", "--task",
+            self.assertEqual(self.flow("tasks", "explain", "--run-id", "eligible", "--task",
                                        "missing", "--backend", "team")[0], 2)
         code, released = self.flow("domains", "release", "ledger", "--backend", "team")
         self.assertEqual((code, released["generation"], released["owner"]), (0, 1, None))

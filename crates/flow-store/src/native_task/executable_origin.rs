@@ -440,7 +440,7 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let lease = active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
-        placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
+        submission::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
         if fence.invocation != origin.producer().id
             || fence.epoch != 1
             || !origin.matches(&tx, (1, "claimed"))?
@@ -682,7 +682,7 @@ fn matches_named_in_state(
                AND (?5 = -1 OR (epoch = ?5 AND state = ?6
                AND NOT EXISTS (SELECT 1 FROM attempt a WHERE (run,revision,task) = (?1,?2,?3)
                    AND (?5 = 0 OR a.epoch <> ?5 OR a.state <> ?7
-                         OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL
+                         OR a.dispatch_gate IS NOT NULL
                          OR (?8 AND a.named_input IS NOT NULL)))))
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
             params![
@@ -711,8 +711,8 @@ fn matches_named_in_state(
     {
         return Err(Rejection::Conflict.into());
     }
-    super::preview_retry::verify_pins(conn, producer, &[], None, None)?;
-    input.verify_edge_pins(conn, consumer, None)?;
+    super::preview_retry::verify_pins(conn, producer, &[], None)?;
+    input.verify_edge_pins(conn, consumer)?;
     Ok(true)
 }
 
@@ -777,7 +777,7 @@ impl SqliteTaskStore {
         pin: &ExecutableOriginPin,
     ) -> Result<()> {
         let invocation = pin.invocation();
-        let submit = Self::prepare_bound_submission(invocation, None, &[], None, None, None)?;
+        let submit = Self::prepare_bound_submission(invocation, &[], None, None, None)?;
         self.write(|tx, current| {
             require_deployment(current, expected)?;
             if matches_pin(tx, pin)? {
@@ -902,7 +902,6 @@ pub(super) fn matches_pin(conn: &Connection, pin: &ExecutableOriginPin) -> Resul
         params![id.run,id.revision,id.task,pin.canonical_bytes()], |r| r.get::<_, bool>(0))?;
     if !valid
         || stored.invocation != pin.invocation
-        || stored.placement.is_some()
         || stored.predecessors != "[]"
         || stored.retry.is_some()
         || stored.deadline_at_ms.is_some()

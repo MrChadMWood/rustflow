@@ -28,6 +28,9 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
 SHARED_FIXTURE = ROOT / "tests/postgres_shared_deployment_fixture.sh"
+# The independent-host lab and its database host (tests/installed/isolated_hosts.py).
+HOST_LAB = "ordinary_postgres_independent_hosts.py"
+HOST_LAB_DB = "10.77.0.10"
 sys.path.insert(0, str(INSTALLED))
 try:
     from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, PYTHON_LANES, check_postgres_version
@@ -208,7 +211,6 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_BATCH", "materialization_batch"),
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
         ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
-        ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
         ("PREVIEW_MATERIALIZATION_STAGING_RETRY", "materialization_staging_retry"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
@@ -299,11 +301,6 @@ NATIVE = (
                 test_args="--exact",
             ),
             cargo_test(
-                "preview-configured-checkpoint",
-                "-p flow-store-postgres --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
-                databases=(("PREVIEW_CHECKPOINT_PLACEMENT", "preview_checkpoint_placement"),),
-            ),
-            cargo_test(
                 "preview-retained-loss-policy",
                 "-p flow-store-postgres --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
                 databases=(("LOSS_POLICY", "preview_loss_policy"),),
@@ -318,18 +315,6 @@ NATIVE = (
                 "preview-atomic-plan-rollback",
                 "local_preview_postgres atomic_plan::rollback_late_insert",
                 databases=(("PREVIEW_PLAN_ROLLBACK", "preview_plan_rollback"),),
-                test_args="--exact",
-            ),
-            pg_test(
-                "preview-configured-scalar-restore",
-                "local_preview_postgres configured_placement::configured_placement_rollback_cas_and_claim_race",
-                databases=(("PREVIEW_PLACEMENT", "preview_scalar_placement"),),
-                test_args="--exact",
-            ),
-            pg_test(
-                "preview-configured-json-cut",
-                "local_preview_postgres configured_placement::configured_json_rechecks_cut_after_concurrent_completion",
-                databases=(("PREVIEW_JSON_PLACEMENT", "preview_json_placement"),),
                 test_args="--exact",
             ),
             pg_test(
@@ -442,6 +427,7 @@ _JOURNEY_GROUPS = (
             journey("project_d_mixed_partitions"),
             journey("ordinary_dynamic_membership"),
             journey("ordinary_all_mapping"),
+            journey("ordinary_typed_config_cli"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
             journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),
@@ -647,6 +633,8 @@ _JOURNEY_GROUPS = (
             journey("shared_deployment_workers"),
             journey("shared_deployment_eligibility"),
             journey("shared_deployment_isolated_nodes"),
+            journey("shared_deployment_control"),
+            journey("shared_deployment_modes"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
@@ -1138,10 +1126,18 @@ class Gate:
         if script == "ordinary_postgres_preprovision.py":
             # This journey is pinned to the measured stock 16.4 fixture.
             args.extend(("--wheel-sha256", wheel_digest))
+        elif script == HOST_LAB:
+            pass
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
-        # A shared deployment lane runs inside its own TLS PostgreSQL fixture.
-        fixture = (SHARED_FIXTURE,) if script.startswith("shared_deployment_") else ()
+        # A shared deployment lane runs inside its own TLS PostgreSQL fixture;
+        # the independent-host lab reaches it at its database host's address.
+        if script == HOST_LAB:
+            fixture = ("env", f"RUSTFLOW_SHARED_FIXTURE_SAN=IP:{HOST_LAB_DB}", SHARED_FIXTURE)
+        elif script.startswith("shared_deployment_"):
+            fixture = (SHARED_FIXTURE,)
+        else:
+            fixture = ()
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):
             self.command((*fixture, interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)

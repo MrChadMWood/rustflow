@@ -187,19 +187,6 @@ fn check_unbound_policy(
     substituted_declaration: &ArtifactRef,
 ) -> NativePoint {
     let completion = &selected.receipt.completion;
-    let fence = &completion.fence;
-    let producer = store
-        .explain_retained_placement(&fence.invocation, &fence.worker_incarnation)
-        .unwrap()
-        .unwrap();
-    assert_eq!(producer.deployment, selected.deployment);
-    assert_eq!(producer.invocation, fence.invocation);
-    // Read the original invocation's immutable definition digest, not a
-    // placement policy head or a user-supplied definition.
-    assert_eq!(
-        producer.definition,
-        blob_digest(b"local-preview-inbox-capture-v1")
-    );
     let bundle = store.lookup_bundle(&completion.commit).unwrap().unwrap();
     let [batch] = selected.plan.batches() else {
         panic!("expected one accepted batch");

@@ -75,8 +75,7 @@ pub(in crate::native_task) fn read_cut(
     // continuations are only valid on a retry-safe root; the deferral reader
     // checks that and its closed prefix.
     require(settled != waiting)?;
-    let placement = super::super::preview_placement::mode(conn)?;
-    check_ordinary_graph(conn, placement.is_some(), true, false)?;
+    check_ordinary_graph(conn, true, false)?;
     // The writer fence is read under its own admitting incarnation, never
     // reinterpreted under the current one.
     let (revision, tasks, continued) =
@@ -91,10 +90,6 @@ pub(in crate::native_task) fn read_cut(
             tasks.len(),
         )),
     )?;
-    if let Some((installed, head)) = placement {
-        let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_objects::validate_admissions(conn, &names, &installed.graph_revision, head)?;
-    }
     restore::validate_checkpoint_preview_history(conn)?;
     Ok((tasks, waiting))
 }

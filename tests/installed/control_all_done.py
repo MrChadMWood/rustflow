@@ -567,11 +567,9 @@ def check_rerun_refused(journey, cwd, source_args, db, snapshot):
 def check_preflight(journey, site_packages):
     cwd, source = case(journey, "refusals")
     storage, env, snapshot = storage_for(journey, cwd, False)
-    placement = cwd / "placement.json"
-    placement.write_text(json.dumps({"profiles": {"worker": {"capabilities": []}}}))
     artifact_root = cwd / "artifact-root"
     artifact_root.mkdir(mode=0o700)
-    paths = {placement, artifact_root}
+    paths = {artifact_root}
 
     def refuse(label, dag, *argv, env=env, error=UNSUPPORTED):
         source.write_text(with_import_probe(dag), encoding="utf-8")
@@ -631,10 +629,6 @@ def check_preflight(journey, site_packages):
         DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
     }
     for verb in ("run", "resume"):
-        cfg = {"profiles": {"worker": {"capabilities": []}}}
-        if verb == "resume":
-            cfg["expected_revision"] = 1
-        placement.write_text(json.dumps(cfg), encoding="utf-8")
         refuse(
             f"artifact-backed {verb}",
             DAG,
@@ -659,12 +653,10 @@ def check_yaml_preflight(journey):
     cwd, source = case(journey, "yaml_refusals")
     storage, env, snapshot = storage_for(journey, cwd, False)
     manifest = cwd / "dag.yaml"
-    placement = cwd / "placement.json"
-    placement.write_text('{"profiles": {"worker": {"capabilities": []}}}', encoding="utf-8")
     artifact_root = cwd / "artifact-root"
     artifact_root.mkdir(mode=0o700)
     source.write_text(with_import_probe(bare_functions(DAG)), encoding="utf-8")
-    paths = {manifest, artifact_root, placement}
+    paths = {manifest, artifact_root}
     source_args = [source, "--yaml", manifest]
 
     def refuse(label, verb, *argv, error, env=env):
@@ -710,10 +702,6 @@ def check_yaml_preflight(journey):
         # refusal is withdrawn); an unreachable server still leaves no state.
         refuse(f"PostgreSQL {verb}", verb, "--postgres", env=pg,
                error="local PostgreSQL configuration, connection or native store failed")
-        cfg = {"profiles": {"worker": {"capabilities": []}}}
-        if verb == "resume":
-            cfg["expected_revision"] = 1
-        placement.write_text(json.dumps(cfg), encoding="utf-8")
         refuse(
             f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root,
             error="YAML_STORAGE_MISMATCH",

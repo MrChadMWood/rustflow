@@ -41,7 +41,7 @@ batch.
 
 ### Classified staging retry of a standalone batch (R32-M4-02)
 
-A standalone all-required batch of two to four outputs (placed or not) may pin
+A standalone all-required batch of two to four outputs may pin
 one fixed-delay retry at create-only submission. On SQLite the policy is the
 ordinary retry columns, widened by a schema check to exactly this shape
 (`retry_max = 1`, fixed, no predecessors); on PostgreSQL
@@ -56,8 +56,7 @@ install error. Only a claim after the eligible time takes epoch 2 with a new
 attempt and lease. That claim does not reserve again: the epoch-1 reservation
 and anchors stay unreleased across both attempts, and acceptance of epoch 2
 releases that sole reservation. Inspection reports `retry_waiting`, then the
-epoch-2 attempt, and validates the retained audit and placement revision of
-the first. A stale epoch-1 completion is rejected, a lost lease is held, and a
+epoch-2 attempt, and validates the retained audit of the first. A stale epoch-1 completion is rejected, a lost lease is held, and a
 definitive failure or invalid bundle never retries.
 
 Focused checks are `native_task::preview_materialization::tests::staging_retry`
@@ -93,8 +92,8 @@ shared object-descriptor or local-bytes contract, so no DDL or format change is
 needed; the pin is recognized by its JSON prefix and re-verified (digest, route
 shape, write scope) on every read. Submission (`submit_local_asset_plan`,
 `verify_local_asset_plan`) is fresh, Hold-only and retry-free for recording
-tasks; placement, links, joins, cutoffs, deferral, named returns and once
-scopes refuse such a graph.
+tasks; links, joins, cutoffs, deferral, named returns and once scopes refuse
+such a graph.
 
 Acceptance (`complete_local_materializations` on SQLite,
 `Acceptance::complete_preview_asset_outputs` on PostgreSQL) verifies every
@@ -152,8 +151,7 @@ marker and attachment agree in their own transactions, so an already-open store
 cannot fall back to the ordinary route when either witness is lost. The
 ordinary preview format is unchanged. The
 [installed keyed route](../../runbooks/local-python-tasks-details.md#run-keyed-children-from-one-json-result)
-does not include selected rerun, inactive restore, configured placement, or
-PostgreSQL.
+does not include selected rerun, inactive restore or PostgreSQL.
 
 ```sh
 CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \
@@ -402,28 +400,8 @@ dedicated Unix-socket local-JSON target contract and preserves the original
 deployment incarnation and receipt identities. A PostgreSQL passive copy
 still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
-codecs, source edits, configured placement and shared storage are outside it.
-
-Stock Linux SQLite and dedicated Unix-socket PostgreSQL support a
-fresh configured named JSON graph.
-Its policy, real worker incarnations, exact invocation placement bindings,
-named contract and sealed slot selections publish in one transaction. The
-named root accepts a placement binding only inside a fresh configured preview
-install. Replacement compares the exact invocations, bindings and named graph
-against the accepted policy revision. Native named claims retain that revision
-and resolve the selected predecessor receipt through the same ordinary fence.
-Existing unconfigured named graphs still refuse generic activation and
-retrofitting; passive named recovery continues to accept only unconfigured
-history. Private named origins and versioned S3 are outside the configured route.
-
-Each fresh configured worker incarnation retains the launcher's bounded runtime
-measurement (implementation, Python release, system, machine, installed SDK
-version) in its registration row (`worker.runtime`; SQLite format 99, PostgreSQL
-constraint `worker_runtime_v1`). It is insert-only, outside the policy snapshot,
-and never derived from task code. A bound task's optional runtime pins are part
-of its immutable placement binding; the claim transaction compares them with the
-claiming incarnation's retained measurement and refuses a mismatched or
-unmeasured runtime before admission.
+codecs, source edits and shared storage are outside it. Named graphs refuse
+generic activation and retrofitting.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
@@ -520,8 +498,8 @@ cannot supply ancestry.
 
 Control-only names are computed from the retained required predecessors
 minus verified DATA producers. This cannot distinguish a redundant `after`
-declaration on a task that also supplied DATA. Non-JSON placement, loss recovery
-and unconfigured or linked retries, explicit deadlines, deferral, named returns and
+declaration on a task that also supplied DATA. Non-JSON results, loss recovery
+and linked retries, explicit deadlines, deferral, named returns and
 `all_done` fall outside this bounded reader. The owner-private database must retain its
 native history; the query is not an integrity proof against a database owner
 rewriting that history outside the native store.
@@ -626,12 +604,11 @@ or claim path for mapped work. Historical formats 73–75 are refused.
 
 ### SQLite shared resource admission (R32-S24)
 
-For a native ordinary task requiring both placement and exclusion, a trusted
-submitter uses `SqliteTaskStore::submit_scoped_placed` to pin its `TaskPlacement`
-and its complete `WriteSet` in one transaction. Worker capability determines
-eligibility; the resource key is a separate, namespace-local exclusion among
+For a native ordinary task requiring exclusion, a trusted submitter uses
+`SqliteTaskStore::submit_scoped` to pin its complete `WriteSet` with the
+invocation in one transaction. The resource key is a namespace-local exclusion among
 participating invocations, even across runs. No special maintenance invocation
-or dispatch permission is needed. The ordinary `claim` checks both and creates
+or dispatch permission is needed. The ordinary `claim` checks it and creates
 the reservation with the attempt. A compatible claimant finding an overlapping
 reservation gets no claim. A scoped invocation must hold on loss; a normal
 successful `complete_bundle` releases its reservation atomically with the
@@ -659,17 +636,15 @@ compact RustFlow history or claim source checkpoint or asset coverage.
 
 ### PostgreSQL shared resource admission (R32-S24)
 
-`PostgresTasks::submit_scoped_placed` pins native `TaskPlacement` and the
-declared `WriteSet` together through existing PostgreSQL submission. It uses
-the same hold-on-loss rule as `submit_scoped`. Placement decides who can claim;
-the declared resource decides which participating claims can overlap across
-runs. Successful ordinary `complete_bundle` accepts the inline result and
+`PostgresTasks::submit_scoped` pins the declared `WriteSet` through existing
+PostgreSQL submission, with the hold-on-loss rule. The declared resource
+decides which participating claims can overlap across runs. Successful ordinary `complete_bundle` accepts the inline result and
 releases its reservation in the same control transaction.
 
 The live fixture uses independent native worker registrations and PostgreSQL
 sessions. The two task bodies run `VACUUM (FULL)` and insert into the same
-disposable warehouse database, outside the control transactions. A placement
-denial creates no attempt; eligible ingestion remains blocked even after the
+disposable warehouse database, outside the control transactions. Ingestion
+remains blocked even after the
 compaction body finishes, until the ordinary null result is accepted.
 Unrelated scoped work can finish in the meantime. Fresh-session receipt and
 bundle lookup preserve the exact null result with no asset materialization.
@@ -701,12 +676,8 @@ mandatory invocation trigger is `close_object_graph_shared_ordered_v1`: the
 existing statement-level `BEFORE INSERT` graph closure, with the same function
 and no `close_object_graph` trigger alias. The common format gate requires the
 enabled successor trigger with its exact firing definition and function body,
-as well as the named acceptance and shared cutoff schema checks. Configured
-stock named JSON uses the `invocation_named_returns_v4` marker and the verified
-`protect_named_placement` trigger. It can bind a named producer only under a
-fresh local preview policy from a Unix-socket connection and guards named
-placement pins against later edits. The existing named slot manifest and
-placement policy keep their respective encodings. Predecessor
+as well as the named acceptance and shared cutoff schema checks. Stock named
+JSON uses the `invocation_named_returns_v4` marker. Predecessor
 cuts require the old trigger name and reject the new schema; the combined cut
 rejects old, missing, disabled, or changed markers. This is not a migration or
 an in-place upgrade; do not provision predecessor binaries or credentials in
@@ -1046,7 +1017,7 @@ a change to sparse ordering after a nonempty batch, or an installed caller.
 Unqualified protected consumption and combined claims cannot reserve in an
 ordered scope. Legacy confirmation-only claims are refused in an ordered
 file because those declarations are unscoped. Ordinary tasks and independently
-scoped protected consumption still follow native placement and exclusion.
+scoped protected consumption still follow native exclusion.
 Ordered rows are omitted from the unqualified gated worker's candidate route;
 the trusted caller explicitly selects the ordered reservation. No ordered
 hold transfers, restore copy or restored activation, general grouping,
@@ -1347,7 +1318,7 @@ returns require a versioned S3 reference, the retained byte limit, and trusted
 verification through `complete_s3_bundle`; other ordinary returns in the same
 graph stay inline. Fresh acceptance rechecks the pinned shape under the native
 fence. Exact replay and passive inspection use retained metadata, not S3 reads
-or decoders. Private CAS, placement, retry, restore, and linked rerun are not
+or decoders. Private CAS, retry, restore, and linked rerun are not
 enabled for this route. The installed runner still needs a trusted versioned
 upload transport and configured access before it can use this native path.
 
@@ -1376,8 +1347,7 @@ materialization, historical asset satisfaction, or a retained input binding.
 
 The preview-specific native commands require an existing unconfigured preview
 graph. Mutating commands compare the expected old incarnation in their SQLite
-transaction; configured placement and generic native work are not supported by
-this route. Deactivation fences the file without claiming that user code or
+transaction; generic native work is not supported by this route. Deactivation fences the file without claiming that user code or
 external effects have stopped. Copy takes an inactive SQLite snapshot, validates
 it privately, and publishes without overwriting a target. Activation revalidates
 under the writer lock, retains accepted receipts and explicit retry eligibility,
@@ -1399,8 +1369,7 @@ configured built-in JSON v1 or trusted pickle v1 graph when every invocation has
 receipt or a native pre-dispatch cancellation at epoch zero with no attempt
 or receipt. They preserve the installed graph, canonical codec map, original
 incarnation, receipts, cancellation, and settled retry records. Validation uses each
-attempt's historical placement revision and original worker registration;
-the current placement head does not stand in for past admission.
+attempt's original worker registration.
 
 Queued work, waiting retries, live dispatches, and unresolved holds are
 outside this cut. Copy and validation stream-verify every retained object
@@ -1633,7 +1602,7 @@ task is refused before a target exists (`PreviewRerunError::OnceOnly`).
 
 The admission namespace is the database. A fresh `flow run` database is a
 separate deployment and shares no guards; within a database the single
-ordinary run is never resubmitted. Configured placement, managed objects,
+ordinary run is never resubmitted. Managed objects,
 artifacts, named outputs, all_done/hook rules, deadlines, checkpoint
 deferral, `loss_policy`, assets and extended retry budgets are refused with
 `once`. PostgreSQL, inactive recovery copy (`preview_recovery.sql` refuses
@@ -1684,7 +1653,7 @@ deliberate repeat must name `scheduled_replacement_id` (`trigger-repeat-v1:`
 followed by the original run digest, same revision and task).
 `prepare_replacement` submits it, and `adopt` and
 `validate_history` derive the original run from the replacement. Ordinary
-placement refuses both reserved replacement runs. The catalog read counts an
+submission refuses both reserved replacement runs. The catalog read counts an
 adopted original's resolution once (`once_recovery_use`).
 
 ##### Attempt lifecycle records (format 102)
@@ -1718,7 +1687,7 @@ rejected.
 A deliberate repeat on this route must name the derived replacement
 `(local-preview-repeat-v1, REVISION, TASK)`; `record_once_recovery` submits it
 (`prepare_replacement`) with the original's definition, inputs, output
-contract and write set and no predecessors. Ordinary placement refuses that
+contract and write set and no predecessors. Ordinary submission refuses that
 run. `flow resume` calls `pending_preview_once_repeats`, reserves each
 unused decision (`reserve_once_recovery`), requires a fresh
 `authorize_gated_dispatch` grant, runs the original's body with
@@ -1736,7 +1705,7 @@ check now also requires that table). `PostgresTasks::reconcile_preview_once`,
 `lookup_once_reconciliation`, `pending_preview_once_repeats` and
 `preview_once_replacement_inputs` use the same requests, commit and audit
 digests and denials. `record_once_recovery` submits the derived replacement
-(`prepare_replacement`, through `placement::submit_bound_any`; ordinary
+(`prepare_replacement`, through `submit_bound_any`; ordinary
 submission refuses the replacement run) and refuses it under a run-wide
 cancellation; a replacement whose run is cancelled is never reserved. Run-wide
 cancellation refuses while a replacement exists, as on SQLite. The successful
@@ -3932,7 +3901,7 @@ write generation. It transfers native exclusion without moving repeat keys or
 altering the original outcome. Reconciliation winning first makes the audit
 unusable; a committed transfer closes reconciliation against the old hold.
 Neither loss nor restore refunds a use. A reservation still requires a fresh
-acknowledged dispatch grant. PostgreSQL locks placement and worker authority,
+acknowledged dispatch grant. PostgreSQL locks worker authority,
 both ordered invocation rows, write anchors, and then the consumption progress
 scope. Ordinary claims never spend the audit. Within the runtime, only the
 separate trusted deliberate-repeat route uses this reservation port.

@@ -118,11 +118,10 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(admission.writes()),
             None,
-            Some(placement::CompletionPin::Protected(
+            Some(submission::CompletionPin::Protected(
                 &admission.binding_pin(),
             )),
         )
@@ -216,7 +215,7 @@ impl SqliteTaskStore {
             {
                 return Ok(None);
             }
-            let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
+            submission::registered_slot(tx, deployment, worker_incarnation)?;
             let Some(stored) = read_invocation(tx, id)? else {
                 return Ok(None);
             };
@@ -295,7 +294,6 @@ impl SqliteTaskStore {
             let StoredInvocation {
                 invocation,
                 epoch,
-                placement,
                 predecessors,
                 retry,
                 all_done,
@@ -352,7 +350,7 @@ impl SqliteTaskStore {
                     if *stock != retained.is_some() || retained.is_some_and(|plan| !plan.is_producer(id)) {
                         return Err(Rejection::Conflict.into());
                     }
-                    super::preview_retry::verify_pins(tx, expected, &[], None, placement.as_deref())?;
+                    super::preview_retry::verify_pins(tx, expected, &[], None)?;
                     true
                 }
                 #[cfg(target_os = "linux")]
@@ -367,7 +365,7 @@ impl SqliteTaskStore {
                     }) {
                         return Err(Rejection::Conflict.into());
                     }
-                    input.verify_pins(tx, expected, placement.as_deref())?;
+                    input.verify_pins(tx, expected)?;
                     true
                 }
                 _ if private => return Ok(None),
@@ -399,8 +397,7 @@ impl SqliteTaskStore {
                     || id.run != local_preview::RUN
                     || invocation.definition != id.revision
                     || (objects.is_none()
-                        && (placement.is_some()
-                            || invocation.output_contract != local_preview::output_contract()))
+                        && invocation.output_contract != local_preview::output_contract())
                     || !super::preview_retry::supports_extended_retry(tx, objects.as_ref())?)
             {
                 return Err(CommandError::Format);
@@ -518,20 +515,12 @@ impl SqliteTaskStore {
                     _ => return Ok(None),
                 }
             };
-            #[cfg(target_os = "linux")]
-            let retained_inputs = deferred.as_ref().and_then(|record| record.inputs.as_ref());
-            #[cfg(not(target_os = "linux"))]
-            let retained_inputs: Option<&Vec<PredecessorEvidence>> = None;
-            let evidence = if let Some(inputs) = retained_inputs {
-                Some(inputs.clone())
-            } else if all_done {
+            let evidence = if all_done {
                 if !matches!(route, ClaimRoute::Regular)
                     || protected.is_some()
                     || expected_consumption.is_some()
                     || retry.is_some()
                     || epoch != 0
-                    || placement.is_some()
-                    || placement::head(tx)?.is_some()
                 {
                     return Err(CommandError::Format);
                 }
@@ -556,17 +545,6 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             if keyed_predecessor.is_some_and(|expected| predecessors.as_slice() != [expected]) {
                 return Err(CommandError::Format);
-            }
-            let placement_revision = placement::check_claim(
-                tx,
-                &invocation,
-                placement.as_deref(),
-                worker_incarnation,
-                &slot,
-            )?;
-            #[cfg(target_os = "linux")]
-            if deferred.is_some() && !super::ordinary_deferral::replacement_ready(tx, id)? {
-                return Ok(None);
             }
             // A retried standalone materialization batch keeps its original
             // reservation across attempts instead of reserving again.
@@ -648,17 +626,10 @@ impl SqliteTaskStore {
                 epoch,
                 worker_incarnation,
                 cap_lease(at + i64::from(lease_ms), deadline_at_ms),
-                placement_revision,
                 gate,
                 private_admitted,
                 origin,
             )?;
-            #[cfg(target_os = "linux")]
-            if objects.is_some() && epoch == 1
-                && super::ordinary_deferral::placed_root(tx)?.as_ref() == Some(id)
-            {
-                super::ordinary_deferral::retain_inputs(tx, &fence, &predecessors)?;
-            }
             #[cfg(target_os = "linux")]
             if let ClaimRoute::NamedOriginConsumer { origin, producer, resolved } = &mut route {
                 **resolved = Some(super::local_named_input::retain_origin_admission_link(
@@ -704,7 +675,6 @@ pub(super) fn begin_attempt(
     epoch: i64,
     worker: &str,
     lease_ms: u32,
-    placement_revision: Option<i64>,
     gate: Option<&str>,
 ) -> Result<(Fence, i64)> {
     begin_attempt_until(
@@ -714,7 +684,6 @@ pub(super) fn begin_attempt(
         epoch,
         worker,
         now(conn)? + i64::from(lease_ms),
-        placement_revision,
         gate,
         false,
         None,
@@ -729,7 +698,6 @@ fn begin_attempt_until(
     epoch: i64,
     worker: &str,
     lease_until_ms: i64,
-    placement_revision: Option<i64>,
     gate: Option<&str>,
     private_admitted: bool,
     origin: Option<AttemptOrigin<'_>>,
@@ -738,7 +706,7 @@ fn begin_attempt_until(
     match origin {
         #[cfg(target_os = "linux")]
         Some(AttemptOrigin::Mapped(binding)) => {
-            if epoch != 1 || private_admitted || gate.is_some() || placement_revision.is_some() {
+            if epoch != 1 || private_admitted || gate.is_some() {
                 return Err(Rejection::Conflict.into());
             }
             binding.check_first_claim(conn, deployment, id, worker)?;
@@ -751,14 +719,14 @@ fn begin_attempt_until(
         }
         #[cfg(target_os = "linux")]
         Some(AttemptOrigin::MonthlyMaterialization(plan)) => {
-            if epoch != 1 || private_admitted || gate.is_some() || placement_revision.is_some() {
+            if epoch != 1 || private_admitted || gate.is_some() {
                 return Err(Rejection::Conflict.into());
             }
             plan.check_first_claim(conn, id)?;
         }
         #[cfg(target_os = "linux")]
         Some(AttemptOrigin::Named(pin)) => {
-            if epoch != 1 || !private_admitted || gate.is_some() || placement_revision.is_some() {
+            if epoch != 1 || !private_admitted || gate.is_some() {
                 return Err(Rejection::Conflict.into());
             }
             pin.check_first_claim(conn, id)?;
@@ -768,7 +736,6 @@ fn begin_attempt_until(
             if epoch != 1
                 || !private_admitted
                 || gate.is_some()
-                || placement_revision.is_some()
                 || &pin.consumer().id != id
                 || !pin.matches(conn, (0, "ready"))?
             {
@@ -783,9 +750,9 @@ fn begin_attempt_until(
     if super::named_returns::private_task(conn, id)? != private_admitted {
         return Err(Rejection::Conflict.into());
     }
-    let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
-        VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch', ?9) RETURNING id",
-        params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker, lease_until_ms, placement_revision, gate], |r| r.get(0))?;
+    let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, state, dispatch_gate)
+        VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'dispatch', ?8) RETURNING id",
+        params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker, lease_until_ms, gate], |r| r.get(0))?;
     if conn.execute("UPDATE invocation SET epoch = ?4, state = 'claimed' WHERE (run, revision, task) = (?1, ?2, ?3) AND state = 'ready' AND epoch = ?4 - 1",
         params![id.run, id.revision, id.task, epoch])? != 1 {
         return Err(CommandError::Format);

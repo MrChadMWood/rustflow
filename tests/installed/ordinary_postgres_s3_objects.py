@@ -265,7 +265,7 @@ def after_join(summary, total):
 
 
 def check_schedule(journey, a, b, minio, proxy):
-    """Joins, cutoffs and a classified retry on the unplaced S3 route."""
+    """Joins, cutoffs and a classified retry on the S3 route."""
     effects = journey.root / "schedule-effects"
     effects.mkdir()
     start = time_ns() // 1_000_000

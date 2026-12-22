@@ -330,11 +330,10 @@ impl SqliteTaskStore {
         require(invocation.inputs == selection.digest() && invocation.output_contract == pin)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(writes),
             None,
-            Some(placement::CompletionPin::Consumption(&pin)),
+            Some(submission::CompletionPin::Consumption(&pin)),
         )
     }
 
@@ -401,11 +400,10 @@ impl SqliteTaskStore {
         require(raw.len() <= MAX_COMBINED_PLAN_BYTES)?;
         self.submit_bound(
             &invocation,
-            None,
             &predecessors,
             Some(writes),
             None,
-            Some(placement::CompletionPin::Combined {
+            Some(submission::CompletionPin::Combined {
                 binding: &contract
                     .intent()
                     .binding_pin()
@@ -577,11 +575,10 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         self.submit_bound(
             invocation,
-            None,
             predecessors,
             Some(admission.writes()),
             None,
-            Some(placement::CompletionPin::ProtectedConsumption {
+            Some(submission::CompletionPin::ProtectedConsumption {
                 binding: &admission.binding_pin(),
                 contract: &invocation.output_contract,
                 intent: &intent.canonical_json(),

@@ -108,7 +108,7 @@ usage: flow runs list [-h] (--db PATH | --postgres) [--after RUN] [--limit N]
 options:
   -h, --help   show this help message and exit
   --db PATH    existing execution-engine SQLite database
-  --postgres   trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  --postgres   PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --after RUN  continue after this run key
   --limit N    at most N runs (1-256)
 ```

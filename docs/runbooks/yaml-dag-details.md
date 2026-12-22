@@ -208,11 +208,9 @@ function. `flow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
 at or after eligibility, resume with both exact original files as above.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
 
-This uses the [checkpoint contract](resume-details.md#resume-an-authored-checkpoint),
-including configured placement replacement with the current `expected_revision`.
+This uses the [checkpoint contract](resume-details.md#resume-an-authored-checkpoint).
 It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
-object codecs, or an artifact store. PostgreSQL also refuses classified retry;
-configured scalar placement keeps its existing deadline and retry limits.
+object codecs, or an artifact store. PostgreSQL also refuses classified retry.
 Checkpoint DAGs cannot use repair or linked rerun; restore follows the
 [checkpoint recovery route](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 
@@ -247,8 +245,7 @@ retained bytes for pending consumers. Inspection is metadata-only and works
 with both files and the CAS offline. A failed producer or a missing or
 corrupt required blob prevents the consumer body from running.
 
-YAML JSON is available on `run` and `resume`, with or without configured
-placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
+YAML JSON is available on `run` and `resume`. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
 YAML does not support body repair.
 
 ### Record declared assets
@@ -349,7 +346,7 @@ missing or corrupt bytes fail the affected consumer before its body runs;
 the other consumer can still run with its own verified slot.
 
 A custom pair supports only unconfigured SQLite run, exact resume and
-metadata-only inspection. Placement, retries, deferral, deadlines, further
+metadata-only inspection. Retries, deferral, deadlines, further
 tasks or edges, assets, linked rerun, and recovery activation are outside this
 route. Once the producer and all consumers succeed with a built-in pair, SQLite supports
 [passive copy and validation](recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
@@ -490,7 +487,7 @@ as Python authoring. After the lease expires, exact `flow resume` with both
 original files can take a fresh attempt of the same invocation. Omit the
 policy to keep the default hold. Do not combine the policy with `retry` or
 `deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
-This option does not apply to configured placement or linked reruns.
+This option does not apply to linked reruns.
 
 ### Require manual recovery for a once-only scope
 

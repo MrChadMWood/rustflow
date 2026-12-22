@@ -10,7 +10,7 @@ deployment, the report carries `state` per task, and retries settle inside the
 run. See [Execution engine dispatch](#execution-engine-dispatch) for those
 commands and replies. The sections from Run through Inspect and report
 describe the old, frozen route that a plan with a later-stage facet (artifact
-root, object store, placement, deferral, hooks, ...) still takes: fresh store,
+root, object store, deferral, hooks, ...) still takes: fresh store,
 fixed run, one or two workers and the `status` report.
 
 ## Run
@@ -240,8 +240,7 @@ plan, wire and request limits and the effective `max_plan_tasks`.
 facet that a later migration stage moves. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
 "facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
-root, object store, managed objects, named outputs, budgets, placement,
-deferral, once, loss policy, keyed children, assets, resources, follow-up
+root, object store, managed objects, named outputs, budgets, deferral, once, loss policy, keyed children, assets, resources, follow-up
 hooks, plan size above the engine's task limit, ...) names the PLAN.md stage
 that moves it. A plan with any facet behaves exactly as before on its old,
 frozen route, which still runs one or two workers with at most one attempt per
