@@ -208,8 +208,7 @@ function. `flow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
 at or after eligibility, resume with both exact original files as above.
 For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
 
-This uses the [checkpoint contract](resume-details.md#resume-an-authored-checkpoint),
-including configured placement replacement with the current `expected_revision`.
+This uses the [checkpoint contract](resume-details.md#resume-an-authored-checkpoint).
 It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
 object codecs, or an artifact store. PostgreSQL also refuses classified retry.
 Checkpoint DAGs cannot use repair or linked rerun; restore follows the

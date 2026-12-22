@@ -12,7 +12,7 @@ and advances the invocation epoch. Commit IDs are unique in the namespace.
 | Submit | Insert immutable definition/input/output-contract digests, loss policy and optional same-revision required predecessors; exact resubmission is a no-op, different content conflicts. |
 | Discover | Read one indexed page of queued candidates, then check predecessors within that bounded window. Continue by the last candidate examined even if no eligible task was returned. Start a new sweep from the beginning; polling does not grant authority. |
 | Discover expired | Read a bounded oldest-first page of candidates from a dispatch deadline index. Apply `recover_expired` separately to recheck each candidate under its task's write arbitration. |
-| Claim | Check active deployment, registered worker in that incarnation, READY, successful required predecessors and [accepted hard placement](worker-policy.md) when configured. Allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
+| Claim | Check active deployment, registered worker in that incarnation, READY, successful required predecessors and, on a shared deployment, the [worker policy guards](worker-policy.md). Allocate attempt, increment epoch, write deadline and durable dispatch intent together. Not READY returns no admission. Dispatch only after confirmed commit. |
 | Renew | Match deployment, invocation, worker incarnation, attempt and epoch, with an unexpired active claim; extend without shrinking the deadline. |
 | Recover | An expired active claim ends the old attempt. Only explicitly retry-safe work returns to READY; otherwise preserve the attempt and set a nonexpiring hold. Recovery is not evidence the old process stopped. |
 | Cancel | Arbitrate one invocation against its claim/completion. Unclaimed epoch-zero work is cancelled before dispatch. Active or formerly dispatched work retains its history and a nonexpiring hold. An already accepted receipt is unchanged. |
@@ -30,8 +30,7 @@ credentials or raw errors. Plain function return values are not truth tests.
 
 SQLite serializes short writes with `BEGIN IMMEDIATE`. PostgreSQL should use
 READ COMMITTED with deterministic lock order: deployment (shared for ordinary
-commands; exclusive for deployment activation), placement head (shared for
-claims, exclusive for policy activation), worker registration when needed,
+commands; exclusive for deployment activation), worker registration when needed,
 invocation, then attempt and acceptance. Re-read mutable predicates after
 acquiring locks.
 Use binary ordering for keyset discovery. Uniqueness of commit ID and accepted

@@ -416,21 +416,20 @@ impl PolicySpec {
                     "a route names at least one pool or worker in each dimension it lists",
                 ));
             }
-            if let Some(prefer) = &route.prefer {
-                if (prefer.pools.is_none() && prefer.workers.is_none())
+            if let Some(prefer) = &route.prefer
+                && ((prefer.pools.is_none() && prefer.workers.is_none())
                     || empty_dimension(&prefer.pools)
                     || empty_dimension(&prefer.workers)
-                    || !(1..=MAX_FALLBACK_MS).contains(&prefer.fallback_after_ms)
-                {
-                    found.push(diagnostic(
-                        "INVALID_POLICY",
-                        Some(name),
-                        format!(
-                            "a preference names at least one pool or worker in each dimension \
-                             it lists and a fallback_after_ms from 1 to {MAX_FALLBACK_MS}"
-                        ),
-                    ));
-                }
+                    || !(1..=MAX_FALLBACK_MS).contains(&prefer.fallback_after_ms))
+            {
+                found.push(diagnostic(
+                    "INVALID_POLICY",
+                    Some(name),
+                    format!(
+                        "a preference names at least one pool or worker in each dimension \
+                         it lists and a fallback_after_ms from 1 to {MAX_FALLBACK_MS}"
+                    ),
+                ));
             }
         }
         for (name, domain) in &self.domains {

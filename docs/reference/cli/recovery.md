@@ -7,9 +7,9 @@ Inspect and resolve protected recovery holds.
 The bundled native engine prints this help; its lines are not wrapped.
 
 ```text
-flow recovery list --db PATH|--postgres [--limit N] [--after RUN/TASK/EPOCH]
-flow recovery inspect --db PATH|--postgres --run RUN --task TASK [--epoch N]
-flow recovery resolve --db PATH|--postgres --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]
+flow recovery list --db PATH|--postgres|--backend NAME|--profile FILE [--limit N] [--after RUN/TASK/EPOCH]
+flow recovery inspect --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK [--epoch N]
+flow recovery resolve --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]
 flow recovery authority NATIVE_DB [--json]
 flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]
 flow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]

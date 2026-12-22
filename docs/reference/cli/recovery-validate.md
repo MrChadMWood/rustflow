@@ -12,8 +12,7 @@ usage: flow recovery-validate [-h] (--db PATH | --postgres)
 options:
   -h, --help            show this help message and exit
   --db PATH             existing SQLite database
-  --postgres            trusted local PostgreSQL Unix socket via
-                        RUSTFLOW_POSTGRES_DSN
+  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --expect-incarnation ID
                         existing incarnation from recovery-status
   --artifact-root ABS   absolute path to the retained artifact store

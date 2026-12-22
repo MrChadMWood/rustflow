@@ -237,7 +237,7 @@ the original child.
   overlapping reservations. Its epoch-zero invocation is origin-guarded and
   excluded from ordinary submission, discovery and claim.
 - **Claim and hold:** At the shared attempt-insert seam, rejoin the exact
-  binding, write declaration and selected worker. Ordinary placement and
+  binding, write declaration and selected worker. Ordinary worker and
   unreleased-reservation checks apply. Claim commits a single epoch-one attempt
   and reservation. Lease expiry holds that same attempt and keeps the
   reservation. There is no replacement, generic cancellation, assessed release,

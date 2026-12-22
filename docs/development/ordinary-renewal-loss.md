@@ -61,6 +61,6 @@ failover or power loss.
 - Fixture base: `83816b9b2b087b5fc011152c9dfd87dc3ae5da06`. The installed
   helper sources, ordinary runner/lease/child modules and native schema are
   unchanged between the wheel cut and this fixture base. The diff includes
-  separate named-status and configured-placement additions; this fixture uses
+  separate named-status and worker-routing additions; this fixture uses
   neither. This is matching-use development evidence on CPython 3.14.7, **not**
   exact qualification of `83816b9b` or of this test change.

@@ -1123,7 +1123,7 @@ Return a version-1 report with the exact task name and its retained local
 `artifact` reference. A configured task with built-in JSON v1 on either
 backend or trusted pickle v1 on SQLite returns `object` containing its
 retained `artifact` and `codec`. The engine verifies and restores those
-bytes without decoding them or changing placement. For a stock named
+bytes without decoding them. For a stock named
 producer, pass the exact `slot`. PostgreSQL supports built-in JSON v1
 slots on a dedicated same-host PostgreSQL. The report includes `slot`
 and `object` for that slot; sibling bytes are not read or restored.

@@ -63,8 +63,8 @@ are objects with `kind: "asset"`, `name`, and optional `partition`, or
 changed pins for a gated write-once plan report `PLAN_CONFLICT`. After an
 unconfirmed submission, use `check` rather than treating the failed reply
 as proof of non-commit. The dedicated runner still requires fresh reservation
-and dispatch-authorization acknowledgments. This route supplies no placement
-binding and cannot bypass an active placement policy. Deployment routing must
+and dispatch-authorization acknowledgments. This route cannot bypass an
+active worker policy. Deployment routing must
 not register the same protected body as ordinary unscoped work under another
 invocation ID.
 
@@ -285,7 +285,7 @@ database does not supply destination connection settings or credentials.
 Missing recipes and mismatches do not authorize ordinary or replacement
 execution. An inactive copy must be validated and freshly activated before
 recovery. This does not expose public planner declarations, change ordinary
-polling, or add PostgreSQL planner wiring or protected placement metadata.
+polling, or add PostgreSQL planner wiring or protected routing metadata.
 
 `native_worker::discover_gated_tasks` scans a separate bounded SQLite candidate
 page in invocation order. Pass `next` back even when `ready` is empty; start

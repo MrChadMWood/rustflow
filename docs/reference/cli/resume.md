@@ -21,8 +21,7 @@ options:
   --assets FILE         asset roles to read with SOURCE: a YAML file with an
                         assets: mapping
   --db PATH             existing SQLite database
-  --postgres            trusted local PostgreSQL Unix socket via
-                        RUSTFLOW_POSTGRES_DSN
+  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --check               check the request against the native admission table;
                         print diagnostics as JSON and exit 1 if refused,
                         without running

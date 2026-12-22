@@ -95,9 +95,6 @@ options:
   --inactive-linked-incarnation INCARNATION
                         with --ancestry, pin the inactive named-rerun target's
                         original incarnation
-  --inactive-placed-named-incarnation INCARNATION
-                        with --ancestry, pin the inactive configured named
-                        graph's original incarnation
   --inactive-attested-capture NAMESPACE INCARNATION ARCHIVE_DIR BATCH_ID
                         select one original ACKed attested capture from an
                         explicitly inactive SQLite deployment
@@ -196,7 +193,7 @@ usage: flow catalog openlineage-engine [-h] (--db PATH | --postgres)
 options:
   -h, --help    show this help message and exit
   --db PATH     existing execution-engine SQLite database
-  --postgres    trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  --postgres    PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --run-id RUN  one execution-engine run
 ```
 

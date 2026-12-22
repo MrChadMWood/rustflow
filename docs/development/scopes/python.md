@@ -263,18 +263,9 @@ runner reports the retained frontier without claiming another task. It does not
 change the retained plan, receipt protocol, or recovery rules. See the
 [operator commands](../../runbooks/postgres-preview.md#stop-and-resume-a-json-graph).
 
-Configured placement
-uses the same tagged JSON plan and CAS with a complete placement file in place
-of `--workers`. SQLite also accepts the ordinary bounded fixed or exponential
-retry policy on this route. Replacement checks queued and retry-waiting input
-bytes outside SQL and compares the observed task cut in the policy CAS
-transaction. The new worker registrations apply to future admissions; existing
-attempts retain their fences, and replacement preserves retry eligibility and
-budget. Configured PostgreSQL JSON supports the existing fixed one-retry policy;
-unconfigured PostgreSQL JSON and shared object execution still refuse it.
 [Artifact restore](../../runbooks/rerun-details.md#restore-missing-bytes-from-an-exact-backup)
-can reinstall exact bytes for an accepted placed JSON object from an independent
-copy, using read-only SQL and without source or a placement file.
+can reinstall exact bytes for an accepted JSON object from an independent
+copy, using read-only SQL and without source.
 
 See the [source-built fixture](../../../benchmarks/ordinary-postgres-microbatch.md#source-built-strict-json-v1-successor-boundary).
 
@@ -304,11 +295,7 @@ equality on reopen. The typed consumer asserts:
   distinct from null, and nullable zoned datetimes with exact epoch nanoseconds
   and winter/summer offsets.
 
-Add `--placed` to exercise the same object on configured SQLite. The consumer
-starts with only an offline profile, remains at epoch zero, and resumes in a
-replacement slot under revision 2. The fixture checks both retained worker
-admissions. Both slots use the same trusted package environment; this does
-not establish cross-version decoder compatibility.
+The fixture does not establish cross-version decoder compatibility.
 
 Use a fresh venv for each of these glibc Linux x86_64 lanes, with regular
 (GIL-enabled) CPython and an original wheelhouse. pandas uses the host's
@@ -618,7 +605,7 @@ can opt into a [managed codec](../../runbooks/yaml-dag-details.md#pass-a-json-re
 with `output_codec`. YAML lowers the normalized codec descriptor to the
 existing Python declaration and shares the ordinary object plan, dispatch,
 artifact verification and decoding. Ordinary local SQLite run/resume supports
-explicit trusted pickle with or without placement. Packaged custom codecs
+explicit trusted pickle. Packaged custom codecs
 require unconfigured SQLite.
 
 ```sh

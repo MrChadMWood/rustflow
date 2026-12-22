@@ -10,5 +10,5 @@ usage: flow recovery-status [-h] (--db PATH | --postgres)
 options:
   -h, --help  show this help message and exit
   --db PATH   existing SQLite database
-  --postgres  trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  --postgres  PostgreSQL via RUSTFLOW_POSTGRES_DSN
 ```

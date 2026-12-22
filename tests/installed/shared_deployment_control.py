@@ -33,7 +33,11 @@ from the fixture's admin socket for the checks):
    worker finish what it holds; a killed worker's hold-on-loss task is
    listed by ``flow recovery list --backend``, inspected and resolved with
    ``authorise-repeat``, and runs again on another worker;
-7. stale domain owner after a partition (P37, fault fixture R32-F): the
+7. retained retry input (S07): while a task waits for its retry, its
+   source file is replaced and a newer run of the same tasks accepts a
+   different upstream value; the retry runs the original code on the
+   original accepted input;
+8. stale domain owner after a partition (P37, fault fixture R32-F): the
    owner of a domain reaches the database through the plaintext fault proxy;
    while it is cut off the domain is reassigned, its task is recovered at
    lease expiry by the new owner, and when the partition heals the old owner
@@ -61,7 +65,7 @@ PRELUDE = """\
 import os
 import time
 from pathlib import Path
-from flow_sdk.local import task
+from flow_sdk.local import RetryTask, task
 
 
 def mark(name):
@@ -160,6 +164,21 @@ def h_after(x):
     mark("h_after")
     return x + 1
 """,
+    "pointer": """
+@task()
+def i_seed():
+    return 5
+
+
+@task(inputs={{"x": "i_seed"}}, retry={{"delay_ms": RETRY_MS}})
+def i_use(x):
+    mark(f"i_use-{{x}}")
+    retried = Path({marks!r}) / "i_use.retried"
+    if not retried.exists():
+        retried.write_text("")
+        raise RetryTask()
+    return x * 2
+""",
     "domain": """
 @task(loss_policy="retry_safe")
 def d_post():
@@ -177,6 +196,19 @@ def d_next(x):
 }
 
 FALLBACK_MS = 5000
+RETRY_MS = 15000
+# The same task names, read from the same path once it has been replaced.
+LATEST_POINTER = """
+@task()
+def i_seed():
+    return 99
+
+
+@task(inputs={{"x": "i_seed"}})
+def i_use(x):
+    mark(f"i_use-{{x}}")
+    return x * 3
+"""
 
 
 def policy(race_pool, chain_pool):
@@ -242,6 +274,7 @@ def journey(root, wheel):
     sources = {}
     for name, body in SOURCES.items():
         sources[name] = root / f"{name}.py"
+        body = body.replace("RETRY_MS", str(RETRY_MS))
         sources[name].write_text(PRELUDE.format(marks=str(marks)) + body.format(marks=str(marks)))
 
     generations = {}
@@ -518,7 +551,33 @@ def journey(root, wheel):
               "on another worker through flow recovery --backend; a drained worker "
               "admitted nothing")
 
-        # 7. P37: a stale domain owner returns after a partition.
+        # 7. S07: a newer input does not reach a waiting retry. While i_use waits
+        # for its retry, the source file is replaced and a newer run of the
+        # same tasks accepts a different i_seed; the retry still gets 5.
+        r = start("node-r")
+        submit("pointer", "retried")
+        wait_for("the first i_use attempt", lambda: ran("i_use-5") == [r.home])
+        sources["pointer"].write_text(PRELUDE.format(marks=str(marks))
+                                      + LATEST_POINTER.format(marks=str(marks)))
+        submit("pointer", "latest")
+        latest = wait_for("the latest run", lambda: settled("latest"))
+        require(latest["state"] == "succeeded" and latest["tasks"]["i_use"]["value"] == 297,
+                f"latest: {latest}")
+        require(inspect("retried")["state"] == "active",
+                "the retry was due before the newer input was accepted")
+        pinned = wait_for("the retried run", lambda: settled("retried"), timeout=RETRY_MS / 1000 + 60)
+        require(pinned["state"] == "succeeded" and pinned["tasks"]["i_use"]["value"] == 10,
+                f"pinned: {pinned}")
+        rows = [(e, s) for t, e, _, s, _ in attempts("retried") if t == "i_use"]
+        require([e for e, _ in rows] == [1, 2] and rows[-1][1] == "succeeded",
+                f"pinned i_use attempts: {rows}")
+        require(len(ran("i_use-5")) == 2 and len(ran("i_use-99")) == 1,
+                f"inputs seen: {sorted(p.name for p in marks.glob('i_use-*'))}")
+        stop(r)
+        print("pointer: the retry ran the original code on its original input (5) after "
+              "the source was replaced and a newer run accepted 99")
+
+        # 8. P37: a stale domain owner returns after a partition.
         proxy = FaultProxy(Path(env_var("RUSTFLOW_SHARED_FIXTURE")) / "socket/.s.PGSQL.5432")
         try:
             plain = url.split("@", 1)[0] + f"@127.0.0.1:{proxy.port}/rf_shared?sslmode=disable"
@@ -553,8 +612,10 @@ def journey(root, wheel):
                 if key != first:
                     require(worker == new.incarnation and domain["generation"] == new_gen,
                             f"{key} admitted to {worker} under {domain}")
+            # The settled task stops at guard 2; the domain guard still names the owner.
             refused = by_worker(explain("after", "d_post"))[old.incarnation]
-            require(refused["verdict"]["refusal"]["code"] == "not_domain_owner",
+            domain_guard = {g["guard"]: g["verdict"] for g in refused["guards"]}["6 owned domain"]
+            require(domain_guard.get("refusal", {}).get("code") == "not_domain_owner",
                     f"old owner: {refused}")
             exited = stop(old, new)
             require(exited["node-old"]["lost"] + exited["node-old"]["rejected"] >= 1

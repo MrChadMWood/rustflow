@@ -11,6 +11,6 @@ options:
   -h, --help    show this help message and exit
   --run-id RUN  execution-engine run
   --db PATH     existing execution-engine SQLite database
-  --postgres    trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  --postgres    PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --task NAME   exact task name
 ```

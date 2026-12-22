@@ -240,7 +240,7 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
   --db PATH   existing execution-engine SQLite database
-  --postgres  trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN
+  --postgres  PostgreSQL via RUSTFLOW_POSTGRES_DSN
   --limit N   most outcomes per batch (default and most 256)
 ```
 

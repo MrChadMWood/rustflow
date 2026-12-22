@@ -222,7 +222,7 @@ The route supports one selected task with at most two scalar keyword inputs
 from owner-retained, nonsecret values for leaf producer names, or no inputs.
 The values are synthetic provisioned data, not evidence of a prior accepted
 task or artifact. It refuses graph features such as control edges, retries,
-deadline overrides, placement changes, artifacts, assets, and repair source.
+deadline overrides, worker routes, artifacts, assets, and repair source.
 It uses the ordinary child process and bounded local lease. This subset
 does not exercise lease renewal, a distinct task UID, or shared-host launch.
 

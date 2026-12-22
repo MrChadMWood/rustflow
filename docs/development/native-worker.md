@@ -25,7 +25,7 @@ Worker error debug output names the failed phase, not the encoder or driver
 payload. Code that explicitly inspects typed causes must handle them as private.
 
 This bounded entry does not replace the legacy driver or provide scheduling,
-renewal, remote/process supervision, artifact publication, placement checks, or
+renewal, remote/process supervision, artifact publication, worker policy checks, or
 protected external admission. Use it only for eligible, prebound ordinary work.
 
 ## SQLite process fixture

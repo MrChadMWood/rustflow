@@ -19,11 +19,12 @@ bridge:
 | Hostname, IPC | Own UTS and IPC namespaces. |
 | Filesystem | Own mount namespace. `/run`, `/tmp`, `/var/tmp` and `/dev/shm` are private tmpfs mounts. The host's own directory appears as `/run/host`. The lab root, other hosts, the PostgreSQL socket directory, the Docker socket, the system `/run/rustflow`, the source checkout and `/home` are hidden. The OS image (`/usr`, and a read-only interpreter installation if it lives under `/home`) is shared read-only in effect, as on identically provisioned machines. Each host installs the exact wheel into its own venv. |
 | Network | Own network namespace and address `10.77.0.2x/24`. Worker bridge ports are isolated from one another, so a worker can reach only the database host's declared address. |
-| Database | A disposable PostgreSQL 16.4 container with `--network=none` and a private Unix socket (`postgres_preview.Journey`). The database host relays the declared `10.77.0.10:5432` address to that socket. The installed preview accepts only a Unix-socket DSN, so each worker host runs a host-local relay from `/run/host/pg/.s.PGSQL.5432` to the declared address. Both relays set `TCP_NODELAY`. |
+| Database | The shared deployment fixture (`tests/postgres_shared_deployment_fixture.sh`): a disposable PostgreSQL 16.4 server with TLS on a loopback port. `RUSTFLOW_SHARED_FIXTURE_SAN=IP:10.77.0.10` adds the database host's address to the server certificate. Before entering the lab, the journey bridges that port into the lab (`postgres_bridge`), and the database host relays the declared `10.77.0.10:5432` address to it. The relay forwards bytes only: TLS runs end to end between each worker and the server, with `sslmode=verify-full`. Each worker host holds its own copy of a `postgresql://` backend profile, the root certificate and the password file under `/run/host`. Relays set `TCP_NODELAY`. |
 
 Each run checks isolation from inside every worker host. It confirms distinct
 namespaces, a private hostname and PID view, the hidden paths above, the
-reachable declared database, and that peer worker addresses are unreachable.
+reachable declared database (the server's `S` reply to an SSL request is
+recorded as `db_ssl_reply`), and that peer worker addresses are unreachable.
 It also times five TCP connects to the database address (one round trip each)
 and requires the median to show any injected delay. The result is retained as
 `isolation.json`.
@@ -53,8 +54,9 @@ and `mount`, iproute2 `ip`/`bridge`/`tc` with the `netem` qdisc, `socat`, a C
 compiler, and Docker with a cached `postgres:16.4` image.
 
 ```sh
-TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/ordinary_postgres_independent_hosts.py \
-  "$wheel" --image postgres:16.4 --out "$evidence_dir" [--rtt-ms 50]
+TMPDIR=/tmp/opencode RUSTFLOW_SHARED_FIXTURE_SAN=IP:10.77.0.10 \
+  tests/postgres_shared_deployment_fixture.sh python3.14 -E -s -B \
+  tests/installed/ordinary_postgres_independent_hosts.py "$wheel" --out "$evidence_dir" [--rtt-ms 50]
 ```
 
 `--rtt-ms` adds that round-trip time between every worker host and the
@@ -77,28 +79,31 @@ the old host's files except its relay endpoint.
 
 ## R32-B journey
 
-1. node-a runs `flow run dag.py --postgres --workers 1`. While its body runs
-   one branch, node-b and node-c join the same run with
-   `flow resume dag.py --postgres --workers 1`. They use the same backend
-   profile, the same source bytes and their own installations. PostgreSQL then
+1. An operator on node-b runs `flow deploy init` and `flow deploy submit
+   dag.py --run-id join`. node-a starts `flow worker --slots 1`, which runs the
+   seed and one branch. While that body runs, `flow worker` on node-b and
+   node-c join the deployment and take the other branches. They use their own
+   copies of the same profile and their own installations. PostgreSQL then
    holds three concurrent active attempts from three workers on three hosts.
    The hosts have no peer connections and no run-wide lock.
 2. node-a is lost. node-c is partitioned and paused. node-b finishes its branch,
-   reclaims both `retry_safe` branches after their leases expire, runs the join
-   and reports the completed run (exit 0). Every accepted value comes from
-   node-b's worker except the seed, which was accepted from node-a.
+   reclaims both `retry_safe` branches after their leases expire on the
+   database clock, and runs the join; `flow deploy inspect` reports the run
+   succeeded. Every accepted value comes from node-b's worker except the seed,
+   which was accepted from node-a.
 3. node-c returns late. Its clocks are set back by the pause, so its own lease
-   window still appears valid. Its body returns and its engine sends the
-   completion to PostgreSQL. The completion transaction is rolled back (shown in
-   the server statement log), and the node reports
-   `local worker completion refused by the native fence` (exit 2). Attempts and
-   acceptance rows are unchanged.
+   window still appears valid. Its body returns and the worker's renewal or
+   completion is refused under the stale fence. After a drain, its `exited`
+   event reports the attempt lost and nothing succeeded. Attempts, acceptance
+   rows and the run report are unchanged.
 
 The killed host cannot return. The late-return part therefore uses the paused
 host, the closest emulation of a worker that only *appears* lost.
 
 ### Control-exchange latency
 
+This history predates the TLS route: the journey then ran `flow run
+--postgres` through a host-local Unix-socket relay on each worker host.
 Before `TCP_NODELAY` was set on the relays, Nagle/delayed-ACK interaction made
 each PostgreSQL round trip take about 45 ms. Nodes then failed at random with
 `local PostgreSQL configuration, connection or native store failed`,
@@ -134,6 +139,12 @@ each at 25 and 50 ms and twice at 100 ms. The evidence is in
 matrix of R32-E on two root-owned hosts against one PostgreSQL 16.4 server. It
 is described in [the store scope](scopes/store.md#automation-crash-matrix-on-independent-hosts-r32-e).
 
+It still uses the legacy route: a container on a private Unix socket and,
+on each worker host, a host-local relay from `/run/host/pg/.s.PGSQL.5432` to
+the declared address (`worker_host(..., socket_relay=True)`). Its ordered
+capture runners accept only a Unix-socket `--postgres` DSN; moving them to the
+deployment surface is stage 7 work, after which the relay can be removed.
+
 ```sh
 TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/automation_independent_hosts.py \
   "$wheel" --image postgres:16.4 --out "$evidence_dir"
@@ -157,11 +168,11 @@ PostgreSQL server.
 | --- | --- | --- | --- |
 | R32-B | now bound | Nodes joining one run through one backend profile, worker loss and a late stale completion | Satisfied by emulation. Bound to the journey above. |
 | R32-WP01 | bound (same host) | Compatible new workers participate without custom routing | The R32-B journey shows unrouted new nodes participating across hosts. The case is bound to the same-host `ordinary_shared_join.py` journey (SQLite and PostgreSQL), which adds mid-run joiners for scalar, JSON and named routes and a named group profile. |
-| R32-WP05 | NOT_RUN | Cross-worker dependency under the consumer's own task route | Emulable. R32-B shows a cross-host scalar handoff (seed on node-a, join on node-b) but not separate task routes or placement. |
+| R32-WP05 | NOT_RUN | Cross-worker dependency under the consumer's own task route | Emulable. R32-B shows a cross-host scalar handoff (seed on node-a, join on node-b) but not separate task routes. |
 | R32-P01 | PASS (same host) | Concurrent claims; limitations exclude independent hosts and separate processes | Emulable. R32-B shows separate-process, cross-host claim ownership but not an observed contended claim. A cross-host variant of `ordinary_claim_race.py` is a small next step. |
 | R32-P15, R32-C, R32-P06, R32-P14 | mixed | Cancellation, rerun, repair and retry semantics; "cross-host" appears only as an exclusion | Emulable, but the route-specific journeys must be rerun across hosts. No case text requires distinct hardware. |
 | R32-W15, R32-W19, R32-W20, R32-W25, R32-P29, R32-P30, R32-P31, R32-P32, R32-P33 | mixed | Once-only/held protected scopes. Limitations cite "one host", "leases lapse by renewal deadlines, not network partitions" and "does not prove that a killed process stopped" | Emulable. `kill()` proves that every process of the lost host stopped, and `partition()` provides a real partition. These need the protected orders-merge or inbox routes adapted to the harness. Several remain native-only for reasons unrelated to hosts (no public once-only policy, regrouping). |
-| R32-WP11, R32-WP12, R32-WP16 | mixed | Placement, failover and measured modes. Limitations cite no independent hosts and no process loss | Emulable for liveness and process-loss behavior. WP16 performance comparisons on one shared machine are not independent-host measurements and stay qualified as such. |
+| R32-WP11, R32-WP12, R32-WP16 | mixed | Routing, failover and measured modes | Emulable for liveness and process-loss behavior. `shared_deployment_control.py` covers routes, drain and a partitioned domain owner on one machine; WP16 measurements on one shared machine are not independent-host measurements and stay qualified as such. |
 | R32-E | now bound | Two nodes evaluate the same sensor/schedule occurrence, with crashes before and after acceptance and before dispatch | Satisfied by emulation for the PostgreSQL one-day schedule and ordered merge sensor routes. Bound to the journey above. |
 | R32-P21 (M3-03) | NOT_RUN | Restore while old nodes exist; independent-host restore is unqualified | Emulable, with old nodes on their own hosts presenting original authority to a restored copy. The current installed binding still needs the native stale-fence probe executable, and activation is unsupported, so this was not lifted here. |
 | R32-P22 | NOT_RUN | Backend unreachable. Limitations exclude remote/TLS, shared-host failover, whole-server crash and general network partition | A general partition is emulable (`partition()`). Remote TLS and failover require a real TLS endpoint and a second database server or managed failover, which this harness does not provide. |

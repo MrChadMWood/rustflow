@@ -70,7 +70,7 @@ otherwise identical generic submission is not this route. The trusted
 submitter chooses the route when creating the invocation; the generic store
 cannot identify the preimage of an opaque output-contract digest. There is
 no provision to retrofit an already submitted invocation. This embedding
-uses hold-on-loss, without placement, predecessor bindings or checkpoint pins.
+uses hold-on-loss, without predecessor bindings or checkpoint pins.
 
 `complete_named_bundle` checks the request against active authority and the
 retained contract, then uses deployment-configured `NamedReturnStorage`
