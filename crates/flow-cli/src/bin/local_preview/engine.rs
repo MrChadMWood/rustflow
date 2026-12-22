@@ -1492,11 +1492,12 @@ fn execute(
     if old_route_only {
         return Err(Error::Usage);
     }
+    // Refused before anything is written or any endpoint is configured: a
+    // codec the trust policy forbids, and a configured store this command
+    // cannot use.
+    refuse_untrusted(&plan, options.storage.trusted)?;
     let target = Target::from_backend(options.sqlite, postgres)?;
     let python = options.python.as_deref().ok_or(Error::Usage)?;
-    // Refused before anything is written: a codec the trust policy forbids,
-    // and a configured store this command cannot use.
-    refuse_untrusted(&plan, options.storage.trusted)?;
     let artifacts = options.storage.stores()?;
     // The wire declarations must be exactly the source's, as on every route.
     // Unit tests send synthetic frames with no importable SDK; the installed

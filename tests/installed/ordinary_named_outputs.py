@@ -117,6 +117,15 @@ print(json.dumps(report))
 """
 
 
+def native(db):
+    """The old named route's accepted receipts (lanes whose facets still
+    select it: named repair and upstream rerun)."""
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+        return reader.execute(
+            "SELECT task, commit_id, succeeded, named_bundle, named_input FROM accepted ORDER BY task"
+        ).fetchall()
+
+
 def digest(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 

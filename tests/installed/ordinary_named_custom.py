@@ -1,4 +1,12 @@
-"""Verify the stock installed, unconfigured SQLite named custom codec route."""
+"""Verify the stock installed SQLite named custom codec on the execution engine.
+
+A custom codec runs installed code, so it runs only under the explicit trust
+policy (`--trust-codecs`, SDK `trust_codecs=True`); without it a run is
+refused before anything is written. Under the policy the engine trusts the
+installed environment: it pins no codec source origin. A substituted or
+stale codec module is what runs, and when it fails the task fails closed (no
+acceptance, no output) as any codec fault does.
+"""
 
 import argparse
 import hashlib
@@ -9,9 +17,9 @@ from shlex import quote
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import SDK_EXECUTE, native
-from ordinary_objects import CUSTOM, MODEL, PIP, PROJECT, fixture_wheel, install
-from ordinary_rerun import check_effects
+from ordinary_named_outputs import SDK_EXECUTE, accepted
+from ordinary_objects import CUSTOM, DECODE_FAULT, ENCODE_FAULT, ENGINE_CODEC, PROJECT, install
+from ordinary_rerun import EngineStore, check_effects
 
 SOURCE = f"""\
 from pathlib import Path
@@ -62,23 +70,12 @@ producers:
     inputs:
       value: {{task: producer, output: label}}
 """
-BYPASS = """\
-import sys
-from flow_sdk import local
-source, db, cas = sys.argv[1:]
-args, frame = local._run_request(source, db, 1, artifact_root=cas)
-plan = local._decode(frame)
-assert len(plan["codec_origins"]) == 1
-plan["codec_origins"][0][1] = "sha256:" + "0" * 64
-result = local._native((args, local._encode(plan)), capture=True, diagnostic=True)
-sys.stderr.buffer.write(result.stderr)
-raise SystemExit(result.returncode)
-"""
 WORKER_BOUNDARY = """\
 import sys
 from flow_sdk import local
 mode, source, db, cas, python = sys.argv[1:]
-args, frame = local._run_request(source, db, 1, command=mode, artifact_root=cas)
+args, frame = local._run_request(source, db, 1, command=mode, artifact_root=cas,
+                                 trust_codecs=True)
 args[args.index("--python") + 1] = python
 result = local._native((args, frame), capture=True, diagnostic=True)
 sys.stdout.buffer.write(result.stdout)
@@ -103,6 +100,8 @@ SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.
 
 
 def check_worker_origin(root, flow, python, env):
+    """Codec source substituted after planning, and stale bytecode, run as the
+    trusted environment's code: here they raise, so the task fails closed."""
     root.mkdir()
     purelib = command("locate the installed codec", [
         python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
@@ -120,7 +119,7 @@ def check_worker_origin(root, flow, python, env):
     wrapper = root / "python-at-worker-boundary"
     wrapper.write_text(
         '#!/bin/sh\n'
-        'if [ "$3" = flow_sdk._local_worker ]; then\n'
+        'if [ "$3" = flow_sdk._engine_worker ]; then\n'
         f'  /bin/cp {quote(str(alternate))} {quote(str(model))} || exit 2\n'
         '  : > worker-started\n'
         'fi\n'
@@ -129,32 +128,45 @@ def check_worker_origin(root, flow, python, env):
     )
     wrapper.chmod(0o700)
 
+    def failed_closed(report, task, failure_class):
+        row = report["tasks"][task]
+        require(row["state"] == "failed" and row.get("failure_class") == failure_class
+                and row.get("failure_message") == "ValueError: unverified codec source ran"
+                and "outputs" not in row, f"{task} did not fail closed: {row}")
+
     for mode in ("run", "resume"):
         case = root / mode
         case.mkdir()
         source, db, cas = (case / name for name in ("tasks.py", "run.sqlite", "cas"))
         source.write_text(CUSTOM_CONSUMER_ONLY, encoding="utf-8")
         cas.mkdir(mode=0o700)
-        receipts = []
         if mode == "resume":
             command("accept producer before testing the custom consumer", [
                 flow, "run", source, "--db", db, "--artifact-root", cas, "--max-attempts", "1",
+                "--trust-codecs",
             ], case, env, code=1)
-            receipts = native(db)
-            require(len(receipts) == 1 and receipts[0][2:] == (1, 1, None),
-                    "missing original named producer acceptance")
-        blobs = set(cas.rglob("blob-*"))
-        probes = {path.name: path.read_bytes() for path in case.glob("*.probe")}
+            receipts = accepted(db)
+            require([row[:2] for row in receipts[0]] == [("producer", "succeeded")]
+                    and len(receipts[1]) == 2, "missing original named producer acceptance")
         try:
-            output = command(f"refuse post-preflight source substitution on {mode}", [
+            report = json.loads(command(f"substituted codec source on {mode}", [
                 python, "-I", "-c", WORKER_BOUNDARY, mode, source, db, cas, wrapper,
-            ], case, env, code=2, error="local worker exchange did not complete safely")
-            require(not output and (case / "worker-started").is_file(),
-                    "expected refusal at the named worker boundary")
-            require(native(db) == receipts and set(cas.rglob("blob-*")) == blobs,
-                    "substitution changed accepted receipts or published a blob")
-            require({path.name: path.read_bytes() for path in case.glob("*.probe")} == probes,
-                    "codec or substituted package source ran after the pin mismatch")
+            ], case, env, code=1))
+            require((case / "worker-started").is_file() and (case / "substitution.probe").is_file(),
+                    "expected the substituted source to run at the worker boundary")
+            if mode == "run":
+                # The producer imports the model in its body.
+                failed_closed(report, "producer", "task")
+                after = accepted(db)
+                require([row[:2] for row in after[0]] == [("producer", "failed")] and after[1] == [],
+                        f"substitution published an output: {after}")
+            else:
+                failed_closed(report, "consumer", "input_codec")
+                after = accepted(db)
+                require(after[1] == receipts[1] and sorted(row[:2] for row in after[0])
+                        == [("consumer", "failed"), ("producer", "succeeded")],
+                        f"substitution changed the accepted producer: {after}")
+            require(not list(cas.rglob("sha256/*/*")), "substitution published a store object")
             check_effects(case, {} if mode == "run" else {"producer": 1})
         finally:
             model.write_bytes(original)
@@ -162,25 +174,26 @@ def check_worker_origin(root, flow, python, env):
     command("plant importable stale caches without changing wheel source", [
         python, "-I", "-c", WRITE_STALE_CACHES, package, alternate,
     ], root, env)
-    command("confirm ordinary import would read the cache", [
-        python, "-I", "-c", f"import {PROJECT}.codec",
-    ], root, env, code=1, error="unverified codec source ran")
-    require((root / "substitution.probe").is_file(), "the stale cache was not exercised by ordinary import")
-    case = root / "cached"
-    case.mkdir()
-    source, db, cas = (case / name for name in ("tasks.py", "run.sqlite", "cas"))
-    source.write_text(DECORATED, encoding="utf-8")
-    cas.mkdir(mode=0o700)
-    report = json.loads(command("run from verified source despite the caches", [
-        flow, "run", source, "--db", db, "--artifact-root", cas,
-    ], case, env))["tasks"]
-    require(report["producer"]["status"] == "succeeded" and report["consumer"]["value"] == 42
-            and report["label"]["value"] is False, "verified source lost named codec or result fidelity")
-    require((case / "model-import.probe").read_bytes() == b"hit\nhit\n"
-            and (case / "encode.probe").read_bytes() == (case / "decode.probe").read_bytes() == b"hit\n"
-            and not (case / "substitution.probe").exists(), "worker ran stale cache instead of verified source")
-    check_effects(case, {"producer": 1, "consumer": 1, "label": 1})
-    print("PASS installed named worker origin (producer and consumer substitution, stale bytecode)")
+    try:
+        command("confirm ordinary import would read the cache", [
+            python, "-I", "-c", f"import {PROJECT}.codec",
+        ], root, env, code=1, error="unverified codec source ran")
+        case = root / "cached"
+        case.mkdir()
+        source, db, cas = (case / name for name in ("tasks.py", "run.sqlite", "cas"))
+        source.write_text(DECORATED, encoding="utf-8")
+        cas.mkdir(mode=0o700)
+        report = json.loads(command("stale caches run as installed code", [
+            flow, "run", source, "--db", db, "--artifact-root", cas, "--trust-codecs",
+        ], case, env, code=1))
+        failed_closed(report, "producer", "task")
+        require(report["tasks"]["consumer"]["state"] == report["tasks"]["label"]["state"]
+                == "upstream_failed", f"consumers ran after the failed producer: {report}")
+        check_effects(case, {})
+    finally:
+        for cache in (package / "__pycache__").glob("*.pyc"):
+            cache.unlink()
+    print("PASS installed named custom codec: substituted and stale codec source fail closed")
 
 
 def check_plan_equality(root, flow, env):
@@ -233,9 +246,10 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
         manifest.write_text(MANIFEST, encoding="utf-8")
     authoring = [source, "--yaml", manifest] if yaml else [source]
     storage = ["--db", db, "--artifact-root", cas]
-    resume = [flow, "resume", *authoring, *storage]
+    trusted = [*storage, "--trust-codecs"]
+    resume = [flow, "resume", *authoring, *trusted]
     sdk = [python, "-I", "-c", SDK_EXECUTE]
-    sdk_args = [source, db, cas, *([manifest] if yaml else [])]
+    sdk_args = ["trust", source, db, cas, *([manifest] if yaml else [])]
 
     def invoke(label, args, *, code=0, error=None):
         stdout = command(label, args, root, env, code=code, error=error)
@@ -247,13 +261,14 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
     def probes():
         return {path.name: path.read_bytes() for path in root.glob("*.probe")}
 
-    if not yaml and failure is None:
-        invoke("native refusal of a substituted origin pin",
-               [python, "-I", "-c", BYPASS, source, db, cas], code=2,
-               error="invalid version-1 DAG request")
-        invoke("PostgreSQL custom named refusal",
-               [flow, "run", *authoring, "--postgres", "--artifact-root", cas], code=2,
-               error="requires two JSON slots")
+    if failure is None:
+        for label, store in (("SQLite", storage), ("PostgreSQL", ["--postgres", "--artifact-root", cas])):
+            invoke(f"{label} custom named run without the trust policy",
+                   [flow, "run", *authoring, *store], code=2, error="TRUST_POLICY_FORBIDS_CODEC")
+        # The SDK raises LocalCommandError with the same diagnostic.
+        command("SDK custom named run without the trust policy",
+                [*sdk, "run", "plain", *sdk_args[1:]], root, env, code=1,
+                error="LocalCommandError: TRUST_POLICY_FORBIDS_CODEC")
         require(not db.exists() and not probes(), "preflight imported the codec or submitted work")
         check_effects(root, {})
 
@@ -261,73 +276,62 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
         (root / f"{failure}-fault").touch()
     initial = invoke("accept the required pair or its definitive failure",
                      [*sdk, "run", *sdk_args] if yaml else
-                     [flow, "run", *authoring, *storage, "--max-attempts", "1"], code=1)
+                     [flow, "run", *authoring, *trusted, "--max-attempts", "1"], code=1)
     producer = initial["tasks"]["producer"]
-    original = native(db)
+    original = accepted(db)
     check_effects(root, {"producer": 1})
     if failure == "encode":
-        require(producer["status"] == "failed" and producer["stage"] == "encode"
-                and "named_outputs" not in producer and probes()["encode.probe"] == b"hit\n",
-                "failed custom encoding exposed a result or used a different codec")
-        require(original[0][0] == "producer" and original[0][2:] == (0, 0, None)
-                and len(original) == 1 and not list(cas.rglob("blob-*")),
+        require(producer["state"] == "failed" and producer.get("failure_class") == "output_codec"
+                and ENCODE_FAULT in producer.get("failure_message", "")
+                and "outputs" not in producer and probes()["encode.probe"] == b"hit\n",
+                f"failed custom encoding exposed a result or used a different codec: {producer}")
+        require([row[:2] for row in original[0]] == [("producer", "failed")] and original[1] == []
+                and not list(cas.rglob("sha256/*/*")),
                 "the earlier built-in slot escaped the failed pair")
         return
 
-    outputs = producer["named_outputs"]
-    require(producer["status"] == "succeeded" and outputs.keys() == {"label", "point"}
-            and outputs["point"]["codec"] == CUSTOM
-            and outputs["label"]["codec"]["id"] == "json", "wrong accepted named pair")
-    require(len(original) == 1 and original[0][0] == "producer" and original[0][2:] == (1, 1, None),
-            "the pair did not accept in one native receipt")
+    outputs = producer["outputs"]
+    require(producer["state"] == "succeeded" and outputs.keys() == {"label", "point"},
+            "wrong accepted named pair")
+    [(_, _, commit)] = original[0]
+    require([row[:2] for row in original[0]] == [("producer", "succeeded")]
+            and sorted(row[:2] for row in original[1]) == [(commit, "label"), (commit, "point")],
+            f"the pair did not accept in one commit: {original}")
     for slot, data in (("label", b"false"), ("point", b"point:-7:original")):
-        reference = outputs[slot]["artifact"]
-        digest = hashlib.sha256(data).hexdigest()
-        require(reference["blob_digest"] == f"sha256:{digest}"
-                and (cas / reference["workspace_id"] / f"blob-{digest}").read_bytes() == data,
-                f"wrong managed bytes for {slot}")
-
-    if not yaml and failure is None:
-        alternates = root / "alternate"
-        alternates.mkdir()
-        alternate = fixture_wheel(alternates, model_source=MODEL.replace("self.x = x", "self.x = x + 1"))
-        original_wheel = fixture_wheel(root)
-        reinstall = [python, *PIP, "install", "--no-index", "--force-reinstall"]
-        before, before_probes = db_snapshot(db, ignore_empty_wal=True), probes()
-        command("install substituted same-version sibling module", [*reinstall, alternate], root, env)
-        try:
-            invoke("resume refuses the substituted installed wheel", resume, code=2)
-            require(db_snapshot(db, ignore_empty_wal=True) == before and probes() == before_probes,
-                    "substituted origin changed native history or ran code")
-        finally:
-            command("restore the exact codec package", [*reinstall, original_wheel], root, env)
+        info = outputs[slot]
+        require(info["representation"] == "inline"
+                and info["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+                and info["size"] == len(data), f"wrong managed bytes for {slot}: {info}")
 
     finished = invoke("continue the exact named graph", resume if yaml else [*sdk, "resume", *sdk_args],
                       code=int(failure == "decode"))
     require(finished["tasks"]["producer"] == producer
             and finished["tasks"]["label"]["value"] is False, "producer or built-in sibling changed")
-    receipts = {row[0]: row for row in native(db)}
-    require(receipts["producer"] == original[0] and receipts.keys() == {"producer", "label", "consumer"},
+    after = accepted(db)
+    receipts = {row[0]: row for row in after[0]}
+    require(receipts["producer"] == original[0][0] and receipts.keys() == {"producer", "label", "consumer"},
             "continuation repeated producer work or lost one consumer's receipt")
     if failure == "decode":
         consumer = finished["tasks"]["consumer"]
-        require(consumer["status"] == "failed" and consumer["stage"] == "decode"
-                and probes()["decode.probe"] == b"hit\n",
-                "the custom decoder did not report its definitive failure")
+        require(consumer["state"] == "failed" and consumer.get("failure_class") == "input_codec"
+                and DECODE_FAULT in consumer.get("failure_message", "")
+                and receipts["consumer"][1] == "failed" and probes()["decode.probe"] == b"hit\n",
+                f"the custom decoder did not report its definitive failure: {consumer}")
         check_effects(root, {"producer": 1, "label": 1})
         return
 
     require(finished["tasks"]["consumer"]["value"] == 42, "custom value lost its type or fidelity")
-    link = json.loads(receipts["consumer"][-1])
-    require(link["producer"]["completion"]["commit"] == original[0][1]
-            and link["reference"] == outputs["point"]["artifact"], "wrong producer receipt or slot")
+    edges = sorted(EngineStore(root, {}, path=db).rows("task, predecessor, slot", "edge"))
+    require(edges == [("consumer", "producer", "point"), ("label", "producer", "label")],
+            f"wrong selected slots: {edges}")
     before, before_probes = db_snapshot(db, ignore_empty_wal=True), probes()
     require(invoke("replay accepted graph", resume) == finished and probes() == before_probes,
             "exact replay decoded or repeated accepted work")
-    invoke("passive recovery stays fenced", [flow, "recovery-status", "--db", db], code=2)
+    # The old route's recovery commands do not open an engine store.
+    invoke("old-route recovery status refused", [flow, "recovery-status", "--db", db], code=2)
     backup = root / "label.backup"
     backup.write_bytes(b"false")
-    invoke("even built-in sibling restore stays fenced on a custom pair",
+    invoke("old-route artifact restore refused",
            [flow, "artifact-restore", "producer", backup, "--slot", "label", *storage], code=2)
 
     purelib = command("locate the installed codec", [
@@ -347,7 +351,7 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
     finally:
         offline.rename(package)
     require(db_snapshot(db, ignore_empty_wal=True) == before and probes() == before_probes,
-            "inspection or a fenced route modified history or executed code")
+            "inspection or a refused route modified history or executed code")
     check_effects(root, {"producer": 1, "label": 1, "consumer": 1})
 
 
@@ -361,14 +365,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rf-named-custom-") as temp:
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-        flow, python = install(root, wheel, env)
+        # The engine keeps a codec fault's exception text in failure_message.
+        flow, python = install(root, wheel, env, codec_source=ENGINE_CODEC)
         if not args.worker_origin_only:
             check_plan_equality(root / "plan", flow, env)
             check(root / "python", flow, python, env)
             check(root / "yaml", flow, python, env, yaml=True)
             check(root / "encode", flow, python, env, failure="encode")
             check(root / "decode", flow, python, env, yaml=True, failure="decode")
-            print("PASS installed stock SQLite named custom codec")
+            print("PASS installed stock SQLite named custom codec on the engine")
         check_worker_origin(root / "origin", flow, python, env)
 
 
