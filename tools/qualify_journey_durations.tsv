@@ -19,9 +19,7 @@ ordinary_postgres_named_json	100.789
 yaml-postgres-ready-sweep	100.34
 postgres-ready-sweep	98.933
 manual_policy_bypass	93.005
-ordinary_named_fanout	92.095
 yaml-postgres-retry-safe-loss	91.486
-ordinary_objects	88.943
 ordinary_postgres_retry_safe_loss	88.745
 shared_deployment_workers	86.000
 postgres-ordinary_scalar_materialization	81.086
@@ -38,7 +36,6 @@ load_failure_pending	64.725
 postgres-scalar-renewal	62.871
 postgres-ordinary_multi_materialization	62.144
 postgres-ordinary_materialization_dag	61.806
-ordinary_postgres_json	61.027
 ordinary_retry_budget	60.429
 ordinary_rerun	59.514
 ordinary_restore_activation	57.899
@@ -69,6 +66,8 @@ postgres-ordinary_hooks	34.862
 ordinary_mixed_materialization	34.253
 ordinary_hooks	33.958
 ordinary_two_scalar_materialization	33.506
+ordinary_objects	30.526
+ordinary_named_fanout	30.514
 postgres-paged-ordered-merge-sensor	30.302
 ordinary_subset_materialization	29.817
 postgres-fault-run-cancel-race	29.405
@@ -80,6 +79,7 @@ postgres-automation-independent-hosts	27.473
 ordinary_linked_json	27.331
 ordinary_monthly_window	26.906
 postgres-fault-cancel-race	26.47
+ordinary_postgres_json	25.976
 postgres-ordered-hold-restart	25.849
 ordinary_materialization_artifact_restore	25.512
 yaml-postgres-checkpoint	24.355
@@ -88,7 +88,6 @@ ordinary_postgres_linked_json_recovery	24.175
 daily_backfill_prior_day_policy	22.767
 ordinary_named_outputs	22.32
 ordinary_postgres_named_recovery	21.773
-ordinary_postgres_s3_objects	21.737
 fault-run-cancel-race	21.377
 postgres-ordinary_failure_reexecution	21.137
 postgres-scheduled-orders-merge	21.054
@@ -103,7 +102,7 @@ control_dag	17.576
 postgres-ordinary_yaml_json	17.471
 ordinary_postgres_ordered_inbox	16.927
 fault-cancel-race	16.731
-ordinary_yaml_json	16.613
+ordinary_postgres_s3_objects	16.506
 ordinary_gated_materialization	16.193
 postgres-ordered-load-failure	16.182
 ordinary_materialization_dag	15.969
@@ -119,6 +118,7 @@ ordinary_named_recovery	14.602
 daily_backfill_registered_membership	14.533
 postgres-ordinary_yaml	13.894
 postgres-ordered-merge-sensor-race	13.267
+ordinary_yaml_json	12.855
 postgres-ordinary_asset_selection	12.852
 postgres-ordinary_object_schedule	12.786
 ordinary_named_slot_repair	12.701
@@ -126,12 +126,12 @@ ordinary_linked_resume	12.635
 postgres-ordinary_multi_repair	12.624
 ordinary_postgres_lifecycle	12.527
 s3-observation-route	12.496
+ordinary_named_custom	12.283
 ordinary_environment	12.123
 shared_deployment_eligibility	12.000
 postgres-ordinary_resume	11.775
 grouped_inbox_delivery	11.489
 ordinary_multi_materialization	11.193
-ordinary_named_custom	11.017
 postgres-ordinary_shared_join	10.997
 daily_backfill_campaign	10.978
 ordinary_failure_reexecution	10.972
@@ -139,7 +139,9 @@ dependent_materialization	10.495
 daily_backfill_stage_repair	10.177
 ordinary_cancel	10.117
 ordinary_resume	9.874
+postgres-engine_values	9.712
 postgres-ordered-correction	8.99
+engine_values	8.938
 ordinary_materialization	8.753
 ordinary_artifact_restore	8.738
 ordinary_yaml	8.54
@@ -158,9 +160,9 @@ postgres-many_runs	7.000
 postgres-recovery-live-source	6.964
 ordinary_object_schedule	6.915
 ordinary_postgres_capture	6.828
+ordinary_artifact	6.599
 postgres-ordinary_provisional_yields	6.592
 ordinary_shared_join	6.449
-ordinary_artifact	6.422
 noop_merge_consumption	6.262
 ordinary_landing_schema	6.168
 postgres-ordinary_familiar_tasks	5.926
