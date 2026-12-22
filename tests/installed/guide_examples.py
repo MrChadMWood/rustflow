@@ -49,11 +49,7 @@ EXPECTED_UNRUN = {
             "python -m http.server --bind 127.0.0.1 --directory catalog 8000",
         )
     },
-    "rerun.md": {
-        "flow artifact-restore A /private/backup/a.bin --db original.sqlite "
-        "--artifact-root /absolute/private/cas":
-            "placeholder paths; the restore itself is covered by the artifact journeys",
-    },
+    "rerun.md": {},
 }
 # Lines of a shell block that set a value the reader copies from a previous
 # answer. The journey checks the name and sets the value it read.

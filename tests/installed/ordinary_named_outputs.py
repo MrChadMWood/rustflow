@@ -245,10 +245,12 @@ def check(root, flow, python, env, mode, *, yaml=False, mixed=False):
         for label, edit in (
             ("unknown slot", manifest_text.replace("output: right", "output: unknown")),
             ("scalar result alias", manifest_text.replace("output: right", "output: result")),
-            ("mixed named and managed return", manifest_text.replace("    inputs:", "    output_codec: json\n    inputs:")),
+            # One declaration encodes a producer's result: named slots or output_codec.
+            ("mixed named and managed return", manifest_text.replace("    outputs:", "    output_codec: json\n    outputs:")),
             ("custom named codec without an installed wheel", manifest_text.replace(
                 f"id: {'pickle' if mixed else 'json'}, version", "id: custom, module: tasks.codec, version")),
-            ("extra task", manifest_text + "  record: {callable: tasks.record}\n"),
+            ("over 64 named slots", manifest_text.replace("    outputs:\n", "    outputs:\n" + "".join(
+                f"      s{n}: {{codec: json}}\n" for n in range(64)))),
         ):
             changed_manifest.write_text(edit, encoding="utf-8")
             invoke(f"refuse {label}", [flow, "run", *changed_authoring, *fresh_store], code=2)
