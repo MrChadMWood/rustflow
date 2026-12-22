@@ -104,10 +104,17 @@ def tasks(stdout):
     return report["tasks"]
 
 
+# The execution engine's states for each state the tutorials name.
+ENGINE_STATES = {"succeeded": {"succeeded"}, "pending": {"waiting", "ready"}}
+
+
 def status(report, expected):
-    # The engine reports `state`; a frozen old route reports `status`.
-    actual = {name: row.get("state", row.get("status")) for name, row in report.items()}
-    require(actual == expected, f"expected task states {expected}, got {actual}")
+    actual = {name: row.get("state") for name, row in report.items()}
+    require(
+        actual.keys() == expected.keys()
+        and all(actual[name] in ENGINE_STATES[want] for name, want in expected.items()),
+        f"expected task states {expected}, got {actual}",
+    )
 
 
 def install(root, wheel, env):
@@ -136,8 +143,8 @@ def first_workflow(work, env):
     report = tasks(page.run("flow inspect --db orders.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "pending"})
     require(
-        "object" in report["read_orders"] and "value" not in report["read_orders"],
-        f"the extract must be an object reference: {report}",
+        set(report["read_orders"]["outputs"]) == {"return"} and "value" not in report["read_orders"],
+        f"the extract must be stored output metadata, not its rows: {report}",
     )
 
     page.run("mv orders.csv orders.csv.saved")
