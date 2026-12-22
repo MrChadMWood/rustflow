@@ -145,7 +145,7 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
     let checks: [(bool, Facet); 15] = [
-        (plan.budgets.is_some(), facet("budgets", 3)),
+        (plan.budgets.is_some(), facet("budgets", 5)),
         (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
         (
@@ -1574,8 +1574,12 @@ fn execute(
                 }
             }
             settled = !with_reader!(&target, |engine| {
-                let state = report_with(engine, &run)?.json["state"].clone();
-                state == "active" || state == "cancelling"
+                let json = report_with(engine, &run)?.json;
+                // Ready work blocked only by input bytes recorded unavailable
+                // is resumed: the worker verifies them again first.
+                json["state"] == "active"
+                    || json["state"] == "cancelling"
+                    || json["counts"].get("ready").is_some()
             })?;
             run
         }
@@ -1626,6 +1630,8 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut after: Option<String> = None;
     let mut all_succeeded = true;
+    let unavailable = unavailable_inputs(engine, run)?;
+    let mut ready_blocked = 0;
     loop {
         let page = engine
             .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
@@ -1640,10 +1646,14 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         for (invocation, attempt) in &page.tasks {
             *counts.entry(invocation.state.as_str()).or_default() += 1;
             all_succeeded &= invocation.state == InvocationState::Succeeded;
-            tasks.insert(
-                invocation.id.task.clone(),
-                task_json(engine, invocation, attempt.as_ref())?,
-            );
+            let mut task = task_json(engine, invocation, attempt.as_ref())?;
+            if invocation.state == InvocationState::Ready
+                && let Some(inputs) = unavailable.get(&invocation.id.task)
+            {
+                task["input_unavailable"] = inputs.clone().into();
+                ready_blocked += 1;
+            }
+            tasks.insert(invocation.id.task.clone(), task);
         }
         match page.tasks.last() {
             Some((last, _)) if full => after = Some(last.id.task.clone()),
@@ -1654,7 +1664,17 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut json = run_json(&row);
     json["version"] = 1.into();
     json["route"] = "engine".into();
-    json["state"] = run_state(&counts, row.cancel_requested_at_ms.is_some()).into();
+    // Ready work that only waits for input bytes to be put back is
+    // blocked like work behind a hold: no worker moves it on.
+    let mut movable = counts.clone();
+    match movable.get_mut("ready") {
+        Some(ready) if *ready == ready_blocked => {
+            movable.remove("ready");
+            movable.insert("held", ready_blocked);
+        }
+        _ => {}
+    }
+    json["state"] = run_state(&movable, row.cancel_requested_at_ms.is_some()).into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
     // Structural columns of the stored revision: what `inspect` shows of each
@@ -1671,6 +1691,36 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         json,
         all_succeeded: all_succeeded && row.sealed,
     })
+}
+
+/// The open input-unavailability records (guard 8) that consumers of `run`
+/// reported, by consumer task: which committed output's bytes were found
+/// missing or corrupt. Such a consumer stays `ready` and is not dispatched
+/// until the bytes are back and a resume verified them.
+fn unavailable_inputs<S: Store>(
+    engine: &mut Engine<S>,
+    run: &str,
+) -> Result<BTreeMap<String, Vec<Value>>> {
+    let mut by_task: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let page = engine
+            .unavailable_inputs(after.as_ref(), MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        for record in page.iter().filter(|record| record.run == run) {
+            by_task.entry(record.task.clone()).or_default().push(json!({
+                "commit": record.commit,
+                "slot": record.slot,
+                "fault": record.fault.as_str(),
+            }));
+        }
+        match page.last() {
+            Some(last) if page.len() == MAX_DISCOVERY_PAGE as usize => {
+                after = Some((last.commit.clone(), last.slot.clone()));
+            }
+            _ => return Ok(by_task),
+        }
+    }
 }
 
 fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'static str {

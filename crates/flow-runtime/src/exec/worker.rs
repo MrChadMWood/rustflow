@@ -16,7 +16,8 @@ use flow_engine::{
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{
-    Fence, InvocationId, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection, valid_key,
+    Fence, InvocationId, MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection,
+    valid_key,
 };
 use flow_store_api::{CheckpointRow, EdgeKind, OutputRow, Representation, Store, StoreError};
 use std::collections::HashMap;
@@ -339,6 +340,39 @@ fn patient<T>(mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
                 thread::sleep(Duration::from_millis(10));
             }
             other => return other,
+        }
+    }
+}
+
+/// Clear every open input-unavailability record whose bytes this worker's
+/// stores hold again, verified against the output row's size and digest
+/// (guard 8): putting the bytes back and resuming is how an operator
+/// releases the consumers. Records of bytes still missing stay open.
+pub(super) fn reverify_inputs<S: Store>(
+    engine: &mut Engine<S>,
+    stores: &Stores,
+) -> Result<(), ExecError> {
+    const PAGE: u32 = 64;
+    let check = stores.check();
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let page = patient(|| engine.unavailable_inputs(after.as_ref(), PAGE))?;
+        for record in &page {
+            let heads = patient(|| engine.output_heads(&record.commit))?;
+            let present = heads
+                .iter()
+                .find(|head| head.slot == record.slot)
+                .and_then(flow_store_api::OutputHead::artifact)
+                .is_some_and(|artifact| check(&artifact));
+            if present {
+                patient(|| engine.restore_input(&record.commit, &record.slot))?;
+            }
+        }
+        match page.last() {
+            Some(last) if page.len() == PAGE as usize => {
+                after = Some((last.commit.clone(), last.slot.clone()));
+            }
+            _ => return Ok(()),
         }
     }
 }
@@ -666,8 +700,18 @@ impl<S: Store> Worker<'_, S> {
         let Some(mut status) = super::run_status(self.engine, run)? else {
             return Err(ExecError::RunNotFound(run.to_owned()));
         };
-        if status.counts.active() > 0 || !status.sealed {
+        if !status.sealed {
             return Ok(None);
+        }
+        if status.counts.active() > 0 {
+            // Ready work behind input bytes recorded unavailable (guard 8)
+            // waits for an operator who puts the bytes back; no worker
+            // moves it, so the run is blocked rather than followed forever.
+            if !self.running.is_empty() || !self.inputs_block(run, &status.counts)? {
+                return Ok(None);
+            }
+            status.state = RunState::Blocked;
+            return Ok(Some(status));
         }
         if status.counts.unsettled() == 0 {
             return Ok(Some(status));
@@ -695,6 +739,48 @@ impl<S: Store> Worker<'_, S> {
             status.state = RunState::Blocked;
         }
         Ok(Some(status))
+    }
+
+    /// Whether every active invocation of `run` is ready and waits behind an
+    /// open input-unavailability record. Read only while nothing runs here,
+    /// and only when such a record exists at all.
+    fn inputs_block(&mut self, run: &str, counts: &super::Counts) -> Result<bool, ExecError> {
+        if counts.ready == 0 || counts.active() != counts.ready {
+            return Ok(false);
+        }
+        if patient(|| self.engine.unavailable_inputs(None, 1))?.is_empty() {
+            return Ok(false);
+        }
+        let mut after: Option<String> = None;
+        let mut blocked = 0;
+        loop {
+            let page = patient(|| {
+                self.engine
+                    .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
+            })?;
+            for (invocation, _) in &page.tasks {
+                if invocation.state != flow_store_api::InvocationState::Ready {
+                    continue;
+                }
+                let explained = patient(|| {
+                    self.engine
+                        .explain(&invocation.id, &self.report.incarnation)
+                })?;
+                match explained.as_ref().map(flow_engine::Explanation::verdict) {
+                    Some(flow_engine::Verdict::Wait(flow_engine::Wait::InputUnavailable {
+                        ..
+                    })) => blocked += 1,
+                    _ => return Ok(false),
+                }
+            }
+            match page.tasks.last() {
+                Some((last, _)) if page.tasks.len() == MAX_DISCOVERY_PAGE as usize => {
+                    after = Some(last.id.task.clone());
+                }
+                _ => break,
+            }
+        }
+        Ok(blocked == counts.ready)
     }
 
     /// Deliver every outstanding readiness update. A busy store or an

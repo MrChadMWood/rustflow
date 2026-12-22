@@ -1,7 +1,11 @@
 """Exercise ordinary object passing with a composed wheel and local SQLite.
 
-This covers ordinary Python and YAML managed object handoff with built-in JSON,
-trusted pickle and SQLite custom codecs.
+This covers ordinary Python and YAML value handoff with built-in JSON, trusted
+pickle and an installed custom codec, on the execution engine: the run report,
+`flow inspect` and the engine's own store rows are the oracles. A value above
+the inline limit is held in the local content-addressed root
+(`--artifact-root`); pickle and custom codecs run only under the trust policy
+(`--trust-codecs`, refused before any write without it).
 """
 
 import argparse
@@ -19,7 +23,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from local_preview import ROOT, SENTINELS, command, db_snapshot, require
-from ordinary_rerun import check_effects, facts
+from ordinary_rerun import EngineStore, check_effects
 from ordinary_retry import now_ms, wait_until_eligible
 
 PROJECT = "rf_object_fixture"
@@ -146,6 +150,8 @@ from flow_sdk.local import LocalRunIncomplete, inspect, restore_artifact, run
 
 mode, db, *args = sys.argv[1:]
 backend = {"postgres": True} if db == "--postgres" else {"db": db}
+trusted = "--trust-codecs" in args
+args = [arg for arg in args if arg != "--trust-codecs"]
 try:
     if mode == "inspect":
         report = inspect(**backend)
@@ -156,12 +162,22 @@ try:
         assert mode == "run"
         source, cas, *manifest = args
         authoring = {"yaml": manifest[0]} if manifest else {}
-        report = run(source, db, workers=1, artifact_root=cas, **authoring)
+        report = run(source, db, workers=1, artifact_root=cas, trust_codecs=trusted, **authoring)
 except LocalRunIncomplete as exc:
     print(json.dumps(exc.report))
     sys.exit(1)
 print(json.dumps(report))
 """
+
+
+# The engine retains a task's (redacted) failure message in its report (D5),
+# so this lane's codec faults raise plain, recognisable texts rather than the
+# never-echoed sentinels; the model's repr still returns one.
+ENCODE_FAULT = "encode fault of the installed codec"
+DECODE_FAULT = "decode fault of the installed codec"
+ENGINE_CODEC = CODEC.replace(repr(SENTINELS[1]), repr(ENCODE_FAULT)).replace(
+    repr(SENTINELS[2]), repr(DECODE_FAULT)
+)
 
 
 def fixture_wheel(root, codec_source=CODEC, *, model_source=MODEL):
@@ -212,7 +228,8 @@ def install(root, wheel, env, *, codec_source=CODEC):
     return bin_dir / "flow", python
 
 
-def rows(report):
+def legacy_rows(report):
+    """The tasks of an old-route v1 report (routes a facet still selects)."""
     require(
         report.keys() == {"version", "tasks"}
         and type(report["version"]) is int
@@ -223,7 +240,8 @@ def rows(report):
     return report["tasks"]
 
 
-def check_consumer(row):
+def legacy_check_consumer(row):
+    """An old-route consumer that verified the exact decoded value."""
     require(
         row.keys() == {"status", "value", "worker"}
         and row["status"] == "succeeded"
@@ -235,24 +253,8 @@ def check_consumer(row):
     )
 
 
-def check_nonresult(row, status):
-    require(
-        row == {"status": status},
-        f"expected {status} without an accepted result",
-    )
-
-
-def check_failure(row, stage):
-    require(
-        row.keys() == {"status", "worker", "stage"}
-        and row["status"] == "failed"
-        and row["stage"] == stage
-        and isinstance(row["worker"], str),
-        f"expected fixed {stage} failure and no accepted result, got {row.keys()}",
-    )
-
-
-def check_object(row, codec, cas):
+def legacy_check_object(row, codec, cas):
+    """An old-route accepted object reference that pins its CAS bytes."""
     require(
         row.keys() == {"status", "worker", "object"}
         and row["status"] == "succeeded"
@@ -262,23 +264,10 @@ def check_object(row, codec, cas):
     )
     result = row["object"]
     require(result.keys() == {"artifact", "codec"}, "invalid object reference")
-    recorded = result["codec"]
-    expected = (
-        CUSTOM
-        if codec == CUSTOM
-        else {
-            "id": codec,
-            "version": 1,
-            "max_bytes": 16 * 1024 * 1024,
-        }
-    )
-    require(
-        recorded == expected and type(recorded["version"]) is int,
-        "incorrect codec declaration in accepted object reference",
-    )
+    expected = CUSTOM if codec == CUSTOM else {"id": codec, "version": 1, "max_bytes": 16 * 1024 * 1024}
+    require(result["codec"] == expected, "incorrect codec declaration in accepted object reference")
     ref = result["artifact"]
-    workspace = ref["workspace_id"]
-    digest = ref["blob_digest"]
+    workspace, digest = ref["workspace_id"], ref["blob_digest"]
     require(
         re.fullmatch(r"workspace:r128:[0-9a-f]{32}", workspace)
         and re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
@@ -287,25 +276,110 @@ def check_object(row, codec, cas):
     blob = cas / workspace / f"blob-{digest.removeprefix('sha256:')}"
     data = blob.read_bytes()
     require(
-        ref
-        == {
-            "format": "artifact-ref-v1",
-            "backend": "local",
-            "workspace_id": workspace,
+        ref == {
+            "format": "artifact-ref-v1", "backend": "local", "workspace_id": workspace,
             "blob_digest": f"sha256:{hashlib.sha256(data).hexdigest()}",
             "byte_count": str(len(data)),
-        }
-        and data,
+        } and data,
         "object reference does not pin the actual encoded bytes",
     )
-    if codec == "json":
-        require(len(data) > 512 * 1024, "JSON object did not exceed 512 KiB")
-    if codec == CUSTOM:
-        require(
-            data == b"point:-7:original",
-            "custom encoder did not supply the stored bytes",
-        )
     return blob
+
+
+def rows(report):
+    """The two tasks of an execution-engine run report."""
+    require(
+        type(report.get("version")) is int and report["version"] == 1
+        and report.get("route") == "engine"
+        and report["tasks"].keys() == {"producer", "consumer"},
+        f"expected the ordinary producer and consumer in an engine report: {report}",
+    )
+    return report["tasks"]
+
+
+def check_consumer(row, attempts=1):
+    """The consumer checked the exact decoded value and returned 42 in its
+    `attempts`-th dispatch (one returned unstarted with missing bytes)."""
+    require(
+        row["state"] == "succeeded" and row["attempts"] == attempts
+        and type(row.get("value")) is int and row["value"] == 42,
+        f"consumer did not verify the exact decoded value: {row}",
+    )
+
+
+# Old-route `status` words of this lane and the engine state each names.
+NONRESULT = {"pending": ("ready", "waiting"), "blocked": ("upstream_failed",), "held": ("held",)}
+
+
+def check_nonresult(row, status):
+    require(
+        row["state"] in NONRESULT.get(status, (status,)) and "outputs" not in row
+        and "value" not in row,
+        f"expected {status} without an accepted result, got {row}",
+    )
+
+
+def check_failure(row, failure_class, message=None):
+    """A definitive failure of `failure_class` without an accepted output."""
+    require(
+        row["state"] == "failed" and row.get("failure_class") == failure_class
+        and "outputs" not in row and "value" not in row,
+        f"expected a {failure_class} failure and no accepted result, got {row}",
+    )
+    if message is not None:
+        require(message in row.get("failure_message", ""),
+                f"failure message does not say why: {row}")
+
+
+def blob_path(cas, digest):
+    hexdigest = digest.removeprefix("sha256:")
+    return cas / "sha256" / hexdigest[:2] / hexdigest[2:]
+
+
+def check_object(row, codec, cas):
+    """The producer's accepted return slot: its codec contract, size and
+    digest; a value above the inline limit is in the local store, as exactly
+    those bytes. Returns the blob, or None for an inline value."""
+    require(row["state"] == "succeeded" and "value" not in row,
+            f"producer must report stored output metadata, not a value: {row}")
+    require(row["outputs"].keys() == {"return"}, f"unexpected output slots: {row}")
+    output = row["outputs"]["return"]
+    require(
+        re.fullmatch(r"sha256:[0-9a-f]{64}", output["codec_contract"])
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", output["digest"])
+        and type(output["size"]) is int and output["size"] > 0,
+        f"malformed output metadata: {output}",
+    )
+    if codec == "json":
+        # The JSON payload exceeds 512 KiB: far above the inline limit.
+        require(output["representation"] == "external" and output["size"] > 512 * 1024
+                and output["store"].startswith("local-"), f"JSON value not stored externally: {output}")
+        blob = blob_path(cas, output["digest"])
+        data = blob.read_bytes()
+        require(len(data) == output["size"]
+                and "sha256:" + hashlib.sha256(data).hexdigest() == output["digest"],
+                "stored output metadata does not pin the actual encoded bytes")
+        return blob
+    require(output["representation"] == "inline" and "store" not in output,
+            f"a small value left the store row: {output}")
+    if codec == CUSTOM:
+        encoded = b"point:-7:original"
+        require(output["size"] == len(encoded)
+                and output["digest"] == "sha256:" + hashlib.sha256(encoded).hexdigest(),
+                "custom encoder did not supply the stored bytes")
+    return None
+
+
+def engine_facts(db, report):
+    """The deployment identity, the run, its revision and accepted
+    successes, read from the engine's own rows."""
+    identity, revision, receipts, _ = EngineStore(db.parent, {}, path=db).facts(report["run"])
+    return identity, report["run"], revision, receipts
+
+
+def trusted(codec):
+    """Pickle and custom codecs run only under the trust policy."""
+    return [] if codec == "json" else ["--trust-codecs"]
 
 
 class Case:
@@ -324,24 +398,16 @@ class Case:
         self.db = cwd / "run.sqlite"
         self.cas = cwd / "cas"
         self.cas.mkdir(mode=0o700)
-        self.storage = ["--db", self.db, "--artifact-root", self.cas]
+        self.trust = trusted(codec)
+        self.storage = ["--db", self.db, "--artifact-root", self.cas, *self.trust]
 
-    def invoke(self, label, argv, *, code=0):
-        return json.loads(command(label, argv, self.cwd, self.env, code=code))
+    def invoke(self, label, argv, *, code=0, error=None):
+        return json.loads(command(label, argv, self.cwd, self.env, code=code, error=error))
 
     def stop(self, mode="run"):
         return self.invoke(
             "bounded CLI run",
-            [
-                self.flow,
-                mode,
-                *self.authoring,
-                *self.storage,
-                "--workers",
-                "1",
-                "--max-attempts",
-                "1",
-            ],
+            [self.flow, mode, *self.authoring, *self.storage, "--workers", "1", "--max-attempts", "1"],
             code=1,
         )
 
@@ -355,7 +421,7 @@ class Case:
     def sdk_run(self, *, code=0):
         return self.invoke(
             "SDK run",
-            [self.python, "-I", "-c", SDK, "run", self.db, self.source, self.cas],
+            [self.python, "-I", "-c", SDK, "run", self.db, self.source, self.cas, *self.trust],
             code=code,
         )
 
@@ -381,6 +447,9 @@ class Case:
     def probes(self):
         return {path.stem: path.read_bytes() for path in self.cwd.glob("*.probe")}
 
+    def blobs(self):
+        return set(self.cas.glob("sha256/*/*"))
+
     def bodies(self, *, consumed):
         check_effects(
             self.cwd, {"producer": 1, **({"consumer": 1} if consumed else {})}
@@ -396,32 +465,59 @@ def check_resume(case, codec, *, failure=None, stopped=None):
     check_nonresult(first["consumer"], "pending")
     case.bodies(consumed=False)
     case.inspect(stopped)
-    identity, run, revision, receipts = facts(case.db)
+    identity, run, revision, receipts = engine_facts(case.db, stopped)
     require(
         receipts.keys() == {"producer"}, "clean stop did not retain just the producer"
     )
 
     # A fresh producer would return different data (and leave a second effect).
-    # Keep the task definition unchanged so only the accepted reference can work.
+    # Keep the task definition unchanged so only the accepted output can work.
     case.input.write_text("different if recomputed", encoding="utf-8")
+    saved = None
     if failure == "input_read":
+        require(blob is not None, "missing bytes need an externally stored value")
+        saved = blob.read_bytes()
         blob.unlink()
     elif failure == "decode":
         (case.cwd / "decode-fault").touch()
     finished = case.resume(code=1 if failure else 0)
     final = rows(finished)
     require(
-        final["producer"] == first["producer"], "resume replaced the producer object"
+        final["producer"] == first["producer"], "resume replaced the producer output"
     )
-    end_identity, end_run, end_revision, end_receipts = facts(case.db)
+    end_identity, end_run, end_revision, end_receipts = engine_facts(case.db, finished)
     require(
         (end_identity, end_run, end_revision, end_receipts.get("producer"))
         == (identity, run, revision, receipts["producer"]),
         "resume changed the accepted producer receipt",
     )
-    case.bodies(consumed=not failure)
-    if failure:
-        check_failure(final["consumer"], "decode" if failure == "missing_decoder" else failure)
+    case.bodies(consumed=failure is None)
+    if failure == "input_read":
+        # Guard 8: missing bytes are recorded, the consumer body never
+        # starts and waits; the run is blocked until the bytes are back.
+        consumer = final["consumer"]
+        require(
+            finished["state"] == "blocked" and consumer["state"] == "ready"
+            and consumer.get("failure_class") == "input_unavailable"
+            and [entry["fault"] for entry in consumer["input_unavailable"]] == ["missing"]
+            and "outputs" not in consumer,
+            f"missing input bytes did not block the consumer: {finished}",
+        )
+        require(end_receipts.keys() == {"producer"}, "blocked consumer got an accepted result")
+        case.inspect(finished)
+        # A resume re-verifies the recorded bytes: back in place, the same
+        # accepted output is read and the consumer runs once.
+        blob.write_bytes(saved)
+        finished = case.resume()
+        final = rows(finished)
+        require(final["producer"] == first["producer"], "restore replaced the producer output")
+        check_consumer(final["consumer"], attempts=2)
+        case.bodies(consumed=True)
+        require(engine_facts(case.db, finished)[3].keys() == {"producer", "consumer"},
+                "consumer result was not accepted after the bytes returned")
+    elif failure:
+        message = "No module named" if failure == "missing_decoder" else DECODE_FAULT
+        check_failure(final["consumer"], "input_codec", message)
         require(
             end_receipts.keys() == {"producer"},
             "failed consumer got an accepted result",
@@ -437,17 +533,15 @@ def check_resume(case, codec, *, failure=None, stopped=None):
             end_receipts.keys() == {"producer", "consumer"},
             "consumer result was not accepted",
         )
-    # Ordinary object passing is task data, never asset coverage.
-    with closing(sqlite3.connect(Path(case.db).as_uri() + "?mode=ro", uri=True)) as con:
-        require(con.execute("SELECT count(*) FROM declared_write").fetchone()[0] == 0,
-                "ordinary object passing recorded asset coverage")
+    # Ordinary value passing is task data, never asset coverage.
+    require("assets" not in finished, "ordinary value passing reported assets")
     case.inspect(finished)
     return finished
 
 
 class YamlCase(Case):
-    def __init__(self, cwd, flow, python, env, codec, produce, consume):
-        super().__init__(cwd, flow, python, env, codec, produce, consume)
+    def __init__(self, cwd, flow, python, env, codec, produce, consume, payload="original"):
+        super().__init__(cwd, flow, python, env, codec, produce, consume, payload)
         self.decorated = cwd / "decorated.py"
         self.source.rename(self.decorated)
         source = self.decorated.read_text(encoding="utf-8")
@@ -478,7 +572,8 @@ producers:
     def sdk_run(self, *, code=0):
         return self.invoke(
             "YAML SDK run",
-            [self.python, "-I", "-c", SDK, "run", self.db, self.source, self.cas, self.manifest],
+            [self.python, "-I", "-c", SDK, "run", self.db, self.source, self.cas, self.manifest,
+             *self.trust],
             code=code,
         )
 
@@ -500,28 +595,31 @@ producers:
     def check_drift(self, stopped, codec):
         before = db_snapshot(self.db, ignore_empty_wal=True)
         probes = self.probes()
-        blob = check_object(rows(stopped)["producer"], codec, self.cas)
-        data = blob.read_bytes()
+        check_object(rows(stopped)["producer"], codec, self.cas)
         manifest = self.manifest.read_bytes()
+        # Authoring bytes that leave the plan identical name the same plan.
+        plan = [self.flow, "plan", *self.authoring, "--json"]
+        exact = command("exact YAML plan", plan, self.cwd, self.env)
+        self.manifest.write_bytes(manifest + b"\n# semantically identical, different authoring bytes\n")
+        require(command("commented YAML plan", plan, self.cwd, self.env) == exact,
+                "a YAML comment changed the plan")
+        # A changed codec is another plan revision: resume refuses it
+        # before any write, and nothing staged is touched.
         descriptor = json.dumps(codec).encode()
         changed_codec = {**codec, "max_bytes": 2048} if codec == CUSTOM else "json"
-        for changed in (
-            manifest + b"\n# semantically identical, different authoring bytes\n",
-            manifest.replace(descriptor, json.dumps(changed_codec).encode()),
-        ):
-            self.manifest.write_bytes(changed)
-            require(
-                not command(
-                    "changed YAML manifest or codec",
-                    [self.flow, "resume", *self.authoring, *self.storage],
-                    self.cwd, self.env, code=2,
-                ),
-                "mismatched resume emitted a run report",
-            )
-            require(db_snapshot(self.db, ignore_empty_wal=True) == before
-                    and self.probes() == probes and blob.read_bytes() == data,
-                    "mismatched resume changed the retained run or staged object")
-            self.bodies(consumed=False)
+        self.manifest.write_bytes(manifest.replace(descriptor, json.dumps(changed_codec).encode()))
+        require(
+            not command(
+                "changed YAML codec",
+                [self.flow, "resume", *self.authoring, *self.storage],
+                self.cwd, self.env, code=2, error="ENGINE_RESUME_MISMATCH",
+            ),
+            "mismatched resume emitted a run report",
+        )
+        require(db_snapshot(self.db, ignore_empty_wal=True) == before
+                and self.probes() == probes,
+                "mismatched resume changed the retained run")
+        self.bodies(consumed=False)
         self.manifest.write_bytes(manifest)
 
 
@@ -539,16 +637,17 @@ def check_yaml_codecs(root, flow, python, env):
         fresh = case("fresh")
         fresh.check_plan()
         require(
-            not command("managed YAML requires its artifact root",
-                        [flow, "run", *fresh.authoring, "--db", fresh.db],
-                        fresh.cwd, env, code=2),
-            "unsupported route emitted a run report",
+            not command("YAML codec outside the trust policy",
+                        [flow, "run", *fresh.authoring, "--db", fresh.db, "--artifact-root", fresh.cas],
+                        fresh.cwd, env, code=2, error="TRUST_POLICY_FORBIDS_CODEC"),
+            "refused run emitted a run report",
         )
         fresh.bodies_unstarted()
         report = fresh.sdk_run()
         check_object(rows(report)["producer"], codec, fresh.cas)
         check_consumer(rows(report)["consumer"])
-        require(facts(fresh.db)[3].keys() == {"producer", "consumer"}, "fresh YAML run lost a receipt")
+        require(engine_facts(fresh.db, report)[3].keys() == {"producer", "consumer"},
+                "fresh YAML run lost a receipt")
         fresh.bodies(consumed=True)
         completed.append((fresh, report))
 
@@ -557,8 +656,9 @@ def check_yaml_codecs(root, flow, python, env):
         exact.check_drift(stopped, codec)
         report = check_resume(exact, codec, stopped=stopped)
         probes = exact.probes()
-        receipts = facts(exact.db)
-        require(exact.resume() == report and exact.probes() == probes and facts(exact.db) == receipts,
+        receipts = engine_facts(exact.db, report)
+        require(exact.resume() == report and exact.probes() == probes
+                and engine_facts(exact.db, report) == receipts,
                 "reopening the completed YAML run repeated work or replaced a receipt")
         if codec == CUSTOM:
             for journey in (fresh, exact):
@@ -569,36 +669,35 @@ def check_yaml_codecs(root, flow, python, env):
         unavailable = case("missing-decoder")
         missing.append((unavailable, codec, unavailable.stop()))
 
-    for failure in ("input_read", "decode"):
-        failed = YamlCase(root / f"yaml-custom-{failure}", flow, python, env,
-                          CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
-        report = check_resume(failed, CUSTOM, failure=failure)
-        if failure == "input_read":
-            require("decode" not in failed.probes(), "missing bytes reached the decoder")
-        completed.append((failed, report))
+    # Missing bytes need a value above the inline limit (the large JSON
+    # payload); a decode failure needs the installed custom decoder.
+    missing_bytes = YamlCase(root / "yaml-json-input_read", flow, python, env,
+                             "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD)
+    completed.append((missing_bytes, check_resume(missing_bytes, "json", failure="input_read")))
+    failed = YamlCase(root / "yaml-custom-decode", flow, python, env,
+                      CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    completed.append((failed, check_resume(failed, CUSTOM, failure="decode")))
     return completed, missing
 
 
-def check_failed_output(case, stage, *, collision=None):
+def check_failed_output(case, failure_class, message):
     failed = case.sdk_run(code=1)
     tasks = rows(failed)
-    check_failure(tasks["producer"], stage)
+    check_failure(tasks["producer"], failure_class, message)
     check_nonresult(tasks["consumer"], "blocked")
     case.bodies(consumed=False)
-    require(
-        case.probes().get("encode") == b"hit\n",
-        "failure never called the custom encoder",
-    )
+    if case.trust:
+        require(
+            case.probes().get("encode") == b"hit\n",
+            "failure never called the custom encoder",
+        )
     require(
         "decode" not in case.probes(),
         "failed output was passed to a decoder",
     )
-    _, _, _, receipts = facts(case.db)
+    _, _, _, receipts = engine_facts(case.db, failed)
     require(not receipts, "failed output got an accepted result")
-    require(
-        set(case.cas.glob("*/blob-*")) == ({collision} if collision else set()),
-        "failed output installed a CAS blob",
-    )
+    require(not case.blobs(), "failed output installed a CAS blob")
     case.inspect(failed)
 
 
@@ -617,17 +716,19 @@ def check_retry(case):
     started = now_ms()
     stopped = case.stop()
     waiting = rows(stopped)["producer"]
-    require(waiting.keys() == {"status", "eligible_at_ms"}, "retry accepted a result")
+    require(waiting["state"] == "retry_wait" and "outputs" not in waiting
+            and waiting["failure_class"] == "retryable" and waiting["retries_used"] == 1,
+            f"retry accepted a result: {waiting}")
     eligible = waiting["eligible_at_ms"]
     require(
-        waiting["status"] == "retry_waiting" and type(eligible) is int
+        type(eligible) is int
         and started + policy["delay_ms"] <= eligible <= now_ms() + policy["delay_ms"],
         "missing native eligibility timestamp",
     )
     check_nonresult(rows(stopped)["consumer"], "pending")
     case.bodies(consumed=False)
     case.inspect(stopped)
-    require(not list(case.cas.glob("*/blob-*")) and not case.probes(), "failed body staged an object")
+    require(not case.blobs() and not case.probes(), "failed body staged an object")
 
     for changed in (
         source.replace("'delay_ms': 2000", "'delay_ms': 2001"),
@@ -635,7 +736,7 @@ def check_retry(case):
     ):
         case.source.write_text(changed, encoding="utf-8")
         command("changed exact pins", [case.flow, "resume", case.source, *case.storage],
-                case.cwd, case.env, code=2)
+                case.cwd, case.env, code=2, error="ENGINE_RESUME_MISMATCH")
         case.inspect(stopped)
         case.bodies(consumed=False)
     case.source.write_text(source, encoding="utf-8")
@@ -644,16 +745,18 @@ def check_retry(case):
     retried = case.stop("resume")
     check_object(rows(retried)["producer"], CUSTOM, case.cas)
     check_nonresult(rows(retried)["consumer"], "pending")
-    accepted = facts(case.db)[3]["producer"]
-    with sqlite3.connect(case.db) as con:
-        require(con.execute(
-            "SELECT epoch, eligible_at_ms - failed_at_ms, eligible_at_ms "
-            "FROM preview_retry_failure"
-        ).fetchall() == [(1, policy["delay_ms"], eligible)], "retry evidence changed on reopen")
+    accepted = engine_facts(case.db, retried)[3]["producer"]
+    # The first attempt's retryable failure and its persisted eligibility
+    # stay recorded after the retry succeeded.
+    store = EngineStore(case.cwd, case.env, path=case.db)
+    require(store.rows("epoch, state, failure_class", "attempt", "task = ?", "producer")
+            == [(1, "failed", "retryable"), (2, "succeeded", None)],
+            "retry evidence changed on reopen")
     case.input.write_text("must not be read again", encoding="utf-8")
     finished = case.resume()
     require(rows(finished)["producer"] == rows(retried)["producer"]
-            and facts(case.db)[3]["producer"] == accepted, "resume replaced the accepted retry result")
+            and engine_facts(case.db, finished)[3]["producer"] == accepted,
+            "resume replaced the accepted retry result")
     check_consumer(rows(finished)["consumer"])
     probes = case.probes()
     require(probes.get("encode") == probes.get("decode") == b"hit\n", "object was restaged")
@@ -666,12 +769,20 @@ def check_journey(root, flow, python, env):
     def case(name, codec, produce, consume, payload="original"):
         return Case(root / name, flow, python, env, codec, produce, consume, payload)
 
-
     cases = [
         (case("json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD), "json"),
         (case("pickle", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME), "pickle"),
         (case("custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME), CUSTOM),
     ]
+    for journey, codec in cases[1:]:
+        # Pickle and custom codecs are refused before any write without the
+        # trust policy.
+        command("codec outside the trust policy",
+                [flow, "run", journey.source, "--db", journey.db, "--artifact-root", journey.cas],
+                journey.cwd, env, code=2, error="TRUST_POLICY_FORBIDS_CODEC")
+        require(not list(journey.cwd.glob("run.sqlite*")) and not list(journey.cas.iterdir())
+                and not journey.probes(), "the trust refusal wrote state or ran fixture code")
+        check_effects(journey.cwd, {})
     completed = [(journey, check_resume(journey, codec)) for journey, codec in cases]
     check_retry(case(
         "retry-custom", CUSTOM,
@@ -685,14 +796,15 @@ def check_journey(root, flow, python, env):
     )
     failed = unconfigured.sdk_run(code=1)
     producer = rows(failed)["producer"]
-    require(producer.keys() == {"status", "worker"} and producer["status"] == "failed",
+    require(producer["state"] == "failed" and producer["failure_class"] == "task"
+            and producer["retries_used"] == 0,
             "an undeclared retry was not an ordinary failure")
     require(unconfigured.resume(code=1) == failed, "resume rearmed an undeclared retry")
     unconfigured.bodies(consumed=False)
     sdk = case("sdk-custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
     sdk_report = sdk.sdk_run()
     tasks = rows(sdk_report)
-    sdk_blob = check_object(tasks["producer"], CUSTOM, sdk.cas)
+    check_object(tasks["producer"], CUSTOM, sdk.cas)
     check_consumer(tasks["consumer"])
     sdk.bodies(consumed=True)
     completed.append((sdk, sdk_report))
@@ -714,48 +826,58 @@ def check_journey(root, flow, python, env):
         failure="decode",
     )
     broken = case("encode-failure", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    # A declared retry does not repeat a codec failure.
     enable_retry(broken, {"delay_ms": 1})
     (broken.cwd / "encode-fault").touch()
-    check_failed_output(broken, "encode")
+    check_failed_output(broken, "output_codec", ENCODE_FAULT)
     oversized = "x" * (CUSTOM["max_bytes"] + 1 - len(b"point:-7:"))
     check_failed_output(
         case("size-limit", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME, oversized),
-        "size_limit",
+        "output_codec", "max_bytes",
     )
-    # Reuse the expected CAS filename from a public success, but place wrong
-    # bytes there before a fresh run asks for the same output. This reaches the
-    # output installation boundary without relying on OS users or disk quotas.
-    write_fault = case("write-failure", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
-    collision = write_fault.cas / sdk_blob.relative_to(sdk.cas)
-    collision.parent.mkdir(mode=0o700)
-    wrong_bytes = b"x" * sdk_blob.stat().st_size
-    collision.write_bytes(wrong_bytes)
+    # An artifact root that cannot take the bytes fails the producer at its
+    # output stage; nothing is accepted and other work is not affected.
+    unwritable = case("write-failure", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD)
+    (unwritable.cas / "sha256").mkdir(mode=0o500)
+    try:
+        check_failed_output(unwritable, "artifact_store", "artifact store")
+    finally:
+        (unwritable.cas / "sha256").chmod(0o700)
+    # Wrong bytes already at the expected content address are not trusted:
+    # the store installs the verified bytes and the consumer reads them.
+    json_blob = blob_path(cases[0][0].cas, rows(completed[0][1])["producer"]["outputs"]["return"]["digest"])
+    collision_case = case("store-collision", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD)
+    collision = collision_case.cas / json_blob.relative_to(cases[0][0].cas)
+    collision.parent.mkdir(parents=True, mode=0o700)
+    collision.write_bytes(b"x" * json_blob.stat().st_size)
     collision.chmod(0o400)
-    check_failed_output(write_fault, "output_write", collision=collision)
-    require(
-        collision.read_bytes() == wrong_bytes, "installer replaced a conflicting blob"
-    )
+    report = collision_case.sdk_run()
+    check_object(rows(report)["producer"], "json", collision_case.cas)
+    check_consumer(rows(report)["consumer"])
+    require(collision.read_bytes() == json_blob.read_bytes(),
+            "the store kept wrong bytes at a content address")
 
-    lost = case("unknown-exchange", "json", "    import os\n    os._exit(23)", JSON_CONSUME)
+    lost = case("child-exit", "json", "    import os\n    os._exit(23)", JSON_CONSUME)
     enable_retry(lost, {"delay_ms": 1})
     with lost.source.open("a", encoding="utf-8") as source:
         source.write('\n@task\ndef z_independent():\n    record("z_independent")\n    return 1\n')
-    reply = command(
-        "unknown worker outcome", [flow, "run", lost.source, *lost.storage, "--workers", "1"],
-        lost.cwd, env, code=2,
-    )
-    require(not reply, "unknown outcome emitted a definitive execution report")
-    lost.bodies(consumed=False)
-    with sqlite3.connect(lost.db) as con:
-        require(not con.execute("SELECT 1 FROM accepted").fetchall(), "unknown outcome accepted a receipt")
-    held = lost.resume(code=1)["tasks"]
-    check_nonresult(held["producer"], "held")
-    check_nonresult(held["consumer"], "blocked")
-    require(held["z_independent"].get("value") == 1, "hold blocked independent work")
+    # A task process that exits without a result is a definitive
+    # child_protocol failure of that attempt: not retried, nothing accepted,
+    # and independent work continues.
+    reply = json.loads(command(
+        "child exit without a result", [flow, "run", lost.source, *lost.storage, "--workers", "1"],
+        lost.cwd, env, code=1,
+    ))
+    exited = reply["tasks"]
+    check_failure(exited["producer"], "child_protocol")
+    require(exited["producer"]["attempts"] == 1 and exited["producer"]["retries_used"] == 0,
+            "a child exit was retried")
+    check_nonresult(exited["consumer"], "blocked")
+    require(exited["z_independent"].get("value") == 1, "the failure blocked independent work")
+    require(engine_facts(lost.db, reply)[3].keys() == {"z_independent"},
+            "child exit accepted a receipt")
+    require(lost.resume(code=1) == reply, "resume repeated a definitively failed attempt")
     check_effects(lost.cwd, {"producer": 1, "z_independent": 1})
-    with sqlite3.connect(lost.db) as con:
-        require(not con.execute("SELECT 1 FROM preview_retry_failure").fetchall(),
-                "unknown outcome gained a retry")
 
     yaml_completed, missing_decoders = check_yaml_codecs(root, flow, python, env)
 
@@ -791,7 +913,7 @@ def check_journey(root, flow, python, env):
         journey.cas.rename(journey.cwd / "unavailable-cas")
         journey.inspect(report)
         require(not journey.cas.exists(), "inspect recreated the unavailable YAML CAS")
-        journey.bodies(consumed=rows(report)["consumer"]["status"] == "succeeded")
+        journey.bodies(consumed=rows(report)["consumer"]["state"] == "succeeded")
 
 
 def main():
@@ -813,7 +935,7 @@ def main():
                 "TMPDIR": str(root),
                 "LANG": "C.UTF-8",
             }
-            flow, python = install(root, wheel, env)
+            flow, python = install(root, wheel, env, codec_source=ENGINE_CODEC)
             check_journey(root, flow, python, env)
     except (
         AssertionError,

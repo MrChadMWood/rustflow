@@ -1380,7 +1380,7 @@ pub fn main() -> ExitCode {
 }
 
 fn command() -> Result<u8> {
-    let all: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut all: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The dispatcher: engine commands, and run/resume of a plan without
     // legacy facets, go to the execution engine; the rest is unchanged.
     let mut planned = None;
@@ -1390,7 +1390,14 @@ fn command() -> Result<u8> {
     if engine::owns(&all)? {
         match engine::command(all.clone(), io::stdin().lock())? {
             engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),
-            engine::Outcome::Legacy(raw) => planned = Some(raw),
+            engine::Outcome::Legacy(raw) => {
+                // The trust option is the engine's: the frozen old routes keep
+                // their own codec policy (pinned origins), so a run that sets
+                // it for its values still reaches the route its other facets
+                // select.
+                all.retain(|arg| arg != "--trust-codecs");
+                planned = Some(raw);
+            }
         }
     }
     engine::refuse_engine_store(&all)?;

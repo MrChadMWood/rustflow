@@ -3432,6 +3432,17 @@ def _engine_outputs(outputs):
     )
 
 
+def _engine_unavailable(records):
+    """Committed inputs a ready task waits for: their bytes were found
+    missing or corrupt (put them back and resume)."""
+    return type(records) is list and bool(records) and all(
+        type(row) is dict and row.keys() == {"commit", "slot", "fault"}
+        and type(row["commit"]) is str and _identifier(row["slot"])
+        and row["fault"] in ("missing", "corrupt")
+        for row in records
+    )
+
+
 def _engine_report(result, *, running):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise _engine_failure(result, "report")
@@ -3458,9 +3469,12 @@ def _engine_report(result, *, running):
                 or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
                     "failure_class", "failure_message", "cancel_requested", "value",
-                    "eligible_at_ms", "outputs",
+                    "eligible_at_ms", "outputs", "input_unavailable",
                 }
                 or ("outputs" in task) is not (task["state"] == "succeeded")
+                or ("input_unavailable" in task and not (
+                    task["state"] == "ready" and _engine_unavailable(task["input_unavailable"])
+                ))
                 or ("value" in task and "outputs" not in task)
                 or ("outputs" in task and not _engine_outputs(task["outputs"]))
                 or ("eligible_at_ms" in task) is not (task["state"] == "retry_wait")

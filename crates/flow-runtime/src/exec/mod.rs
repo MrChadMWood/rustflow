@@ -360,6 +360,7 @@ pub fn execute<S: Store>(
     if !status.sealed {
         return Err(ExecError::RunNotSealed(run.to_owned()));
     }
+    worker::reverify_inputs(engine, &options.artifacts)?;
     let (exit, status, worker) = worker::run(engine, programs, Some(run), options)?;
     Ok(RunReport {
         status: status.expect("a followed run has a status"),
