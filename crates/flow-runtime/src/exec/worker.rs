@@ -940,6 +940,7 @@ impl<S: Store> Worker<'_, S> {
         for input in &admission.inputs {
             let edge = &input.edge;
             let mut value = None;
+            let mut codec = None;
             let mut external = false;
             if edge.kind == EdgeKind::Data {
                 if let Some(evidence) = &input.evidence {
@@ -960,9 +961,13 @@ impl<S: Store> Worker<'_, S> {
                     {
                         Some(row) if row.representation == Representation::External => {
                             external = true;
+                            codec = Some(row.codec_contract.clone());
                             fetch.push((inputs.len(), row.clone()));
                         }
-                        Some(row) => value = Some(row.bytes.clone()),
+                        Some(row) => {
+                            codec = Some(row.codec_contract.clone());
+                            value = Some(row.bytes.clone());
+                        }
                         None => {}
                     }
                 }
@@ -976,6 +981,7 @@ impl<S: Store> Worker<'_, S> {
                 parameter: edge.parameter.clone(),
                 slot: edge.slot.clone(),
                 optional: edge.optional,
+                codec,
                 state: input.state,
                 value,
             });

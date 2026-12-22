@@ -143,13 +143,14 @@ queries! {
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
     CLAIM_PREDECESSORS = "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional,
-        p.state, a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
+        p.state, a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms,
+        e.binding
         FROM @edge e JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
         LEFT JOIN @binding b ON b.run = e.run AND b.task = e.predecessor
         LEFT JOIN @acceptance a ON a.commit_id = coalesce(b.commit_id,
             (SELECT own.commit_id FROM @acceptance own
              WHERE own.run = e.run AND own.task = e.predecessor))
-        WHERE e.run = $1 AND e.task = $2 ORDER BY e.predecessor";
+        WHERE e.run = $1 AND e.task = $2 ORDER BY e.predecessor, e.binding";
     // Lock 5: the fence's attempt, when it belongs to the fence's invocation.
     ATTEMPT_OF = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
         a.deployment_incarnation, a.state, a.lease_until_ms, a.started_at_ms, a.ended_at_ms,
@@ -172,9 +173,9 @@ queries! {
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.run = $1 AND a.task = $2 AND a.epoch = $3 /*lock*/ FOR UPDATE OF a";
     SUCCESSORS = "SELECT task FROM @edge WHERE run = $1 AND predecessor = $2
-        ORDER BY task LIMIT $3";
+        AND binding = 0 ORDER BY task LIMIT $3";
     SUCCESSORS_AFTER = "SELECT task FROM @edge WHERE run = $1 AND predecessor = $2
-        AND task > $3 ORDER BY task LIMIT $4";
+        AND binding = 0 AND task > $3 ORDER BY task LIMIT $4";
     // Lock 6: the `waiting` ones among `(run, task)` pairs, ascending.
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
@@ -188,7 +189,7 @@ queries! {
         FROM @edge e JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON e.run = k.run AND e.task = k.task
         JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
-        ORDER BY e.run, e.task, e.predecessor";
+        WHERE e.binding = 0 ORDER BY e.run, e.task, e.predecessor";
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
@@ -279,9 +280,10 @@ queries! {
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
         $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[], $23::text[])";
-    INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional)
+    INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional,
+        binding)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-        $6::text[], $7::boolean[])";
+        $6::text[], $7::boolean[], $8::bigint[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
         host, registered_at_ms, capability_revision, drain_requested_at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7)";
@@ -1206,6 +1208,7 @@ impl Tx for PostgresTx<'_> {
                         slot: get(r, 2)?,
                         parameter: get(r, 3)?,
                         optional: get(r, 4)?,
+                        binding: get(r, 12)?,
                     },
                     state: word(r, 5, InvocationState::parse)?,
                     acceptance,
@@ -1931,6 +1934,7 @@ impl PostgresTx<'_> {
                 &optional(|r| r.slot.as_deref()),
                 &optional(|r| r.parameter.as_deref()),
                 &rows.iter().map(|r| r.optional).collect::<Vec<_>>(),
+                &rows.iter().map(|r| r.binding).collect::<Vec<_>>(),
             ],
         )
     }

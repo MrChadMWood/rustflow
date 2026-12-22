@@ -458,6 +458,7 @@ fn pinned_inputs<B: Backend>(h: &mut Harness<B>) {
         slot: Some("return".into()),
         parameter: Some("x".into()),
         optional: false,
+        binding: 0,
     }];
     let plan = plan_of(vec![task("parent"), child]);
     let run = e.submit(&plan, &request("one-run")).unwrap();

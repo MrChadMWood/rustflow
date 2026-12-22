@@ -46,13 +46,15 @@ def owns(argv):
 
 
 def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstream, dry_run,
-             slots, yaml, assets=None):
+             slots, yaml, assets=None, artifact_root=None, object_store=None, trust_codecs=False):
     if not local._native_key(parent):
         raise ValueError("parent must be a native run key")
     if not tasks or any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
         raise ValueError("select at least one distinct task name")
     if dry_run != (run_id is None):
         raise ValueError("give exactly one of run_id or dry_run=True")
+    if type(trust_codecs) is not bool:
+        raise ValueError("trust_codecs must be True or False")
     request = local._execution_request(
         "run",
         source,
@@ -63,8 +65,12 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
         slots=slots,
         run_id=run_id,
         assets=assets,
+        artifact_root=artifact_root,
+        object_store=object_store,
     )
     args, frame = local._admitted(local._NATIVE, request)
+    if trust_codecs:
+        args.append("--trust-codecs")
     selection = ["--parent", parent]
     for task in tasks:
         selection.extend(("--from", task))
@@ -78,7 +84,8 @@ def _request(source, parent, tasks, *, run_id, db, postgres, downstream, upstrea
 
 
 def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, downstream=False,
-          upstream=False, dry_run=False, slots=1, yaml=None, assets=None):
+          upstream=False, dry_run=False, slots=1, yaml=None, assets=None, artifact_root=None,
+          object_store=None, trust_codecs=False):
     """Re-execute ``tasks`` of run ``parent`` as the new linked run ``run_id``.
 
     Unselected tasks whose declaration is unchanged and whose parent outcome
@@ -88,11 +95,16 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, downst
     ``replayed`` and the new run's ``report``. Raise LocalCommandError with
     the engine's ``ENGINE_RERUN_REFUSED`` diagnostics when it is refused, and
     LocalRunIncomplete when a re-executed task did not succeed.
+
+    Pass the parent run's ``artifact_root`` and ``object_store`` so reused
+    values are read and new ones stored, and ``trust_codecs=True`` when the
+    plan declares a pickle or custom codec.
     """
     request = _request(
         source, parent, list(tasks), run_id=run_id, db=db, postgres=postgres,
         downstream=downstream, upstream=upstream, dry_run=dry_run, slots=slots, yaml=yaml,
-        assets=assets,
+        assets=assets, artifact_root=artifact_root, object_store=object_store,
+        trust_codecs=trust_codecs,
     )
     return _report(local._native(request, capture=True, diagnostic=True))
 
@@ -162,13 +174,26 @@ def main(argv):
     parser.add_argument(
         "--assets", metavar="FILE", help="asset roles (an assets: mapping) used with SOURCE",
     )
+    parser.add_argument(
+        "--artifact-root", metavar="PATH",
+        help="the parent run's private local artifact store, for values above the inline limit",
+    )
+    parser.add_argument(
+        "--object-store", metavar="FILE",
+        help="the parent run's owner-private (0600) S3-compatible bucket configuration",
+    )
+    parser.add_argument(
+        "--trust-codecs", action="store_true",
+        help="allow pickle and custom codecs to encode and decode this run's values",
+    )
     options = parser.parse_args(argv[1:])
     try:
         request = _request(
             options.source, options.parent, options.tasks, run_id=options.run,
             db=options.db, postgres=options.postgres, downstream=options.downstream,
             upstream=options.upstream, dry_run=options.dry_run, slots=options.slots,
-            yaml=options.yaml, assets=options.assets,
+            yaml=options.yaml, assets=options.assets, artifact_root=options.artifact_root,
+            object_store=options.object_store, trust_codecs=options.trust_codecs,
         )
         result = local._native(request, capture=True, diagnostic=True)
         if result.returncode < 0:

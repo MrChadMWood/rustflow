@@ -368,7 +368,7 @@ pub fn snapshot(
         .into_iter()
         .map(invocation_row)
         .collect::<StoreResult<Vec<_>>>()?;
-    let edges = load!("edge", "\"run\", \"task\", \"predecessor\"")
+    let edges = load!("edge", "\"run\", \"task\", \"predecessor\", \"binding\"")
         .into_iter()
         .map(edge_row)
         .collect::<StoreResult<Vec<_>>>()?;
@@ -550,6 +550,7 @@ fn edge_row(row: Vec<Cell>) -> StoreResult<EdgeRow> {
         slot: c.opt_text()?,
         parameter: c.opt_text()?,
         optional: c.bool()?,
+        binding: c.int()?,
     })
 }
 

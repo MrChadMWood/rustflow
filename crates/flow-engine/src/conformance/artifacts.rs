@@ -15,6 +15,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             mixed_slots,
         ),
         (
+            "one_producer_bound_to_several_parameters_is_one_dependency",
+            repeated_binding,
+        ),
+        (
             "an_input_in_an_unreachable_store_refuses_that_worker_only",
             unreachable_store,
         ),
@@ -67,6 +71,7 @@ fn data(name: &str, predecessor: &str, slot: &str) -> TaskSpec {
         slot: Some(slot.into()),
         parameter: Some("x".into()),
         optional: false,
+        binding: 0,
     }];
     spec
 }
@@ -182,6 +187,78 @@ fn mixed_slots<B: Backend>(h: &mut Harness<B>) {
     }
 }
 
+fn repeated_binding<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut producer = task("producer");
+    producer.outputs = vec![slot("left", true), slot("right", true)];
+    let bind = |slot: &str, parameter: &str, binding: i64| EdgeSpec {
+        predecessor: "producer".into(),
+        kind: EdgeKind::Data,
+        slot: Some(slot.into()),
+        parameter: Some(parameter.into()),
+        optional: false,
+        binding,
+    };
+    let mut consumer = task("consumer");
+    consumer.after = vec![
+        bind("right", "a", 0),
+        bind("left", "b", 1),
+        bind("right", "c", 2),
+    ];
+    let mut misnumbered = consumer.clone();
+    misnumbered.after[1].binding = 2;
+    match e.submit(
+        &plan_of(vec![producer.clone(), misnumbered]),
+        &request("misnumbered"),
+    ) {
+        Err(Error::Invalid(found)) => assert_eq!(found[0].code, "EDGE_ORDER"),
+        other => panic!("expected EDGE_ORDER, got {other:?}"),
+    }
+    let run = e
+        .submit(&plan_of(vec![consumer, producer]), &request("one-run"))
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    // One producer is one dependency, however many parameters it feeds.
+    assert_eq!(
+        state(&mut e, &id(&run, "consumer")),
+        InvocationState::Waiting
+    );
+    let admitted = admit(&mut e, &worker, &id(&run, "producer"));
+    let mut done = succeed(&admitted, "p");
+    done.outputs = vec![
+        Output::inline("left", &codec(), *b"1"),
+        Output::inline("right", &codec(), *b"2"),
+    ];
+    e.complete(&done).unwrap();
+    assert_eq!(state(&mut e, &id(&run, "consumer")), InvocationState::Ready);
+    let explained = e
+        .explain(&id(&run, "consumer"), "observer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(explained.predecessors.len(), 1);
+    let admitted = admit(&mut e, &worker, &id(&run, "consumer"));
+    let bound: Vec<_> = admitted
+        .inputs
+        .iter()
+        .map(|input| {
+            (
+                input.edge.parameter.as_deref().unwrap(),
+                input.edge.slot.as_deref().unwrap(),
+                input.edge.binding,
+                input.evidence.as_ref().unwrap().commit.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            ("a", "right", 0, "p"),
+            ("b", "left", 1, "p"),
+            ("c", "right", 2, "p")
+        ]
+    );
+}
+
 fn unreachable_store<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
     let mut inline_producer = task("inline-producer");
@@ -258,6 +335,7 @@ fn unavailable_after_commit<B: Backend>(h: &mut Harness<B>) {
             slot: Some("return".into()),
             parameter: Some("y".into()),
             optional: false,
+            binding: 0,
         },
     );
     let run = e

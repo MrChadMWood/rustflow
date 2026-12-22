@@ -23,7 +23,7 @@ struct State {
     runs: BTreeMap<String, RunRow>,
     invocations: BTreeMap<Key2, InvocationRow>,
     /// `(run, task, predecessor)`.
-    edges: BTreeMap<(String, String, String), EdgeRow>,
+    edges: BTreeMap<(String, String, String, i64), EdgeRow>,
     attempts: BTreeMap<String, AttemptRow>,
     /// `(run, task, epoch)` -> attempt id.
     attempt_epochs: BTreeMap<(String, String, i64), String>,
@@ -190,8 +190,8 @@ impl State {
 
     fn edges_of<'a>(&'a self, run: &'a str, task: &'a str) -> impl Iterator<Item = &'a EdgeRow> {
         self.edges
-            .range((run.to_owned(), task.to_owned(), String::new())..)
-            .take_while(move |((r, t, _), _)| r == run && t == task)
+            .range((run.to_owned(), task.to_owned(), String::new(), 0)..)
+            .take_while(move |((r, t, _, _), _)| r == run && t == task)
             .map(|(_, edge)| edge)
     }
 
@@ -205,16 +205,17 @@ impl State {
     /// Successor tasks of `task`, ascending.
     fn successors(&self, run: &str, task: &str) -> Vec<String> {
         self.edges
-            .range((run.to_owned(), String::new(), String::new())..)
-            .take_while(|((r, _, _), _)| r == run)
-            .filter(|((_, _, predecessor), _)| predecessor == task)
-            .map(|((_, successor, _), _)| successor.clone())
+            .range((run.to_owned(), String::new(), String::new(), 0)..)
+            .take_while(|((r, _, _, _), _)| r == run)
+            .filter(|((_, _, predecessor, binding), _)| predecessor == task && *binding == 0)
+            .map(|((_, successor, _, _), _)| successor.clone())
             .collect()
     }
 
     fn dependent(&self, row: &InvocationRow) -> StoreResult<Dependent> {
         let predecessors = self
             .edges_of(&row.id.run, &row.id.task)
+            .filter(|edge| edge.binding == 0)
             .map(|edge| {
                 Ok((
                     edge.predecessor.clone(),
@@ -791,7 +792,12 @@ impl Tx for MemoryTx<'_> {
                     }
                 }
                 Mutation::InsertEdge(row) => {
-                    let position = (row.run.clone(), row.task.clone(), row.predecessor.clone());
+                    let position = (
+                        row.run.clone(),
+                        row.task.clone(),
+                        row.predecessor.clone(),
+                        row.binding,
+                    );
                     if state.edges.insert(position, row).is_some() {
                         return conflict("edge exists");
                     }
@@ -1134,7 +1140,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 205"
+            "unsupported store format: found execution format 106, this build reads only execution format 206"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

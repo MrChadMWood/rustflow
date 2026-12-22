@@ -53,51 +53,41 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
         let plan = parse(&frame(tasks));
         for postgres in [false, true] {
             assert_eq!(
-                names(&legacy_facets(&plan, postgres, Storage::default())),
+                names(&legacy_facets(&plan, postgres)),
                 Vec::<&str>::new(),
                 "{tasks:?}"
             );
         }
     }
+    // Storage, objects, codecs and named outputs moved to the engine (stage 3).
     let codec = r#""output_codec":{"id":"json","version":1,"max_bytes":64}"#;
-    let legacy: &[(String, Storage, &[&str])] = &[
-        (
-            frame(&CHAIN),
-            Storage {
-                artifact_root: true,
-                object_store: false,
-            },
-            &["artifact_root"],
-        ),
-        (
-            frame(&CHAIN),
-            Storage {
-                artifact_root: false,
-                object_store: true,
-            },
-            &["object_store"],
-        ),
-        (
-            frame(&[&format!(r#"{{"name":"a","inputs":{{}},{codec}}}"#)]),
-            Storage::default(),
-            &["managed_objects"],
-        ),
-        (
-            frame(&[
-                r#"{"name":"a","inputs":{}}"#,
-                r#"{"name":"b","inputs":{"x":"a","y":"a"}}"#,
-            ]),
-            Storage::default(),
-            &["repeated_input_binding"],
-        ),
+    let named = r#""named_outputs":{"l":{"id":"json","version":1,"max_bytes":64},"r":{"id":"pickle","version":1,"max_bytes":64}}"#;
+    for raw in [
+        frame(&[
+            r#"{"name":"a","inputs":{}}"#,
+            r#"{"name":"b","inputs":{"x":"a","y":"a"}}"#,
+        ]),
+        frame(&[&format!(r#"{{"name":"a","inputs":{{}},{codec}}}"#)]),
+        frame(&[
+            &format!(r#"{{"name":"a","inputs":{{}},{named}}}"#),
+            r#"{"name":"b","inputs":{"x":"a"},"input_slots":{"x":"r"}}"#,
+        ]),
+        r#"{"version":1,"source":"...","artifacts":true,"tasks":[{"name":"root","inputs":{}}]}"#
+            .to_owned(),
+    ] {
+        assert_eq!(
+            names(&legacy_facets(&parse(&raw), false)),
+            Vec::<&str>::new(),
+            "{raw}"
+        );
+    }
+    let legacy: &[(String, &[&str])] = &[
         (
             frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]),
-            Storage::default(),
             &["loss_policy"],
         ),
         (
             frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
-            Storage::default(),
             &["assets"],
         ),
         (
@@ -105,26 +95,24 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
                 r#"{"name":"a","inputs":{}}"#,
                 r#"{"name":"h","inputs":{},"after":["a"],"trigger_rule":"on_failure"}"#,
             ]),
-            Storage::default(),
             &["hook_trigger_rule"],
         ),
         (
             frame(&[r#"{"name":"a","inputs":{},"resources":{"db":"main"}}"#]),
-            Storage::default(),
             &["resources"],
         ),
     ];
-    for (raw, storage, expected) in legacy {
+    for (raw, expected) in legacy {
         assert_eq!(
-            names(&legacy_facets(&parse(raw), false, *storage)),
+            names(&legacy_facets(&parse(raw), false)),
             *expected,
             "{raw}"
         );
     }
     let artifacts = r#"{"version":1,"source":"...","artifacts":true,"repair_source":"new","tasks":[{"name":"root","inputs":{}}]}"#;
     assert_eq!(
-        names(&legacy_facets(&parse(artifacts), false, Storage::default())),
-        ["artifacts", "repair_source"]
+        names(&legacy_facets(&parse(artifacts), false)),
+        ["repair_source"]
     );
 }
 
@@ -347,7 +335,7 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
         let outputs = match status {
             Status::Succeeded => vec![Output::inline(
                 RETURN_SLOT,
-                &inline_scalar_contract(),
+                &default_codec_contract(),
                 value.to_string().into_bytes(),
             )],
             Status::Failed { .. } => Vec::new(),
@@ -511,20 +499,33 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
         failure(dispatch(args(&words, &db), raw.as_bytes(), None)).starts_with("ENGINE_NOT_LINKED")
     );
     // A plan with legacy facets is never submitted to the engine.
-    let objects = frame(&[
-        r#"{"name":"a","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":64}}"#,
-    ]);
+    let held = frame(&[r#"{"name":"a","inputs":{},"loss_policy":"retry_safe"}"#]);
     let mut words = RUN.to_vec();
     words.extend(["--slots", "0"]);
     assert!(
-        failure(dispatch(args(&words, &db), objects.as_bytes(), None))
-            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of managed_objects (stage 3)")
+        failure(dispatch(args(&words, &db), held.as_bytes(), None))
+            .starts_with("ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of loss_policy (stage 5)")
     );
     // Without engine flags it goes back to the old route with the same bytes.
-    match dispatch(args(RUN, &db), objects.as_bytes(), None) {
-        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, objects.as_bytes()),
+    match dispatch(args(RUN, &db), held.as_bytes(), None) {
+        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, held.as_bytes()),
         _ => panic!("legacy"),
     }
+    // A pickle codec runs only under the trust policy: refused before
+    // anything is written, and admitted with --trust-codecs.
+    let pickled = frame(&[
+        r#"{"name":"a","inputs":{},"output_codec":{"id":"pickle","version":1,"max_bytes":64}}"#,
+    ]);
+    let fresh = scratch.0.join("trust.sqlite");
+    let message = failure(dispatch(args(&words, &fresh), pickled.as_bytes(), None));
+    assert!(
+        message.starts_with("TRUST_POLICY_FORBIDS_CODEC:"),
+        "{message}"
+    );
+    assert!(!fresh.exists());
+    words.push("--trust-codecs");
+    let (submitted, _) = reply(dispatch(args(&words, &fresh), pickled.as_bytes(), None));
+    assert_eq!(submitted["tasks"]["a"]["state"], "ready");
 }
 
 #[test]
@@ -657,6 +658,8 @@ fn postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes(
         slots: 1,
         stop_after_attempts: None,
         mode: JobMode::Execute,
+        artifacts: Default::default(),
+        trusted: false,
     };
     Scripted.run(&job).unwrap();
     let done = report(&target, "pg-a").unwrap();
@@ -1017,7 +1020,9 @@ fn a_plan_without_structure_keeps_its_document_and_revision() {
     }
     assert_eq!(
         lowered.plan.revision(),
-        "sha256:2a253c4d02ccc4f70d57a2a91c976ed6fc34a11c2eb8b39941e7acb3c808f3d0",
+        // Re-pinned when every slot moved to the default value registry's
+        // codec contract (stage 3); stores are never converted (D7).
+        "sha256:3901a42a55a845248fa9a9c1076ba99e31a46ceef0797f628d9ef420860f6795",
         "the revision of a plan without structure changed"
     );
 }

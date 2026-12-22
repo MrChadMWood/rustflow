@@ -104,6 +104,16 @@ def assert_refused(test, codes, operation, *args, other=None, **kwargs):
     return requests[0]
 
 
+def assert_admitted(test, operation, *args, other=None, **kwargs):
+    """``operation`` builds an execution request that the table admits; the
+    launch itself is stopped at the native boundary."""
+    requests = []
+    with _native(requests, other), test.assertRaises((Admitted, Unchecked)):
+        operation(*args, **kwargs)
+    test.assertEqual(len(requests), 1)
+    return requests[0]
+
+
 _EXECUTION = frozenset({"run", "resume", "rerun", "resume_linked"})
 
 

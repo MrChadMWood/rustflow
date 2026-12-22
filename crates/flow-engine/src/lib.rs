@@ -586,6 +586,7 @@ impl<S: Store> Engine<S> {
                         slot: edge.slot.clone(),
                         parameter: edge.parameter.clone(),
                         optional: edge.optional,
+                        binding: edge.binding,
                     })
                 }));
                 if let Some(bound) = decision
@@ -1187,6 +1188,7 @@ impl<S: Store> Engine<S> {
             predecessors: ctx
                 .predecessors
                 .iter()
+                .filter(|predecessor| predecessor.edge.binding == 0)
                 .map(|predecessor| (predecessor.edge.predecessor.clone(), predecessor.state))
                 .collect(),
             invocation: ctx.invocation,

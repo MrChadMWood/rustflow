@@ -542,15 +542,12 @@ def held_task(root, env):
     value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", code=1).stdout)
     require(value["tasks"]["load"].get("failure") == "child_protocol"
             and value["tasks"]["report"]["state"] == "upstream_failed", f"{value}")
-    # With --artifact-root the same exit is held, in a form resolve does not read.
+    # With an artifact store the same exit fails the same way.
     (work / "cas").mkdir(mode=0o700)
     value = report(flow(work, env, "run", "dag.py", "--db", "cas.sqlite", "--artifact-root",
-                        str(work / "cas"), code=2).stdout)
-    require(states(value)["load"] == "held", f"{value}")
-    refused = flow(work, env, "recovery", "list", "--db", "cas.sqlite", code=2)
-    require("ENGINE_STORE_FORMAT" in refused.stderr, refused.stderr)
-    flow(work, env, "run", "dag.py", "--db", "cas.sqlite", "--artifact-root",
-         str(work / "cas"), code=2)
+                        str(work / "cas"), code=1).stdout)
+    require(value["tasks"]["load"].get("failure") == "child_protocol"
+            and value["tasks"]["report"]["state"] == "upstream_failed", f"{value}")
 
     # loss_policy="retry_safe": the next resume runs the lost task again.
     documents("held-task.md", RETRY_SAFE)
@@ -857,16 +854,16 @@ def rerun(root, env):
                    "--upstream", "--db", "run.sqlite", "--dry-run", code=2)
     require("RERUN_UNCERTAIN" in refused.stderr, refused.stderr)
 
-    # A run with an artifact directory uses --from-db.
+    # A run with an artifact store reruns with the same store.
     work = new_dir(root, "rerun-artifacts")
     copy("rerun", work, "dag.py")
     (work / "cas").mkdir(mode=0o700)
-    flow(work, env, "run", "dag.py", "--db", "original.sqlite", "--artifact-root",
-         str(work / "cas"), code=1)
+    flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--run-id", "first",
+         "--artifact-root", str(work / "cas"), code=1)
     (work / "fixed").touch()
-    value = report(page.run(work, 'flow rerun dag.py --from-db original.sqlite --task B --task C '
-                                  '--db rerun.sqlite --artifact-root "$PWD/cas"'))
-    require(value["tasks"]["C"]["value"] == 3, f"{value}")
+    value = json.loads(page.run(work, 'flow rerun dag.py --parent first --from B --from C '
+                                      '--run-id second --db run.sqlite --artifact-root "$PWD/cas"'))
+    require(value["report"]["tasks"]["C"]["value"] == 3, f"{value}")
     page.finish()
 
 

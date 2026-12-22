@@ -102,6 +102,9 @@ fn hold() -> LossPolicy {
 }
 
 pub const DEFAULT_QUEUE: &str = "default";
+/// Most codec descriptors one plan names, and the longest descriptor text.
+pub const MAX_PLAN_CODECS: usize = 1024;
+pub const MAX_CODEC_TEXT: usize = 1024;
 
 /// One declared output slot. `codec_contract` is an opaque digest here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +134,15 @@ pub struct EdgeSpec {
     pub parameter: Option<String>,
     #[serde(default)]
     pub optional: bool,
+    /// Ordinal among this task's edges from one predecessor: 0, then 1, 2,
+    /// ... for further parameters bound to the same producer. Only the first
+    /// edge counts toward the trigger rule; the plan text omits 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub binding: i64,
+}
+
+fn is_zero(binding: &i64) -> bool {
+    *binding == 0
 }
 
 impl EdgeSpec {
@@ -141,6 +153,7 @@ impl EdgeSpec {
             slot: None,
             parameter: None,
             optional: false,
+            binding: 0,
         }
     }
 }
@@ -203,6 +216,12 @@ pub struct PlanSpec {
     /// parameters receive them. Absent when the plan declares none.
     #[serde(default, skip_serializing_if = "Structure::is_empty")]
     pub structure: Structure,
+    /// Codec descriptors by codec contract digest: what a worker and a
+    /// passive reader need to know of each slot's codec without importing
+    /// project code. Opaque to the kernel beyond its keys being digests; the
+    /// program loader checks that each key is its descriptor's contract.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codecs: BTreeMap<String, String>,
 }
 
 impl PlanSpec {
@@ -212,6 +231,7 @@ impl PlanSpec {
             code: None,
             placement: BTreeMap::new(),
             structure: Structure::default(),
+            codecs: BTreeMap::new(),
         }
     }
 
@@ -372,6 +392,21 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             "LIMIT_EXCEEDED",
             None,
             format!("plan code exceeds code_bytes = {}", limits.code_bytes),
+        ));
+    }
+    if plan.codecs.len() > MAX_PLAN_CODECS
+        || plan
+            .codecs
+            .iter()
+            .any(|(contract, text)| !valid_digest(contract) || text.len() > MAX_CODEC_TEXT)
+    {
+        found.push(diagnostic(
+            "INVALID_CODECS",
+            None,
+            format!(
+                "at most {MAX_PLAN_CODECS} codec descriptors of at most {MAX_CODEC_TEXT} bytes, \
+                 each keyed by its contract digest"
+            ),
         ));
     }
     if plan
@@ -536,12 +571,17 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
         if task
             .after
             .windows(2)
-            .any(|pair| pair[0].predecessor >= pair[1].predecessor)
+            .any(|pair| match pair[0].predecessor.cmp(&pair[1].predecessor) {
+                std::cmp::Ordering::Less => pair[1].binding != 0,
+                std::cmp::Ordering::Equal => pair[1].binding != pair[0].binding + 1,
+                std::cmp::Ordering::Greater => true,
+            })
+            || task.after.first().is_some_and(|edge| edge.binding != 0)
         {
             found.push(diagnostic(
                 "EDGE_ORDER",
                 name,
-                "edges must be unique and ascending by predecessor",
+                "edges must be ascending by predecessor, then numbered 0, 1, ... per predecessor",
             ));
         }
         for edge in &task.after {

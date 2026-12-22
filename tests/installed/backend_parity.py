@@ -699,6 +699,11 @@ def tasks(report):
             for name, row in report["tasks"].items()}
 
 
+def output_contract(report, task):
+    """The codec contract of a task's stored return value."""
+    return report["tasks"][task]["outputs"]["return"]["codec_contract"]
+
+
 def values(report):
     return {name: row.get("value") for name, row in report["tasks"].items() if "value" in row}
 
@@ -884,11 +889,16 @@ def objects(codec):
     def scenario(store):
         store.write(OBJECTS % (codec, codec))
         cas = ["--artifact-root", store.cas]
-        run = store.args("run", *cas, "--workers", "2")
+        # Pickle runs only under the trust policy, refused before any write.
+        trust = [] if codec == "json" else ["--trust-codecs"]
+        if trust:
+            store.invoke("untrusted run", store.args("run", *cas, "--workers", "2"), expect=2)
+        run = store.args("run", *cas, "--workers", "2", *trust)
         report = store.invoke("run", run, expect=0)
         require(values(report) == {"summary": 6}, f"objects: {values(report)}")
-        require(all(report["tasks"][name]["object"]["codec"]["id"] == codec
-                    for name in ("produce", "consume")), "object codec")
+        require(len({output_contract(report, name) for name in ("produce", "consume")}) == 1
+                and output_contract(report, "produce") != output_contract(report, "summary"),
+                "object codec")
         store.invoke("inspect", store.args("inspect", source=False), expect=0)
         store.checkpoint("after run")
     return scenario
@@ -897,9 +907,10 @@ def objects(codec):
 def objects_custom(store):
     store.write(CUSTOM_OBJECTS)
     report = store.invoke("run", store.args(
-        "run", "--artifact-root", store.cas, "--workers", "1"), expect=0)
+        "run", "--artifact-root", store.cas, "--workers", "1", "--trust-codecs"), expect=0)
     require(values(report) == {"summary": -7}, f"custom objects: {values(report)}")
-    require(report["tasks"]["produce"]["object"]["codec"]["id"] == "custom", "custom codec")
+    require(output_contract(report, "produce") != output_contract(report, "summary"),
+            "custom codec")
     store.invoke("inspect", store.args("inspect", source=False), expect=0)
     store.checkpoint("after run")
     require(store.effects() == {"produce": 1, "summary": 1}, "custom object effects")

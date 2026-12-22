@@ -452,6 +452,7 @@ def run(
     slots=None,
     run_id=None,
     assets=None,
+    trust_codecs=False,
 )
 ```
 
@@ -564,6 +565,7 @@ def resume(
     slots=None,
     run_id=None,
     assets=None,
+    trust_codecs=False,
 )
 ```
 

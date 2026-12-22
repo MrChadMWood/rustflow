@@ -55,8 +55,9 @@ results:
 flow inspect --db orders.sqlite
 ```
 
-The report shows `read_orders` as `succeeded` with an object reference and
-`paid_total` as `pending`. Move the CSV aside and resume with the same
+The report shows `read_orders` as `succeeded` with the metadata of its stored
+rows under `outputs` (codec, digest and size, not the rows themselves) and
+`paid_total` as `ready`, still to run. Move the CSV aside and resume with the same
 workflow file, database, and artifact directory:
 
 ```sh
@@ -66,7 +67,7 @@ flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
 
 The resume command exits `0`. `paid_total` is now `succeeded` with
 `"value": 4000`. `read_orders` wasn't run again: the file it needs is absent,
-and its accepted rows are still available from the artifact directory.
+and its accepted rows are still available from the run's stored values.
 
 ## Inspect without the workflow source
 

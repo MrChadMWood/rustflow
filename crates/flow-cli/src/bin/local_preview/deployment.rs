@@ -692,7 +692,7 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
-        facets = engine::legacy_facets(plan, postgres, engine::Storage::default())
+        facets = engine::legacy_facets(plan, postgres)
             .into_iter()
             // An authored `retry_safe` loss policy is an engine facet for a
             // task that is not a deferral root (deferral is its own facet).

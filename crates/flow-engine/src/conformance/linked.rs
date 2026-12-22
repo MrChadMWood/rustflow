@@ -60,6 +60,7 @@ fn data(name: &str, predecessors: &[&str]) -> TaskSpec {
             slot: Some("return".into()),
             parameter: Some((*p).into()),
             optional: false,
+            binding: 0,
         })
         .collect();
     spec.after.sort_by(|a, b| a.predecessor.cmp(&b.predecessor));
