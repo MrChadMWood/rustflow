@@ -23,9 +23,8 @@ happen. If the task's own process exits without returning a result, for
 example because it crashed or was killed, the task fails with
 `"failure":"child_protocol"`. If its [deadline](retry.md#set-a-deadline-on-a-task)
 passes while it runs, RustFlow stops it and the task fails with
-`"failure":"deadline"`. Neither is retried. In a run started with
-`--artifact-root`, a task whose process exits without a result is held
-instead.
+`"failure":"deadline"`. Neither is retried, with or without an artifact
+store.
 
 ## Find held tasks
 
@@ -101,10 +100,6 @@ others can see who resolved the hold and why.
 | is safe to repeat, or did not happen | Run it again: `--action authorise-repeat`. |
 | is not needed any more | Give up on the task: `--action abandon`. |
 | must happen at most once | Declare `once=` on the task before the run. See [Protect a write that must happen once](#protect-a-write-that-must-happen-once). |
-
-A run started with `--artifact-root` keeps its holds in an older form that
-`flow recovery resolve` does not read. Such a hold cannot be resolved: check
-the effect, then start a new run with a new database.
 
 ### Run the task again
 

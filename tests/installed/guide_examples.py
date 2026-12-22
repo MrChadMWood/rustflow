@@ -531,15 +531,12 @@ def held_task(root, env):
     value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", code=1).stdout)
     require(value["tasks"]["load"].get("failure") == "child_protocol"
             and value["tasks"]["report"]["state"] == "upstream_failed", f"{value}")
-    # With --artifact-root the same exit is held, in a form resolve does not read.
+    # With an artifact store the same exit fails the same way.
     (work / "cas").mkdir(mode=0o700)
     value = report(flow(work, env, "run", "dag.py", "--db", "cas.sqlite", "--artifact-root",
-                        str(work / "cas"), code=2).stdout)
-    require(states(value)["load"] == "held", f"{value}")
-    refused = flow(work, env, "recovery", "list", "--db", "cas.sqlite", code=2)
-    require("ENGINE_STORE_FORMAT" in refused.stderr, refused.stderr)
-    flow(work, env, "run", "dag.py", "--db", "cas.sqlite", "--artifact-root",
-         str(work / "cas"), code=2)
+                        str(work / "cas"), code=1).stdout)
+    require(value["tasks"]["load"].get("failure") == "child_protocol"
+            and value["tasks"]["report"]["state"] == "upstream_failed", f"{value}")
 
     # loss_policy="retry_safe": the next resume runs the lost task again.
     documents("held-task.md", RETRY_SAFE)
