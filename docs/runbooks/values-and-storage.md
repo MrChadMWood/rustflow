@@ -1,9 +1,9 @@
 # Pass values and store them
 
-A task's return value goes to the tasks that take it as an input. You do not
-serialize anything yourself. RustFlow encodes each value once, when the task
-returns. A small value is stored with the task's result. A large value goes to
-an artifact store that you configure. A consumer receives the decoded value.
+A task's return value goes to the tasks that take it as an input, and RustFlow
+encodes it once when the task returns, so you serialize nothing yourself. Small
+values are stored with the task's result and large ones go to an artifact store
+that you configure. Consumers receive the decoded value.
 
 ## Return a Python value
 
