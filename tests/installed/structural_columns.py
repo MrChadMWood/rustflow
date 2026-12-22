@@ -464,7 +464,7 @@ def reuse_decision(case, label, argv, path, text):
 
 def check_reuse(journey, postgres):
     """SC07, SC08: one function backs two tasks in Python and in YAML."""
-    case = Case(journey, "reuse-python", postgres)
+    case = Case(journey, "reuse_python", postgres)
     source = case.write("dag.py", REUSE_DAG)
     argv = [source]
     check_reuse_run(case, "reuse python", argv)
@@ -481,7 +481,7 @@ def check_reuse(journey, postgres):
         require(actual == expected, f"reuse python {label}: {actual}")
     check_reuse_hold(case, "reuse python", argv)
 
-    case = Case(journey, "reuse-yaml", postgres)
+    case = Case(journey, "reuse_yaml", postgres)
     tasks = case.write("tasks.py", REUSE_TASKS)
     case.write("dag.yaml", REUSE_MANIFEST)
     assets = case.write("assets.yaml", REUSE_ASSETS)
