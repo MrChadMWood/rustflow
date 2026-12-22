@@ -98,6 +98,37 @@ class EngineRequests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires nonempty after and no inputs"):
             local.plan(self.source)
 
+    def test_parent_reruns_carry_stores_and_the_trust_policy(self):
+        cas = self.directory / "cas"
+        reply = {"version": 1, "route": "engine", "dry_run": True, "decision": {}}
+        with patch.object(local, "_native") as native:
+            native.return_value.returncode = 0
+            native.return_value.stdout = json.dumps(reply).encode()
+            for trust in (False, True):
+                with self.subTest(trust=trust):
+                    self.assertEqual(local.rerun(
+                        self.source, tasks=["c"], db=self.db, parent="nightly", dry_run=True,
+                        artifact_root=cas, trust_codecs=trust,
+                    ), reply)
+                    ((args, _),), _ = native.call_args
+                    self.assertEqual(args[:3], ["rerun", "--parent", "nightly"])
+                    self.assertEqual(args[args.index("--artifact-root") + 1], str(cas))
+                    self.assertEqual("--trust-codecs" in args, trust)
+            # The command line passes the same request.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(_local_cli.main([
+                    "rerun", str(self.source), "--db", str(self.db), "--parent", "nightly",
+                    "--from", "c", "--dry-run", "--artifact-root", str(cas), "--trust-codecs",
+                ]), 0)
+            ((cli_args, _),), _ = native.call_args
+            self.assertEqual(cli_args, args)
+            native.reset_mock()
+            for bad in ({"trust_codecs": True}, {"object_store": self.directory / "s3.json"},
+                        {"parent": "nightly", "dry_run": True, "trust_codecs": 1}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    local.rerun(self.source, tasks=["c"], db=self.db, **bad)
+        native.assert_not_called()
+
     def test_cli_parses_engine_options(self):
         with patch.object(local, "_native") as native:
             native.return_value.returncode = 0

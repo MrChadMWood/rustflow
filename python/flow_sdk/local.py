@@ -5737,10 +5737,16 @@ def rerun(
     max_attempts=None,
     parent=None,
     run_id=None,
+    object_store=None,
+    trust_codecs=False,
 ):
     """Select tasks by name or asset key using a run's exact original source.
 
-    With parent, rerun the execution-engine run named parent instead. The
+    With parent, rerun the execution-engine run named parent instead. Pass
+    the parent run's artifact_root and object_store so its values above the
+    inline limit are verified and bound and new ones stored, assets for its
+    asset roles, and trust_codecs=True when the plan declares a pickle or
+    custom codec. The
     new run (named run_id, or only planned with dry_run=True) is in the same
     deployment (db, or postgres=True) and re-executes tasks, their
     dependants with include_downstream=True and their missing prerequisites
@@ -5825,12 +5831,12 @@ def rerun(
     that nothing ran.
     """
     if parent is not None:
-        if (from_db is not None or assets is not None or target_database is not None
+        if (from_db is not None or target_database is not None
                 or repair_source is not None or repair_task is not None
-                or repair_tasks is not None or artifact_root is not None
-                or max_attempts is not None):
+                or repair_tasks is not None or max_attempts is not None):
             raise ValueError("a rerun with parent takes source, tasks, run_id or dry_run, "
-                             "db or postgres, yaml, workers and the include flags")
+                             "db or postgres, yaml, assets, artifact_root, object_store, "
+                             "trust_codecs, workers and the include flags")
         if type(include_downstream) is not bool or type(include_upstream) is not bool:
             raise TypeError("include_downstream and include_upstream must be bools")
         from . import _local_engine_rerun
@@ -5838,10 +5844,14 @@ def rerun(
         return _local_engine_rerun.rerun(
             source, parent, list(tasks or ()), run_id=run_id, db=db, postgres=postgres,
             downstream=include_downstream, upstream=include_upstream, dry_run=dry_run,
-            slots=workers, yaml=yaml,
+            slots=workers, yaml=yaml, assets=assets, artifact_root=artifact_root,
+            object_store=object_store, trust_codecs=trust_codecs,
         )
     if run_id is not None:
         raise ValueError("run_id needs parent: pass the run to rerun as parent=")
+    if object_store is not None or trust_codecs is not False:
+        raise ValueError("object_store and trust_codecs need parent: they apply to "
+                         "execution-engine reruns")
     request = _rerun_request(
         source,
         from_db,
