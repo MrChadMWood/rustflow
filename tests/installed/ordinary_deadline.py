@@ -445,6 +445,26 @@ def check_interrupted(journey):
     check_effects(run.cwd, effects)
 
 
+def check_artifact_backed(journey):
+    """An artifact store is a value representation, not an execution route
+    (stage 3): a passed cutoff settles exactly as without --artifact-root."""
+    run = Run(journey, "artifact_past", ROOT_TASK)
+    cas = run.cwd / "cas"
+    cas.mkdir(mode=0o700)
+    timed = {"work": expired()}
+    first = report(run.invoke("run", "--artifact-root", cas, code=1), {}, timed=timed)
+    retained = facts(run.db)
+    require(
+        len(retained[0]) == 1 and retained[1:] == ([], []),
+        "an artifact-backed past deadline produced an attempt or receipt",
+    )
+    require(not list(cas.rglob("sha256/*/*")), "a past deadline wrote a store object")
+    again = report(run.invoke("resume", "--artifact-root", cas, code=1), {}, timed=timed)
+    require(again == first and facts(run.db) == retained,
+            "artifact-backed resume changed the expired run")
+    check_effects(run.cwd, {})
+
+
 def check_preflight(journey, site_packages, parent):
     cwd, source = case(journey, "preflight")
     storage, env, snapshot = storage_for(journey, cwd, False)
@@ -512,13 +532,9 @@ def check_preflight(journey, site_packages, parent):
             "--asset",
             "example:result",
         )
+    check_artifact_backed(journey)
     # Route refusals are native admission-table rows: the bundled engine checks
     # the request before launch, reports the code and leaves no state.
-    for verb in ("run", "resume"):
-        refuse(
-            f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas,
-            error="DEADLINE_REQUEST_SCOPE",
-        )
     refuse("linked resume", ROOT_TASK, "resume-linked", *storage, error="DEADLINE_REQUEST_SCOPE")
     for target in (["--dry-run"], storage):
         refuse(

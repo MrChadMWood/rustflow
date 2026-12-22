@@ -739,15 +739,21 @@ pub fn open_postgres(
     create: bool,
 ) -> Result<flow_store_postgres::v2::PostgresStore> {
     use flow_store_postgres::v2::PostgresStore;
-    match PostgresStore::open(endpoint.connect_engine(false)?, SCHEMA) {
+    // A session lost mid-command (a dropped connection, a server restart) is
+    // replaced: an uncommitted transaction is repeated, and a commit whose
+    // answer was lost is decided by its identity, as on a shared worker.
+    let opened = PostgresStore::open(endpoint.connect_engine(false)?, SCHEMA);
+    let opened = opened.map(|store| store.reconnecting(endpoint.engine_connector()));
+    match opened {
         Err(StoreError::Format { found })
             if create && found.starts_with("no execution deployment") =>
         {
             match PostgresStore::initialize(endpoint.connect_engine(false)?, SCHEMA, NAMESPACE) {
-                Ok(store) => Ok(store),
+                Ok(store) => Ok(store.reconnecting(endpoint.engine_connector())),
                 // A concurrent first run created it: open what it created.
                 Err(StoreError::Conflict(_)) => {
                     PostgresStore::open(endpoint.connect_engine(false)?, SCHEMA)
+                        .map(|store| store.reconnecting(endpoint.engine_connector()))
                         .map_err(store_error)
                 }
                 Err(error) => Err(store_error(error)),
@@ -1980,14 +1986,35 @@ fn cancellation_name(outcome: &Cancellation) -> &'static str {
     }
 }
 
+/// A control command that meets a busy store (a lock wait that timed out, a
+/// deadlock victim, a lost session) is repeated: cancellation must make
+/// progress while the run's own workers commit. `repeatable` also repeats a
+/// commit whose answer was lost, for a command that decides it on repeat.
+fn persistent<T>(
+    repeatable: bool,
+    mut command: impl FnMut() -> flow_engine::Result<T>,
+) -> flow_engine::Result<T> {
+    let mut delay = std::time::Duration::from_millis(10);
+    let mut tries = 0;
+    loop {
+        match command() {
+            Err(flow_engine::Error::Store(StoreError::Transient(_))) if tries < 100 => {}
+            Err(flow_engine::Error::CommitUnknown) if repeatable && tries < 100 => {}
+            other => return other,
+        }
+        tries += 1;
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(std::time::Duration::from_millis(500));
+    }
+}
+
 /// `cancel --run RUN [TASK]`: the durable intent and each task's resolution.
 pub(super) fn cancel<S: Store>(
     engine: &mut Engine<S>,
     run: &str,
     task: Option<&str>,
 ) -> Result<Value> {
-    let exists = engine
-        .run_page(run, None, 1)
+    let exists = persistent(false, || engine.run_page(run, None, 1))
         .map_err(engine_error)?
         .run
         .is_some();
@@ -1996,7 +2023,7 @@ pub(super) fn cancel<S: Store>(
     }
     if let Some(task) = task {
         let id = invocation(engine, run, task)?;
-        let outcome = engine.cancel(&id).map_err(engine_error)?;
+        let outcome = persistent(false, || engine.cancel(&id)).map_err(engine_error)?;
         return Ok(json!({
             "version": 1,
             "route": "engine",
@@ -2006,7 +2033,9 @@ pub(super) fn cancel<S: Store>(
             "outcome": cancellation_name(&outcome),
         }));
     }
-    let cancellation = engine.cancel_run(run).map_err(engine_error)?;
+    // Repeating a run cancellation finishes its sweep and reports the same
+    // per-task results, so a lost commit answer is decided by repeating it.
+    let cancellation = persistent(true, || engine.cancel_run(run)).map_err(engine_error)?;
     let summary = match cancellation.outcome() {
         RunCancellationOutcome::Cancelled => "cancelled",
         RunCancellationOutcome::Unresolved => "unresolved",

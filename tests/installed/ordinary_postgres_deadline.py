@@ -89,18 +89,18 @@ def check_past(pg, site_packages):
         invalid = source.replace("deadline_at_ms=1", 'deadline_at_ms=1, loss_policy="retry_safe"')
         case.source.write_text(with_import_probe(invalid), encoding="utf-8")
         assert not case.command("run", *case.arguments, code=2, error="deadline_at_ms")
-    # An artifact-backed request keeps its old route, which refuses a cutoff
-    # natively before launch. (A cutoff with retry is admitted by the engine.)
-    case.source.write_text(with_import_probe(source), encoding="utf-8")
-    cas = case.cwd / "cas"
-    cas.mkdir(mode=0o700)
-    assert not case.command("run", *case.arguments, "--artifact-root", cas,
-                            code=2, error="DEADLINE_REQUEST_SCOPE")
     case.source.write_text(source, encoding="utf-8")
     assert pg.sql(case.db, "SELECT to_regnamespace('flow_native_v2') IS NULL").strip() == "t"
+    # An artifact store is a value representation, not an execution route
+    # (stage 3): the engine settles the passed cutoff with --artifact-root
+    # exactly as without it, and the small value stays inline.
+    cas = case.cwd / "cas"
+    cas.mkdir(mode=0o700)
+    stored = ["--artifact-root", cas]
     expect = {"independent": ("succeeded", False)}
     timed = {"work": expired()}
-    first = report(case.command("run", *case.arguments, code=1), expect, timed=timed)
+    first = report(case.command("run", *case.arguments, *stored, code=1), expect, timed=timed)
+    assert not list(cas.rglob("sha256/*/*"))
     history = case.history()
     work = history["invocations"]["work"]
     assert work["epoch"] == 0 and work["state"] == "failed" and work["deadline_at_ms"] == 1
@@ -112,7 +112,9 @@ def check_past(pg, site_packages):
     case.source.write_text(source.replace("deadline_at_ms=1", f"deadline_at_ms={2**63 - 1}"))
     assert not case.command("resume", *case.arguments, code=2, error="ENGINE_RESUME_MISMATCH")
     case.source.write_text(source, encoding="utf-8")
-    assert report(case.command("resume", *case.arguments, code=1), expect, timed=timed) == first
+    for options in ((), stored):
+        assert report(case.command("resume", *case.arguments, *options, code=1),
+                      expect, timed=timed) == first
     assert case.snapshot() == before
     check_effects(case.cwd, {"independent": 1})
 

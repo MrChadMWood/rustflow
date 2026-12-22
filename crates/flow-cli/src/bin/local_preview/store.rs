@@ -761,6 +761,29 @@ impl SocketEndpoint {
         }
     }
 
+    /// Sessions that replace a lost execution-engine session, with the same
+    /// settings as [`Self::connect_engine`]. The transport bounds connect and
+    /// dead-peer detection; a failure stays a driver error so the store can
+    /// tell an unreachable server (retried) from one that refuses.
+    pub(super) fn engine_connector(&self) -> flow_store_postgres::v2::Connector {
+        const SETTINGS: &str = "SET statement_timeout = 5000; SET lock_timeout = 5000";
+        match &self.0 {
+            Route::Url(url) => {
+                let url = Arc::clone(url);
+                Box::new(move || {
+                    let mut client = url.connect()?;
+                    client.batch_execute(SETTINGS)?;
+                    Ok(client)
+                })
+            }
+            Route::Socket(config) => {
+                let mut config = (**config).clone();
+                config.options("-c statement_timeout=5000 -c lock_timeout=5000");
+                Box::new(move || config.connect(NoTls))
+            }
+        }
+    }
+
     /// An execution-engine session over the endpoint's own transport.
     pub(super) fn connect_engine(&self, read_only: bool) -> Result<Client> {
         let Route::Url(url) = &self.0 else {

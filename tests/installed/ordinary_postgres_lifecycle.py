@@ -1,10 +1,12 @@
 """Exercise expanded repair and linked restart on an installed PostgreSQL wheel."""
 
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -286,27 +288,42 @@ def producer():
     storage = ["--postgres", "--artifact-root", cas]
     db = f"lifetime_{route}"
     journey.sql("postgres", f"CREATE DATABASE {db}")
-    args = [journey.flow, "materialize" if materialization else "run", source, *storage]
     env = journey.flow_env(db)
-    if route == "linked":
-        parent = db
-        (cwd / "release").touch()
-        journey.command("run original JSON graph", args, cwd=cwd, env=env)
-        baseline = journey.snapshot(parent)
-        (cwd / "release").unlink()
-        (cwd / "body").unlink()
-        db = "lifetime_linked_target"
-        journey.sql("postgres", f"CREATE DATABASE {db}")
-        args = [journey.flow, "rerun", source, *storage, "--task", "producer", "--target-database", db]
-    sql = "SELECT id, epoch, deadline_ms FROM flow_native_v1.attempt WHERE task='producer'"
+    if materialization:
+        # Asset materialization keeps its own route (stage 6) and schema.
+        args = [journey.flow, "materialize", source, *storage]
+        sql = "SELECT id, epoch, deadline_ms FROM flow_native_v1.attempt WHERE task='producer'"
+        run = None
+    else:
+        # A JSON value with --artifact-root is an execution-engine run
+        # (stage 3); a selected rerun is a new linked run of the same
+        # deployment. The engine leases for 15 s and renews the exact
+        # attempt while the body runs.
+        run = "lifetime" if route == "fresh" else "selected"
+        args = [journey.flow, "run", source, *storage, "--run-id", run]
+        if route == "linked":
+            (cwd / "release").touch()
+            parent = json.loads(journey.command("run original JSON graph",
+                                                [*args[:-1], "parent"], cwd=cwd, env=env))
+            require(parent["tasks"]["producer"]["state"] == "succeeded", f"parent: {parent}")
+            parent_rows = journey.sql(db, "SELECT task, commit_id, attempt, status FROM "
+                                      "flow_native_v2.acceptance WHERE run = 'parent' ORDER BY task")
+            (cwd / "release").unlink()
+            (cwd / "body").unlink()
+            args = [journey.flow, "rerun", source, *storage, "--parent", "parent",
+                    "--from", "producer", "--run-id", run]
+        sql = ("SELECT id, epoch, lease_until_ms FROM flow_native_v2.attempt "
+               f"WHERE task='producer' AND run='{run}'")
 
     def dispatch():
         return journey.sql(db, sql).strip().split("|")
 
     started = monotonic()
-    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as process:
         try:
             wait_for((cwd / "body").exists, process, "first dispatch", 8)
+            wait_for(lambda: dispatch() != [""], process, "the first attempt row", 8)
             original = dispatch()
             wait_for(lambda: time_ns() // 1_000_000 > int(original[2]) and dispatch() != original,
                      process, "same invocation beyond the first lease", 45)
@@ -318,26 +335,51 @@ def producer():
             require(process.returncode == 0, f"{route} completion refused: {err.decode()}")
         finally:
             if process.poll() is None:
-                process.kill()
+                # Stop the whole command, its engine and worker included.
+                os.killpg(process.pid, signal.SIGKILL)
                 process.communicate(timeout=5)
     result = json.loads(raw)
     require((cwd / "body").read_text() == "once\n", "producer body repeated")
-    archived = journey.sql(db, """
-        SELECT json_build_array(t.id, t.epoch, a.commit_id, convert_from(t.preview_completion, 'UTF8'))
-        FROM flow_native_v1.attempt t JOIN flow_native_v1.acceptance a ON a.attempt = t.id
-    """).strip()
-    attempt, epoch, commit, prepared = json.loads(archived)
-    require([attempt, str(epoch)] == original[:2] and json.loads(prepared)["completion"]["commit"] == commit,
-            "acceptance did not keep the original prepared fence and commit")
+    if materialization:
+        archived = journey.sql(db, """
+            SELECT json_build_array(t.id, t.epoch, a.commit_id, convert_from(t.preview_completion, 'UTF8'))
+            FROM flow_native_v1.attempt t JOIN flow_native_v1.acceptance a ON a.attempt = t.id
+        """).strip()
+        attempt, epoch, commit, prepared = json.loads(archived)
+        require([attempt, str(epoch)] == original[:2]
+                and json.loads(prepared)["completion"]["commit"] == commit,
+                "acceptance did not keep the original prepared fence and commit")
+        inspect = ["inspect-materialization", "example:rows"]
+    else:
+        archived = journey.sql(db, f"""
+            SELECT json_build_array(t.id, t.epoch, t.commit_id, a.commit_id, a.status)
+            FROM flow_native_v2.attempt t JOIN flow_native_v2.acceptance a ON a.attempt = t.id
+            WHERE a.run = '{run}'
+        """).strip()
+        attempt, epoch, fenced, commit, status = json.loads(archived)
+        require([attempt, str(epoch)] == original[:2] and fenced == commit and status == "succeeded",
+                "acceptance did not keep the original attempt, fence and commit")
+        if route == "linked":
+            decided = {row["task"]: row for row in result["decision"]["tasks"]}
+            require(decided["producer"]["action"] == "run", f"rerun decision: {result}")
+            result = result["report"]
+        # A JSON-codec value is reported by its encoded bytes' identity.
+        encoded = b'{"answer":42}'
+        output = result["tasks"]["producer"].get("outputs", {}).get("return", {})
+        require(output.get("representation") == "inline" and output.get("size") == len(encoded)
+                and output.get("digest") == "sha256:" + hashlib.sha256(encoded).hexdigest()
+                and result["tasks"]["producer"]["attempts"] == 1, f"{route} result: {result}")
+        inspect = ["inspect", "--run-id", run]
     before = journey.snapshot(db)
     source.unlink()
-    inspect = (["inspect-materialization", "example:rows"] if materialization else ["inspect"])
     reopened = journey.command("read original receipt without source", [journey.flow, *inspect, "--postgres"],
                                cwd=cwd, env=journey.flow_env(db))
     require(json.loads(reopened) == result and journey.snapshot(db) == before, "inspection changed retained history")
     if route == "linked":
-        require(journey.snapshot(parent) == baseline, "selected execution changed the original run")
-    print(f"{route}: retained the original prepared and accepted fence after {monotonic() - started:.2f}s")
+        require(journey.sql(db, "SELECT task, commit_id, attempt, status FROM flow_native_v2.acceptance "
+                            "WHERE run = 'parent' ORDER BY task") == parent_rows,
+                "selected execution changed the original run")
+    print(f"{route}: retained the original attempt, fence and acceptance after {monotonic() - started:.2f}s")
 
 
 def check_materialization_ack(journey):

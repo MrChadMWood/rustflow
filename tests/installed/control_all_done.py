@@ -564,6 +564,37 @@ def check_rerun_refused(journey, cwd, source_args, db, snapshot):
         check_effects(cwd, 1, joined=True)
 
 
+def check_artifact_backed(journey):
+    cwd, source = case(journey, "artifact_backed")
+    storage, env, snapshot = storage_for(journey, cwd, False)
+    artifact_root = cwd / "artifact-root"
+    artifact_root.mkdir(mode=0o700)
+    source.write_text(DAG, encoding="utf-8")
+    expected = {
+        "a_independent": ("succeeded", -9),
+        "a_parent": ("succeeded", False),
+        "b_parent": FAILED,
+        "cleanup": ("succeeded", None),
+        "required_success": BLOCKED,
+        "data_consumer": BLOCKED,
+    }
+    args = [source, *storage, "--artifact-root", artifact_root]
+    first = journey.command("artifact-backed run", [journey.flow, "run", *args],
+                            cwd=cwd, env=env, code=1)
+    check_report(first, expected)
+    require(not list(artifact_root.rglob("sha256/*/*")), "small values left the inline representation")
+    check_receipts(lambda: receipts(storage[1]), {
+        "a_independent": True, "a_parent": True, "b_parent": False, "cleanup": True,
+    })
+    check_effects(cwd, 1, joined=True)
+    before = snapshot()
+    again = journey.command("artifact-backed resume", [journey.flow, "resume", *args],
+                            cwd=cwd, env=env, code=1)
+    require(json.loads(again) == json.loads(first) and snapshot() == before,
+            "artifact-backed resume changed the settled run")
+    check_effects(cwd, 1, joined=True)
+
+
 def check_preflight(journey, site_packages):
     cwd, source = case(journey, "refusals")
     storage, env, snapshot = storage_for(journey, cwd, False)
@@ -571,7 +602,7 @@ def check_preflight(journey, site_packages):
     artifact_root.mkdir(mode=0o700)
     paths = {artifact_root}
 
-    def refuse(label, dag, *argv, env=env, error=UNSUPPORTED):
+    def refuse(label, dag, *argv, env=env, error=UNSUPPORTED, store_layout=False):
         source.write_text(with_import_probe(dag), encoding="utf-8")
         stdout = journey.command(
             label,
@@ -586,10 +617,10 @@ def check_preflight(journey, site_packages):
             untouched_source(cwd, source, *paths),
             f"{label}: imported source or invoked native runner",
         )
-        require(
-            snapshot() is None and not any(artifact_root.iterdir()),
-            f"{label}: wrote run state",
-        )
+        # The engine lays out its local store before it connects to the
+        # server (L14), but writes no object or run state.
+        stored = artifact_root.rglob("sha256/*/*") if store_layout else artifact_root.iterdir()
+        require(snapshot() is None and not any(stored), f"{label}: wrote run state")
 
     with native_probe(site_packages):
         for label, declaration in (
@@ -622,24 +653,6 @@ def check_preflight(journey, site_packages):
             refuse("materialize", MATERIALIZE, "materialize", source, *args,
                    error="all_done execution requires unconfigured scalar run or resume")
 
-    # Route refusals are native admission-table rows: the real engine checks
-    # the request before launch and leaves no state.
-    pg = {
-        **env,
-        DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
-    }
-    for verb in ("run", "resume"):
-        refuse(
-            f"artifact-backed {verb}",
-            DAG,
-            verb,
-            source,
-            *storage,
-            "--artifact-root",
-            artifact_root,
-        )
-        refuse(f"PostgreSQL --artifact-root {verb}", DAG, verb, source,
-               "--postgres", "--artifact-root", artifact_root, env=pg)
     # Plain runs take the execution engine (stage 2): a join with retry is
     # admitted there, and a required data input from a predecessor the
     # tolerant rule lets fail is refused by decision D6 before any state.
@@ -647,6 +660,19 @@ def check_preflight(journey, site_packages):
     invalid = invalid.replace("def cleanup():", "def cleanup(value):")
     refuse("join with required data input run", invalid, "run", source, *storage,
            error="REQUIRED_INPUT_FROM_TOLERATED_FAILURE")
+    # An artifact store is a value representation, not an execution route
+    # (stage 3): the engine runs the join with --artifact-root exactly as
+    # without it, small values stay inline and the store stays empty.
+    check_artifact_backed(journey)
+    pg = {
+        **env,
+        DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
+    }
+    for verb in ("run", "resume"):
+        refuse(f"PostgreSQL --artifact-root {verb}", DAG, verb, source,
+               "--postgres", "--artifact-root", artifact_root, env=pg,
+               error="local PostgreSQL configuration, connection or native store failed",
+               store_layout=True)
 
 
 def check_yaml_preflight(journey):
@@ -697,15 +723,13 @@ def check_yaml_preflight(journey):
         **env,
         DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
     }
+    # The engine admits an all_done join on PostgreSQL (the old scope
+    # refusal is withdrawn); an unreachable server still leaves no state.
+    # With --artifact-root the manifest runs on the engine too, as the
+    # Python form does (check_artifact_backed).
     for verb in ("run", "resume"):
-        # The engine admits an all_done join on PostgreSQL (the old scope
-        # refusal is withdrawn); an unreachable server still leaves no state.
         refuse(f"PostgreSQL {verb}", verb, "--postgres", env=pg,
                error="local PostgreSQL configuration, connection or native store failed")
-        refuse(
-            f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root,
-            error="YAML_STORAGE_MISMATCH",
-        )
 
 
 def main():

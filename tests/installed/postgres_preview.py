@@ -501,20 +501,48 @@ def check_bad_endpoint(journey):
         require(
             not select.select([trap], [], [], 0)[0], "invalid endpoint attempted TCP"
         )
-    # A URL encoding the correct *local* endpoint still isn't keyword syntax.
+    # A URL whose TLS mode could fall back to plain text is refused before
+    # any connection, even for the correct local socket directory.
     address = quote(str(journey.socket), safe="")
     url = f"postgresql://postgres:{journey.secret}@{address}/{db}"
     journey.command(
-        "socket URL refusal",
+        "socket URL with a plain-text fallback refusal",
         journey.run_args(source),
         cwd=cwd,
-        env={**journey.env, DSN: url},
+        env={**journey.env, DSN: url + "?sslmode=prefer"},
         code=2,
+        error="sslmode=prefer",
     )
     require(journey.snapshot(db) == before, "invalid endpoint changed database state")
     require(
         list(cwd.iterdir()) == [source], "invalid endpoint left task or local state"
     )
+    check_socket_url(journey)
+
+
+def check_socket_url(journey):
+    """Execution-engine commands take a postgresql:// URL naming the socket
+    directory (stage 4): it reaches the same server as the keyword DSN."""
+    db = "socket_url"
+    journey.sql("postgres", f"CREATE DATABASE {db}")
+    control = journey.root / db
+    control.mkdir()
+    cwd, source, _ = case(control, FIXTURES / "failure.py")
+    address = quote(str(journey.socket), safe="")
+    env = {**journey.env, DSN: f"postgresql://postgres:{journey.secret}@{address}/{db}"}
+    stdout = journey.command("socket URL run", journey.run_args(source), cwd=cwd, env=env, code=1)
+    check_report(stdout, {
+        "upstream": ("succeeded", 7),
+        "fails": ("failed", NO_VALUE),
+        "blocked": ("blocked", NO_VALUE),
+        "independent": ("succeeded", -9),
+    })
+    run = json.loads(stdout)["run"]
+    require(run in journey.sql(db, "SELECT run FROM flow_native_v2.run"),
+            "the URL run is not in the named database")
+    keyword = journey.command("keyword DSN inspect", [journey.flow, "inspect", "--postgres"],
+                              cwd=cwd, env=journey.flow_env(db))
+    require(json.loads(keyword) == json.loads(stdout), "the URL and keyword DSN differ")
 
 
 def check_scalar_renewal(journey):

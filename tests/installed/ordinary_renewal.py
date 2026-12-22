@@ -16,8 +16,7 @@ from time import monotonic, sleep, time_ns
 
 from local_preview import NO_VALUE, ROOT, check_report, command, require
 from ordinary_objects import CODEC, CUSTOM, install
-from ordinary_objects import legacy_check_consumer as check_consumer
-from ordinary_objects import legacy_check_object as check_object
+from ordinary_objects import check_consumer, check_object
 from ordinary_resume import lose_runner
 
 WAIT = '''\
@@ -168,11 +167,10 @@ def now_ms():
     return time_ns() // 1_000_000
 
 
-# The execution engine (scalar plans) leases for 15 s, renews at least every
-# 2 s, never past the task's cutoff, and stops a body 200 ms before it.
+# The execution engine leases for 15 s, renews at least every 2 s, never
+# past the task's cutoff, and stops a body 200 ms before it. Scalar and
+# custom-codec plans share it: renewal covers encoding as well as the body.
 ENGINE_LEASE_MS = 15_000
-# The old route (object plans) leases for 35 s.
-OLD_LEASE_MS = 35_000
 
 
 def facts(db, engine=True):
@@ -212,13 +210,15 @@ def journey(root, flow, env, kind):
     expires = kind == "cutoff"
     # The cutoff falls after the first lease, so renewal caps at it.
     cutoff = None if is_object else now_ms() + (20_000 if expires else 90_000)
-    engine = not is_object
-    lease_ms, running = (ENGINE_LEASE_MS, "running") if engine else (OLD_LEASE_MS, "dispatch")
+    engine = True
+    lease_ms, running = ENGINE_LEASE_MS, "running"
     options = []
     if is_object:
         cas = cwd / "cas"
         cas.mkdir(mode=0o700)
-        options = ["--artifact-root", cas]
+        # A custom codec runs project code when a value is read: the engine
+        # runs it only under the trust policy.
+        options = ["--artifact-root", cas, "--trust-codecs"]
     source.write_text(
         OBJECT.format(codec=CUSTOM) if is_object else SCALAR.format(cutoff=cutoff),
         encoding="utf-8",

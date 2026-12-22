@@ -37,7 +37,11 @@ fn db(error: postgres::Error) -> StoreError {
                 || *code == SqlState::LOCK_NOT_AVAILABLE
                 || *code == SqlState::QUERY_CANCELED =>
         {
-            StoreError::Transient(error.to_string())
+            // The server's code and message, not only "db error".
+            StoreError::Transient(match error.as_db_error() {
+                Some(db) => format!("{} ({})", db.message(), db.code().code()),
+                None => error.to_string(),
+            })
         }
         // Integrity constraints and the rendered schema's own guards.
         Some(code) if code.code().starts_with("23") || *code == SqlState::RAISE_EXCEPTION => {
@@ -665,6 +669,14 @@ impl PostgresStore {
         let mut store = Self::open(client, schema)?;
         store.reconnect = Some(connect);
         Ok(store)
+    }
+
+    /// Replace this store's session with one from `connect` whenever it is
+    /// lost, as [`PostgresStore::open_with`] does; for a store whose first
+    /// session was opened by the caller.
+    pub fn reconnecting(mut self, connect: Connector) -> Self {
+        self.reconnect = Some(connect);
+        self
     }
 
     /// Sessions opened to replace a lost one.
