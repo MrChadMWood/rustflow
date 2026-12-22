@@ -21,13 +21,12 @@ from ordinary_retry import install_sqlite_venv
 CHECKPOINT = b'{"cursor":7}'
 SOURCE = """
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 from flow_sdk.local import defer, task
 
 def lose():
-    until = monotonic() + 4
+    # Held until the journey has killed the runner; no time budget of its own.
     while not Path("release").is_file():
-        assert monotonic() < until
         sleep(0.01)
     Path("late_return.effect").write_bytes(b"once\\n")
 
