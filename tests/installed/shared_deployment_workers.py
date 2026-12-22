@@ -22,7 +22,7 @@ From a fresh venv with the wheel installed, through the installed ``flow``:
   does the same;
 - a worker that reaches the database over plain TCP through the R32-F fault
   proxy (``ordinary_postgres_remote_destination.Proxy``; it parses plaintext
-  protocol, so this lane is not TLS) loses a COMMIT reply and decides it by
+  protocol, so this lane is not TLS) loses the COMMIT reply of a completion and decides it by
   commit identity on a new session without running the task again; while the
   database is unreachable it publishes nothing and resumes once it is back.
 """
@@ -30,6 +30,7 @@ From a fresh venv with the wheel installed, through the installed ``flow``:
 import argparse
 import json
 import os
+import queue
 import signal
 import socket
 import subprocess
@@ -81,9 +82,13 @@ def fast_b():
 
 class FaultProxy(Proxy):
     """The R32-F proxy, with faults armed on live sessions: ``drop_next``
-    cuts the session after the next COMMIT reply (the commit is durable, the
+    cuts the session after the COMMIT reply of the next transaction that
+    accepts an outcome (inserts an acceptance row: the commit is durable, the
     worker never hears it); ``cut`` ends every session, and ``mode =
-    "refuse"`` closes new ones (the database is unreachable)."""
+    "refuse"`` closes new ones (the database is unreachable).
+
+    Only a completion is chosen: a lost renewal is decided by renewing
+    again and would leave the completion's lookup unexercised."""
 
     def __init__(self, target):
         self.sockets = []
@@ -102,15 +107,49 @@ class FaultProxy(Proxy):
             if mode == "refuse":
                 client.close()
                 continue
+            # Replies are forwarded one protocol message per write: without
+            # TCP_NODELAY, Nagle and delayed ACKs add ~40 ms to every round
+            # trip (a reconnect's statement preparation then takes seconds).
+            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.connect(self.target)
             with self.lock:
                 self.sockets += [client, server]
-            threading.Thread(target=self._upstream, args=(client, server, "pass"),
+            # Per session, in order: whether each COMMIT sent ends a
+            # transaction that accepted an outcome.
+            commits = queue.SimpleQueue()
+            threading.Thread(target=self._requests, args=(client, server, commits),
                              daemon=True).start()
-            threading.Thread(target=self._replies, args=(client, server), daemon=True).start()
+            threading.Thread(target=self._replies, args=(client, server, commits),
+                             daemon=True).start()
 
-    def _replies(self, client, server):
+    def _requests(self, client, server, commits):
+        statements, accepting = {}, False
+        try:
+            size = int.from_bytes(_exact(client, 4), "big")
+            server.sendall(size.to_bytes(4, "big") + _exact(client, size - 4))
+            while True:
+                header = _exact(client, 5)
+                body = _exact(client, int.from_bytes(header[1:], "big") - 4)
+                kind = header[:1]
+                if kind == b"P":  # Parse: statement name, then its text
+                    name, sql = body.split(b"\0", 2)[:2]
+                    statements[name] = sql
+                elif kind == b"B":  # Bind: portal name, then statement name
+                    name = body.split(b"\0", 2)[1]
+                    accepting |= b".acceptance (" in statements.get(name, b"") \
+                        and statements[name].lstrip().startswith(b"INSERT")
+                elif kind == b"Q" and body in (b"COMMIT\0", b"ROLLBACK\0"):
+                    if body == b"COMMIT\0":
+                        commits.put(accepting)
+                    accepting = False
+                server.sendall(header + body)
+        except (EOFError, OSError):
+            pass
+        finally:
+            self._close(client, server)
+
+    def _replies(self, client, server, commits):
         try:
             while True:
                 header = _exact(server, 5)
@@ -118,7 +157,7 @@ class FaultProxy(Proxy):
                 if header[:1] == b"C" and body == b"COMMIT\0":
                     with self.lock:
                         self.commits += 1
-                    if self.drop_next.is_set():
+                    if commits.get() and self.drop_next.is_set():
                         self.drop_next.clear()
                         with self.lock:
                             self.dropped += 1
@@ -410,10 +449,8 @@ def journey(root, wheel):
             f = Node(flow, env, root / "node-f", "node-f", "--slots", "2",
                      backend="proxied", tls="disable")
             nodes.append(f)
-            submit("unknown")
-            wait_for("slow to finish on node-f",
-                     lambda: started_in(marks, root / "node-f", "slow-finished"))
             proxy.drop_next.set()
+            submit("unknown")
             wait_for("a dropped COMMIT reply", lambda: proxy.dropped == 1)
             report = wait_for("the unknown run to settle", lambda: settled("unknown"))
             require(report["state"] == "succeeded", f"unknown run: {report}")
@@ -438,8 +475,10 @@ def journey(root, wheel):
             require(report["state"] == "succeeded", f"outage run: {report}")
             f.process.send_signal(signal.SIGTERM)
             code, exited = f.exit()
+            # The dropped completion was decided by its commit identity.
             require(code == 0 and exited["exit"] == "drained" and exited["lost"] == 0
-                    and exited["succeeded"] == 8, f"node-f: {exited}")
+                    and exited["succeeded"] == 8 and exited["unknown_commits"] >= 1,
+                    f"node-f: {exited}")
             print(f"wire faults: dropped COMMIT replies {proxy.dropped}, "
                   f"unknown commits decided by lookup {exited['unknown_commits']}, "
                   f"proxy connections {proxy.connections}")
