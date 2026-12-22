@@ -144,7 +144,7 @@ class Journey:
         result = host.nsenter(["/run/host/venv/bin/flow", *args, "--backend", "team"],
                               cwd="/run/host/work", env=host.profile_env(), capture=True,
                               check=False)
-        require(result.returncode == code,
+        require(code is None or result.returncode == code,
                 f"flow {' '.join(args[:2])}: exit {result.returncode}: {result.stderr[-2000:]}")
         return json.loads(result.stdout) if result.stdout.strip() else None
 
@@ -192,7 +192,9 @@ class Journey:
     def wait(self, label, predicate, timeout):
         until = monotonic() + timeout
         while not (value := predicate()):
-            require(monotonic() < until, f"timed out waiting for {label}")
+            if monotonic() >= until:
+                state = self.operator("deploy", "inspect", "--run-id", "join", code=None)
+                raise AssertionError(f"timed out waiting for {label}; the run: {state}")
             sleep(0.1)
         return value
 

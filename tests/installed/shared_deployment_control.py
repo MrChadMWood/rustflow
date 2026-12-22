@@ -477,11 +477,21 @@ def journey(root, wheel):
         require(report["state"] == "cancelled", f"abandoned run: {report}")
         print(f"cancel: {cancelled['tasks']}; the body stopped; abandoning the hold "
               f"cancelled the run")
+        stop(c)
 
         h = start("node-h")
         submit("hold", "held")
         wait_for("h_body on node-h", lambda: ran("h_body-started") == [h.home])
+        # A drained worker admits nothing, though h_after becomes ready later.
+        g = start("node-g")
+        drained = run_flow("workers", "drain", g.incarnation)
+        require(drained["found"], f"drain: {drained}")
+        code, exited = g.exit()
+        require(code == 0 and exited["exit"] == "drained" and exited["claimed"] == 0,
+                f"a drained worker admitted work: {exited}")
         h.kill()
+        # A live worker finds the expired lease and holds the task.
+        g2 = start("node-g")
         held = wait_for("the hold", lambda: [
             hold for hold in run_flow("recovery", "list")["holds"] if hold["run"] == "held"
         ])
@@ -496,20 +506,14 @@ def journey(root, wheel):
             "--explanation", "the killed worker's body wrote nothing outside the run",
         )
         require(not resolved["replayed"], f"resolve: {resolved}")
-        g = start("node-g")
-        drained = run_flow("workers", "drain", g.incarnation)
-        require(drained["found"], f"drain: {drained}")
-        code, exited = g.exit()
-        require(code == 0 and exited["exit"] == "drained" and exited["claimed"] == 0,
-                f"a drained worker admitted work: {exited}")
-        g2 = start("node-g")
         report = wait_for("the resolved run", lambda: settled("held"))
         require(report["state"] == "succeeded" and report["tasks"]["h_after"]["value"] == 4,
                 f"resolved run: {report}")
-        rows = attempts("held")
-        require([(t, e, w) for t, e, w, _, _ in rows if t == "h_body"][-1]
-                == ("h_body", 2, g2.incarnation), f"held attempts: {rows}")
-        stop(c, g2)
+        rows = [(e, w, s) for t, e, w, s, _ in attempts("held") if t == "h_body"]
+        # The authorised repeat is the only attempt after the lost one.
+        require(len(rows) == 2 and rows[0][2] == "expired"
+                and rows[1][1:] == (g2.incarnation, "succeeded"), f"held attempts: {rows}")
+        stop(g2)
         print("holds: a killed worker's task was held, listed, inspected and repeated once "
               "on another worker through flow recovery --backend; a drained worker "
               "admitted nothing")
@@ -539,14 +543,14 @@ def journey(root, wheel):
             submit("domain", "after")
             report = wait_for("the run after the partition", lambda: settled("after"))
             require(report["state"] == "succeeded", f"after: {report}")
-            rows = {(t, e): (w, record["domain"]) for t, e, w, _, record
-                    in attempts("partitioned") + attempts("after")}
+            rows = {(run, t, e): (w, record["domain"]) for run in ("partitioned", "after")
+                    for t, e, w, _, record in attempts(run)}
             old_gen, new_gen = assigned["generation"], moved["generation"]
-            require(rows[("d_post", 1)] == (old.incarnation,
-                                            {"name": "ledger", "generation": old_gen}),
+            first = ("partitioned", "d_post", 1)
+            require(rows[first] == (old.incarnation, {"name": "ledger", "generation": old_gen}),
                     f"first attempt: {rows}")
             for key, (worker, domain) in rows.items():
-                if key != ("d_post", 1):
+                if key != first:
                     require(worker == new.incarnation and domain["generation"] == new_gen,
                             f"{key} admitted to {worker} under {domain}")
             refused = by_worker(explain("after", "d_post"))[old.incarnation]

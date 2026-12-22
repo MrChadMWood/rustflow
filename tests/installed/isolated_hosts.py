@@ -420,6 +420,8 @@ class Host:
                       "--disable-pip-version-check", "install", "--no-index",
                       f"/run/host/{staged.name}"], capture=True, timeout=300)
         staged.unlink()
+        # The TMPDIR of profile_env and socket_env.
+        (self.dir / "tmp").mkdir(mode=0o700, exist_ok=True)
         return "/run/host/venv/bin/flow"
 
     def profile_env(self, extra=None):

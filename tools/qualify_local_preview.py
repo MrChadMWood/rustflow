@@ -28,6 +28,9 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
 SHARED_FIXTURE = ROOT / "tests/postgres_shared_deployment_fixture.sh"
+# The independent-host lab and its database host (tests/installed/isolated_hosts.py).
+HOST_LAB = "ordinary_postgres_independent_hosts.py"
+HOST_LAB_DB = "10.77.0.10"
 sys.path.insert(0, str(INSTALLED))
 try:
     from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, PYTHON_LANES, check_postgres_version
@@ -424,6 +427,7 @@ _JOURNEY_GROUPS = (
             journey("project_d_mixed_partitions"),
             journey("ordinary_dynamic_membership"),
             journey("ordinary_all_mapping"),
+            journey("ordinary_typed_config_cli"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
             journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),
@@ -629,6 +633,8 @@ _JOURNEY_GROUPS = (
             journey("shared_deployment_workers"),
             journey("shared_deployment_eligibility"),
             journey("shared_deployment_isolated_nodes"),
+            journey("shared_deployment_control"),
+            journey("shared_deployment_modes"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
@@ -1120,10 +1126,18 @@ class Gate:
         if script == "ordinary_postgres_preprovision.py":
             # This journey is pinned to the measured stock 16.4 fixture.
             args.extend(("--wheel-sha256", wheel_digest))
+        elif script == HOST_LAB:
+            pass
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
-        # A shared deployment lane runs inside its own TLS PostgreSQL fixture.
-        fixture = (SHARED_FIXTURE,) if script.startswith("shared_deployment_") else ()
+        # A shared deployment lane runs inside its own TLS PostgreSQL fixture;
+        # the independent-host lab reaches it at its database host's address.
+        if script == HOST_LAB:
+            fixture = ("env", f"RUSTFLOW_SHARED_FIXTURE_SAN=IP:{HOST_LAB_DB}", SHARED_FIXTURE)
+        elif script.startswith("shared_deployment_"):
+            fixture = (SHARED_FIXTURE,)
+        else:
+            fixture = ()
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):
             self.command((*fixture, interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
