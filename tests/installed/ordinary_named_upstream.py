@@ -1,17 +1,69 @@
-"""Read exact supplied named-slot ancestry from an installed SQLite wheel."""
+"""Read exact supplied named-slot ancestry of engine runs from an installed SQLite wheel.
+
+`flow catalog upstream DB TASK ATTEMPT` reads the engine's accepted outcomes,
+their data edges and a linked run's bindings without the source or the value
+store. Each edge names the producer slot the consumer reads; a node reused
+from the parent names the run it is bound from.
+"""
 
 import argparse
-from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
 import tempfile
 
-from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import authoring_sources, native
-from recovery_support import mutate_copy
-from ordinary_rerun import check_effects, install
+from local_preview import ROOT, command, require
+from ordinary_named_outputs import authoring_sources
+from ordinary_rerun import EngineStore, check_effects, engine_rerun, install
+
+
+def expected_ancestry(store, run, root):
+    """The exact supplied DATA ancestry of one accepted task of a run,
+    computed from the engine's own rows independently of the reader: each
+    task's accepted success in the run, or the acceptance its binding names,
+    and every DATA edge from a succeeded predecessor."""
+    [(namespace, incarnation)] = store.rows("namespace, incarnation", "deployment")
+    [(revision,)] = store.rows("revision", "run", "run = ?", run)
+    succeeded = {task for (task,) in store.rows(
+        "task", "invocation", "run = ? AND state = 'succeeded'", run)}
+    nodes, edges, pending, seen = [], [], [root], {root}
+    while pending:
+        task = pending.pop()
+        own = store.rows("attempt, commit_id, outcome", "acceptance",
+                         "run = ? AND task = ? AND status = 'succeeded'", run, task)
+        if own:
+            [(attempt, commit, outcome)] = own
+            node = {"task": task, "attempt": attempt, "commit": commit, "outcome": outcome}
+        else:
+            [(source_run, commit)] = store.rows(
+                "source_run, commit_id", "binding", "run = ? AND task = ?", run, task)
+            [(attempt, outcome)] = store.rows(
+                "attempt, outcome", "acceptance", "commit_id = ?", commit)
+            node = {"task": task, "attempt": attempt, "commit": commit, "outcome": outcome,
+                    "bound_from": source_run}
+        into = store.rows("predecessor, kind, slot, parameter", "edge",
+                          "run = ? AND task = ?", run, task)
+        supplied = {p for p, kind, *_ in into if kind == "data" and p in succeeded}
+        node["control_only"] = sorted({p for p, kind, *_ in into
+                                       if kind == "control" and p not in supplied})
+        nodes.append(node)
+        for predecessor, kind, slot, parameter in into:
+            if kind == "data" and predecessor in supplied:
+                edges.append({"consumer": task, "input": parameter, "upstream": predecessor,
+                              "upstream_slot": slot})
+                if predecessor not in seen:
+                    seen.add(predecessor)
+                    pending.append(predecessor)
+    return {
+        "scope": "ORDINARY_ACCEPTED_TASK_DATA",
+        "route": "engine",
+        "ancestry": {
+            "deployment": {"namespace": namespace, "incarnation": incarnation},
+            "root": {"run": run, "revision": revision, "task": root},
+            "nodes": sorted(nodes, key=lambda node: node["task"]),
+            "edges": sorted(edges, key=lambda edge: (edge["consumer"], edge["input"])),
+        },
+    }
 
 
 def check(root, flow, env, *, yaml, mixed=False):
@@ -24,97 +76,71 @@ def check(root, flow, env, *, yaml, mixed=False):
     if yaml:
         manifest.write_text(manifest_text, encoding="utf-8")
     paths = (source, manifest) if yaml else (source,)
-    files = {path: path.read_bytes() for path in paths}
     authoring = [source, "--yaml", manifest] if yaml else [source]
-    mode = root / "mode"
-    mode.write_text("ok", encoding="utf-8")
+    (root / "mode").write_text("ok", encoding="utf-8")
+    store = EngineStore(root, env, path=db)
+    trust = ["--trust-codecs"] if mixed else []
     storage = ["--db", db, "--artifact-root", cas]
 
-    def invoke(label, *args, code=0):
-        result = command(label, [flow, *args], root, env, code=code)
+    def invoke(label, *args, code=0, error=None):
+        result = command(label, [flow, *args], root, env, code=code, error=error)
         if code == 2:
             require(not result, f"{label} emitted a partial graph")
             return None
         return json.loads(result)
 
-    initial = invoke("accept producer only", "run", *authoring, *storage, "--max-attempts", "1", code=1)
-    original_producer, = native(db)
-    right = initial["tasks"]["producer"]["named_outputs"]["right"]["artifact"]
-    blob = cas / right["workspace_id"] / ("blob-" + right["blob_digest"].removeprefix("sha256:"))
-    backup = root / "accepted-right.bytes"
-    blob.rename(backup)
-    mode.unlink()
-    for path in paths:
-        path.unlink()
-    invoke("repair without either authoring file", "artifact-restore", "producer", backup,
-           *storage, "--slot", "right")
-    for path, raw in files.items():
-        path.write_bytes(raw)
-    report = invoke("resume with repaired selected slot", "resume", *authoring, *storage)
+    invoke("accept producer only", "run", *authoring, *storage, *trust, "--run-id", "parent",
+           "--max-attempts", "1", code=1)
+    report = invoke("resume the named handoff", "resume", *authoring, *storage, *trust,
+                    "--run-id", "parent")
     require(report["tasks"]["consumer"]["value"] == 42, "did not finish the exact named handoff")
-    require(native(db)[1] == original_producer, "resume changed the original producer receipt")
-    check_effects(root, {"producer": 1, "consumer": 1})
+    runs = ["parent"]
+    if not mixed:
+        # A linked run binds the parent's producer and re-executes its consumer.
+        reply = json.loads(command(
+            "linked consumer rerun",
+            [*engine_rerun(flow, source, store, "consumer",
+                           yaml=manifest if yaml else None, parent="parent"),
+             "--artifact-root", cas, "--run-id", "linked"],
+            root, env,
+        ))
+        require(reply["report"]["tasks"]["consumer"]["value"] == 42, "linked consumer differs")
+        runs.append("linked")
+    effects = {"producer": 1, "consumer": len(runs)}
+    check_effects(root, effects)
     for path in paths:
         path.unlink()
     cas.rename(root / "cas-offline")
-    backup.unlink()
 
-    # Compare to the accepted records independently of the ancestry response.
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
-        namespace, incarnation = reader.execute("SELECT namespace, incarnation FROM deployment").fetchone()
-        rows = reader.execute(
-            "SELECT task, id, commit_id, digest, run, revision, deployment "
-            "FROM accepted JOIN attempt USING (run, revision, task, epoch) ORDER BY task"
-        ).fetchall()
-    require([row[0] for row in rows] == ["consumer", "producer"], "unexpected native accepted cut")
-    consumer, producer = rows
-    require(all(row[4:7] == consumer[4:7] for row in rows) and consumer[6] == incarnation,
-            "fixture did not retain same-deployment receipts")
     read = ["catalog", "upstream"]
-    expected = {
-        "scope": "ORDINARY_ACCEPTED_TASK_DATA",
-        "ancestry": {
-            "deployment": {"namespace": namespace, "incarnation": incarnation},
-            "root": {"run": consumer[4], "revision": consumer[5], "task": "consumer"},
-            "nodes": [
-                {"task": task, "attempt": attempt, "commit": commit, "outcome": digest, "control_only": []}
-                for task, attempt, commit, digest, *_ in rows
-            ],
-            "edges": [{"consumer": "consumer", "input": "value", "upstream": "producer",
-                       "upstream_slot": "right"}],
-        },
-    }
-    before = db_snapshot(db, ignore_empty_wal=True)
-    require(invoke("read source- and CAS-free named ancestry", *read, db, "consumer",
-                   consumer[1]) == expected, "named edge or original receipts were lost")
-    invoke("cross producer attempt into consumer", *read, db, "consumer", producer[1], code=2)
-    invoke("cross consumer attempt into producer", *read, db, "producer", consumer[1], code=2)
-    invoke("producer is not the named consumer root", *read, db, "producer", producer[1], code=2)
-
-    for name, sql, trigger in (
-        ("crossed-consumer-slot",
-         """UPDATE accepted SET named_input = CAST(replace(CAST(named_input AS TEXT),
-                '"right"', '"left"') AS BLOB) WHERE task = 'consumer'""", None),
-        ("missing-consumer-link",
-         "UPDATE accepted SET named_input = NULL WHERE task = 'consumer'", None),
-        ("bad-plan-slot",
-         """UPDATE deployment SET ordinary_input_bindings = CAST(
-                replace(CAST(ordinary_input_bindings AS TEXT), '"right"', '"unknown"') AS BLOB)""",
-         "ordinary_input_bindings_immutable"),
-        ("missing-stock-plan",
-         "UPDATE deployment SET ordinary_input_bindings = NULL, ordinary_inputs_sealed = 0",
-         "ordinary_input_bindings_immutable"),
-    ):
-        damaged = root / (name + ".sqlite")
-        mutate_copy(db, damaged, sql, trigger=trigger)
-        damaged.chmod(0o600)
-        damaged_before = db_snapshot(damaged, ignore_empty_wal=True)
-        invoke(name, *read, damaged, "consumer", consumer[1], code=2)
-        require(db_snapshot(damaged, ignore_empty_wal=True) == damaged_before,
-                f"{name} mutated retained evidence")
-    require(invoke("reread exact ancestry", *read, db, "consumer", consumer[1]) == expected
-            and db_snapshot(db, ignore_empty_wal=True) == before, "ancestry read changed original history")
-    check_effects(root, {"producer": 1, "consumer": 1})
+    before = store.snapshot()
+    expected = {}
+    for run in runs:
+        [(attempt,)] = store.rows("attempt", "acceptance",
+                                  "run = ? AND task = 'consumer' AND status = 'succeeded'", run)
+        expected[run] = (attempt, expected_ancestry(store, run, "consumer"))
+        require(invoke(f"read source- and store-free named ancestry of {run}", *read, db,
+                       "consumer", attempt) == expected[run][1],
+                f"{run}: named edge or accepted receipts were lost")
+    consumer, ancestry = expected["parent"]
+    producer = next(node["attempt"] for node in ancestry["ancestry"]["nodes"]
+                    if node["task"] == "producer")
+    unavailable = "ORDINARY_ANCESTRY_UNAVAILABLE"
+    invoke("cross producer attempt into consumer", *read, db, "consumer", producer, code=2,
+           error=unavailable)
+    invoke("cross consumer attempt into producer", *read, db, "producer", consumer, code=2,
+           error=unavailable)
+    invoke("unknown attempt", *read, db, "consumer", "0" * 32, code=2, error=unavailable)
+    # A producer root reads no data: its ancestry is itself.
+    [own] = [node for node in ancestry["ancestry"]["nodes"] if node["task"] == "producer"]
+    alone = invoke("producer root", *read, db, "producer", producer)
+    require(alone["ancestry"]["nodes"] == [own] and alone["ancestry"]["edges"] == [],
+            f"producer root has another ancestry: {alone}")
+    for run, (attempt, graph) in expected.items():
+        require(invoke("reread exact ancestry", *read, db, "consumer", attempt) == graph,
+                f"{run}: ancestry changed on reread")
+    require(store.snapshot() == before, "ancestry read changed the deployment")
+    check_effects(root, effects)
 
 
 def main():

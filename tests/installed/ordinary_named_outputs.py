@@ -6,13 +6,11 @@ limit are local store objects. A consumer reads only the slot it selects.
 """
 
 import argparse
-from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import pickle
-import sqlite3
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
@@ -115,15 +113,6 @@ except LocalRunIncomplete as exc:
     sys.exit(exc.returncode)
 print(json.dumps(report))
 """
-
-
-def native(db):
-    """The old named route's accepted receipts (lanes whose facets still
-    select it: named repair and upstream rerun)."""
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
-        return reader.execute(
-            "SELECT task, commit_id, succeeded, named_bundle, named_input FROM accepted ORDER BY task"
-        ).fetchall()
 
 
 def digest(data):

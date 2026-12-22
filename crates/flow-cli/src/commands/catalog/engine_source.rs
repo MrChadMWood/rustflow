@@ -9,7 +9,9 @@
 //! Mapping: v2 invocation states settle the public status directly (no
 //! re-derivation from predecessors); an accepted attempt is the receipt;
 //! named DATA edges between accepted successes are `ordinary_inputs`
-//! lineage. CONTROL edges stay predecessors only. Declared asset roles
+//! lineage. A linked run's bound task is a success with no attempt or
+//! receipt of its own; `flow catalog upstream` names the run it is bound
+//! from. CONTROL edges stay predecessors only. Declared asset roles
 //! (structural columns) are read from each run's stored plan document. The
 //! v2 store has no materialized assets, partitions, checks, recovery holds or
 //! triggers yet: those collections are empty.
@@ -136,6 +138,8 @@ pub(crate) fn source(
                 WorkspaceInvocationState::Accepted
             }
             (InvocationState::Failed, None) => WorkspaceInvocationState::Failed,
+            // Only a binding settles a success without an acceptance.
+            (InvocationState::Succeeded, None) => WorkspaceInvocationState::Bound,
             (InvocationState::Waiting, None) => WorkspaceInvocationState::Waiting,
             (InvocationState::Ready, None) => WorkspaceInvocationState::Eligible,
             (InvocationState::Running, None) => WorkspaceInvocationState::Claimed,

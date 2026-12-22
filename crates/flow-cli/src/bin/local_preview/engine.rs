@@ -869,6 +869,7 @@ pub fn owns(args: &[OsString]) -> Result<bool> {
         },
         Some("recovery") => recovery::owns(rest),
         Some("rerun" | "restore") => rerun::owns(args),
+        Some("artifact-restore") => artifact::owns(args),
         _ => false,
     })
 }
@@ -953,11 +954,13 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
         if pair[0] == "--db" || pair[0] == "--from-db" {
             let path = Path::new(&pair[1]);
             if path.is_file()
-                && flow_store::v2::SqliteStore::open_read_only(path)
+                && let Some(mut engine) = flow_store::v2::SqliteStore::open_read_only(path)
                     .ok()
                     .and_then(|store| Engine::open(store).ok())
-                    .is_some()
             {
+                if verb == "rerun" && pair[0] == "--from-db" {
+                    return Err(linked_rerun_form(args, path, &mut engine));
+                }
                 return refusal();
             }
         }
@@ -981,6 +984,54 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The refusal of the route-based `rerun --from-db PARENT --task ...
+/// (--db TARGET | --dry-run)` when PARENT is an execution-engine deployment,
+/// naming the engine command that selects the same tasks. The old form
+/// writes the linked run into a new TARGET database; an engine linked run
+/// lives in its parent's deployment, beside the parent, so the form is not
+/// translated silently.
+fn linked_rerun_form<S: Store>(args: &[OsString], parent: &Path, engine: &mut Engine<S>) -> Error {
+    let mut command = format!(
+        "flow rerun SOURCE --db {} --parent {}",
+        parent.display(),
+        match all_runs(engine).ok().as_deref() {
+            Some([only]) => only.run.clone(),
+            _ => "RUN".to_owned(),
+        }
+    );
+    let mut dry_run = false;
+    let mut args = args.iter().skip(1);
+    while let Some(flag) = args.next() {
+        match flag.to_str().unwrap_or_default() {
+            "--task" => {
+                if let Some(task) = args.next() {
+                    command.push_str(&format!(" --from {}", task.to_string_lossy()));
+                }
+            }
+            "--include-downstream" => command.push_str(" --downstream"),
+            "--include-upstream" => command.push_str(" --upstream"),
+            "--dry-run" => dry_run = true,
+            flag @ ("--artifact-root" | "--object-store") => {
+                if let Some(value) = args.next() {
+                    command.push_str(&format!(" {flag} {}", value.to_string_lossy()));
+                }
+            }
+            _ => {}
+        }
+    }
+    command.push_str(if dry_run {
+        " --dry-run"
+    } else {
+        " --run-id NEW"
+    });
+    Error::Engine(format!(
+        "ENGINE_RERUN_FORM: {} is an execution-engine deployment; its linked runs are \
+         written beside the parent run in the same deployment, not into a new --db target. \
+         Run: {command}; nothing was written",
+        parent.display()
+    ))
 }
 
 /// Most runs an `ENGINE_RUN_REQUIRED` refusal names.
@@ -1308,6 +1359,7 @@ pub fn dispatch(
     match verb.as_deref() {
         Some("recovery") => recovery::dispatch(args.collect()),
         Some(verb @ ("rerun" | "restore")) => rerun::dispatch(verb, args.collect(), stdin, linked),
+        Some("artifact-restore") => artifact::restore(args.collect()),
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
         // Attempt history of an engine run is served by the shared v2 reader,
@@ -1994,6 +2046,8 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
     Ok(0)
 }
 
+#[path = "engine_artifact.rs"]
+pub(crate) mod artifact;
 #[path = "engine_recovery.rs"]
 mod recovery;
 #[path = "engine_rerun.rs"]

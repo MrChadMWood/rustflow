@@ -48,6 +48,8 @@ mod child;
 mod deployment;
 #[path = "engine.rs"]
 mod engine;
+/// `flow catalog upstream` over an execution-engine deployment.
+pub(crate) use engine::artifact::upstream as engine_upstream;
 // Not wired yet: see the module.
 #[cfg_attr(not(test), allow(dead_code))]
 #[path = "engine_checkpoint.rs"]

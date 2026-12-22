@@ -50,6 +50,9 @@ pub enum WorkspaceInvocationState {
     UpstreamFailed,
     /// v2 `failed` without an accepted attempt (no receipt).
     Failed,
+    /// v2 `succeeded` by a binding: a linked run reuses another run's
+    /// accepted success, so this invocation has no attempt or receipt.
+    Bound,
 }
 
 impl WorkspaceInvocationState {

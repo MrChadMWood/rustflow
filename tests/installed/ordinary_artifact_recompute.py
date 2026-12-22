@@ -1,4 +1,8 @@
-"""Verify explicit SQLite artifact recomputation against an exact installed wheel."""
+"""Verify explicit engine value recomputation against an exact installed wheel.
+
+`check_artifact` keeps the old route's artifact reference contract for the
+lanes that still read one.
+"""
 
 import argparse
 import hashlib
@@ -17,14 +21,15 @@ from local_preview import (
     ROOT,
     check_report,
     command,
-    db_snapshot,
     require,
 )
-from ordinary_rerun import check_effects, check_plan, facts, install
+from ordinary_rerun import (
+    PARENT, EngineStore, check_decision, check_effects, check_engine_run, check_linked_facts,
+    engine_rerun, install,
+)
 
 OLD = b"\x00\xffold"
 NEW = b"\x00\xfenew!"
-SELECTED = ["producer", "consumer"]
 
 
 def check_artifact(report, payload, expected, *, workspace=None):
@@ -57,180 +62,167 @@ def check_artifact(report, payload, expected, *, workspace=None):
     return ref, Path(actual_workspace) / f"blob-{digest}"
 
 
-def check_journey(root, flow, env, *, held=False):
-    cwd = root / ("held" if held else "recompute")
+# The engine stores values above its inline limit as store objects: give the
+# fixture's producer a value that is one, and keep the consumer's result an
+# exact scalar of its leading bytes.
+ENGINE_OLD = OLD + bytes(20000)
+ENGINE_NEW = NEW + bytes(20000)
+
+
+def engine_source():
+    exact = (FIXTURES / "artifact_recompute.py").read_text(encoding="utf-8")
+    edits = (("len(data) > 6", "len(data) <= 16384"),
+             ('b"\\x01" + data,', 'b"\\x01" + data[:6],'))
+    for old, new in edits:
+        require(exact.count(old) == 1, f"fixture lost {old!r}")
+        exact = exact.replace(old, new)
+    return exact
+
+
+def consumed(payload):
+    return int.from_bytes(b"\x01" + payload[:6], "big")
+
+
+def check_journey(root, flow, env, *, lost=False):
+    """Recompute a producer whose only copy is gone. The engine's linked
+    rerun selects the producer and its consumer in the parent's deployment;
+    the old `--from-db` form names that command instead of writing a new
+    database."""
+    cwd = root / ("lost" if lost else "recompute")
     cwd.mkdir()
-    source, parent, target = (
-        cwd / name for name in ("dag.py", "parent.sqlite", "target.sqlite")
-    )
-    source.write_bytes((FIXTURES / "artifact_recompute.py").read_bytes())
+    source = cwd / "dag.py"
+    source.write_text(engine_source(), encoding="utf-8")
     producer_input = cwd / "producer-input"
-    producer_input.write_bytes(OLD)
+    producer_input.write_bytes(ENGINE_OLD)
+    store = EngineStore(cwd, env)
     cas = cwd / "cas"
     cas.mkdir(mode=0o700)
 
-    def invoke(label, argv, *, code=0):
-        return command(label, argv, cwd, env, code=code)
+    def invoke(label, argv, *, code=0, error=None):
+        return command(label, argv, cwd, env, code=code, error=error)
 
-    run = [flow, "run", source, "--db", parent, "--artifact-root", cas]
-    if held:
+    run = [flow, "run", source, *store.storage, "--artifact-root", cas, "--run-id", PARENT]
+    if lost:
         lose = cwd / "lose-consumer"
         lose.touch()
-        invoke("lose consumer after its effect", run, code=2)
-        original = json.loads(
-            invoke("inspect held run", [flow, "inspect", "--db", parent])
-        )
-        lose.unlink()  # A mistaken rerun could now succeed.
-        consumer = ("held", NO_VALUE)
+        original = json.loads(invoke("lose consumer after its effect", run, code=1))
+        lose.unlink()  # A rerun can now succeed.
+        consumer = ("failed", NO_VALUE)
     else:
-        original = json.loads(invoke("accept the original artifact", run))
-        consumer = ("succeeded", int.from_bytes(b"\x01" + OLD, "big"))
-    old_ref, old_rel = check_artifact(
-        original, OLD, {"consumer": consumer, "gate": ("succeeded", False)}
-    )
-    old_blob = cas / old_rel
-    require(old_blob.read_bytes() == OLD, "wrong bytes in the original CAS object")
-    parent_facts = facts(parent)
-    identity, run_id, revision, receipts = parent_facts
-    accepted = {"producer", "gate"} if held else {"producer", "gate", "consumer"}
+        original = json.loads(invoke("accept the original value", run))
+        consumer = ("succeeded", consumed(ENGINE_OLD))
+    check_engine_run(original, {
+        "producer": ("succeeded", NO_VALUE), "gate": ("succeeded", False), "consumer": consumer,
+    })
+    if lost:
+        # A worker that exits without a result is a settled failure, not an
+        # undecided outcome: the engine admits re-executing it.
+        require(original["tasks"]["consumer"]["failure_class"] == "child_protocol",
+                f"lost consumer was not a classified failure: {original}")
+    output = original["tasks"]["producer"]["outputs"]["return"]
+    require(output["representation"] == "external", "producer value is not a store object")
+    digest = output["digest"].removeprefix("sha256:")
+    old_blob = cas / "sha256" / digest[:2] / digest[2:]
+    require(old_blob.is_file(), "the producer's store object is missing")
+    identity, revision, receipts, _ = store.facts(PARENT)
+    accepted = {"producer", "gate"} if lost else {"producer", "gate", "consumer"}
     require(receipts.keys() == accepted, "unexpected original receipts")
-    retained = db_snapshot(parent, ignore_empty_wal=True)
     effects = dict.fromkeys(("producer", "consumer", "gate"), 1)
     check_effects(cwd, effects)
     imports = cwd / "source-imports"
     before = imports.read_bytes()
     require(before, "source import probe missed the original execution")
 
-    producer_input.write_bytes(NEW)
-    old_blob.unlink()  # No backup; only the old metadata and receipt survive.
+    producer_input.write_bytes(ENGINE_NEW)
+    old_blob.unlink()  # No backup; only the accepted metadata survives.
     cas_entries = set(cas.rglob("*"))
-
-    def unchanged_parent(label):
-        require(
-            facts(parent) == parent_facts,
-            f"{label} changed the parent receipts or identity",
-        )
-        require(
-            db_snapshot(parent, ignore_empty_wal=True) == retained,
-            f"{label} wrote to the parent",
-        )
+    retained = store.snapshot()
 
     def no_dispatch(label):
-        require(not list(cwd.glob(f"{target.name}*")), f"{label} created a target")
+        require(store.snapshot() == retained, f"{label} wrote the deployment")
         require(imports.read_bytes() == before, f"{label} imported source")
-        require(set(cas.rglob("*")) == cas_entries, f"{label} changed CAS entries")
-        unchanged_parent(label)
+        require(set(cas.rglob("*")) == cas_entries, f"{label} changed store entries")
         check_effects(cwd, effects)
 
-    def select(tasks):
-        return [
-            flow,
-            "rerun",
-            source,
-            "--from-db",
-            parent,
-            "--artifact-root",
-            cas,
-            *(arg for name in tasks for arg in ("--task", name)),
-        ]
+    def linked(*seeds, flags=()):
+        return [*engine_rerun(flow, source, store, *seeds, flags=flags),
+                "--artifact-root", cas]
 
-    def refuse(label, tasks, *options):
-        for mode in (["--dry-run"], ["--db", target]):
-            require(
-                not invoke(label, [*select(tasks), *options, *mode], code=2),
-                f"{label} returned a report",
-            )
-            no_dispatch(label)
+    for mode in (["--dry-run"], ["--run-id", "refused"]):
+        require(
+            not invoke("consumer alone cannot reuse missing bytes",
+                       [*linked("consumer"), *mode], code=2,
+                       error="RERUN_MISSING_PREREQUISITE"),
+            "missing bytes refusal returned a report",
+        )
+        no_dispatch("missing bytes refusal")
+    target = cwd / "target.sqlite"
+    old_form = [flow, "rerun", source, "--from-db", store.db, "--artifact-root", cas,
+                "--task", "producer", "--task", "consumer"]
+    for mode in (["--dry-run"], ["--db", target]):
+        require(
+            not invoke("old recompute form names the linked command", [*old_form, *mode],
+                       code=2, error=f"--parent {PARENT} --from producer --from consumer"),
+            "old recompute form returned a report",
+        )
+        require(not list(cwd.glob(f"{target.name}*")), "old form created a target")
+        no_dispatch("old recompute form")
 
-    if held:
-        refuse("selected held consumer cannot be repeated", SELECTED)
-        return
-    refuse("consumer alone cannot reuse missing bytes", ["consumer"])
-    refuse(
-        "upstream completion cannot repeat an accepted producer",
-        ["consumer"],
-        "--include-upstream",
+    actions = {"producer": ("run", "selected"), "consumer": ("run", "selected"),
+               "gate": ("bind", "reused")}
+    dry = check_decision(
+        json.loads(invoke("preview explicit recomputation",
+                          [*linked("producer", "consumer"), "--dry-run"])),
+        revision, receipts, actions,
     )
-
-    dry = json.loads(
-        invoke("preview explicit recomputation", [*select(SELECTED), "--dry-run"])
+    # Upstream expansion re-executes a predecessor whose bytes are gone.
+    upstream = check_decision(
+        json.loads(invoke("preview upstream recomputation",
+                          [*linked("consumer", flags=["--upstream"]), "--dry-run"])),
+        revision, receipts, {**actions, "producer": ("run", "upstream")},
     )
-    lineage = dry["rerun"].copy()
-    recomputed = {"producer": {**receipts["producer"], "artifact": old_ref}}
-    require(
-        lineage.pop("recomputed", None) == recomputed,
-        f"dry-run did not pin the original producer receipt and artifact: {dry!r}",
-    )
-    check_plan(
-        {**dry, "rerun": lineage},
-        identity,
-        revision,
-        SELECTED,
-        {"consumer": {"gate": receipts["gate"]}},
-    )
+    require(upstream["counts"] == dry["counts"], "upstream expansion chose other tasks")
     no_dispatch("recomputation dry-run")
 
-    executed = json.loads(
-        invoke("execute explicit recomputation", [*select(SELECTED), "--db", target])
-    )
-    tasks_report = executed.copy()
+    reply = json.loads(invoke("execute explicit recomputation",
+                              [*linked("producer", "consumer"), "--run-id", "target"]))
+    require(reply["dry_run"] is False and reply["decision"] == dry,
+            "execution took another decision than its plan")
+    executed = check_engine_run(reply["report"], {
+        "producer": ("succeeded", NO_VALUE), "gate": ("succeeded", False),
+        "consumer": ("succeeded", consumed(ENGINE_NEW)),
+    })
+    new = executed["tasks"]["producer"]["outputs"]["return"]
+    new_digest = new["digest"].removeprefix("sha256:")
+    new_blob = cas / "sha256" / new_digest[:2] / new_digest[2:]
     require(
-        tasks_report.pop("rerun") == dry["rerun"],
-        "execution changed the dry-run lineage",
+        new["digest"] != output["digest"] and new["store"] == output["store"]
+        and new_blob.is_file() and not old_blob.exists(),
+        "wrong recomputed store object",
     )
-    new_ref, new_rel = check_artifact(
-        tasks_report,
-        NEW,
-        {"consumer": ("succeeded", int.from_bytes(b"\x01" + NEW, "big"))},
-        workspace=old_ref["workspace_id"],
-    )
-    new_blob = cas / new_rel
-    require(
-        new_ref != old_ref and new_blob.read_bytes() == NEW,
-        "wrong recomputed CAS object",
-    )
-    require(
-        set(cas.rglob("*")) == cas_entries | {new_blob},
-        "recomputation wrote other CAS entries",
-    )
+    require(set(cas.rglob("*")) - cas_entries <= {new_blob, new_blob.parent},
+            "recomputation wrote other store entries")
     effects.update(producer=2, consumer=2)
     check_effects(cwd, effects)
-    target_id, target_run, target_revision, new_receipts = facts(target)
+    _, fresh = check_linked_facts(store, "target", identity, revision, receipts,
+                                  ["producer", "consumer"], ["gate"])
     require(
-        target_id["namespace"] == identity["namespace"]
-        and target_id["incarnation"] != identity["incarnation"]
-        and target_run == run_id
-        and target_revision == lineage["revision"],
-        "recomputation did not create a fresh linked revision",
+        all(fresh["producer"][pin] != receipts["producer"][pin] for pin in ("commit", "outcome")),
+        "target did not accept a fresh producer receipt",
     )
-    require(
-        new_receipts.keys() == set(SELECTED)
-        and all(
-            new_receipts["producer"][pin] != receipts["producer"][pin]
-            for pin in ("commit", "outcome")
-        ),
-        "target did not accept a fresh producer receipt and consumer result",
-    )
-    unchanged_parent("recomputation")
+    require(store.facts(PARENT)[2] == receipts, "recomputation changed the parent")
 
-    target_snapshot = db_snapshot(target, ignore_empty_wal=True)
+    after = store.snapshot()
     source.unlink()
     producer_input.unlink()
     cas.rename(cwd / "unavailable-cas")
-    for db, expected in ((parent, original), (target, executed)):
-        inspected = invoke(
-            "source-free and CAS-free inspect", [flow, "inspect", "--db", db]
-        )
-        require(
-            json.loads(inspected) == expected,
-            f"passive inspect changed accepted history for {db.name}",
-        )
-    require(not cas.exists(), "passive inspect recreated the CAS")
-    require(
-        db_snapshot(target, ignore_empty_wal=True) == target_snapshot,
-        "inspect wrote to the target",
-    )
-    unchanged_parent("passive inspect")
+    for run_id, expected in ((PARENT, original), ("target", executed)):
+        inspected = invoke("source-free and store-free inspect",
+                           [flow, "inspect", *store.storage, "--run-id", run_id])
+        require(json.loads(inspected) == expected,
+                f"passive inspect changed accepted history for {run_id}")
+    require(not cas.exists(), "passive inspect recreated the store")
+    require(store.snapshot() == after, "inspect wrote the deployment")
     check_effects(cwd, effects)
 
 
@@ -253,7 +245,7 @@ def main():
                 "LANG": "C.UTF-8",
             }
             flow, _ = install(root, wheel, env)
-            check_journey(root, flow, env, held=True)
+            check_journey(root, flow, env, lost=True)
             check_journey(root, flow, env)
     except (
         AssertionError,

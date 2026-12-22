@@ -12,6 +12,19 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     };
     let task = task.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
     let attempt = attempt.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
+    if selector != "--postgres" {
+        crate::private_operator_config::validate_private_database(
+            Path::new(selector),
+            rustix::process::geteuid().as_raw(),
+        )
+        .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    }
+    // An execution-engine deployment is read from its outcomes and edges.
+    if let Some(ancestry) =
+        crate::runner::engine_upstream(selector, task, attempt).map_err(Error)?
+    {
+        return Ok(ancestry);
+    }
     let ancestry = if selector == "--postgres" {
         let mut client = crate::runner::connect_catalog_postgres()
             .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;

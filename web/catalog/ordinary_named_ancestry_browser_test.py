@@ -1,641 +1,324 @@
-"""Publish exact named-output ancestry and browse it over static GETs."""
+"""Read exact named-output ancestry of engine runs and browse it over static GETs.
+
+Usage: CATALOG_BROWSER_PYTHON -B web/catalog/ordinary_named_ancestry_browser_test.py WHEEL
+       [--postgres] [--linked | --inactive-linked | --passive-copy]
+
+The exact wheel runs named producer/consumer pairs and fanouts (Python and
+YAML, JSON and mixed codecs) on the execution engine, in SQLite files or
+dedicated PostgreSQL 16.4 databases. For each accepted consumer,
+`flow catalog upstream` returns its exact supplied DATA ancestry: the
+accepted producer and consumer outcomes and the producer slot each edge
+reads, computed here independently from the engine's own rows. `--linked`
+adds a linked rerun of the consumer, whose reused producer names the run it
+is bound from; `--inactive-linked` reads it from a deactivated deployment (on
+SQLite, its `flow restore copy`); `--passive-copy` reads a deactivated
+PostgreSQL deployment through a SELECT-only reader. `flow catalog
+export-workspace` (or `export-workspace-postgres`) seals every deployment
+into one rustflow.read/2 generation; with the sources, stores and server
+offline, Chromium on a plain GET-only server opens each run and each
+consumer's named inputs.
+"""
 
 import argparse
-from contextlib import closing
-import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import sys
 import tempfile
 from pathlib import Path
 
-from ordinary_ancestry_browser_test import (
-    HEAD, READER, TABLES, UNAVAILABLE, browse, grant_reader, member, provision_reader,
-)
+from playwright.sync_api import expect, sync_playwright
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
-from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_fanout import fanout_sources, legacy_check as check_fanout_recovery
-from ordinary_named_outputs import authoring_sources, native
-from recovery_support import mutate_copy
-from ordinary_postgres_named_json import (
-    NamedCase, check_exact_resume, check_fanout,
-)
-from ordinary_postgres_named_recovery import recover
-from ordinary_recovery import copy_postgres
-from ordinary_rerun import check_effects, install
-from postgres_preview import Journey
-from preview_matrix import POSTGRES_IMAGE
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "tests" / "installed"))
+sys.path.insert(0, str(HERE.parent / "app" / "tests"))
+import browser_test  # noqa: E402
+from local_preview import ROOT, require  # noqa: E402
+from ordinary_named_fanout import fanout_sources  # noqa: E402
+from ordinary_named_outputs import authoring_sources  # noqa: E402
+from ordinary_named_upstream import expected_ancestry  # noqa: E402
+from ordinary_rerun import EngineStore, check_effects, engine_rerun, install  # noqa: E402
+from postgres_preview import Journey  # noqa: E402
+from preview_matrix import POSTGRES_IMAGE  # noqa: E402
+from read_model import Export  # noqa: E402
 
-RUN = "local-preview-v1"
-
-
-def check(root, flow, env, *, yaml, fanout, mixed):
-    private = root / "private"
-    private.mkdir(parents=True, mode=0o700)
-    cas = private / "cas"
-    cas.mkdir(mode=0o700)
-    source, manifest, db = (private / name for name in ("tasks.py", "dag.yaml", "run.sqlite"))
-    sources = fanout_sources if fanout else authoring_sources
-    implementation, decorated, manifest_text = sources(mixed=mixed)
-    source.write_text(implementation if yaml else decorated, encoding="utf-8")
-    if yaml:
-        manifest.write_text(manifest_text, encoding="utf-8")
-    store = ["--db", db, "--artifact-root", cas]
-    authoring = [source, "--yaml", manifest] if yaml else [source]
-    (private / "mode").write_text("ok", encoding="utf-8")
-    command("accept producer only", [flow, "run", *authoring, *store, "--max-attempts", "1"],
-            private, env, code=1)
-    producer, = native(db)
-    assert producer[:1] == ("producer",) and producer[2:] == (1, 1, None)
-    (private / "mode").unlink()
-    command("resume named consumers", [flow, "resume", *authoring, *store, "--workers", "2"], private, env)
-    consumers = {"consumer": ("value", "right")}
-    if fanout:
-        consumers["a_left"] = ("label", "left")
-    check_effects(private, dict.fromkeys(("producer", *consumers), 1))
-    receipts = {row[0]: row for row in native(db)}
-    assert receipts.pop("producer") == producer and receipts.keys() == consumers.keys()
-    source.unlink()
-    if yaml:
-        manifest.unlink()
-    cas.rename(private / "offline-cas")
-    before = db_snapshot(db, ignore_empty_wal=True)
-    missing = private / "no-seal.sqlite"
-    mutate_copy(db, missing, "UPDATE deployment SET ordinary_input_bindings=NULL, ordinary_inputs_sealed=0",
-                trigger="ordinary_input_bindings_immutable")
-    missing.chmod(0o600)
-
-    published = []
-    for task, (parameter, slot) in consumers.items():
-        _, commit, succeeded, named_bundle, named_input = receipts[task]
-        assert succeeded == 1 and named_bundle == 0
-        link = json.loads(named_input)
-        exact = link["consumer"]
-        upstream = link["producer"]["completion"]
-        assert exact["commit"] == commit and upstream["commit"] == producer[1]
-        attempt = exact["fence"]["attempt"]
-        trace = json.loads(command("read exact ordinary ancestry",
-                                   [flow, "catalog", "upstream", db, task, attempt],
-                                   private, env))["ancestry"]
-        assert trace["edges"] == [{"consumer": task, "input": parameter, "upstream": "producer",
-                                   "upstream_slot": slot}]
-        assert trace["root"] == exact["fence"]["invocation"]
-        assert trace["nodes"] == [
-            dict(task=completion["fence"]["invocation"]["task"], attempt=completion["fence"]["attempt"],
-                 commit=completion["commit"], outcome=completion["outcome"], control_only=[])
-            for completion in (exact, upstream)
-        ]
-        document_root = root / task
-        destination = document_root / "catalog"
-        destination.mkdir(parents=True)
-        args = [flow, "catalog", "export-sqlite", db, destination]
-        pins = ["--ancestry", trace["root"]["revision"], task, attempt]
-        result = json.loads(command("publish exact named ancestry", [*args, RUN, *pins], private, env))
-        head = (destination / HEAD).read_bytes()
-        cut = json.loads(head)
-        assert cut["native"] == result["native"] and cut["generation"] == result["generation"]
-        assert cut["observation"] is None and cut["archives"] == [] and cut["indexes"]["asset"] == []
-        assert (destination / "generations" / cut["generation"] / "root.json").read_bytes() == head
-        index, = cut["indexes"]["run"]
-        row, = member(destination, index["ref"])
-        detail = member(destination, row["detail"])
-        assert detail["ordinary_ancestry"] == trace and detail["lineage"] is None
-        sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
-
-        def refuse(label, argv):
-            assert not command(label, argv, private, env, code=2)
-            assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
-
-        crossed = next((json.loads(row[-1])["consumer"]["fence"]["attempt"]
-                        for name, row in receipts.items() if name != task), upstream["fence"]["attempt"])
-        for wrong in (crossed, "missing-attempt"):
-            refuse("wrong accepted attempt", [*args, RUN, *pins[:-1], wrong])
-        refuse("wrong run", [*args, "missing-run", *pins])
-        refuse("wrong revision", [*args, RUN, pins[0], "sha256:" + "0" * 64, task, attempt])
-        refuse("wrong task", [*args, RUN, *pins[:2], "no-task", attempt])
-        refuse("producer has no consumer binding",
-               [*args, RUN, *pins[:2], "producer", upstream["fence"]["attempt"]])
-        refuse("missing sealed binding",
-               [flow, "catalog", "export-sqlite", missing, destination, RUN, *pins])
-        for extra in (["unused:asset"], ["--invocations", "rev/task"], ["--observation", "a", "b", "c"],
-                      ["--supplied-inputs", "asset", "materialization", "commit"], pins):
-            refuse("mixed or duplicate mode", [*args, RUN, *extra, *pins])
-        refuse("literal option injection", [*args, RUN, "--", *pins])
-
-        published.append((document_root, trace, cut, (index["ref"]["path"], row["detail"]["path"]),
-                          f"producer (slot {slot}) → {task} ({parameter})"))
-    assert len({cut["native"]["read_cut"] for _, _, cut, _, _ in published}) == len(consumers)
-    assert db_snapshot(db, ignore_empty_wal=True) == before
-    # Remove the retained private workspace from its original locator before starting static HTTP.
-    private.rename(root / "offline")
-    for directory, trace, cut, pages, label in published:
-        browse(directory, trace, cut, pages, edge_labels=(label,))
+READER = "stopped_ancestry_reader"
+PARENT = "parent"
+LINKED = "linked"
+# Each consumer and the producer slot it reads.
+CONSUMERS = {"consumer": ("value", "right"), "a_left": ("label", "left")}
 
 
-def postgres_receipts(case, task, parameter, slot):
-    rows = {row[0]: row for row in (line.split("|") for line in case.receipts())}
-    namespace, run_incarnation = case.journey.sql(
-        case.pg, "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE singleton",
-    ).strip().split("|")
-    nodes = []
-    for name in (task, "producer"):
-        _, commit, success, named, _, _, run, revision, attempt, epoch, _, incarnation, outcome = rows[name]
-        assert success == epoch == "1" and incarnation == run_incarnation
-        assert named == ("1" if name == "producer" else "0")
-        if name == task:
-            root = dict(run=run, revision=revision, task=task)
-        else:
-            assert (run, revision) == (root["run"], root["revision"])
-        nodes.append(dict(task=name, attempt=attempt, commit=commit, outcome=outcome, control_only=[]))
-    return dict(
-        deployment=dict(namespace=namespace, incarnation=run_incarnation), root=root, nodes=nodes,
-        edges=[dict(consumer=task, input=parameter, upstream="producer", upstream_slot=slot)],
-    )
+class Case:
+    """One engine deployment holding one named DAG."""
+
+    def __init__(self, root, flow, env, name, *, yaml, fanout, mixed=False, postgres=None):
+        self.name, self.yaml, self.fanout, self.mixed = name, yaml, fanout, mixed
+        self.cwd = root / name
+        self.cwd.mkdir(mode=0o700)
+        self.flow = flow
+        self.cas = self.cwd / "cas"
+        self.cas.mkdir(mode=0o700)
+        self.store = EngineStore(self.cwd, env, postgres=postgres, name=name,
+                                 path=self.cwd / "run.sqlite")
+        sources = fanout_sources if fanout else authoring_sources
+        implementation, decorated, manifest = sources(mixed=mixed)
+        self.source = self.cwd / "tasks.py"
+        self.source.write_text(implementation if yaml else decorated, encoding="utf-8")
+        self.manifest = self.cwd / "dag.yaml" if yaml else None
+        if yaml:
+            self.manifest.write_text(manifest, encoding="utf-8")
+        self.authoring = [self.source, *(["--yaml", self.manifest] if yaml else [])]
+        self.trust = ["--trust-codecs"] if mixed else []
+        self.consumers = [task for task in CONSUMERS if fanout or task == "consumer"]
+        self.runs = [PARENT]
+
+    def invoke(self, label, *args, code=0, error=None):
+        out = self.store.invoke(label, [self.flow, *args], code=code, error=error)
+        if code == 2:
+            require(not out, f"{label} emitted a partial result")
+            return None
+        return json.loads(out)
+
+    def execute(self, *, linked):
+        storage = [*self.store.storage, "--artifact-root", self.cas, *self.trust]
+        (self.cwd / "mode").write_text("ok", encoding="utf-8")
+        self.invoke("accept the producer only", "run", *self.authoring, *storage,
+                    "--run-id", PARENT, "--max-attempts", "1", code=1)
+        (self.cwd / "mode").unlink()  # An accidental producer repeat now fails.
+        report = self.invoke("resume the named consumers", "resume", *self.authoring, *storage,
+                             "--run-id", PARENT, "--workers", "2")
+        require(report["state"] == "succeeded", f"{self.name}: named run did not finish")
+        if linked:
+            reply = json.loads(self.store.invoke("linked consumer rerun", [
+                *engine_rerun(self.flow, self.source, self.store, "consumer", parent=PARENT,
+                              yaml=self.manifest),
+                "--artifact-root", self.cas, "--run-id", LINKED,
+            ]))
+            require(reply["report"]["state"] == "succeeded", f"{self.name}: linked rerun failed")
+            self.runs.append(LINKED)
+        effects = {"producer": 1, "consumer": len(self.runs)}
+        if self.fanout:
+            effects["a_left"] = 1
+        check_effects(self.cwd, effects)
+
+    def deactivate(self):
+        status = self.invoke("deployment authority", "restore", "status", *self.store.storage)
+        inactive = self.invoke("deactivate the settled deployment", "restore", "deactivate",
+                               *self.store.storage, "--expect-incarnation", status["incarnation"])
+        require(inactive == {**status, "active": False}, "deployment was not fenced")
+        return status["incarnation"]
+
+    def copy(self, incarnation):
+        """A passive SQLite copy of the inactive deployment; reads use it."""
+        target = self.cwd / "copy.sqlite"
+        self.invoke("passive copy", "restore", "copy", *self.store.storage, "--target-db", target,
+                    "--expect-incarnation", incarnation)
+        target.chmod(0o600)
+        self.store = EngineStore(self.cwd, self.store.env, path=target)
+
+    def ancestry(self):
+        """Every consumer's exact ancestry in every run, read source- and
+        store-free, against the expectation from the engine's rows."""
+        target = ["--postgres"] if self.store.postgres else [self.store.db]
+        before = self.store.snapshot()
+        traces = []
+        for run in self.runs:
+            for task in self.consumers:
+                if run == LINKED and task != "consumer":
+                    continue  # Bound, not re-executed: no attempt of its own.
+                [(attempt,)] = self.store.rows(
+                    "attempt", "acceptance", "run = ? AND task = ? AND status = 'succeeded'",
+                    run, task)
+                expected = expected_ancestry(self.store, run, task)
+                trace = self.invoke(f"{run}/{task} ancestry", "catalog", "upstream", *target,
+                                    task, attempt)
+                require(trace == expected, f"{self.name} {run}/{task}: ancestry {trace}")
+                traces.append((run, task, trace["ancestry"]))
+                # Another task's attempt is not this task's ancestry.
+                self.invoke("crossed attempt", "catalog", "upstream", *target, "producer", attempt,
+                            code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE")
+        require(self.store.snapshot() == before, f"{self.name}: ancestry read wrote the deployment")
+        return traces
+
+    def offline(self):
+        for path in (self.source, self.manifest):
+            if path is not None:
+                path.unlink()
+        self.cas.rename(self.cwd / "cas-offline")
 
 
-def damage_named_databases(journey, source):
-    marker = "flow_native_v1.local_preview_v1"
-    changes = {
-        "named_missing": f"UPDATE {marker} SET ordinary_input_bindings = NULL, ordinary_inputs_sealed = false",
-        "named_crossed": f"""UPDATE {marker} SET ordinary_input_bindings = convert_to(
-            replace(convert_from(ordinary_input_bindings, 'UTF8'), '"slot":"right"', '"slot":"left"'),
-            'UTF8')""",
-    }
-    for db, change in changes.items():
-        journey.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {source}")
-        journey.sql(db, f"""
-            ALTER TABLE {marker} DISABLE TRIGGER ordinary_inputs_immutable;
-            {change};
-            ALTER TABLE {marker} ENABLE TRIGGER ordinary_inputs_immutable
-        """)
-    missing_receipt = "named_no_outbox"
-    journey.sql("postgres", f"CREATE DATABASE {missing_receipt} TEMPLATE {source}")
-    journey.sql(missing_receipt, """
-        DELETE FROM flow_native_v1.outcome_outbox
-        WHERE commit_id = (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'producer')
-    """)
-    return (*changes, missing_receipt)
-
-
-def check_postgres(root, wheel):
-    journey = Journey(root, shutil.which("docker") or "docker")
-    journey.install(wheel)
-    published = []
-    with journey.server(POSTGRES_IMAGE, expected_major=16):
-        pairs = [NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)]
-        for case in pairs:
-            check_exact_resume(case)
-        fanouts = []
-        for yaml in (False, True):
-            case = NamedCase(journey, f"fanout_{'yaml' if yaml else 'python'}", yaml=yaml, fanout=True)
-            check_fanout(case, yaml=yaml)
-            fanouts.append(case)
-        damaged = damage_named_databases(journey, pairs[0].pg)
-        uid = provision_reader(journey, (*(case.pg for case in (*pairs, *fanouts)), *damaged),
-                               tables=(*TABLES, "source_capture"))
-        for case in (*pairs, *fanouts):
-            published.append(publish_postgres(case, uid, damaged if case is pairs[0] else (),
-                                              task="consumer", parameter="value", slot="right"))
-        for case in fanouts:
-            published.append(publish_postgres(case, uid, (), task="a_left", parameter="label", slot="left"))
-    journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
-    for directory, trace, cut, pages, label in published:
-        browse(directory, trace, cut, pages, edge_labels=(label,))
-
-
-def publish_postgres(case, uid, damaged, *, task, parameter, slot):
-    journey = case.journey
-    expected = postgres_receipts(case, task, parameter, slot)
-    consumer, producer = expected["nodes"]
-    anchor = dict(expected["root"], attempt=consumer["attempt"])
-    deployment = expected["deployment"]
-    profile = dict(
-        version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
-        database=case.pg, reader_role=READER, namespace=deployment["namespace"],
-        deployment_incarnation=deployment["incarnation"], run=RUN, assets=[], ordinary_ancestry=anchor,
-    )
-    profile_path = case.cwd / "export.json"
-    profile_path.touch(mode=0o600)
-    directory = journey.root / f"published-{case.pg}-{task}"
-    destination = directory / "catalog"
-    destination.mkdir(parents=True, mode=0o700)
-
-    def export(selection, error=None):
-        profile_path.write_text(json.dumps(selection), encoding="utf-8")
-        return case.cli("publish named ancestry", "catalog", "export-postgres", profile_path, destination,
-                        code=0 if error is None else 2, error=error)
-
-    before = {db: journey.snapshot(db) for db in (case.pg, *damaged)}
-    trace = json.loads(case.cli("exact named ancestry", "catalog", "upstream", "--postgres",
-                                task, consumer["attempt"]))["ancestry"]
-    assert trace == expected
-    cut, pages = published_cut(destination, trace, json.loads(export(profile)))
-    sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
-
-    def refuse(selection, error=UNAVAILABLE):
-        assert not export(selection, error)
-        assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
-
-    for pin in (
-        dict(anchor, run="missing-run"),
-        dict(anchor, revision="sha256:" + "0" * 64),
-        dict(anchor, task="missing-task"),
-        dict(anchor, attempt="missing-attempt"),
-        dict(anchor, attempt=producer["attempt"]),
-        dict(anchor, task="producer", attempt=producer["attempt"]),
-    ):
-        refuse(dict(profile, ordinary_ancestry=pin))
-    for db in damaged:
-        refuse(dict(profile, database=db))
-        assert not journey.command(
-            "damaged retained ancestry", [journey.flow, "catalog", "upstream", "--postgres",
-                                          task, consumer["attempt"]],
-            env=journey.flow_env(db), code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE",
-        )
-    assert not case.cli("crossed named ancestry", "catalog", "upstream", "--postgres",
-                        task, producer["attempt"], code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE")
-    refuse(dict(profile, ordinary_ancestry=expected["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
-    refuse(dict(profile, invocations=[expected["root"]]))
-    assert {db: journey.snapshot(db) for db in before} == before
-    return directory, trace, cut, pages, f"producer (slot {slot}) → {task} ({parameter})"
-
-
-def published_cut(destination, trace, result):
-    head = (destination / HEAD).read_bytes()
-    cut = json.loads(head)
-    assert cut["native"] == result["native"] and cut["generation"] == result["generation"]
-    assert cut["native"]["incarnation"] == trace["deployment"]["incarnation"]
-    assert cut["native"]["workspace"] == trace["deployment"]["namespace"]
-    assert cut["observation"] is None and cut["archives"] == [] and cut["indexes"]["asset"] == []
-    assert (destination / "generations" / cut["generation"] / "root.json").read_bytes() == head
-    index, = cut["indexes"]["run"]
-    row, = member(destination, index["ref"])
-    detail = member(destination, row["detail"])
-    assert detail["ordinary_ancestry"] == trace and detail["lineage"] is None
-    return cut, (index["ref"]["path"], row["detail"]["path"])
-
-
-def linked_cut(destination, trace, result, backend):
-    cut, pages = published_cut(destination, trace, result)
-    index, = cut["indexes"]["run"]
-    row, = member(destination, index["ref"])
-    detail = member(destination, row["detail"])
-    node, = trace["nodes"]
-    anchor = trace["root"]
-    assert detail["attempts"] == [{"id": node["attempt"], "status": "accepted success (task a_left)"}]
-    receipts = [[anchor["revision"], anchor["task"], node["commit"], node["outcome"], "Succeeded"]]
-    selection = [f"rustflow.{backend}-accepted-catalog/1", trace["deployment"], detail, receipts, [], []]
-    encoded = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
-    assert cut["native"]["read_cut"] == hashlib.sha256(encoded).hexdigest()
-    return cut, pages
-
-
-def check_linked(root, flow, python, env, *, yaml, inactive):
-    private = root / "private"
-    destination = root / "catalog"
-    destination.mkdir(parents=True)
-    published = []
-
-    def inspect_linked(target, trace, producer, failure):
-        def retained(completion):
-            fence = completion["fence"]
-            return {key: fence[key] for key in ("invocation", "deployment", "attempt", "epoch")} | {
-                key: completion[key] for key in ("commit", "outcome")
-            }
-
-        assert producer["status"] == "Succeeded" and failure["status"] == "Failed"
-        parent = trace["parent"]
-        assert parent["nodes"] == [retained(producer)] and parent["original_failure"] == retained(failure)
-        assert parent["deployment"] == producer["fence"]["deployment"] == failure["fence"]["deployment"]
-        assert parent["revision"] == producer["fence"]["invocation"]["revision"]
-        assert parent["deployment"]["incarnation"] != trace["deployment"]["incarnation"]
-        anchor = trace["root"]
-        assert parent["revision"] != anchor["revision"]
-        node, = trace["nodes"]
-        pins = [RUN, "--ancestry", anchor["revision"], anchor["task"], node["attempt"]]
-        mode = ()
-        if inactive:
-            assert all(not (private / name).exists() for name in ("run.sqlite", "linked.sqlite", "cas"))
-            mode = ("--inactive-linked-incarnation", trace["deployment"]["incarnation"])
-            trace = dict(trace, inactive_linked=True)
-        before = db_snapshot(target, ignore_empty_wal=True)
-
-        def export(db, selection, *, code=0):
-            return command("publish selected linked ancestry",
-                           [flow, "catalog", "export-sqlite", db, destination, *selection],
-                           private, env, code=code)
-
-        cut, pages = linked_cut(destination, trace, json.loads(export(target, [*pins, *mode])), "sqlite")
-        sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
-
-        def refuse(db, selection, selected_mode=mode):
-            assert not export(db, [*selection, *selected_mode], code=2)
-            assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
-            assert json.loads((destination / HEAD).read_bytes())["native"] == cut["native"]
-
-        for receipt in (producer, failure):
-            refuse(target, [*pins[:-1], receipt["fence"]["attempt"]])
-        refuse(target, [*pins[:2], parent["revision"], *pins[3:]])
-        refuse(target, [*pins[:-2], "producer", pins[-1]])
-        refuse(target, [*pins[:-1], "missing-attempt"])
-        for name, sql, trigger in (
-            ("missing-link", "DELETE FROM preview_rerun_link", "preview_linked_object_no_delete"),
-            ("crossed-slot", """UPDATE preview_rerun_link SET plan = CAST(
-                replace(CAST(plan AS TEXT), '"slot":"left"', '"slot":"right"') AS BLOB)""",
-             "preview_linked_object_no_update"),
-            ("missing-failure", """UPDATE preview_rerun_link SET plan = CAST(
-                json_remove(CAST(plan AS TEXT), '$.named_input.failed_consumer') AS BLOB)""",
-             "preview_linked_object_no_update"),
-        ):
-            damaged = private / f"{name}.sqlite"
-            mutate_copy(target, damaged, sql, trigger=trigger)
-            damaged.chmod(0o600)
-            if name != "missing-link":
-                # Keep the manifest marker coherent so refusal reaches the proof.
-                with closing(sqlite3.connect(damaged)) as db, db:
-                    plan, = db.execute("SELECT plan FROM preview_rerun_link").fetchone()
-                    marker = "sha256:" + hashlib.sha256(plan).hexdigest()
-                    db.execute("UPDATE deployment SET preview_rerun_digest = ?", (marker,))
-            refuse(damaged, pins)
-        if inactive:
-            refuse(target, pins, ())
-            refuse(target, pins, (mode[0], parent["deployment"]["incarnation"]))
-            refuse(target, [*pins, "--invocations", f"{anchor['revision']}/{anchor['task']}"])
-            for name, sql in (
-                ("damaged-bundle", "UPDATE accepted SET bundle = x'00'"),
-                ("unexpected-history", "INSERT INTO deployment_history VALUES (2, 'extra-origin', 0)"),
-                ("active-target", "UPDATE deployment SET active = 1"),
-            ):
-                damaged = private / f"catalog-{name}.sqlite"
-                mutate_copy(target, damaged, sql)
-                damaged.chmod(0o600)
-                refuse(damaged, pins)
-            target.chmod(0o620)
-            try:
-                refuse(target, pins)
-            finally:
-                target.chmod(0o600)
-        assert db_snapshot(target, ignore_empty_wal=True) == before
-        published.append((trace, cut, pages))
-
-    check_fanout_recovery(private, flow, python, env, yaml=yaml, mode="missing",
-                          inspect_linked=inspect_linked, inactive_linked=inactive)
-    private.rename(root.with_name(root.name + "-offline"))
-    (trace, cut, pages), = published
-    browse(root, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
-
-
-def check_linked_postgres(root, wheel, *, inactive=False):
-    journey = Journey(root, shutil.which("docker") or "docker")
-    journey.install(wheel)
-    published = []
-    with journey.server(POSTGRES_IMAGE, expected_major=16):
-        uid = provision_reader(journey, ())
-        for yaml in (False, True):
-            case = NamedCase(journey, "linked_yaml" if yaml else "linked_python", yaml=yaml, fanout=True)
-
-            def inspect_linked(case, target, ancestry, rows):
-                published.append(publish_linked_postgres(case, target, ancestry, rows, uid, inactive=inactive))
-
-            check_fanout(case, yaml=yaml, bad_slot="left", inspect_linked=inspect_linked,
-                         inactive_linked=inactive)
-    journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
-    for directory, trace, cut, pages in published:
-        browse(directory, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
-
-
-def publish_linked_postgres(case, target, trace, rows, uid, *, inactive):
-    pg = case.journey
-    assert not case.cas.exists()
-    assert pg.sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname = '{case.pg}'").strip() == "f"
-    if inactive:
-        original = f"{case.pg}_linked"
-        assert pg.sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname = '{original}'").strip() == "f"
-        trace = dict(trace, inactive_linked=True)
-    namespace, incarnation = pg.sql(
-        target, "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE singleton",
-    ).strip().split("|")
-    deployment = dict(namespace=namespace, incarnation=incarnation)
-
-    def retained(row, succeeded):
-        task, commit, success, _, _, _, run, revision, attempt, epoch, _, origin, outcome = row
-        assert success == succeeded and epoch == "1"
-        return dict(invocation=dict(run=run, revision=revision, task=task),
-                    deployment=dict(namespace=namespace, incarnation=origin),
-                    attempt=attempt, epoch=1, commit=commit, outcome=outcome)
-
-    target_row, = case.receipts(target)
-    fresh = retained(target_row.split("|"), "1")
-    producer, failure = retained(rows["producer"], "1"), retained(rows["a_left"], "0")
-    assert fresh["deployment"] == deployment and trace["deployment"] == deployment
-    assert trace["root"] == fresh["invocation"]
-    assert trace["nodes"] == [{
-        **{k: fresh[k] for k in ("deployment", "attempt", "commit", "outcome")},
-        "task": "a_left", "control_only": [],
-    }]
-    assert trace["parent"] == dict(deployment=producer["deployment"],
-                                  revision=producer["invocation"]["revision"], nodes=[producer],
-                                  original_failure=failure)
-
-    link = "flow_native_v1.preview_rerun_link"
-    damage = {
-        "crossed": f"""UPDATE {link} SET plan = convert_to(
-            replace(convert_from(plan, 'UTF8'), '"slot":"left"', '"slot":"right"'), 'UTF8')""",
-        "missing": f"DELETE FROM {link}",
-        "inactive": "UPDATE flow_native_v1.deployment SET active = false",
-    }
-    if inactive:
-        damage.pop("inactive")
-        damage.update(
-            activated="UPDATE flow_native_v1.deployment SET active = true",
-            bad_bundle="UPDATE flow_native_v1.acceptance SET bundle = decode('00', 'hex')",
-            extra_origin="INSERT INTO flow_native_v1.deployment_incarnation VALUES ('extra-origin')",
-        )
-    copies = [f"{target}_{name}" for name in damage]
-    for db, sql in zip(copies, damage.values(), strict=True):
-        pg.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {target}")
-        pg.sql(db, sql)
-    tables = None if inactive else (*TABLES, "preview_rerun_link", "deployment_incarnation")
-    grant_reader(pg, (target, *copies), tables=tables)
-    anchor = dict(fresh["invocation"], attempt=fresh["attempt"])
-    if inactive:
-        anchor["inactive_linked"] = True
-    profile = dict(
-        version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432, database=target,
-        reader_role=READER, namespace=namespace, deployment_incarnation=incarnation, run=RUN,
-        assets=[], ordinary_ancestry=anchor,
-    )
-    path = case.cwd / "linked-export.json"
-    path.touch(mode=0o600)
-    directory = pg.root / f"published-{target}"
-    destination = directory / "catalog"
-    destination.mkdir(parents=True, mode=0o700)
-
-    def export(selection, error=None):
-        path.write_text(json.dumps(selection), encoding="utf-8")
-        # The exporter receives only the reader profile, with no execution DSN.
-        return pg.command("publish linked PostgreSQL ancestry",
-                          [pg.flow, "catalog", "export-postgres", path, destination],
-                          cwd=case.cwd, code=2 if error else 0, error=error)
-
-    cut, pages = linked_cut(destination, trace, json.loads(export(profile)), "postgres")
-    sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
-
-    def refuse(selection, error=UNAVAILABLE):
-        assert not export(selection, error)
-        assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
-
-    for pin in (dict(anchor, attempt=producer["attempt"]), dict(anchor, attempt=failure["attempt"]),
-                dict(anchor, attempt="missing-attempt"), dict(anchor, revision=producer["invocation"]["revision"]),
-                dict(anchor, task="producer"), dict(anchor, receipt_origin_incarnation=producer["deployment"]["incarnation"])):
-        refuse(dict(profile, ordinary_ancestry=pin))
-    refuse(dict(profile, deployment_incarnation=producer["deployment"]["incarnation"]))
-    for db in copies:
-        refuse(dict(profile, database=db))
-    if inactive:
-        active_anchor = {key: value for key, value in anchor.items() if key != "inactive_linked"}
-        refuse(dict(profile, ordinary_ancestry=active_anchor))
-        refuse(dict(profile, ordinary_ancestry=dict(
-            active_anchor, receipt_origin_incarnation=producer["deployment"]["incarnation"])))
-        refuse(dict(profile, invocations=[trace["root"]]))
+def build(root, flow, env, *, linked, postgres=None):
+    if linked:
+        shapes = [(f"linked_{'yaml' if yaml else 'python'}", yaml, True, False)
+                  for yaml in (False, True)]
+    elif postgres:
+        shapes = [(f"{kind}_{'yaml' if yaml else 'python'}", yaml, kind == "fanout", False)
+                  for kind in ("pair", "fanout") for yaml in (False, True)]
     else:
-        refuse(dict(profile, database=copies[-1], ordinary_ancestry=dict(
-            anchor, receipt_origin_incarnation=producer["deployment"]["incarnation"])))
-    pg.sql(target, f"GRANT UPDATE ON {link} TO {READER}")
-    try:
-        refuse(profile, "CATALOG_SOURCE_FAILED")
-    finally:
-        pg.sql(target, f"REVOKE UPDATE ON {link} FROM {READER}")
-    pg.sql(target, f"REVOKE SELECT ON {link} FROM {READER}")
-    refuse(profile)
-    return directory, trace, cut, pages
+        shapes = [("pair_python", False, False, False), ("fanout_yaml", True, True, False),
+                  ("mixed_fanout_python", False, True, True), ("mixed_pair_yaml", True, False, True)]
+    cases = []
+    for name, yaml, fanout, mixed in shapes:
+        case = Case(root, flow, env, name, yaml=yaml, fanout=fanout, mixed=mixed, postgres=postgres)
+        case.execute(linked=linked)
+        cases.append(case)
+    return cases
 
 
-def check_passive_postgres(root, wheel):
-    journey = Journey(root, shutil.which("docker") or "docker")
-    journey.install(wheel)
-    published = []
-    with journey.server(POSTGRES_IMAGE, expected_major=16):
-        targets = []
-        for name, fanout in (("python_pair", False), ("yaml_fanout", True)):
-            case = NamedCase(journey, name, yaml=fanout, fanout=fanout)
-            report = case.report("run", *case.execution, "--workers", "2")
-            consumers = [("consumer", "value", "right")]
-            assert report["tasks"]["consumer"]["value"] == 42
-            if fanout:
-                consumers.append(("a_left", "label", "left"))
-                assert report["tasks"]["a_left"]["value"] == 17
-            traces = [postgres_receipts(case, *args) for args in consumers]
-            origin = traces[0]["deployment"]["incarnation"]
-            target = f"{case.pg}_copy"
-            recover(case, "deactivate", case.pg, origin)
-            journey.sql("postgres", f"CREATE DATABASE {target}")
-            copy_postgres(journey, case.pg, target)
-            journey.sql("postgres", f"ALTER DATABASE {case.pg} ALLOW_CONNECTIONS false")
-            if not fanout:
-                journey.sql("postgres", f"CREATE DATABASE unstaged_pair TEMPLATE {target}")
-            staged = recover(case, "copy", target, origin, cas=True)
-            copy = staged["incarnation"]
-            assert not staged["active"] and staged["source_incarnation"] == origin and copy != origin
-            assert recover(case, "validate", target, copy, cas=True)["incarnation"] == copy
-            # A settled stock named copy can be deliberately activated
-            # (ordinary_restore_activation.py); this one stays passive for the
-            # export below. A stale pin never activates it.
-            recover(case, "activate", target, "stale", cas=True, code=2)
-            assert recover(case, "status", target)["active"] is False
-            case.source.unlink()
-            case.manifest.unlink()
-            case.cas.rename(case.cwd / "offline-cas")
-            for trace in traces:
-                trace["receipt_origin"] = trace["deployment"]
-                trace["deployment"] = dict(trace["receipt_origin"], incarnation=copy)
-            targets.append((case, target, traces))
-
-        pair = targets[0][1]
-        damaged = damage_named_databases(journey, pair)
-        for db, sql in {
-            "named_ambiguous_origin": "INSERT INTO flow_native_v1.deployment_incarnation VALUES ('extra-origin')",
-            "named_active_copy": "UPDATE flow_native_v1.deployment SET active = true",
-        }.items():
-            journey.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {pair}")
-            journey.sql(db, sql)
-            damaged += (db,)
-        uid = provision_reader(journey, (*(target for _, target, _ in targets), *damaged, "unstaged_pair"),
-                               tables=None)
-        for case, target, traces in targets:
-            tested_databases = (target, *damaged, "unstaged_pair") if target == pair else (target,)
-            before = {db: journey.snapshot(db) for db in tested_databases}
-            for trace in traces:
-                published.append(publish_passive(case, target, uid, tested_databases[1:], trace))
-            assert {db: journey.snapshot(db) for db in before} == before
-            check_effects(case.cwd, dict.fromkeys(
-                ("producer", *(trace["root"]["task"] for trace in traces)), 1))
-    journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
-    for directory, trace, cut, pages, label in published:
-        browse(directory, trace, cut, pages, edge_labels=(label,))
+def check_export(catalog, reply, cases):
+    """The sealed generation holds every run, its tasks' states and each
+    consumer's named DATA input."""
+    ex = Export(catalog)
+    require(ex.root["generation"] == reply["generation"], "head names another generation")
+    cuts = {source["deployment"]["id"]: source for source in ex.data["cut"]["sources"]}
+    runs = {(run["deployment"]["id"], run["id"]): run for run in ex.collection("runs")}
+    for case in cases:
+        [(incarnation,)] = case.store.rows("incarnation", "deployment")
+        require(cuts[incarnation]["input_route"] == "ordinary_inputs", f"{case.name}: wrong input route")
+        for run in case.runs:
+            exported = runs[(incarnation, run)]
+            require(exported["status"] == "succeeded", f"{case.name}/{run}: {exported['status']}")
+            tasks = {i["task"]: i for i in ex.related(exported, "invocations")}
+            require(sorted(tasks) == sorted(["producer", *case.consumers])
+                    and all(i["status"] == "succeeded" for i in tasks.values()),
+                    f"{case.name}/{run}: wrong exported tasks")
+            for task in case.consumers:
+                parameter, _ = CONSUMERS[task]
+                node = ex.get("invocations", {"type": "invocation", "deployment": incarnation,
+                                              "run": run, "revision": tasks[task]["revision"],
+                                              "task": task})
+                edges = [(e["from"]["task"], e["evidence"]["parameter"]) for e in ex.related(node, "inputs")]
+                if run == LINKED:
+                    # The linked run binds its producer: the reused success
+                    # has no attempt here and its lineage is `catalog upstream`'s.
+                    require(edges == [] and tasks["producer"].get("accepted_attempt") is None,
+                            f"{case.name}/{run}/{task}: bound producer has run lineage: {edges}")
+                else:
+                    require(edges == [("producer", parameter)], f"{case.name}/{task}: inputs {edges}")
+    return ex
 
 
-def publish_passive(case, target, uid, damaged, trace):
-    journey = case.journey
-    copy, origin = trace["deployment"], trace["receipt_origin"]
-    consumer, producer = trace["nodes"]
-    task, attempt = consumer["task"], consumer["attempt"]
-    anchor = dict(trace["root"], attempt=attempt, receipt_origin_incarnation=origin["incarnation"])
-    profile = dict(
-        version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
-        database=target, reader_role=READER, namespace=copy["namespace"],
-        deployment_incarnation=copy["incarnation"], run=RUN, assets=[], ordinary_ancestry=anchor,
-    )
-    profile_path = case.cwd / "passive-export.json"
-    profile_path.touch(mode=0o600)
-    directory = journey.root / f"published-{target}-{task}"
-    destination = directory / "catalog"
-    destination.mkdir(parents=True, mode=0o700)
+def export_sqlite(root, flow, env, cases):
+    host = root / "http"
+    catalog = host / "catalog"
+    catalog.mkdir(parents=True, mode=0o700)
+    out = cases[0].store.invoke("export the workspace", [
+        flow, "catalog", "export-workspace", catalog, *(case.store.db for case in cases)])
+    return catalog, json.loads(out)
 
-    def read(operation, selection, *, error=None, selected_attempt=attempt):
-        profile_path.write_text(json.dumps(selection), encoding="utf-8")
-        args = ([profile_path, destination] if operation == "export-postgres"
-                else ["--postgres-profile", profile_path, task, selected_attempt])
-        # Do not provide the execution connection string to either operation.
-        return journey.command(operation, [journey.flow, "catalog", operation, *args],
-                               cwd=case.cwd, code=0 if error is None else 2, error=error)
 
-    assert json.loads(read("upstream", profile))["ancestry"] == trace
-    cut, pages = published_cut(destination, trace, json.loads(read("export-postgres", profile)))
-    sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+def provision_reader(pg, cases):
+    """A SELECT-only login on a socket private to the fixture operator."""
+    uid = pg.root.stat().st_uid
+    pg.socket.chmod(0o700)
+    pg.command("privatize fixture socket", [
+        *pg.docker, "exec", pg.name, "sh", "-ec",
+        f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
+    ])
+    pg.sql("postgres", f"CREATE ROLE {READER} LOGIN")
+    for case in cases:
+        pg.sql(case.store.db, f"""
+            REVOKE CREATE,TEMPORARY ON DATABASE {case.store.db} FROM PUBLIC;
+            GRANT USAGE ON SCHEMA flow_native_v2 TO {READER};
+            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v2 TO {READER}
+        """)
+    return uid
 
-    def refuse(selection, error=UNAVAILABLE, *, selected_attempt=attempt):
-        for operation in ("upstream", "export-postgres"):
-            assert not read(operation, selection, error=error, selected_attempt=selected_attempt)
-        assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
 
-    active_anchor = {key: value for key, value in anchor.items() if key != "receipt_origin_incarnation"}
-    refuse(dict(profile, ordinary_ancestry=active_anchor))
-    refuse(dict(profile, ordinary_ancestry=dict(anchor, receipt_origin_incarnation=None)),
-           "INVALID_CATALOG_POSTGRES_PROFILE")
-    for value in (copy["incarnation"], "missing-origin"):
-        refuse(dict(profile, ordinary_ancestry=dict(anchor, receipt_origin_incarnation=value)))
-    refuse(dict(profile, deployment_incarnation=origin["incarnation"]))
-    refuse(dict(profile, deployment_incarnation="missing-copy"))
-    refuse(dict(profile, ordinary_ancestry=dict(anchor, attempt=producer["attempt"])),
-           selected_attempt=producer["attempt"])
-    refuse(dict(profile, ordinary_ancestry=dict(anchor, revision="sha256:" + "0" * 64)))
-    refuse(dict(profile, invocations=[trace["root"]]))
-    for db in damaged:
-        refuse(dict(profile, database=db))
-    if damaged:
-        refuse(dict(profile, database="unstaged_pair", deployment_incarnation=origin["incarnation"],
-                    ordinary_ancestry=dict(anchor, receipt_origin_incarnation=copy["incarnation"])))
-        journey.sql(target, f"GRANT UPDATE ON flow_native_v1.invocation TO {READER}")
+def export_postgres(pg, root, cases):
+    uid = provision_reader(pg, cases)
+    host = root / "http"
+    catalog = host / "catalog"
+    catalog.mkdir(parents=True, mode=0o700)
+    profiles = []
+    for case in cases:
+        [(namespace, incarnation)] = case.store.rows("namespace, incarnation", "deployment")
+        path = root / f"{case.name}.json"
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(dict(
+            version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432,
+            database=case.store.db, reader_role=READER, namespace=namespace,
+            deployment_incarnation=incarnation)), encoding="utf-8")
+        profiles.append(path)
+    before = {case.name: case.store.snapshot() for case in cases}
+    # The exporter receives only the reader profiles, with no execution DSN.
+    out = pg.command("export the PostgreSQL workspace",
+                     [pg.flow, "catalog", "export-workspace-postgres", catalog, *profiles])
+    for case in cases:
+        require(case.store.snapshot() == before[case.name], f"{case.name}: export wrote the database")
+    return catalog, json.loads(out)
+
+
+def visit(session, hash_):
+    """A fresh document per page: a hash change can race its predecessor."""
+    session.page.goto("about:blank")
+    session.goto(hash_)
+
+
+def browse(catalog, cases, evidence):
+    """GET-only app journeys over the sealed export, with RustFlow stopped."""
+    with browser_test.server(catalog) as (base, seen), sync_playwright() as pw:
+        session = browser_test.Session(pw, base, seen, evidence, "named-ancestry")
+        page = session.page
+        main = page.locator("main")
         try:
-            refuse(profile, "CATALOG_SOURCE_FAILED")
+            for case in cases:
+                [(incarnation,)] = case.store.rows("incarnation", "deployment")
+                for run in case.runs:
+                    visit(session, f"#/runs/{run}?d={incarnation}")
+                    browser_test.wait_ready(page, run)
+                    expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
+                    for task in ("producer", *case.consumers):
+                        expect(main).to_contain_text(task)
+                    expect(page.locator("main p").first).to_contain_text("Succeeded")
+                    session.shot(f"{case.name}-{run}")
+                if case.runs == [PARENT]:
+                    for task in case.consumers:
+                        visit(session, f"#/tasks/{task}?d={incarnation}")
+                        browser_test.wait_ready(page, task)
+                        inputs = page.locator("section.card",
+                                              has=page.get_by_role("heading", name="Inputs and outputs"))
+                        expect(inputs.get_by_role("link", name="producer", exact=True).first).to_be_visible()
+            session.check_clean()
         finally:
-            journey.sql(target, f"REVOKE UPDATE ON flow_native_v1.invocation FROM {READER}")
-    edge, = trace["edges"]
-    return directory, trace, cut, pages, f"producer (slot {edge['upstream_slot']}) → {task} ({edge['input']})"
+            session.close()
+    generations = [path for _, path in seen if "/generations/" in path]
+    require(generations, "the app read no generation files")
+
+
+def check_sqlite(root, wheel, *, linked, inactive):
+    env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+    flow, _ = install(root, wheel, env)
+    cases = build(root, flow, env, linked=linked)
+    if inactive:
+        for case in cases:
+            case.copy(case.deactivate())
+    for case in cases:
+        case.offline()
+        case.ancestry()
+    catalog, reply = export_sqlite(root, flow, env, cases)
+    check_export(catalog, reply, cases)
+    for case in cases:
+        case.cwd.rename(case.cwd.with_name(case.name + "-offline"))
+    browse(catalog, cases, root / "evidence")
+
+
+def check_postgres(root, wheel, *, linked, inactive):
+    pg = Journey(root, shutil.which("docker") or "docker")
+    pg.install(wheel)
+    with pg.server(POSTGRES_IMAGE, expected_major=16):
+        cases = build(root, pg.flow, pg.env, linked=linked, postgres=pg)
+        if inactive:
+            for case in cases:
+                case.deactivate()
+        for case in cases:
+            case.offline()
+            case.ancestry()
+        catalog, reply = export_postgres(pg, root, cases)
+        check_export(catalog, reply, cases)
+    pg.command("PostgreSQL removed", [*pg.docker, "inspect", pg.name], code=1)
+    browse(catalog, cases, root / "evidence")
 
 
 def main():
@@ -652,37 +335,16 @@ def main():
     if args.passive_copy and not args.postgres:
         parser.error("--passive-copy requires --postgres")
     linked = args.linked or args.inactive_linked
-    retained = " from verified inactive metadata" if args.inactive_linked else ""
-    if args.postgres:
-        with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
-            directory = Path(scratch).resolve()
-            if linked:
-                check_linked_postgres(directory, wheel, inactive=args.inactive_linked)
-            else:
-                check_pg = check_passive_postgres if args.passive_copy else check_postgres
-                check_pg(directory, wheel)
-        if linked:
-            print(f"PostgreSQL Python/YAML selected named rerun: exact stopped GET-only ancestry{retained} passed")
-        else:
-            mode = " from a fresh inactive copy" if args.passive_copy else ""
-            print(f"PostgreSQL Python/YAML named JSON pair and fanout: exact stopped GET-only ancestry{mode} passed")
-        return
-    with tempfile.TemporaryDirectory(prefix="rf-stopped-named-ancestry-") as scratch:
+    inactive = args.inactive_linked or args.passive_copy
+    with tempfile.TemporaryDirectory(prefix="rf-named-ancestry-") as scratch:
         root = Path(scratch).resolve()
-        env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-        flow, python = install(root, wheel, env)
-        if linked:
-            for yaml in (False, True):
-                check_linked(root / f"linked-{yaml=}", flow, python, env, yaml=yaml,
-                             inactive=args.inactive_linked)
-            print(f"SQLite Python/YAML selected named rerun: exact stopped GET-only ancestry{retained} passed")
-            return
-        for mixed in (False, True):
-            for yaml in (False, True):
-                for fanout in (False, True):
-                    check(root / f"{mixed=}-{yaml=}-{fanout=}", flow, env,
-                          yaml=yaml, fanout=fanout, mixed=mixed)
-    print("SQLite Python/YAML named pair and fanout, JSON and mixed codecs: exact stopped GET-only ancestry passed")
+        (root / "evidence").mkdir()
+        check = check_postgres if args.postgres else check_sqlite
+        check(root, wheel, linked=linked, inactive=inactive)
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    shape = "selected named rerun" if linked else "named pair and fanout"
+    state = " from inactive deployments" if inactive else ""
+    print(f"PASS {backend} Python/YAML {shape}: exact engine ancestry{state} and stopped GET-only browse")
 
 
 if __name__ == "__main__":

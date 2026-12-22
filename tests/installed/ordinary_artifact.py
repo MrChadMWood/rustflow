@@ -4,22 +4,20 @@ Bytes are ordinary values: the default codec carries them, inline up to the
 engine's inline limit and as one local content-addressed store object above
 it. A rerun binds the producer's exact retained bytes only when they verify
 against the store; missing, corrupt or unreachable bytes refuse the rerun
-before it writes. `DAG`, `PAYLOAD`, `SCALARS` and `check_original` keep the
-old route's bounded-artifact contract for `ordinary_artifact_restore`.
+before it writes.
 """
 
 import argparse
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
+from local_preview import NO_VALUE, ROOT, command, require
 from ordinary_rerun import (
     EngineStore, check_decision, check_effects, check_engine_run, check_linked_facts, install,
 )
@@ -65,72 +63,6 @@ def consumer(data, flag_value, empty_value):
         raise ValueError("fixture failure before the external marker")
     return len(data)
 """
-
-SDK = """\
-import json
-import sys
-
-from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect, rerun, run
-
-verb, *args = sys.argv[1:]
-try:
-    if verb == "inspect":
-        report = inspect(args[0])
-    elif verb == "run":
-        source, db, root = args
-        report = run(source, db, workers=2, artifact_root=root)
-    elif verb == "rerun":
-        source, parent, db, root = args
-        report = rerun(source, parent, ["consumer"], db, artifact_root=root)
-    else:
-        assert verb == "postgres"
-        source, root = args
-        try:
-            run(source, postgres=True, artifact_root=root)
-        except LocalCommandError:
-            sys.exit(2)
-        raise AssertionError("PostgreSQL ran without an endpoint")
-except LocalRunIncomplete as exc:
-    print(json.dumps(exc.report))
-    sys.exit(1)
-print(json.dumps(report))
-"""
-
-SCALARS = {"flag": ("succeeded", False), "nothing": ("succeeded", None)}
-
-
-def check_original(report):
-    # Reuse the strict scalar/status checks on the rest of the report.
-    tasks = report["tasks"].copy()
-    row = tasks.pop("producer")
-    require(
-        row.keys() - {"worker"} == {"status", "artifact"}
-        and row["status"] == "succeeded"
-        and ("worker" not in row or isinstance(row["worker"], str)),
-        "producer must report a succeeded artifact, not an inline value",
-    )
-    ref = row["artifact"]
-    digest = hashlib.sha256(PAYLOAD).hexdigest()
-    workspace = ref["workspace_id"]
-    require(
-        isinstance(workspace, str)
-        and re.fullmatch(r"workspace:r128:[0-9a-f]{32}", workspace)
-        and ref
-        == {
-            "format": "artifact-ref-v1",
-            "backend": "local",
-            "workspace_id": workspace,
-            "blob_digest": f"sha256:{digest}",
-            "byte_count": str(len(PAYLOAD)),
-        },
-        f"invalid local ArtifactRef: {ref!r}",
-    )
-    check_report(
-        json.dumps({**report, "tasks": tasks}),
-        {**SCALARS, "consumer": ("failed", NO_VALUE)},
-    )
-    return Path(workspace) / f"blob-{digest}"
-
 
 # Above the engine's 16 KiB inline limit: one store object.
 ENGINE_PAYLOAD = bytes(range(256)) * 80

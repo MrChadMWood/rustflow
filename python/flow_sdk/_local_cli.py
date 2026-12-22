@@ -902,7 +902,7 @@ def build_parser():
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
-        help="restore exact bytes for an accepted local artifact, managed object, or SQLite named slot",
+        help="put back exact bytes of an accepted stored value or named output",
         allow_abbrev=False,
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")
@@ -912,8 +912,17 @@ def build_parser():
     restore.add_argument(
         "--artifact-root",
         metavar="ROOT",
-        required=True,
-        help="original private artifact store",
+        help="the run's private local artifact store",
+    )
+    restore.add_argument(
+        "--object-store",
+        metavar="CONFIG",
+        help="the run's owner-private (0600) S3-compatible bucket configuration "
+        "(execution-engine runs)",
+    )
+    restore.add_argument(
+        "--run-id", metavar="RUN",
+        help="the execution-engine run, when the deployment holds several",
     )
     restore_materialization = commands.add_parser(
         "artifact-restore-materialization",
@@ -1499,12 +1508,16 @@ def main(argv=None):
             slots = options.slot or []
             if len(slots) > 1:
                 raise ValueError("specify --slot only once")
+            if options.artifact_root is None and options.object_store is None:
+                parser.error("artifact-restore: name the store with --artifact-root or --object-store")
             report = local.restore_artifact(
                 options.task,
                 options.file,
                 options.db,
                 postgres=options.postgres,
                 artifact_root=options.artifact_root,
+                object_store=options.object_store,
+                run_id=options.run_id,
                 slot=slots[0] if slots else None,
             )
             print(json.dumps(report, separators=(",", ":")))

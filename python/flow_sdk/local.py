@@ -3877,21 +3877,32 @@ def _check_run_cancellation(value):
     return value
 
 
-def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root, slot=None):
+def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root=None, slot=None,
+                              object_store=None, run_id=None):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
     if slot is not None and (not _identifier(slot) or slot == "result"):
         raise ValueError("slot must be an ASCII named output identifier other than 'result'")
+    if run_id is not None and not _native_key(run_id):
+        raise ValueError("run_id must be a native run key")
+    if artifact_root is None and object_store is None:
+        raise ValueError("pass the run's artifact_root or object_store")
     file = _absolute_path(file, "FILE requires a nonempty path")
-    root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
+    stores = []
+    if artifact_root is not None:
+        stores.extend(("--artifact-root",
+                       _absolute_path(artifact_root, "--artifact-root requires a nonempty path")))
+    if object_store is not None:
+        stores.extend(("--object-store",
+                       _absolute_path(object_store, "--object-store requires a nonempty path")))
     return [
         "artifact-restore",
         task,
         file,
         *_backend_args(db, postgres),
-        "--artifact-root",
-        root,
+        *stores,
         *(("--slot", slot) if slot is not None else ()),
+        *(("--run", run_id) if run_id is not None else ()),
     ], None
 
 
@@ -5326,38 +5337,58 @@ def cancel_run(db=None, *, postgres=False, run_id=None):
     return reply
 
 
-def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot=None):
-    """Restore missing local bytes for one task's accepted artifact.
+def restore_artifact(task, file, db=None, *, postgres=False, artifact_root=None, slot=None,
+                     object_store=None, run_id=None):
+    """Put back exact bytes of one task's accepted stored value.
 
-    Select the existing SQLite db or postgres=True for the local database
+    Select the existing SQLite db or postgres=True for the database
     configured in RUSTFLOW_POSTGRES_DSN. Pass an exact copy as file and the
-    original private artifact_root. The native engine opens the file and
-    verifies digest and length. It does not overwrite a corrupt object,
-    change the accepted result, or run tasks.
+    store that held the value: the run's artifact_root, or for an
+    execution-engine run its artifact_root or object_store. The native
+    engine opens the file without following a link and verifies its digest
+    and length before it touches the store. It never changes the accepted
+    result or runs a task.
 
-    Return a version-1 report with the exact task name and its retained local
-    ``artifact`` reference. A configured task with built-in JSON v1 on either
-    backend or trusted pickle v1 on SQLite returns ``object`` containing its
-    retained ``artifact`` and ``codec``. The engine verifies and restores those
-    bytes without decoding them. For a stock named
-    producer, pass the exact ``slot``. PostgreSQL supports built-in JSON v1
-    slots on a dedicated same-host PostgreSQL. The report includes ``slot``
-    and ``object`` for that slot; sibling bytes are not read or restored.
-    LocalCommandError means no usable report was received, not that nothing
-    changed. The SDK never automatically retries.
+    On an execution-engine deployment the copy is the stored object itself
+    (the encoded value at ``sha256/<aa>/<62 hex>``). Select the run with
+    run_id when the deployment holds several, and the output with slot when
+    the task has several (default: its return value). A missing object is
+    written, an object that no longer verifies is replaced atomically and an
+    intact object is left as it is. Return ``{"version": 1, "route":
+    "engine", "run", "task", "slot", "found", "output"}`` where ``found`` is
+    ``missing``, ``corrupt`` or ``intact`` and ``output`` is the slot's
+    recorded metadata. A consumer waiting for the bytes runs at the next
+    ``resume``, which verifies them again.
+
+    On an older-route database return a version-1 report with the exact
+    task name and its retained local ``artifact`` reference, or ``object``
+    containing its retained ``artifact`` and ``codec``; such a route does
+    not overwrite a corrupt object. For a stock named producer, pass the
+    exact ``slot``; the report includes ``slot`` and ``object`` for that
+    slot. LocalCommandError means no usable report was received, not that
+    nothing changed. The SDK never automatically retries.
     """
     request = _restore_artifact_request(
-        task, file, db, postgres=postgres, artifact_root=artifact_root, slot=slot
+        task, file, db, postgres=postgres, artifact_root=artifact_root, slot=slot,
+        object_store=object_store, run_id=run_id,
     )
-    result = _native(request, capture=True)
+    result = _native(request, capture=True, diagnostic=True)
     if result.returncode != 0:
-        raise LocalCommandError(
-            f"local engine exited with status {result.returncode}; "
-            "no usable artifact restoration report"
-        )
+        raise _engine_failure(result, "artifact restoration report")
     try:
         report = _decode(result.stdout)
         if not _version_one(report) or report.get("task") != task:
+            raise ValueError
+        if report.get("route") == "engine":
+            if (report.keys() != {"version", "route", "run", "task", "slot", "found", "output"}
+                    or (slot is not None and report["slot"] != slot)
+                    or (run_id is not None and report["run"] != run_id)
+                    or report["found"] not in ("missing", "corrupt", "intact")
+                    or type(report["output"]) is not dict
+                    or report["output"].get("representation") != "external"):
+                raise ValueError
+            return report
+        if run_id is not None or object_store is not None or artifact_root is None:
             raise ValueError
         if slot is not None:
             if report.keys() != {"version", "task", "slot", "object"} or report["slot"] != slot:

@@ -285,6 +285,9 @@ impl<'a> Src<'a> {
                 WorkspaceInvocationState::Skipped => "skipped",
                 WorkspaceInvocationState::UpstreamFailed => "upstream_failed",
                 WorkspaceInvocationState::Failed => "failed",
+                // The reused success is the bound run's receipt, not this
+                // run's: no attempt or receipt of its own.
+                WorkspaceInvocationState::Bound => "succeeded",
                 WorkspaceInvocationState::Ready => {
                     match attempts[i].clone().last().map(|k| s.attempts[k].state) {
                         Some(WorkspaceAttemptState::RetryFailed) => "retry_waiting",
