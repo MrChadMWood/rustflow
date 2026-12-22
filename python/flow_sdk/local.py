@@ -3457,7 +3457,7 @@ def _engine_failure(result, what):
     line = (result.stderr or b"").decode("ascii", errors="replace").strip()
     match = re.fullmatch(
         r"flow-local: ((?:ENGINE_[A-Z_]{1,40}|TRUST_POLICY_FORBIDS_CODEC|ARTIFACTS_UNREACHABLE)"
-        r": [ -~]{1,480})",
+        r": [ -~]{1,960})",
         line,
     )
     if match:
@@ -5619,8 +5619,13 @@ def _recovery(
         if provision or command in ("recovery-deactivate", "recovery-copy", "recovery-activate")
         else ""
     )
-    result = _native((args, None), capture=True)
+    result = _native((args, None), capture=True, diagnostic=True)
     if result.returncode != 0:
+        # An execution-engine deployment refuses this form before it reads
+        # or writes anything and names its `flow restore` command.
+        refusal = _engine_failure(result, f"{command} report")
+        if str(refusal).startswith("ENGINE_RECOVERY_FORM:"):
+            raise refusal
         raise LocalCommandError(
             f"local engine exited with status {result.returncode}; "
             f"no usable {command} report{unknown}"
@@ -5842,8 +5847,14 @@ def resume_linked(
         artifact_root=artifact_root,
         max_attempts=max_attempts,
     )
+    result = _native(request, capture=True, diagnostic=True)
+    if result.returncode == 2:
+        # An execution-engine deployment names its `flow resume --run-id`.
+        refusal = _engine_failure(result, "report")
+        if str(refusal).startswith("ENGINE_RESUME_FORM:"):
+            raise refusal
     return _report(
-        _native(request, capture=True),
+        result,
         running=True,
         require_rerun=True,
         allow_artifacts=artifact_root is not None,

@@ -1,6 +1,7 @@
 """Exercise installed inactive ordinary and linked-artifact recovery on SQLite/PG16."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -12,17 +13,17 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, command, require
-from ordinary_artifact_recompute import check_artifact
 from ordinary_cancel import check_ack
 from ordinary_postgres_artifact import check_effects
 from ordinary_postgres_rerun import facts as pg_facts
 from ordinary_repair import snapshot as sqlite_snapshot
-from ordinary_rerun import EngineStore, check_plan, facts as sqlite_facts, install
+from ordinary_rerun import EngineStore, check_decision, facts as sqlite_facts, install
 from ordinary_resume import lose_runner, wait_for
 from postgres_preview import Journey
 
 DAG = FIXTURES / "local_recovery.py"
-PAYLOAD = bytes(range(256)) * 8
+PAYLOAD = bytes(range(256)) * 80
+FIXTURE_PAYLOAD = b"bytes(range(256)) * 8"
 PENDING = ("pending", NO_VALUE)
 HELD = ("held", NO_VALUE)
 ACCEPTED = ("succeeded", False)
@@ -62,9 +63,9 @@ class Case:
         self.dag = self.cwd / "dag.py"
         self.dag.write_bytes(DAG.read_bytes())
         self.imports = self.cwd / "source-imports"
-        self.source, self.target, self.parent = (
+        self.source, self.target = (
             f"{name}_{suffix}" if pg else self.cwd / f"{suffix}.sqlite"
-            for suffix in ("source", "target", "parent")
+            for suffix in ("source", "target")
         )
         self.artifact = []
         self.cas = self.cwd / "cas"
@@ -73,12 +74,14 @@ class Case:
             self.cas.mkdir(mode=0o700)
             self.artifact = ["--artifact-root", self.cas]
             (self.cwd / "artifact-mode").touch()
+            # Above the engine's inline limit: the producer's value is one
+            # content-addressed object of the run's artifact root.
+            exact = self.dag.read_bytes()
+            require(exact.count(FIXTURE_PAYLOAD) == 1, "fixture lost its payload")
+            self.dag.write_bytes(exact.replace(FIXTURE_PAYLOAD, b"bytes(range(256)) * 80"))
             (self.cwd / "producer-input").write_bytes(PAYLOAD)
         if pg:
-            databases = [self.source, self.target]
-            if linked:
-                databases.append(self.parent)
-            for db in databases:
+            for db in (self.source, self.target):
                 pg.sql("postgres", f"CREATE DATABASE {db}")
 
     def storage(self, db):
@@ -141,7 +144,7 @@ class Case:
         if not self.pg:
             yield
             return
-        names = (self.source, self.parent) if self.linked else (self.source,)
+        names = (self.source,)
         closed = []
         try:
             for name in names:
@@ -168,305 +171,6 @@ class Case:
             require(not out.strip(), f"refused {verb} returned a report")
             return None
         return json.loads(out)
-
-
-def seed(case):
-    cwd, source, parent, flow = case.cwd, case.source, case.parent, case.flow
-    one_worker = ["--workers", "1"]
-    effects = {"a_accepted": 1, "producer": 1, "x_hold": 1}
-    expected = {"a_accepted": ACCEPTED, "x_hold": HELD, "z_consumer": PENDING}
-    launch_db, lineage, retained = source, None, None
-    if case.linked:
-        run = [
-            flow,
-            "run",
-            case.dag,
-            *case.storage(parent),
-            *case.artifact,
-            *one_worker,
-        ]
-        report = json.loads(case.invoke("accept parent artifact", run, parent))
-        ref, relative = check_artifact(
-            report,
-            PAYLOAD,
-            {**expected, "x_hold": ("succeeded", None), "z_consumer": CONSUMED},
-        )
-        blob = case.cas / relative
-        require(blob.read_bytes() == PAYLOAD, "wrong on-disk accepted artifact")
-        (cwd / "producer-input").unlink()  # Linked recovery cannot recompute the input.
-        identity, _, revision, receipts = case.facts(parent)
-        parent_before = case.snapshot(parent)
-        selected = sorted(expected)
-        rerun = [
-            flow,
-            "rerun",
-            case.dag,
-            *case.artifact,
-            *one_worker,
-            *(arg for task in selected for arg in ("--task", task)),
-        ]
-        origin, dest = (
-            (["--postgres"], ["--target-database", source])
-            if case.pg
-            else (["--from-db", parent], ["--db", source])
-        )
-        rerun.extend(origin)
-        dry = json.loads(
-            case.invoke("plan linked artifact run", [*rerun, "--dry-run"], parent)
-        )
-        lineage = check_plan(
-            dry,
-            identity,
-            revision,
-            selected,
-            {"z_consumer": {"producer": receipts["producer"]}},
-        )
-        launch_db, launch = parent, [*rerun, *dest]
-        effects.update(a_accepted=2, z_consumer=1)
-        retained = blob, ref, parent_before
-    else:
-        launch = [flow, "run", case.dag, *case.storage(source), *one_worker]
-        expected["producer"] = ("succeeded", 9)
-
-    def cancel():
-        args = [flow, "cancel", "x_hold", *case.storage(source)]
-        check_ack(case.invoke("fence live body", args, source), "x_hold", "held")
-        require(
-            not (cwd / "late_return.effect").exists(), "fixture released the body early"
-        )
-
-    (cwd / "hold-mode").touch()
-    lose_runner(launch, cwd, case.env_for(launch_db), flow, cancel, held_task="x_hold")
-    if case.linked:
-        require(
-            case.snapshot(parent) == retained[2], "linked launch mutated its parent"
-        )
-    effects["late_return"] = 1
-    check_effects(cwd, effects)
-    require(case.imports.read_bytes(), "source execution probe did not fire")
-    return expected, lineage, effects, retained
-
-
-def check_journey(case):
-    expected, lineage, effects, retained = seed(case)
-    source, target = case.source, case.target
-
-    def check_history(report, states):
-        tasks = report.copy()
-        require(tasks.pop("rerun", None) == lineage, "linked provenance changed")
-        check_report(json.dumps(tasks), states)
-
-    original = case.inspect(source)
-    check_history(original, expected)
-    identity, run, revision, receipts = case.facts(source)
-    require(
-        receipts.keys()
-        == ({"a_accepted"} if case.linked else {"a_accepted", "producer"}),
-        "interruption did not retain exact accepted receipts",
-    )
-    old = identity["incarnation"]
-    active = {"version": 1, **identity, "active": True}
-    inactive = {**active, "active": False}
-    before = case.snapshot(source)
-    require(case.recovery("status", source) == active, "wrong source identity")
-    if not case.pg:
-        case.recovery("copy", source, old, "--target-db", target, code=2)
-        require(not list(target.parent.glob(f"{target.name}*")), "copied active source")
-    # A well-formed but different identity must not deactivate the source.
-    different = old[:-1] + ("0" if old[-1] != "0" else "1")
-    case.recovery("deactivate", source, different, code=2)
-    require(case.snapshot(source) == before, "wrong expectation changed the source")
-    require(case.recovery("deactivate", source, old) == inactive, "source still active")
-    require(case.recovery("status", source) == inactive, "deactivation was not durable")
-    source_before = case.snapshot(source)
-    imported = case.imports.read_bytes()
-
-    def no_dispatch():
-        require(case.imports.read_bytes() == imported, "preflight imported task source")
-        check_effects(case.cwd, effects)
-
-    case.resume(source, code=2)  # Exact source and all retained bytes are available.
-    no_dispatch()
-    require(
-        case.snapshot(source) == source_before, "inactive resume mutated the source"
-    )
-
-    exact = case.dag.read_bytes()
-    case.dag.unlink()  # Metadata recovery never requires or imports author code.
-    if case.pg:
-        copy_postgres(case.pg, case.source, case.target)
-        case.pg.crash_and_reopen()
-    else:
-        require(
-            case.recovery("copy", source, old, "--target-db", target) == inactive,
-            "SQLite did not report inactive copy identity",
-        )
-    require(case.recovery("status", target) == inactive, "copy was not inactive")
-    require(case.inspect(target) == original, "copy changed held or accepted history")
-    require(
-        case.facts(target) == (identity, run, revision, receipts),
-        "copy changed receipt pins",
-    )
-    target_before = case.snapshot(target)
-
-    def unchanged():
-        require(
-            case.snapshot(target) == target_before, "inactive preflight mutated target"
-        )
-        require(
-            case.snapshot(source) == source_before, "recovery mutated inactive source"
-        )
-        no_dispatch()
-
-    # Refuse an otherwise exact dispatch on the inactive copy, independently
-    # of artifact availability, malformed source, or missing metadata.
-    case.dag.write_bytes(exact)
-    case.resume(target, code=2)
-    case.dag.unlink()
-    unchanged()
-    require(
-        case.recovery("validate", target, old) == inactive,
-        "validation activated target",
-    )
-    case.recovery("activate", target, different, code=2)
-    unchanged()
-
-    if retained:
-        blob, ref, parent_before = retained
-        backup = case.cwd / "offline-backup.bin"
-        backup.write_bytes(blob.read_bytes())
-        populated = set(case.cas.rglob("*"))
-        blob.unlink()
-        for data in (None, b"\xff" + PAYLOAD[1:]):
-            if data is not None:
-                blob.write_bytes(data)
-                blob.chmod(0o400)  # Valid length/mode; the digest must actually match.
-            for verb in ("validate", "activate"):
-                case.recovery(verb, target, old, code=2)
-                unchanged()
-                require(
-                    case.recovery("status", target) == inactive,
-                    "invalid artifact activated copy",
-                )
-                require(
-                    set(case.cas.rglob("*"))
-                    == (populated if data is not None else populated - {blob})
-                    and (data is None or blob.read_bytes() == data),
-                    "recovery rewrote the missing/corrupt CAS entry",
-                )
-            if not case.pg:
-                rejected = case.cwd / "invalid-copy.sqlite"
-                case.recovery("copy", source, old, "--target-db", rejected, code=2)
-                require(
-                    not list(case.cwd.glob(f"{rejected.name}*")),
-                    "invalid copy published",
-                )
-                unchanged()
-        # Restore from the accepted producer on the original parent, not by
-        # recomputing it or silently changing the linked artifact pin.
-        blob.unlink()
-        args = [
-            case.flow,
-            "artifact-restore",
-            "producer",
-            backup,
-            *case.storage(case.parent),
-            *case.artifact,
-        ]
-        restored = json.loads(
-            case.invoke("restore exact retained bytes", args, case.parent)
-        )
-        require(
-            restored == {"version": 1, "task": "producer", "artifact": ref},
-            "wrong restoration receipt",
-        )
-        require(
-            blob.read_bytes() == PAYLOAD and set(case.cas.rglob("*")) == populated,
-            "restore did not replace only the exact accepted bytes",
-        )
-        backup.unlink()
-        require(
-            case.snapshot(case.parent) == parent_before,
-            "restore changed parent metadata",
-        )
-        unchanged()
-
-    with case.isolate():
-        require(
-            case.recovery("validate", target, old) == inactive, "copy failed validation"
-        )
-        new = case.recovery("activate", target, old)
-        require(
-            new["active"]
-            and new["namespace"] == identity["namespace"]
-            and new["incarnation"]
-            not in {old, lineage["parent"]["incarnation"] if lineage else old},
-            "activation did not create a fresh incarnation in the same namespace",
-        )
-        require(case.recovery("status", target) == new, "activation was not durable")
-        require(case.inspect(target) == original, "activation changed retained history")
-        current, target_run, target_revision, pinned = case.facts(target)
-        require(
-            current == {key: new[key] for key in identity}
-            and (target_run, target_revision, pinned) == (run, revision, receipts),
-            "activation rewrote run, revision, or accepted receipts",
-        )
-        after_activation = case.snapshot(target)
-        case.recovery("activate", target, old, code=2)
-        # A fresh incarnation is not permission to continue different source.
-        case.dag.write_bytes(exact + b"\n# not the retained source\n")
-        case.resume(target, code=2)
-        require(
-            case.snapshot(target) == after_activation, "refused restart mutated target"
-        )
-        no_dispatch()
-
-        case.dag.write_bytes(exact)
-        finished = case.resume(
-            target, code=1
-        )  # Pending consumer succeeds; hold stays held.
-        check_history(finished, {**expected, "z_consumer": CONSUMED})
-        require(
-            {
-                key: value
-                for key, value in finished["tasks"].items()
-                if key != "z_consumer"
-            }
-            == {
-                key: value
-                for key, value in original["tasks"].items()
-                if key != "z_consumer"
-            },
-            "exact restart replaced accepted or held task evidence",
-        )
-        final_receipts = case.facts(target)[3]
-        require(
-            final_receipts.keys() == receipts.keys() | {"z_consumer"}
-            and all(final_receipts[key] == value for key, value in receipts.items()),
-            "exact restart changed pre-recovery receipts",
-        )
-        effects["z_consumer"] = effects.get("z_consumer", 0) + 1
-        check_effects(case.cwd, effects)
-        require(
-            case.inspect(target) == finished,
-            "reopened target lost accepted continuation",
-        )
-
-    require(
-        case.recovery("status", source) == inactive,
-        "target activation reactivated source",
-    )
-    case.resume(source, code=2)
-    require(case.snapshot(source) == source_before, "old source changed after cutover")
-    require(
-        case.inspect(source) == original, "old source history changed after cutover"
-    )
-    if retained:
-        require(
-            case.snapshot(case.parent) == parent_before, "restart wrote linked parent"
-        )
-        require(blob.read_bytes() == PAYLOAD, "restart changed retained bytes")
-    check_effects(case.cwd, effects)
 
 
 def probe_live_source_authority(case, probe, deployment, attempt, *, db=None,
@@ -498,11 +202,15 @@ def probe_live_source_authority(case, probe, deployment, attempt, *, db=None,
     print(output, end="", flush=True)
 
 
-# A plain plan runs on the execution engine: its deployment is restored with
-# `flow restore status|deactivate|copy|validate|activate` and its run
-# continues with `flow resume --run-id`. The linked case keeps an artifact
-# root, which stays on its old route with the `recovery-*` verbs above.
+# A plain plan runs on the execution engine, with or without an artifact
+# root: its deployment is restored with `flow restore
+# status|deactivate|copy|validate|activate` and its run continues with
+# `flow resume --run-id`. In the linked case the parent run keeps its
+# producer's value in the artifact root and a linked run in the same
+# deployment binds it by receipt; validation verifies those bytes in the
+# given store, and `flow artifact-restore` puts back an exact copy.
 RUN = "recovery"
+LINKED_PARENT = "parent"
 STATUS = {"version", "route", "namespace", "incarnation", "active"}
 VALIDATION = STATUS | {
     "runs", "invocations", "bindings", "open_holds", "cutoffs", "problems", "recovered",
@@ -518,9 +226,10 @@ def engine_store(case, db):
                        create=False)
 
 
-def engine_facts(case, db):
-    identity, revision, receipts, bindings = engine_store(case, db).facts(RUN)
-    require(not bindings, "an unlinked run has bindings")
+def engine_facts(case, db, run=RUN):
+    identity, revision, receipts, bindings = engine_store(case, db).facts(run)
+    require(bindings == case.bindings if run == RUN else not bindings,
+            f"wrong bindings of {run}: {bindings}")
     return identity, revision, receipts
 
 
@@ -547,13 +256,13 @@ def status_of(report):
     return {key: report[key] for key in STATUS}
 
 
-def engine_inspect(case, db):
-    args = [case.flow, "inspect", *case.storage(db), "--run-id", RUN]
+def engine_inspect(case, db, run=RUN):
+    args = [case.flow, "inspect", *case.storage(db), "--run-id", run]
     return json.loads(case.invoke("read retained history", args, db))
 
 
 def engine_resume(case, db, *, code, error=None):
-    args = [case.flow, "resume", case.dag, *case.storage(db), "--run-id", RUN]
+    args = [case.flow, "resume", case.dag, *case.storage(db), *case.artifact, "--run-id", RUN]
     out = case.invoke("resume", args, db, code=code, error=error)
     if code == 2:
         require(not out.strip(), "refused resume returned a report")
@@ -568,7 +277,11 @@ def engine_seed(case):
         "a_accepted": ACCEPTED, "producer": ("succeeded", 9),
         "x_hold": HELD, "z_consumer": PENDING,
     }
+    case.bindings = {}
     launch = [flow, "run", case.dag, *case.storage(source), "--workers", "1", "--run-id", RUN]
+    if case.linked:
+        launch, expected = linked_seed(case), {**expected, "producer": ("succeeded", NO_VALUE)}
+        effects.update(a_accepted=2, z_consumer=1)
 
     def cancel():
         args = [flow, "cancel", "x_hold", *case.storage(source), "--run-id", RUN]
@@ -579,10 +292,96 @@ def engine_seed(case):
 
     (cwd / "hold-mode").touch()
     lose_runner(launch, cwd, case.env_for(source), flow, cancel, held_task="x_hold")
+    if case.linked:
+        require(engine_inspect(case, source, LINKED_PARENT) == case.parent_report
+                and engine_facts(case, source, LINKED_PARENT) == case.parent_facts,
+                "the linked launch changed its parent run")
     effects["late_return"] = 1
     check_effects(cwd, effects)
     require(case.imports.read_bytes(), "source execution probe did not fire")
     return expected, effects
+
+
+def linked_seed(case):
+    """Accept the parent run with its producer's value in the artifact root,
+    then return the linked launch that binds that value by receipt."""
+    flow, source = case.flow, case.source
+    parent = [flow, "run", case.dag, *case.storage(source), *case.artifact, "--workers", "1",
+              "--run-id", LINKED_PARENT]
+    report = json.loads(case.invoke("accept parent value", parent, source))
+    check_report(json.dumps(report), {
+        "a_accepted": ACCEPTED, "producer": ("succeeded", NO_VALUE),
+        "x_hold": ("succeeded", None), "z_consumer": CONSUMED,
+    })
+    output = report["tasks"]["producer"]["outputs"]["return"]
+    digest = output["digest"].removeprefix("sha256:")
+    case.blob = case.cas / "sha256" / digest[:2] / digest[2:]
+    case.stored = case.blob.read_bytes()  # The encoded value, at its content address.
+    require(output["representation"] == "external"
+            and hashlib.sha256(case.stored).hexdigest() == digest,
+            f"the producer's value is not its exact store object: {output}")
+    (case.cwd / "producer-input").unlink()  # Linked recovery cannot recompute the input.
+    case.parent_report = report
+    case.parent_facts = engine_facts(case, source, LINKED_PARENT)
+    _, revision, receipts = case.parent_facts
+    case.bindings = {"producer": {"source_run": LINKED_PARENT,
+                                  "commit": receipts["producer"]["commit"]}}
+    rerun = [flow, "rerun", case.dag, *case.storage(source), "--parent", LINKED_PARENT,
+             *(part for task in ("a_accepted", "x_hold", "z_consumer") for part in ("--from", task)),
+             *case.artifact]
+    dry = json.loads(case.invoke("plan linked run", [*rerun, "--dry-run"], source))
+    check_decision(dry, revision, receipts, {
+        "a_accepted": ("run", "selected"), "producer": ("bind", "reused"),
+        "x_hold": ("run", "selected"), "z_consumer": ("run", "selected"),
+    }, parent=LINKED_PARENT)
+    return [*rerun, "--slots", "1", "--run-id", RUN]
+
+
+def check_linked_bytes(case, target, old, inactive, unchanged):
+    """Validation verifies the bound producer's bytes, in the parent run and
+    in the linked run's binding, and refuses activation while they are
+    missing or corrupt; artifact-restore puts back exactly those bytes."""
+    blob = case.blob
+    backup = case.cwd / "offline-backup.bin"
+    backup.write_bytes(blob.read_bytes())
+    populated = set(case.cas.rglob("*"))
+    damaged = [f"{LINKED_PARENT}/producer", f"{RUN}/producer"]
+
+    def refused(label):
+        report = restore(case, "validate", target, old, *case.artifact, code=1)
+        require(status_of(report) == inactive
+                and [problem.split(":")[0] for problem in report["problems"]] == damaged,
+                f"{label}: validation did not name the bound value: {report}")
+        restore(case, "activate", target, old, *case.artifact, code=2, error="RESTORE_REFERENCE")
+        unchanged()
+        require(restore(case, "status", target) == inactive, f"{label}: activated the copy")
+
+    report = restore(case, "validate", target, old, code=1)  # No store: unverified.
+    require([problem.split(":")[0] for problem in report["problems"]] == damaged,
+            f"validation without the store verified external bytes: {report}")
+    blob.unlink()
+    for data in (None, bytes([case.stored[0] ^ 1]) + case.stored[1:]):
+        if data is not None:
+            blob.write_bytes(data)
+            blob.chmod(0o400)  # Valid length/mode; the digest must actually match.
+        refused("missing" if data is None else "corrupt")
+        require(
+            set(case.cas.rglob("*")) == (populated if data is not None else populated - {blob})
+            and (data is None or blob.read_bytes() == data),
+            "recovery rewrote the missing/corrupt store object",
+        )
+    # Put back the exact accepted bytes of the parent's producer, not by
+    # recomputing it or changing the linked binding.
+    args = [case.flow, "artifact-restore", "producer", backup, *case.storage(target),
+            *case.artifact, "--run-id", LINKED_PARENT]
+    restored = json.loads(case.invoke("restore exact retained bytes", args, target))
+    require(restored["route"] == "engine" and restored["run"] == LINKED_PARENT
+            and restored["task"] == "producer" and restored["found"] == "corrupt",
+            f"wrong restoration receipt: {restored}")
+    require(blob.read_bytes() == case.stored and set(case.cas.rglob("*")) == populated,
+            "restore did not replace only the exact accepted bytes")
+    backup.unlink()
+    unchanged()
 
 
 def check_engine_journey(case):
@@ -592,7 +391,7 @@ def check_engine_journey(case):
     check_report(json.dumps(original), expected)
     identity, revision, receipts = engine_facts(case, source)
     require(
-        receipts.keys() == {"a_accepted", "producer"},
+        receipts.keys() == ({"a_accepted"} if case.linked else {"a_accepted", "producer"}),
         "interruption did not retain exact accepted receipts",
     )
     old = identity["incarnation"]
@@ -656,17 +455,22 @@ def check_engine_journey(case):
     engine_resume(case, target, code=2)
     case.dag.unlink()
     unchanged()
-    validated = restore(case, "validate", target, old)
+    validated = restore(case, "validate", target, old, *case.artifact)
     require(
         status_of(validated) == inactive and validated["problems"] == []
-        and validated["cutoffs"] == [] and validated["open_holds"] == 1,
+        and validated["cutoffs"] == [] and validated["open_holds"] == 1
+        and validated["runs"] == (2 if case.linked else 1)
+        and validated["bindings"] == len(case.bindings),
         f"validation of the copy differs: {validated}",
     )
-    restore(case, "activate", target, different, code=2, error="ENGINE_RESTORE_INCARNATION")
+    restore(case, "activate", target, different, *case.artifact, code=2,
+            error="ENGINE_RESTORE_INCARNATION")
     unchanged()
+    if case.linked:
+        check_linked_bytes(case, target, old, inactive, unchanged)
 
     with case.isolate():
-        new = restore(case, "activate", target, old)
+        new = restore(case, "activate", target, old, *case.artifact)
         require(
             new["active"] and new["namespace"] == identity["namespace"]
             and new["incarnation"] != old and new["recovered"] == [],
@@ -702,14 +506,19 @@ def check_engine_journey(case):
             and all(final_receipts[key] == value for key, value in receipts.items()),
             "exact restart changed pre-recovery receipts",
         )
-        effects["z_consumer"] = 1
+        effects["z_consumer"] = effects.get("z_consumer", 0) + 1
         check_effects(case.cwd, effects)
         require(engine_inspect(case, target) == finished, "reopened target lost continuation")
+        if case.linked:
+            require(engine_inspect(case, target, LINKED_PARENT) == case.parent_report,
+                    "the continuation changed the parent run")
 
     require(restore(case, "status", source) == inactive, "target activation reactivated source")
     engine_resume(case, source, code=2)
     require(case.snapshot(source) == source_before, "old source changed after cutover")
     require(engine_inspect(case, source) == original, "old source history changed after cutover")
+    if case.linked:
+        require(case.blob.read_bytes() == case.stored, "restart changed retained bytes")
     check_effects(case.cwd, effects)
 
 
@@ -1023,7 +832,7 @@ def main():
                         check_engine_live_source(Case(root, flow, pg.env, pg, linked=False))
                     else:
                         check_engine_journey(Case(root, flow, pg.env, pg, linked=False))
-                        check_journey(Case(root, flow, pg.env, pg, linked=True))
+                        check_engine_journey(Case(root, flow, pg.env, pg, linked=True))
                 backend = f"PostgreSQL {version}"
             else:
                 env = {
@@ -1037,7 +846,7 @@ def main():
                     check_engine_live_source(Case(root, flow, env, None, linked=False))
                 else:
                     check_engine_journey(Case(root, flow, env, None, linked=False))
-                    check_journey(Case(root, flow, env, None, linked=True))
+                    check_engine_journey(Case(root, flow, env, None, linked=True))
     except (
         AssertionError,
         KeyError,

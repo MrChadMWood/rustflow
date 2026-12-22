@@ -961,6 +961,10 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
                 if verb == "rerun" && pair[0] == "--from-db" {
                     return Err(linked_rerun_form(args, path, &mut engine));
                 }
+                if let Some(form) = replacement_form(args, &path.display().to_string(), &mut engine)
+                {
+                    return Err(form);
+                }
                 return refusal();
             }
         }
@@ -980,10 +984,82 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
             )
             .map(|row| (row.get::<_, bool>(0), row.get::<_, bool>(1)));
         if let Ok((true, false)) = schemas {
-            return refusal();
+            return Err(recovery_form(args, "this PostgreSQL database")
+                .unwrap_or_else(|| refusal().unwrap_err()));
         }
     }
     Ok(())
+}
+
+/// The refusal of an older command form that has an exact execution-engine
+/// command, naming that command, or `None` when the form has none.
+///
+/// `recovery-status|deactivate|copy|validate|activate` become `restore
+/// VERB` with the same deployment, target and expected incarnation (the
+/// store options only where `restore` verifies values). `resume-linked`
+/// becomes `resume --run-id RUN`: an engine linked run lives beside its
+/// parent in the same deployment and continues like any other run.
+fn replacement_form<S: Store>(
+    args: &[OsString],
+    location: &str,
+    engine: &mut Engine<S>,
+) -> Option<Error> {
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("resume-linked") => {
+            let run = match all_runs(engine).ok().as_deref() {
+                Some([only]) => only.run.clone(),
+                _ => "RUN".to_owned(),
+            };
+            let mut command = format!("flow resume SOURCE --db {location}");
+            push_options(&mut command, args, &["--artifact-root", "--object-store"]);
+            Some(Error::Engine(format!(
+                "ENGINE_RESUME_FORM: {location} is an execution-engine deployment; a linked \
+                 run continues in its parent's deployment by name. Run: {command} --run-id {run}; \
+                 nothing was written"
+            )))
+        }
+        _ => recovery_form(args, location),
+    }
+}
+
+/// `recovery-VERB` against an engine deployment, naming `restore VERB`.
+fn recovery_form(args: &[OsString], location: &str) -> Option<Error> {
+    let verb = args.first()?.to_str()?.strip_prefix("recovery-")?;
+    let kept: &[&str] = match verb {
+        "status" => &["--db"],
+        "deactivate" => &["--db", "--expect-incarnation"],
+        "copy" => &["--db", "--target-db", "--expect-incarnation"],
+        "validate" | "activate" => &[
+            "--db",
+            "--expect-incarnation",
+            "--artifact-root",
+            "--object-store",
+        ],
+        _ => return None,
+    };
+    let mut command = format!("flow restore {verb}");
+    if args.iter().any(|arg| arg == "--postgres") {
+        command.push_str(" --postgres");
+    }
+    push_options(&mut command, args, kept);
+    Some(Error::Engine(format!(
+        "ENGINE_RECOVERY_FORM: {location} is an execution-engine deployment, restored with \
+         `flow restore` (its validation verifies stored values). Run: {command}; nothing was \
+         written"
+    )))
+}
+
+/// Append each `--flag VALUE` of `args` whose flag is in `kept`, in order.
+fn push_options(command: &mut String, args: &[OsString], kept: &[&str]) {
+    let mut args = args.iter().skip(1);
+    while let Some(flag) = args.next() {
+        let flag = flag.to_str().unwrap_or_default();
+        if kept.contains(&flag)
+            && let Some(value) = args.next()
+        {
+            command.push_str(&format!(" {flag} {}", value.to_string_lossy()));
+        }
+    }
 }
 
 /// The refusal of the route-based `rerun --from-db PARENT --task ...
