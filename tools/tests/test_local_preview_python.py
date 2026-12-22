@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, local
-from local_plan_check import admit_checks, assert_cli_refused, assert_refused
+from local_plan_check import admit_checks, assert_refused
 
 _PYTHON = Path(__file__).resolve().parents[2] / "python"
 _IMPORT = "from flow_sdk.local import task\n"
