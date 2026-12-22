@@ -1185,18 +1185,16 @@ With the exact wheel's Python version and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --linked
 ```
 
-The test exercises Python and YAML pairs and fanouts. It publishes each
-consumer into a separate view, checks that crossed and missing evidence
-cannot change the head, and browses the detached files using only GETs. The
-linked cases export with the parent and CAS offline and start Chromium only
-after taking the target offline too.
-
-For the inactive same-incarnation named rerun, add
-`--inactive-linked-incarnation "$INCARNATION"` to the exact SQLite selector.
-Use the target's original incarnation, revision and attempt. The exporter
-rechecks settled metadata; the view labels the target inactive and cannot
-distinguish a copy from its inactive original. It does not attest to prior
-backup validation or object availability.
+The test runs Python and YAML pairs and fanouts, with JSON and mixed codecs,
+on the execution engine. For each accepted consumer it compares `flow catalog
+upstream` with the graph computed from the engine's own rows, refuses a
+crossed attempt, seals every deployment with `flow catalog export-workspace`
+and, with the sources and stores offline, opens each run and each consumer's
+named input in the web app using only GETs. `--linked` adds a linked rerun of
+the consumer: its graph names the reused producer's parent attempt and the
+run it is bound from, and the exported linked run lists the bound tasks as
+succeeded without attempts of their own. `--inactive-linked` reads the
+`flow restore copy` of the deactivated deployment.
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --inactive-linked
@@ -1393,6 +1391,11 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --inactive-linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --passive-copy
 ```
+
+The `--postgres` variants of the named-ancestry test use one dedicated
+database per engine deployment and `flow catalog export-workspace-postgres`
+through a SELECT-only reader; `--inactive-linked` and `--passive-copy` read
+deactivated deployments.
 
 #### Attach acknowledged native history batches
 

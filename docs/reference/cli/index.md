@@ -34,7 +34,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | --- | --- |
 | [`flow materialize`](materialize.md) | materialize one to four assets from one producer |
 | [`flow inspect-materialization`](inspect-materialization.md) | read one asset's stored report |
-| [`flow artifact-restore`](artifact-restore.md) | restore exact bytes for an accepted local artifact, managed object, or SQLite named slot |
+| [`flow artifact-restore`](artifact-restore.md) | put back exact bytes of an accepted stored value or named output |
 | [`flow artifact-restore-materialization`](artifact-restore-materialization.md) | restore exact bytes for one accepted materialization output |
 
 ## Shared deployments and workers

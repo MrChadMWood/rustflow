@@ -458,7 +458,11 @@ cancelled, or failed named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](rerun-details.md#restore-one-named-output-slot)
-before retrying an unconfigured copy.
+before retrying an unconfigured copy. For an execution-engine deployment,
+`flow restore copy` copies the metadata, `flow restore validate` lists each
+output whose stored object is missing or damaged, and the same
+`artifact-restore --slot` command, given the copy's `--db`, puts one back
+([Task values and storage](values-and-storage.md#store-large-values)).
 
 Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.

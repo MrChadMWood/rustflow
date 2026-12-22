@@ -149,10 +149,20 @@ A task is reused only when every output of its parent result is intact. A
 reused value whose bytes are missing, corrupt or not in the stores you named
 is refused with `RERUN_MISSING_PREREQUISITE` before anything is written;
 RustFlow never recomputes it silently. If you have an exact copy of the
-bytes, put it back at its content address in the store, as
-[Task values and storage](values-and-storage.md) describes, and rerun again.
-If you have no copy and running the producer again is safe, select it as
-well: `--from A --from B`.
+bytes, put it back with `flow artifact-restore`, as
+[Task values and storage](values-and-storage.md#store-large-values)
+describes, and rerun again. If you have no copy and running the producer
+again is safe, select it as well, `--from A --from B`, or add `--upstream`,
+which also selects a predecessor whose retained bytes are gone:
+
+```sh
+flow rerun dag.py --parent first --from B --upstream --run-id second --db run.sqlite \
+  --artifact-root "$PWD/cas"
+```
+
+The older `--from-db` form of the command is refused on an execution-engine
+database with `ENGINE_RERUN_FORM`. Its diagnostic names the linked command
+with the same tasks, expansion and store options, and nothing is written.
 
 ## What rerun does not do
 

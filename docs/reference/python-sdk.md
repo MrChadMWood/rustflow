@@ -1106,7 +1106,7 @@ is refused at claim with no attempt and reported with `refused`.
 
 | Name | Summary |
 | --- | --- |
-| [`restore_artifact`](#restore_artifact) | Restore missing local bytes for one task's accepted artifact. |
+| [`restore_artifact`](#restore_artifact) | Put back exact bytes of one task's accepted stored value. |
 | [`recovery_status`](#recovery_status) | Read the existing deployment's version-1 namespace, incarnation and active state. |
 | [`recovery_deactivate`](#recovery_deactivate) | Deactivate the expected deployment; this does not stop running task bodies. |
 | [`recovery_copy`](#recovery_copy) | Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy. |
@@ -1116,27 +1116,46 @@ is refused at claim with no attempt and reported with `refused`.
 ### restore_artifact
 
 ```python
-def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot=None)
+def restore_artifact(
+    task,
+    file,
+    db=None,
+    *,
+    postgres=False,
+    artifact_root=None,
+    slot=None,
+    object_store=None,
+    run_id=None,
+)
 ```
 
-Restore missing local bytes for one task's accepted artifact.
+Put back exact bytes of one task's accepted stored value.
 
-Select the existing SQLite db or postgres=True for the local database
+Select the existing SQLite db or postgres=True for the database
 configured in RUSTFLOW_POSTGRES_DSN. Pass an exact copy as file and the
-original private artifact_root. The native engine opens the file and
-verifies digest and length. It does not overwrite a corrupt object,
-change the accepted result, or run tasks.
+store that held the value: the run's artifact_root, or for an
+execution-engine run its artifact_root or object_store. The native
+engine opens the file without following a link and verifies its digest
+and length before it touches the store. It never changes the accepted
+result or runs a task.
 
-Return a version-1 report with the exact task name and its retained local
-`artifact` reference. A configured task with built-in JSON v1 on either
-backend or trusted pickle v1 on SQLite returns `object` containing its
-retained `artifact` and `codec`. The engine verifies and restores those
-bytes without decoding them. For a stock named
-producer, pass the exact `slot`. PostgreSQL supports built-in JSON v1
-slots on a dedicated same-host PostgreSQL. The report includes `slot`
-and `object` for that slot; sibling bytes are not read or restored.
-LocalCommandError means no usable report was received, not that nothing
-changed. The SDK never automatically retries.
+On an execution-engine deployment the copy is the stored object itself
+(the encoded value at `sha256/<aa>/<62 hex>`). Select the run with
+run_id when the deployment holds several, and the output with slot when
+the task has several (default: its return value). A missing object is
+written, an object that no longer verifies is replaced atomically and an
+intact object is left as it is. Return `{"version": 1, "route": "engine", "run", "task", "slot", "found", "output"}` where `found` is
+`missing`, `corrupt` or `intact` and `output` is the slot's
+recorded metadata. A consumer waiting for the bytes runs at the next
+`resume`, which verifies them again.
+
+On an older-route database return a version-1 report with the exact
+task name and its retained local `artifact` reference, or `object`
+containing its retained `artifact` and `codec`; such a route does
+not overwrite a corrupt object. For a stock named producer, pass the
+exact `slot`; the report includes `slot` and `object` for that
+slot. LocalCommandError means no usable report was received, not that
+nothing changed. The SDK never automatically retries.
 
 ### recovery_status
 

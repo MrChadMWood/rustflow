@@ -428,7 +428,9 @@ or was never dispatched, SQLite supports
 [passive copy and validation](recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
 and [deliberate activation](recovery.md#activate-a-restored-cut).
 Use [`artifact-restore --slot`](rerun-details.md#restore-one-named-output-slot)
-to restore exact bytes for one accepted slot before resume or passive copy.
+to restore exact bytes for one accepted slot before resume or passive copy;
+on the execution engine the same command restores any stored output slot
+([Task values and storage](values-and-storage.md#store-large-values)).
 A pair containing a custom codec supports unconfigured SQLite run, exact
 resume and metadata-only inspection. PostgreSQL, linked reuse, passive copy and slot restore are outside this custom route.
 On [dedicated Unix-socket PostgreSQL](postgres-preview.md), use `--postgres`

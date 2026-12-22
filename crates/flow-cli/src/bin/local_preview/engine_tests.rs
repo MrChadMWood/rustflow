@@ -1346,3 +1346,107 @@ fn tasks_backed_by_one_function_share_code_and_keep_their_own_definitions() {
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     engine.submit(&lowered.plan, &lowered.request).unwrap();
 }
+
+/// `flow catalog upstream` over an engine deployment: the accepted outcome
+/// of every task whose value reached the root, each DATA edge with the slot
+/// it read, and the CONTROL predecessors that supplied nothing.
+#[test]
+fn engine_ancestry_reads_accepted_data_edges_and_control_only_predecessors() {
+    let scratch = Scratch::new("ancestry");
+    let db = scratch.db();
+    let raw = frame(&CHAIN);
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "1", "--run", "one"]);
+    let (report, code) = reply(dispatch(args(&words, &db), raw.as_bytes(), Some(&Scripted)));
+    assert_eq!((report["state"].as_str(), code), (Some("succeeded"), 0));
+    let mut store = flow_store::v2::SqliteStore::open_read_only(&db).unwrap();
+    let snapshot = flow_store_api::read::session(&mut store, flow_store_api::Intent::Read, |s| {
+        flow_store_api::read::snapshot(s, flow_store_api::read::Scope::Deployment, 1 << 10)
+    })
+    .unwrap()
+    .unwrap();
+    let attempt = |task: &str| snapshot.acceptance("one", task).unwrap().attempt.clone();
+    let trace = artifact::upstream(db.as_os_str(), "c", &attempt("c"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(trace["route"], "engine");
+    let ancestry = &trace["ancestry"];
+    assert_eq!(ancestry["root"]["run"], "one");
+    let nodes: Vec<_> = ancestry["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| {
+            (
+                node["task"].as_str().unwrap(),
+                node["attempt"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let (a, b, c) = (attempt("a"), attempt("b"), attempt("c"));
+    assert_eq!(
+        nodes,
+        [("a", a.as_str()), ("b", b.as_str()), ("c", c.as_str())]
+    );
+    // c's CONTROL predecessor a supplied no value to c itself.
+    assert_eq!(ancestry["nodes"][2]["control_only"], json!(["a"]));
+    assert_eq!(
+        ancestry["edges"],
+        json!([
+            {"consumer": "b", "input": "x", "upstream": "a", "upstream_slot": "return"},
+            {"consumer": "c", "input": "y", "upstream": "b", "upstream_slot": "return"},
+        ])
+    );
+    // Another task's attempt, or an unknown one, is not an ancestry root.
+    for (task, id) in [("a", c.as_str()), ("c", "0123456789abcdef0123456789abcdef")] {
+        assert_eq!(
+            artifact::upstream(db.as_os_str(), task, id),
+            Err("ORDINARY_ANCESTRY_UNAVAILABLE")
+        );
+    }
+}
+
+/// `artifact-restore` refuses what it cannot put back without writing: an
+/// unknown task and an inline value (held in the deployment, not a store).
+#[test]
+fn engine_artifact_restore_refuses_without_writing() {
+    let scratch = Scratch::new("restore");
+    let db = scratch.db();
+    let raw = frame(&CHAIN);
+    let mut words = RUN.to_vec();
+    words.extend(["--slots", "1", "--run", "one"]);
+    reply(dispatch(args(&words, &db), raw.as_bytes(), Some(&Scripted)));
+    let copy = scratch.0.join("copy.bin");
+    std::fs::write(&copy, b"1").unwrap();
+    let cas = scratch.0.join("cas");
+    std::fs::create_dir(&cas).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let restore = |task: &str| {
+        let words = [
+            "artifact-restore",
+            task,
+            copy.to_str().unwrap(),
+            "--artifact-root",
+            cas.to_str().unwrap(),
+        ];
+        failure(dispatch(args(&words, &db), &b""[..], None))
+    };
+    for (task, code) in [
+        ("zz", "ENGINE_ARTIFACT_RESTORE_TASK"),
+        ("a", "ENGINE_ARTIFACT_RESTORE_INLINE"),
+    ] {
+        let message = restore(task);
+        assert!(message.starts_with(code), "{task}: {message}");
+        assert!(message.ends_with("nothing was written"), "{message}");
+    }
+    assert_eq!(
+        std::fs::read_dir(&cas).unwrap().count(),
+        0,
+        "a store was created"
+    );
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "restore wrote the deployment"
+    );
+}

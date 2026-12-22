@@ -143,13 +143,38 @@ when nothing else can run, the run's `state` is `blocked` and `flow run` or
 each value it waits for in `input_unavailable`: the producer's `commit`, the
 output `slot` and the `fault` found, `missing` or `corrupt`.
 
-To continue, put an exact copy of the bytes back at the same address: under
-the artifact root, `sha256/` followed by the first two hex digits of the
-output's digest, a slash and the remaining 62; in a bucket, the same key
-under the bucket's prefix. Then run `flow resume` with the same store
-options. It verifies the bytes again and runs the consumer. A copy with
-other contents stays refused. If no copy exists and running the producer
-again is safe, rerun the producer with `flow rerun --parent`.
+To continue, put an exact copy of the stored object back with
+`flow artifact-restore`, then run `flow resume` with the same store options.
+It verifies the bytes again and runs the consumer:
+
+```sh
+flow artifact-restore producer /private/backup/object.bin --db run.sqlite \
+  --artifact-root "$PWD/values" --slot right --run-id nightly
+flow resume dag.py --db run.sqlite --artifact-root "$PWD/values" --run-id nightly
+```
+
+The copy is the stored object itself: the encoded value the store holds
+under `sha256/`, the first two hex digits of the output's digest, a slash
+and the remaining 62 (in a bucket, the same key under the bucket's prefix).
+`artifact-restore` needs neither the source nor the database's write access.
+It opens the copy without following a link and compares its length and
+digest with the accepted output before it touches the store, then writes a
+missing object, atomically replaces one that no longer verifies, or leaves
+an intact one alone. Its JSON reply names the `run`, `task`, `slot`, the
+output's recorded metadata and what it `found`: `missing`, `corrupt` or
+`intact`. Name the slot with `--slot` when the task has several outputs
+(the default is its return value), the run with `--run-id` when the
+deployment holds several, and the store with `--artifact-root` or
+`--object-store`; use `--postgres` in place of `--db` for a PostgreSQL
+deployment. A copy with other contents, an inline value, a task without an
+accepted success and a directory that is not an initialized store are
+refused with an `ENGINE_ARTIFACT_RESTORE_*` code, and nothing is written.
+`flow_sdk.local.restore_artifact` is the Python form.
+
+If no copy exists and running the producer again is safe, recompute it with
+a linked rerun that selects the producer and its consumers, as
+[Rerun selected tasks](rerun.md#runs-that-keep-values-in-an-artifact-store)
+shows.
 
 ## Read what was stored
 

@@ -5,16 +5,34 @@ Trace the supplied inputs of accepted tasks and publish exact ancestry. Install 
 
 ## Trace supplied inputs of an accepted task
 
-After the run, select the exact accepted attempt ID for the task. The run
-detail in a stock SQLite catalog lists it as
-`accepted success (task TASK)`. For a local run, select
-`local-preview-v1` when exporting that catalog.
+After the run, select the exact accepted attempt ID for the task: `flow
+inspect --run-id RUN --attempts` lists each task's accepted `attempt`, and
+the run detail in a stock SQLite catalog lists it as
+`accepted success (task TASK)`.
 
 ```sh
 flow catalog upstream "$DB" "$TASK" "$ATTEMPT"
 # Dedicated PostgreSQL preview, using the usual Unix-socket RUSTFLOW_POSTGRES_DSN:
 flow catalog upstream --postgres "$TASK" "$ATTEMPT"
 ```
+
+### Runs on the execution engine
+
+For an execution-engine deployment the command reads the engine's accepted
+outcomes, DATA edges and linked-run bindings in one read-only snapshot,
+without the source, the value store or a worker, also from a deactivated
+deployment or a `flow restore copy`. The reply has `"route": "engine"`.
+From the selected attempt it follows every DATA edge from a succeeded
+predecessor in the same run: nodes (sorted by task) give each task's
+`attempt`, `commit`, `outcome` and `control_only` predecessors, and each
+edge (sorted by consumer and input) names the consumer's parameter in
+`input` and the producer's output slot in `upstream_slot`. A task that a
+[linked rerun](rerun.md) reused instead of running names its accepted
+attempt in the parent and `bound_from`, the run it is bound from. An attempt
+that is not an accepted success of the named task is refused with
+`ORDINARY_ANCESTRY_UNAVAILABLE`.
+
+### Runs on older routes
 
 The command reads the existing database in one read-only snapshot, without
 the plan, task source, artifact store, or worker. Both stores retain the

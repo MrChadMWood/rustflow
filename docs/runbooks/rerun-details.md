@@ -8,7 +8,10 @@ artifact store, with `flow rerun --parent` as [Rerun selected tasks](rerun.md)
 shows. The artifact, managed JSON, pickle and restore sections below apply
 only to such older runs: on the execution engine, values live in the
 content-addressed store of [Task values and storage](values-and-storage.md),
-and `flow artifact-restore` refuses an execution-engine database.
+where `flow artifact-restore` puts back a stored value of any output slot.
+On an execution-engine database, `flow rerun --from-db` is refused with
+`ENGINE_RERUN_FORM`, which names the equivalent `flow rerun --parent`
+command.
 
 Use the composed Linux CPython preview wheel with selected-rerun
 support. Keep the original SQLite database and the **exact original source

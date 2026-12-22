@@ -256,20 +256,21 @@ def visit(session, hash_):
     session.goto(hash_)
 
 
-def browse(catalog, cases, evidence):
+def browse(catalog, cases, incarnations, evidence):
     """GET-only app journeys over the sealed export, with RustFlow stopped."""
     with browser_test.server(catalog) as (base, seen), sync_playwright() as pw:
         session = browser_test.Session(pw, base, seen, evidence, "named-ancestry")
         page = session.page
         main = page.locator("main")
         try:
-            for case in cases:
-                [(incarnation,)] = case.store.rows("incarnation", "deployment")
+            for case, incarnation in zip(cases, incarnations):
                 for run in case.runs:
                     visit(session, f"#/runs/{run}?d={incarnation}")
                     browser_test.wait_ready(page, run)
                     expect(page.get_by_role("heading", name="Timeline")).to_be_visible()
-                    for task in ("producer", *case.consumers):
+                    # The timeline shows attempts: a linked run's bound
+                    # tasks have none of their own.
+                    for task in ["consumer"] if run == LINKED else ["producer", *case.consumers]:
                         expect(main).to_contain_text(task)
                     expect(page.locator("main p").first).to_contain_text("Succeeded")
                     session.shot(f"{case.name}-{run}")
@@ -299,9 +300,10 @@ def check_sqlite(root, wheel, *, linked, inactive):
         case.ancestry()
     catalog, reply = export_sqlite(root, flow, env, cases)
     check_export(catalog, reply, cases)
+    incarnations = [case.store.rows("incarnation", "deployment")[0][0] for case in cases]
     for case in cases:
         case.cwd.rename(case.cwd.with_name(case.name + "-offline"))
-    browse(catalog, cases, root / "evidence")
+    browse(catalog, cases, incarnations, root / "evidence")
 
 
 def check_postgres(root, wheel, *, linked, inactive):
@@ -317,8 +319,9 @@ def check_postgres(root, wheel, *, linked, inactive):
             case.ancestry()
         catalog, reply = export_postgres(pg, root, cases)
         check_export(catalog, reply, cases)
+        incarnations = [case.store.rows("incarnation", "deployment")[0][0] for case in cases]
     pg.command("PostgreSQL removed", [*pg.docker, "inspect", pg.name], code=1)
-    browse(catalog, cases, root / "evidence")
+    browse(catalog, cases, incarnations, root / "evidence")
 
 
 def main():
