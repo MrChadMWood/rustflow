@@ -156,11 +156,10 @@ class LocalYamlSDK(unittest.TestCase):
                 self.source, db, ["gate"], dry_run=True, yaml=self.yaml, postgres=postgres,
                 other=self.native,
             )
+        # The tolerant rule runs on the execution engine on PostgreSQL too.
         for execute in (local.run, local.resume):
-            assert_refused(
-                self, ["TRIGGER_RULE_REQUEST_SCOPE"], execute,
-                self.source, yaml=self.yaml, postgres=True, other=self.native,
-            )
+            assert_admitted(self, execute, self.source, yaml=self.yaml, postgres=True,
+                            other=self.native)
         self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 6)
         self.assertFalse(self.db.exists())
 
@@ -276,12 +275,11 @@ class LocalYamlSDK(unittest.TestCase):
             f"retry={{'delay_ms': 100}}, deadline_at_ms={cutoff})\r\ndef join",
             frame["source"],
         )
+        # A deadline with retries runs on the execution engine on PostgreSQL.
         for execute in (local.run, local.resume):
             with self.subTest(execute=execute):
-                assert_refused(
-                    self, ["POSTGRES_DEADLINE_WITH_RETRY"], execute,
-                    self.source, yaml=self.yaml, postgres=True, other=self.native,
-                )
+                assert_admitted(self, execute, self.source, yaml=self.yaml, postgres=True,
+                                other=self.native)
         self.assertFalse(self.db.exists())
 
     def test_deadline_without_retry_refuses_linked_execution(self):
@@ -394,15 +392,17 @@ class LocalYamlSDK(unittest.TestCase):
             with self.subTest(execute=execute, args="artifact_root"):
                 assert_admitted(self, execute, self.source, self.db, yaml=self.yaml,
                                 artifact_root="ignored", other=self.native)
-            for args in (
-                {"workers": 3}, {"postgres": True},
+            # So does one with three worker slots.
+            with self.subTest(execute=execute, args="workers"):
+                assert_admitted(self, execute, self.source, self.db, yaml=self.yaml,
+                                other=self.native, workers=3)
+            # A database and PostgreSQL together name no one backend.
+            with (
+                self.subTest(execute=execute, args="postgres"),
+                refusing_native(other=self.native),
+                self.assertRaises(ValueError),
             ):
-                with (
-                    self.subTest(execute=execute, args=args),
-                    refusing_native(other=self.native),
-                    self.assertRaises(ValueError),
-                ):
-                    execute(self.source, self.db, yaml=self.yaml, **args)
+                execute(self.source, self.db, yaml=self.yaml, postgres=True)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             _local_cli.main([
                 "materialize", str(self.source), "--yaml", str(self.yaml),

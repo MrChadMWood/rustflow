@@ -146,12 +146,10 @@ class LocalDeadlineSDK(unittest.TestCase):
             patch.object(local, "environment", side_effect=AssertionError),
         ):
             for command in (local.run, local.resume):
-                for db, kwargs, code in (
-                    (None, {"postgres": True}, "POSTGRES_DEADLINE_WITH_RETRY"),
-                ):
-                    with self.subTest(command=command.__name__, kwargs=kwargs):
-                        assert_refused(self, [code], command, self.source, db, **kwargs)
-                # Stage 3: a deadline plan with an artifact root runs on the engine.
+                # Stage 3: a deadline plan, with retries on PostgreSQL or with
+                # an artifact root, runs on the engine.
+                with self.subTest(command=command.__name__, kwargs="postgres"):
+                    assert_admitted(self, command, self.source, None, postgres=True)
                 with self.subTest(command=command.__name__, kwargs="artifact_root"):
                     assert_admitted(self, command, self.source, self.db, artifact_root=self.folder)
             for operation, args, kwargs in (
@@ -170,12 +168,11 @@ class LocalDeadlineSDK(unittest.TestCase):
                     # Plan authoring still refuses these shapes (a later-stage rule).
                     with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
                         local.run(self.source, self.db)
-            # A deadline beside a trigger rule is the execution engine's; the
-            # frozen old route still refuses it natively.
+            # A deadline beside a trigger rule runs on the execution engine.
             self.source.write_text(
                 _DEADLINE_DAG + '@task(after=["join"], trigger_rule="all_done")\ndef other(): pass\n'
             )
-            assert_refused(self, ["DEADLINE_WITH_TRIGGER_RULE"], local.run, self.source, self.db)
+            assert_admitted(self, local.run, self.source, self.db)
         self.assertFalse(self.db.exists())
 
     def test_deadline_expired_report_has_exact_shape_and_source_free_inspection(self):
