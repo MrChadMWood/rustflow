@@ -159,14 +159,17 @@ def wait_for(marker, runner=None, log=None):
     raise AssertionError(f"missing or repeated barrier marker: {marker.name}")
 
 
-def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held"):
+def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held", started=None):
     # With one worker, the live barrier keeps all later work queued.
+    # `started(cli)` runs once the runner is launched, before the barrier.
     release = cwd / "release"
     log = cwd / "lost-runner.stderr"
     with log.open("wb") as stderr, subprocess.Popen(
         run, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=stderr
     ) as cli:
         try:
+            if started is not None:
+                started(cli)
             wait_for(cwd / f"{held_task}.effect", cli, log)
             hold()
 

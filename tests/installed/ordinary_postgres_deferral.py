@@ -2,9 +2,11 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import shutil
+import subprocess
 from time import monotonic, sleep, time_ns
 import tempfile
 
@@ -44,11 +46,19 @@ def dependent(left, right):
 
 @task
 def z_independent():
-    return False
+    INDEPENDENT
 """
-LOSS = """until = monotonic() + 4
-    while not Path("release").is_file():
-        assert monotonic() < until
+# With one worker, ready work is claimed in task order before a due
+# continuation: poll's first segment, then z_independent. A gated
+# z_independent therefore holds the run's only worker after the deferral is
+# recorded, and the run claims nothing else until the journey opens the gate.
+INDEPENDENT = "return False"
+GATED = """while not Path("go").is_file():
+        sleep(0.01)
+    return False"""
+# The lost body waits for the journey to release it after the engine died;
+# lose_runner always releases it.
+LOSS = """while not Path("release").is_file():
         sleep(0.01)
     Path("late_return.effect").write_bytes(b"once\\n")"""
 # The first continuation is lost inside its body; the re-entry completes.
@@ -69,19 +79,52 @@ def wait_for(timestamp):
         sleep(0.01)
 
 
+class Late(Exception):
+    """A slowed machine reached a step after the instant it had to precede."""
+
+
+# Each attempt is a complete check of the product; this only bounds a machine
+# that never reaches the window at all.
+ATTEMPTS = 10
+
+
+def rearmed(name, scenario):
+    """Run `scenario(suffix)` until the machine reaches its wall-clock window in time.
+
+    A cutoff is an absolute instant authored before the run starts, and a wake
+    is a fixed delay after its commit. However the steps are ordered, a slow
+    enough machine can reach a step after the instant it was meant to precede.
+    `Case.late` then verifies the product's outcome for the order that did
+    occur, and the scenario starts again in a fresh database. Any other failure
+    fails at once.
+    """
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return scenario("" if attempt == 1 else f"_{attempt}")
+        except Late as late:
+            print(f"{name}: attempt {attempt} re-armed: {late}", flush=True)
+    raise AssertionError(f"{name}: no attempt in {ATTEMPTS} reached its window in time")
+
+
 class Case:
     def __init__(self, pg, db, *, delay=3000, budget=14000, continuation="pass",
-                 yaml=False, option=""):
+                 yaml=False, option="", gated=False):
         self.pg, self.db = pg, db
         self.cwd = pg.root / db
         self.cwd.mkdir()
         self.source = self.cwd / "dag.py"
         self.manifest = self.cwd / "dag.yaml" if yaml else None
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+        self.env = pg.flow_env(db)
+        # The absolute cutoff is chosen last, just before it is authored: the
+        # fixture database already exists, so only the run itself has to
+        # reach its first claim before the cutoff.
         self.cutoff = None if budget is None else now_ms() + budget
         source = (
             SOURCE.replace("CUTOFF_OPTION", ("" if self.cutoff is None else
                            f", deadline_at_ms={self.cutoff}") + option)
             .replace("DELAY_MS", str(delay)).replace("CONTINUATION", continuation)
+            .replace("INDEPENDENT", GATED if gated else INDEPENDENT)
         )
         if self.manifest is not None:
             source = "\n".join(line for line in source.split("\n") if not line.startswith("@task"))
@@ -106,8 +149,6 @@ producers:
                                             f"    deferral: checkpoint_v1\n    deadline_at_ms: {self.cutoff}\n")
             self.manifest.write_text(manifest, encoding="utf-8")
         self.source.write_text(source, encoding="utf-8")
-        pg.sql("postgres", f"CREATE DATABASE {db}")
-        self.env = pg.flow_env(db)
 
     def args(self, verb):
         yaml = [] if self.manifest is None else ["--yaml", self.manifest]
@@ -133,6 +174,15 @@ producers:
             assert not raw
             return None
         return json.loads(raw)["tasks"]
+
+    def run_either(self, verb):
+        """Run or resume, returning its status and report: a late machine may
+        legitimately reach a different exit, which the caller checks."""
+        result = subprocess.run(self.args(verb), cwd=self.cwd, env=self.env,
+                                capture_output=True, check=False)
+        require(result.returncode in (0, 1), f"{verb} exited {result.returncode}: "
+                f"{result.stderr.decode(errors='replace')}")
+        return result.returncode, json.loads(result.stdout)["tasks"]
 
     def sql(self, statement):
         return self.pg.sql(self.db, statement).strip()
@@ -162,9 +212,110 @@ producers:
               FROM flow_native_v1.attempt WHERE task='poll'
         """))
 
-    def deferred(self):
+    def late(self, *, claimed):
+        """Raise Late if the database proves this case's window closed first.
+
+        `claimed` says the step that missed was the case's own continuation
+        claim. Only an outcome the product reaches correctly in the late order
+        counts: a continuation claimed at or after its wake before the case
+        asked for it, or a cutoff that passed first, leaving poll held or
+        expired. The verdict uses the clock the product decides with.
+        """
+        state = json.loads(self.sql("""
+            SELECT json_build_object(
+                'now', floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+                'wake', (SELECT eligible_at_ms FROM flow_native_v1.ordinary_deferral),
+                'claims', (SELECT json_object_agg(a.epoch, l.claimed_at_ms)
+                           FROM flow_native_v1.attempt a
+                           JOIN flow_native_v1.attempt_lifecycle l ON l.attempt = a.id
+                           WHERE a.task = 'poll'))
+        """))
+        now, wake, claims = state["now"], state["wake"], state["claims"] or {}
+        if not claimed and "2" in claims:
+            require(wake is not None and claims["2"] >= wake,
+                    f"continuation claimed at {claims['2']}, before its wake {wake}")
+            raise Late(f"the continuation was claimed {claims['2'] - wake} ms after its wake, "
+                       "before the step that had to precede it")
+        if self.cutoff is not None and now >= self.cutoff and "2" not in claims:
+            status = self.call("inspect")["poll"]["status"]
+            require(status in ("held", "deadline_expired"),
+                    f"poll is {status} after its cutoff")
+            raise Late(f"the cutoff passed first ({len(claims)} claim(s), "
+                       f"{'no deferral' if wake is None else 'deferred'}, poll {status})")
+
+    @contextmanager
+    def window(self, *, claimed=False):
+        """Steps that must precede the wake or cutoff; see `late`."""
+        try:
+            yield
+        except AssertionError:
+            self.late(claimed=claimed)
+            raise
+
+    def gate(self, cli, until=None):
+        """Wait for the first run's recorded deferral, then for `until` in database time.
+
+        The run's only worker is held in the gated z_independent, so nothing is
+        claimed meanwhile. `until` is "eligible" (the deferral's wake), "cutoff"
+        or None. The wait runs in the server on the clock the product reads
+        (`clock_timestamp()`); each loop statement sees the latest commits.
+        """
+        target = {None: "0", "eligible": "eligible_at_ms", "cutoff": str(self.cutoff)}[until]
+        # Each probe commits, so the wait never holds a lock the run needs.
+        wait = f"""DO $$
+            DECLARE target bigint;
+            BEGIN
+                LOOP
+                    -- The run installs the native schema first.
+                    IF to_regclass('flow_native_v1.ordinary_deferral') IS NOT NULL THEN
+                        SELECT {target} INTO target FROM flow_native_v1.ordinary_deferral;
+                        EXIT WHEN FOUND;
+                    END IF;
+                    COMMIT;
+                    PERFORM pg_sleep(0.01);
+                END LOOP;
+                COMMIT;
+                WHILE floor(extract(epoch FROM clock_timestamp()) * 1000) < target LOOP
+                    PERFORM pg_sleep(0.01);
+                END LOOP;
+            END $$"""
+        pg = self.pg
+        with subprocess.Popen(
+            [*pg.docker, "exec", pg.name, "psql", "-h", "/run/rustflow", "-U", "postgres",
+             "-d", self.db, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", wait],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        ) as server:
+            while server.poll() is None:
+                if cli.poll() is not None:
+                    server.kill()
+                    self.late(claimed=False)
+                    logs = [path.read_text(errors="replace")[-4000:] for path in
+                            (self.cwd / "lost-runner.stderr", self.cwd / "gated-run.stderr")
+                            if path.is_file()]
+                    raise AssertionError(f"the first run exited (status {cli.returncode}) "
+                                         f"before the gate opened: {logs}")
+                sleep(0.01)
+            require(server.returncode == 0, f"gate: {server.stderr.read().decode()}")
+
+    def gated_run(self, code, until=None, during=lambda: None):
+        """Run with z_independent gated; open the gate after `until`, then `during`."""
+        out = self.cwd / "gated-run.stdout"
+        with out.open("wb") as stdout, (self.cwd / "gated-run.stderr").open("wb") as stderr, \
+                subprocess.Popen(self.args("run"), cwd=self.cwd, env=self.env,
+                                 stdout=stdout, stderr=stderr) as cli:
+            try:
+                self.gate(cli, until)
+                during()
+            finally:
+                (self.cwd / "go").touch()
+            require(cli.wait() == code, f"gated run exited {cli.returncode}, not {code}: "
+                    f"{(self.cwd / 'gated-run.stderr').read_text(errors='replace')}")
+        return json.loads(out.read_bytes())["tasks"]
+
+    def recorded(self):
+        """The first segment's durable deferral, independent of the time it is read."""
         evidence = self.checkpoint()
-        [writer] = self.attempts()
+        writer = self.attempts()[0]
         assert evidence[0] == writer[0] and writer[1] == 1
         assert writer[4:] == ["deferred", None, None]
         if self.cutoff is None:
@@ -173,43 +324,66 @@ producers:
             assert writer[3] == self.cutoff
         assert evidence[3] == evidence[1] + evidence[2]
         assert evidence[4] == CHECKPOINT_HEX
+        if self.cutoff is not None:
+            assert evidence[3] < self.cutoff
+        return evidence, writer
+
+    def deferred(self):
+        evidence, writer = self.recorded()
+        assert self.attempts() == [writer]
         assert self.call("inspect")["poll"] == {
             "status": "deferred", "eligible_at_ms": evidence[3],
         }
         return evidence, writer
 
 
-def check_reopen(pg, *, yaml=False):
-    case = Case(pg, "checkpoint_race", yaml=yaml)
-    first = case.call("run", 1)
-    evidence, writer = case.deferred()
-    assert first["dependent"] == {"status": "pending"}
-    assert first["z_independent"]["value"] is False
-    native_before = pg.snapshot(case.db)
-    # Deactivating a waiting cut is allowed and is exercised, with its copy,
-    # validation and activation, by ordinary_checkpoint_restore.py.
-    hidden = case.source.with_suffix(".hidden")
-    case.source.rename(hidden)
-    assert case.call("inspect") == first
-    hidden.rename(case.source)
-    assert now_ms() < evidence[3]
-    assert case.call("resume", 1) == first
-    authored = case.source.read_text()
-    case.source.write_text(authored.replace("return 42", "return 99"))
-    case.call("resume", 2)
-    case.source.write_text(authored)
-    case.refuse_retry()
-    if case.manifest is not None:
-        manifest = case.manifest.read_text()
-        case.manifest.write_text(manifest + "# crossed manifest\n")
+def reopen_waiting(pg, suffix, yaml):
+    """A waiting deferral reopens unchanged; at its wake one of two resumes claims it."""
+    case = Case(pg, f"checkpoint_race{suffix}", yaml=yaml)
+    with case.window():
+        code, first = case.run_either("run")
+        require(code == 1, "the first run claimed its continuation")
+        wake = first["poll"]["eligible_at_ms"]
+        # Resuming before the wake is the only step here that a wall-clock
+        # instant bounds, so it directly follows the run.
+        if now_ms() >= wake:
+            raise Late(f"the run ended {now_ms() - wake} ms after its wake")
+        code, again = case.run_either("resume")
+        require(code == 1, "the early resume claimed the continuation")
+        assert again == first
+        evidence, writer = case.deferred()
+        assert evidence[3] == wake
+        assert first["dependent"] == {"status": "pending"}
+        assert first["z_independent"]["value"] is False
+        native_before = pg.snapshot(case.db)
+        # Deactivating a waiting cut is allowed and is exercised, with its copy,
+        # validation and activation, by ordinary_checkpoint_restore.py.
+        hidden = case.source.with_suffix(".hidden")
+        case.source.rename(hidden)
+        assert case.call("inspect") == first
+        hidden.rename(case.source)
+        authored = case.source.read_text()
+        case.source.write_text(authored.replace("return 42", "return 99"))
         case.call("resume", 2)
-        case.manifest.write_text(manifest)
-    assert pg.snapshot(case.db) == native_before
+        case.source.write_text(authored)
+        case.refuse_retry()
+        if case.manifest is not None:
+            manifest = case.manifest.read_text()
+            case.manifest.write_text(manifest + "# crossed manifest\n")
+            case.call("resume", 2)
+            case.manifest.write_text(manifest)
+        assert pg.snapshot(case.db) == native_before
     wait_for(evidence[3])
-    with ThreadPoolExecutor(max_workers=2) as contenders:
+    with case.window(claimed=True), ThreadPoolExecutor(max_workers=2) as contenders:
         reports = list(contenders.map(lambda _: case.call("resume"), range(2)))
-    assert reports[0] == reports[1]
-    assert reports[0]["poll"]["value"] == 42 and reports[0]["dependent"]["value"] is None
+        assert reports[0] == reports[1]
+        assert reports[0]["poll"]["value"] == 42 and reports[0]["dependent"]["value"] is None
+    return case, first, evidence, writer, reports
+
+
+def check_reopen(pg, *, yaml=False):
+    case, first, evidence, writer, reports = rearmed(
+        "waiting checkpoint", lambda suffix: reopen_waiting(pg, suffix, yaml))
     old, successor = case.attempts()
     assert old == writer
     assert successor[0] != writer[0] and successor[2] != writer[2]
@@ -263,23 +437,84 @@ def check_committed_reply_loss(pg):
     assert (case.cwd / "first.effect").read_bytes() == b"once\n"
 
 
-def check_loss_cutoff_and_cancel(pg, *, yaml=False):
-    case = Case(pg, "checkpoint_worker_loss", delay=500, budget=5500, continuation=LOSS, yaml=yaml)
-    assert case.call("run", 1)["z_independent"]["value"] is False
-    evidence, writer = case.deferred()
-    wait_for(evidence[3])
+def lose_own_continuation(case, before_loss):
+    """The recording run claims its due continuation and is lost inside it.
 
-    def before_loss():
+    Its only worker stays in the gated z_independent until the wake has passed
+    in database time, so the due continuation is that run's next claim.
+    """
+    recorded = []
+
+    def due(cli):
+        try:
+            case.gate(cli, "eligible")
+            recorded.append(case.recorded())
+        finally:
+            (case.cwd / "go").touch()
+
+    with case.window(claimed=True):
+        lose_runner(case.args("run"), case.cwd, case.env, case.pg.flow,
+                    lambda: before_loss(*recorded[0]), held_task="poll", started=due)
+    return recorded[0]
+
+
+def lost_before_cutoff(pg, suffix, yaml):
+    case = Case(pg, f"checkpoint_worker_loss{suffix}", delay=100, budget=5500,
+                continuation=LOSS, yaml=yaml, gated=True)
+
+    def before_loss(_, writer):
         [first, active] = case.attempts()
-        assert first == writer and active[3:] == [case.cutoff, "active", None, None]
+        assert first == writer and active[1] == 2
+        assert active[3:] == [case.cutoff, "active", None, None]
         inc = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
         case.recovery("deactivate", inc, code=2)
 
-    lose_runner(case.args("resume"), case.cwd, case.env, pg.flow, before_loss, held_task="poll")
+    return case, *lose_own_continuation(case, before_loss)
+
+
+def missed_cutoff(pg, suffix, yaml):
+    # The recording run reaches the cutoff with the continuation due but
+    # unclaimed: its only worker is held until the cutoff has passed in
+    # database time. Inspection stays passive; the next claim expires it.
+    case = Case(pg, f"checkpoint_missed_cutoff{suffix}", delay=100, budget=2200, yaml=yaml,
+                gated=True)
+    expired = {"status": "deadline_expired", "deadline_at_ms": case.cutoff}
+    recorded = []
+
+    def past_cutoff():
+        recorded.append(case.recorded())
+        assert case.call("inspect")["poll"] == expired
+        assert case.attempts() == [recorded[0][1]]
+
+    report = case.gated_run(1, "cutoff", past_cutoff)
+    return case, expired, report, *recorded[0]
+
+
+def cancelled_while_waiting(pg, suffix, yaml):
+    # A waiting continuation is cancelled while the recording run still holds
+    # its only worker; the run then reports the cancellation.
+    case = Case(pg, f"checkpoint_cancel{suffix}", yaml=yaml, gated=True)
+    recorded = []
+
+    def cancel():
+        recorded.append(case.recorded())
+        pg.command("cancel waiting", [pg.flow, "cancel", "poll", "--postgres"],
+                   cwd=case.cwd, env=case.env)
+
+    with case.window():
+        report = case.gated_run(1, None, cancel)
+        assert report["poll"] == {"status": "cancelled"}
+    return case, report, *recorded[0]
+
+
+def check_loss_cutoff_and_cancel(pg, *, yaml=False):
+    case, evidence, writer = rearmed(
+        "continuation lost before its cutoff", lambda suffix: lost_before_cutoff(pg, suffix, yaml))
     wait_for(case.cutoff)
     held = case.call("inspect")
     assert held["poll"] == {"status": "held"}
     assert held["dependent"] == {"status": "blocked"}
+    assert held["z_independent"]["value"] is False
     assert case.call("resume", 1) == held
     first, stopped = case.attempts()
     assert first == writer and stopped[1] == 2
@@ -289,20 +524,15 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     inc = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
     case.recovery("deactivate", inc, code=2)
 
-    missed = Case(pg, "checkpoint_missed_cutoff", delay=700, budget=2200, yaml=yaml)
-    missed.call("run", 1)
-    evidence, writer = missed.deferred()
-    wait_for(missed.cutoff)
-    assert missed.call("resume", 1)["poll"] == {
-        "status": "deadline_expired", "deadline_at_ms": missed.cutoff,
-    }
+    missed, expired, report, evidence, writer = rearmed(
+        "missed cutoff", lambda suffix: missed_cutoff(pg, suffix, yaml))
+    assert report["poll"] == expired and report["z_independent"]["value"] is False
+    assert missed.call("resume", 1)["poll"] == expired
     assert missed.attempts() == [writer] and missed.checkpoint() == evidence
 
-    waiting = Case(pg, "checkpoint_cancel", yaml=yaml)
-    waiting.call("run", 1)
-    evidence, writer = waiting.deferred()
-    pg.command("cancel waiting", [pg.flow, "cancel", "poll", "--postgres"],
-               cwd=waiting.cwd, env=waiting.env)
+    waiting, report, evidence, writer = rearmed(
+        "cancelled deferral", lambda suffix: cancelled_while_waiting(pg, suffix, yaml))
+    assert report["z_independent"]["value"] is False
     assert waiting.call("resume", 1)["poll"] == {"status": "cancelled"}
     assert waiting.attempts() == [writer] and waiting.checkpoint() == evidence
     inc = waiting.sql("SELECT incarnation FROM flow_native_v1.deployment")
@@ -317,22 +547,20 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
 def check_reentry(pg):
     """A lost continuation of a retry-safe root re-enters its checkpoint once."""
     case = Case(pg, "checkpoint_reentry", delay=3000, budget=None, continuation=REENTRY,
-                option=', loss_policy="retry_safe"')
-    assert case.call("run", 1)["z_independent"]["value"] is False
-    evidence, writer = case.deferred()
-    assert case.sql("SELECT retry_safe FROM flow_native_v1.invocation WHERE task='poll'") == "t"
-    wait_for(evidence[3])
+                option=', loss_policy="retry_safe"', gated=True)
 
-    def before_loss():
+    def before_loss(_, writer):
+        assert case.sql("SELECT retry_safe FROM flow_native_v1.invocation WHERE task='poll'") == "t"
         [first, active] = case.attempts()
         assert first == writer and active[1] == 2 and active[4:] == ["active", None, None]
 
-    lose_runner(case.args("resume"), case.cwd, case.env, pg.flow, before_loss, held_task="poll")
+    evidence, writer = lose_own_continuation(case, before_loss)
     [first, lost] = case.attempts()
     assert first == writer and lost[1] == 2 and lost[4] == "active"
     # The replacement waits out the lost lease, fences it and re-enters.
     resumed = case.call("resume")
     assert resumed["poll"]["value"] == 42 and resumed["dependent"]["value"] is None
+    assert resumed["z_independent"]["value"] is False
     first, expired, reentered = case.attempts()
     assert first == writer and expired[:4] == lost[:4]
     assert expired[4:] == ["expired", None, None]
