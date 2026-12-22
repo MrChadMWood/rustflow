@@ -2,14 +2,12 @@ journey	elapsed_s
 plan_100k_tasks	8893.000
 daily_backfill_large_resume	1418.449
 backend_parity	579.974
-shared_deployment_control	420.000
 ordinary_artifact_input_materialization	262.247
 postgres-ordinary_subset_materialization	250.012
 ordinary_deferral	211.719
 guide_examples	160.000
 postgres-ordinary_scalar_batch_materialization	153.225
 ordinary_daily_schedule	151.732
-shared_deployment_modes	150.000
 postgres-ordinary_mixed_materialization	143.822
 postgres-ordinary_two_scalar_materialization	140.354
 postgres-fault-backend-loss	129.358
@@ -25,6 +23,7 @@ ordinary_named_fanout	92.095
 yaml-postgres-retry-safe-loss	91.486
 ordinary_objects	88.943
 ordinary_postgres_retry_safe_loss	88.745
+shared_deployment_control	88.569
 shared_deployment_workers	86.000
 postgres-ordinary_scalar_materialization	81.086
 postgres-control_all_done	78.39
@@ -64,6 +63,7 @@ postgres-ordinary_materialization_artifact_restore	38.027
 ordinary_hold	37.988
 postgres-once-only-repeat-refusal	37.523
 ordinary_scalar_batch_materialization	37.22
+shared_deployment_modes	37.000
 postgres-ordinary_linked_json	35.942
 ordinary_postgres_preprovision	35.737
 manual_orders_capture_recovery	35.673
@@ -72,7 +72,6 @@ ordinary_mixed_materialization	34.253
 ordinary_hooks	33.958
 ordinary_two_scalar_materialization	33.506
 postgres-paged-ordered-merge-sensor	30.302
-ordinary_typed_config_cli	30.000
 ordinary_subset_materialization	29.817
 postgres-fault-run-cancel-race	29.405
 postgres-dependent_materialization	29.185
@@ -142,6 +141,7 @@ dependent_materialization	10.495
 daily_backfill_stage_repair	10.177
 ordinary_cancel	10.117
 ordinary_resume	9.874
+ordinary_typed_config_cli	9.000
 postgres-ordered-correction	8.99
 ordinary_materialization	8.753
 ordinary_artifact_restore	8.738
