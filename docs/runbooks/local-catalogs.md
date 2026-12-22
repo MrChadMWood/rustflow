@@ -7,7 +7,7 @@ Export static catalogs of runs, assets and lineage that work with the engine sto
 
 A plain `flow run tasks.py --db runs.sqlite` runs on the execution engine, and
 every such run, under its own run ID, is kept in that one database. Plans that
-use a feature the engine does not run yet (artifact roots, assets and the others in the [current implementation](../reference/current-implementation.md))
+use a feature the engine does not run yet (assets and the others in the [current implementation](../reference/current-implementation.md))
 keep their old route, whose database holds
 one run under a reused run ID. To search runs, tasks and assets, inspect
 partitions and follow lineage across several databases of either kind, publish
@@ -58,6 +58,34 @@ flow inspect --run-id etl --attempts --db runs.sqlite
 can run while engines commit; OpenLineage events replay byte-identically.
 Commands and replies are in the repository's
 `docs/formats/local-preview-native.md` (engine read verbs).
+
+### Follow a run's receipt lineage and impact
+
+Open a run in the web app and select a task's accepted attempt in the
+timeline (or open `#/runs/RUN?d=INCARNATION&task=TASK`). The **Task receipt
+lineage and impact** card shows that receipt's accepted attempt, commit and
+outcome digest, its supplied DATA inputs (**Upstream**: which task supplies
+which parameter) and the receipts that read its outcome (**Downstream
+(impact)**). **Follow** moves one hop to the receipt at the other end and
+extends the exact task path, which is in the URL, so Back retraces it;
+selecting another attempt in the timeline starts a new path. A path holds at
+most 16 receipts.
+
+Both ends of a followed edge must record the same edge with the commits of
+their own receipts, and every read comes from the generation the tab opened.
+A crossed or unknown path, a missing body or a body from another generation
+is refused; the card never falls back to the current head or a live source.
+Republishing turns the head over to a successor generation for new tabs
+only; open tabs keep their pinned generation until reloaded.
+
+The edges are the inputs the run bound to each task, between accepted
+successes of the same run: not observed reads or proof that the code read
+them. Control-only predecessors, equal outcomes and task names that differ
+only in case are not edges. A task that a linked rerun reused has no receipt
+of its own in that run; follow it with `flow catalog upstream` in the run it
+is bound from. `flow catalog export-sqlite` reads old-route stores only and
+refuses an execution-engine database with `CATALOG_ENGINE_SOURCE`, writing
+nothing.
 
 ## Browse native metadata and observed lineage with the engine stopped
 

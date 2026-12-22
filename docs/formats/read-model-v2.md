@@ -131,7 +131,13 @@ so those collections are empty.
 Invocations and attempts have no top-level collection: they are reached
 through their run (`run.links.invocations`, `run.links.attempts`), their task
 and worker (`links.attempts`), and an invocation's own relations
-(`attempts`, `inputs`, `materializations`). An empty relation is not a body:
+(`attempts`, `inputs`, `consumers`, `materializations`). `inputs` lists the
+lineage edges into an invocation; `consumers` (since 2.1) lists the same
+edges from the producer's side, the invocations that read its accepted
+outcome. Each edge carries the commits of both receipts (`from_commit`,
+`to_commit`), so the web app's **Task receipt lineage and impact** card
+follows a run's supplied DATA inputs one hop at a time in either direction
+and checks that both ends record the same edge. An empty relation is not a body:
 the resource's `counts` record zero and its `links` omit the relation, which
 means known none.
 
@@ -214,7 +220,7 @@ and placement are not exported yet and carry their own coverage codes.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.0`). Minor versions are additive: new optional fields, resource types,
+(`2.1`; 2.1 added the invocation relation `consumers`). Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

@@ -31,7 +31,7 @@ published selection, with no live fallback.
 
 A plain `flow run` runs on the execution engine, and one engine database holds
 every run made with it, each under its own run ID. Plans that keep an old route
-(artifact roots, assets, ...) use a database per run, and every one
+(assets, ...) use a database per run, and every one
 reuses the same run ID (`local-preview-v1`, `local-materialization-v1`). To
 search runs and assets, inspect partitions and follow lineage across several
 databases of either kind, publish one workspace catalog from up to eight
@@ -72,7 +72,8 @@ staged and leaves the previous `catalog-v1.json` in place.
 A workspace export ships the RustFlow web app (`index.html`, `app.js`,
 `app.css`, `app-layout.js`, the reproducible build of `web/app`) instead of
 this single-run reader. Open the served directory: the Overview, Catalog,
-Runs, Cluster, Recovery, Automation and Lineage views, run timelines, asset
+Runs, Cluster, Recovery, Automation and Lineage views, run timelines with
+each receipt's [lineage and impact](#browse-a-runs-task-receipt-lineage-and-impact-linux), asset
 partitions and the command palette (`/` or Ctrl+K) read the export through
 one data-access layer. The export does not need a running RustFlow.
 
@@ -1110,52 +1111,59 @@ The browser reads that root and its run index and detail only when followed.
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/retained_ancestry_browser_test.py "$PREVIEW_WHEEL"
 ```
 
-### Browse exact SQLite task receipt lineage and impact (Linux)
+### Browse a run's task receipt lineage and impact (Linux)
 
-For one settled, unconfigured ordinary SQLite DAG, pass the exact original
-deployment incarnation and graph revision. A plain run export shows the
-incarnation under `native.incarnation` and the exact accepted attempt IDs.
-Use `flow catalog upstream "$DB" "$TASK" "$ATTEMPT"` for the
-revision (`ancestry.root.revision`).
+A plain run executes on the engine, so its receipt lineage and impact are
+part of the workspace export: publish the database with `flow catalog
+export-workspace` and serve the directory.
 
 ```sh
-mkdir -m 700 "$HTTP_ROOT/catalog"
-flow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
-  --receipt-lineage "$INCARNATION" "$REVISION"
+mkdir -m 700 "$HTTP_ROOT"
+flow run tasks.py --db "$DB" --run-id "$RUN"
+flow catalog export-workspace "$HTTP_ROOT" "$DB"
 python3 -m http.server --bind 127.0.0.1 --directory "$HTTP_ROOT" 8765
 ```
 
-Open `/catalog/`, find the exact run `local-preview-v1`, and start at a task in
-**Task receipt lineage and impact**. Labels are for display; pick by the exact
-case-sensitive task key. Each hop resolves one immutable receipt page from
-the directory in that run detail. The reader checks the generation, invocation,
-attempt, commit and outcome pins, and requires the same parameter binding
-at both ends of a followed edge. A missing page from the pinned generation
-never falls back to the head or a live source.
+Open `#/runs/$RUN` and select a task's accepted attempt in the timeline. The
+**Task receipt lineage and impact** card shows the receipt's accepted
+attempt, commit and outcome digest, its supplied DATA inputs (**Upstream**)
+and the receipts that read its outcome (**Downstream (impact)**, the
+invocation's `consumers` relation, new in `rustflow.read` 2.1). **Follow**
+moves one hop and extends the exact task path in the URL (`path`, `via`);
+Back retraces it, and selecting another attempt starts a new path of at most
+16 receipts. Labels are for display; tasks are exact, case-sensitive keys.
+Both ends of a followed edge must list the same edge with the commits of
+their own receipts. A crossed or unknown path, a missing body or a body of
+another generation is refused; the open tab never falls back to the current
+head, a successor generation or a live source.
 
-The original native acceptance identifies each endpoint. A supplied binding
-does not establish an actual code read, an observed transformation, or
-scheduling authority. Control-only predecessors, equal outcomes, colliding
-labels and same-named assets are not DATA edges. This view does not infer
-asset-version lineage or aliases, join observed reports, follow linked or
-configured graphs, or query archives. Export checks the original bindings and
-attempts in one read-only snapshot, capped at 64 accepted receipts and 512
-bindings, with the standard 64 KiB page cap. The browser limits a
-single path to 16 receipts; select a new start to inspect a different path.
-Only requested pages are fetched, using GET. No source, CAS or database is
-needed on the static server.
+The edges are the inputs the run bound between accepted successes of one
+run. They do not establish an actual code read, an observed transformation
+or scheduling authority. Control-only predecessors (listed as **Other
+predecessors**), equal outcomes, colliding labels and same-named assets are
+not DATA edges. The card does not infer asset-version lineage, join observed
+reports or query archives; a task that a linked rerun reused has no receipt
+in that run, and `flow catalog upstream` follows it to the run it is bound
+from. `flow catalog export-sqlite --receipt-lineage` reads old-route stores
+only; an engine database refuses with `CATALOG_ENGINE_SOURCE` and nothing is
+written.
 
 ```sh
-python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
+python3 -B tests/installed/native_lineage_boundary.py --transitive "$INSTALLED_FLOW"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/stopped_transitive_browser_test.py "$INSTALLED_FLOW"
 ```
 
-The second selector checks the native export against six accepted receipts
-and four supplied DATA pairs, then browses the files with the database,
-source, and CAS offline. The fixture crosses control dependencies and
-duplicates byte outputs and display labels without crossing the two DATA
-paths. Run the browser selector without `INSTALLED_FLOW` for its synthetic
-wire-only checks.
+The first checks the export of the crisscross DAG against the engine's six
+accepted receipts and four supplied DATA pairs: equal byte outputs,
+control-only dependencies and task names that differ only in case cross the
+two paths, the DATA edges do not. A duplicate source refuses the export and
+keeps every sealed file; republishing seals the same cut in a successor
+generation. The browser selector then follows both paths in both directions
+with the database, source and artifact root offline, turns the head over to
+the successor mid-session (the tab stays on its pinned generation), loses an
+unread body of the pinned generation (an error, no other read), and refuses
+a crossed, misnamed or overlong path in a fresh tab that reads the
+successor.
 
 ### Export exact SQLite named-output ancestry (Linux)
 

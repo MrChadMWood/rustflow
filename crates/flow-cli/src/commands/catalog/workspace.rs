@@ -37,7 +37,7 @@ const RELATION_ROWS: usize = 200;
 /// cut. Runs whose creation is not recorded are always included.
 const WINDOW_MS: i64 = 14 * 86_400_000;
 const SELECTION: &str = "rustflow.sqlite-workspace-catalog/1";
-const FORMAT_VERSION: &str = "2.0";
+const FORMAT_VERSION: &str = "2.1";
 const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
@@ -216,8 +216,10 @@ struct Src<'a> {
     /// Per attempt: public status.
     attempt_status: Vec<&'static str>,
     runs: Vec<Run<'a>>,
-    /// Edges into each invocation and outputs of each invocation.
+    /// Edges into each invocation, edges out of each invocation (its
+    /// consumers: the impact of its receipt) and outputs of each invocation.
     inputs: BTreeMap<usize, Vec<usize>>,
+    consumers: BTreeMap<usize, Vec<usize>>,
     outputs: BTreeMap<usize, Vec<usize>>,
 }
 
@@ -362,12 +364,15 @@ impl<'a> Src<'a> {
             start = end;
         }
         let mut inputs = BTreeMap::<usize, Vec<usize>>::new();
+        let mut consumers = BTreeMap::<usize, Vec<usize>>::new();
         for (k, e) in s.edges.iter().enumerate() {
-            let at = s
-                .invocations
-                .binary_search_by(|i| i.id.cmp(&e.consumer))
-                .map_err(|_| UNAVAILABLE)?;
-            inputs.entry(at).or_default().push(k);
+            let find = |id| {
+                s.invocations
+                    .binary_search_by(|i| i.id.cmp(id))
+                    .map_err(|_| UNAVAILABLE)
+            };
+            inputs.entry(find(&e.consumer)?).or_default().push(k);
+            consumers.entry(find(&e.upstream)?).or_default().push(k);
         }
         let mut outputs = BTreeMap::<usize, Vec<usize>>::new();
         for (k, p) in s.partitions.iter().enumerate() {
@@ -387,6 +392,7 @@ impl<'a> Src<'a> {
             attempt_status,
             runs,
             inputs,
+            consumers,
             outputs,
         })
     }
@@ -725,19 +731,22 @@ fn project_into(
                 )?;
                 link.insert("attempts".into(), cursor(first));
             }
-            let edges = src
-                .inputs
-                .get(&n)
-                .map(|ks| {
-                    ks.iter()
-                        .map(|k| lineage_edge(inc, &s.edges[*k]))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?
-                .unwrap_or_default();
-            if !edges.is_empty() {
-                let first = files.relation(&iref, "inputs", &edges)?;
-                link.insert("inputs".into(), cursor(first));
+            // Supplied DATA edges in both directions: what this receipt
+            // read and which receipts read it (its impact).
+            for (relation, by) in [("inputs", &src.inputs), ("consumers", &src.consumers)] {
+                let edges = by
+                    .get(&n)
+                    .map(|ks| {
+                        ks.iter()
+                            .map(|k| lineage_edge(inc, &s.edges[*k]))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                if !edges.is_empty() {
+                    let first = files.relation(&iref, relation, &edges)?;
+                    link.insert(relation.into(), cursor(first));
+                }
             }
             let produced = src
                 .outputs
@@ -1513,6 +1522,7 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
         "accepted_at":at(src.accepted_at(n))?,
         "counts":{"attempts":tries.len(),
             "inputs":src.inputs.get(&n).map_or(0, Vec::len),
+            "consumers":src.consumers.get(&n).map_or(0, Vec::len),
             "materializations":src.outputs.get(&n).map_or(0, |ks| ks.iter()
                 .filter(|k| s.partitions[**k].kind == WorkspaceOutputKind::Materialized).count())}});
     if let Some(links) = links {

@@ -8,13 +8,61 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 from local_preview import ROOT, check_report, command, db_snapshot, require
-from ordinary_typed_config import CHECKPOINT_TASK, CONSUMER, VALUES, install
+
+CONSUMER = """\
+import json
+from pathlib import Path
+
+from flow_sdk.local import task
+
+
+@task(inputs={"config": "configuration"})
+def consume(config):
+    assert type(config) is dict and config.keys() == {"enabled", "count", "label"}
+    assert type(config["enabled"]) is bool
+    assert type(config["count"]) is int
+    assert type(config["label"]) is str
+    with Path("consume.effect").open("a", encoding="utf-8") as effect:
+        effect.write(json.dumps(config, sort_keys=True) + "\\n")
+    if config["enabled"] is False and config["label"].endswith("\\u0301"):
+        return config["count"]
+    return 0
+"""
+
+CHECKPOINT_TASK = """\
+from flow_sdk.local import defer, task
+
+@task(deferral="checkpoint_v1")
+def checkpoint_root(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=1000, checkpoint=b'{"cursor":7}')
+    return 42
+"""
+
+VALUES = {"enabled": False, "count": -9007199254740993, "label": 'Line "1" \\\nCafe\u0301'}
 
 SCHEMA = {"enabled": "bool", "count": "int", "label": "str"}
 SENTINEL = b"OFFERED_CONFIG_MUST_NOT_LEAK"
+
+
+def install(root, wheel, env):
+    venv = root / "venv"
+    command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
+    python = venv / "bin/python"
+    command(
+        "offline wheel install",
+        [
+            python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+            "install", "--no-index", "--no-deps", wheel,
+        ],
+        root,
+        env,
+    )
+    return venv / "bin/flow"
 
 
 def encoded(values=VALUES, schema=SCHEMA):
@@ -196,13 +244,13 @@ def journey(cwd, flow, env):
           flush=True)
 
 
-def configuration_bytes(db):
-    """The configuration task's accepted inline value."""
+def configuration_bytes(db, task="configuration"):
+    """A task's accepted inline value (by default the configuration task's)."""
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         [(data,)] = con.execute(
             "SELECT o.bytes FROM output o JOIN acceptance a ON a.commit_id = o.commit_id "
-            "WHERE a.task = 'configuration' AND a.status = 'succeeded' AND o.slot = 'return' "
-            "AND o.representation = 'inline'"
+            "WHERE a.task = ? AND a.status = 'succeeded' AND o.slot = 'return' "
+            "AND o.representation = 'inline'", (task,)
         ).fetchall()
     return data
 

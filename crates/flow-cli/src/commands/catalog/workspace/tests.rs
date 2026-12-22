@@ -429,7 +429,7 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
     let projection = project("g1", sources()).unwrap();
     let root = &projection.root;
     assert_eq!(root["schema"], "rustflow.read/2");
-    assert_eq!(root["data"]["format"]["version"], "2.0");
+    assert_eq!(root["data"]["format"]["version"], "2.1");
     assert_eq!(root["data"]["window"]["to"], "2026-12-01T00:00:00.000Z");
     assert_eq!(root["data"]["window"]["from"], "2026-11-17T00:00:00.000Z");
     // The same stock run ID in two databases remains two runs, told apart by
@@ -600,6 +600,18 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
     );
     let inputs = listing(&projection, &invocation["links"]["inputs"]);
     assert_eq!(inputs[0]["from"]["task"], "prepare");
+    // The producer lists the same edge as its impact.
+    let producer = get(
+        &projection,
+        "invocations",
+        &json!({"type":"invocation","deployment":"aaaa","run":"local-materialization-v1",
+            "revision":"rev","task":"prepare"}),
+    );
+    let consumers = listing(&projection, &producer["links"]["consumers"]);
+    assert_eq!(consumers, inputs);
+    assert_eq!(producer["counts"]["consumers"], 1);
+    assert!(invocation["links"].get("consumers").is_none());
+    assert_eq!(invocation["counts"]["consumers"], 0);
     assert_eq!(invocation["accepted_attempt"]["type"], "attempt");
     let task = get(
         &projection,

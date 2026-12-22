@@ -9,8 +9,9 @@ import subprocess
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_rerun import facts
-from ordinary_typed_config import CHECKPOINT_TASK, CONSUMER, VALUES, attempts, blob_for, install
+from ordinary_typed_config_cli import (
+    CHECKPOINT_TASK, CONSUMER, VALUES, configuration_bytes, engine_facts, install,
+)
 
 DRIVER = """\
 import json
@@ -28,8 +29,9 @@ schema = {"enabled": bool, "count": int, "label": str}
 # Surface native diagnostics for this fixture without changing the request,
 # the engine or the SDK report/refusal interpretation.
 native = local._native
-def with_diagnostics(request, *, capture):
-    result = native(request, capture=capture, diagnostic=True)
+def with_diagnostics(request, *, capture, **options):
+    options["diagnostic"] = True
+    result = native(request, capture=capture, **options)
     sys.stderr.buffer.write(result.stderr)
     return result
 local._native = with_diagnostics
@@ -64,6 +66,8 @@ def prepare(cwd):
 
 
 def journey(cwd, python, env):
+    """A configured SDK run takes the execution engine: the snapshot is the
+    configuration task's accepted inline value and part of the plan revision."""
     prepare(cwd)
     db, source, cas, effect = [cwd / name for name in
                                ("run.sqlite", "dag.py", "cas", "consume.effect")]
@@ -79,7 +83,8 @@ def journey(cwd, python, env):
             [python, "-I", "-B", "-c", DRIVER, mode, json.dumps(values)],
             cwd=cwd, env=env, capture_output=True, timeout=120, check=False,
         )
-        require(result.returncode == 2 and not result.stdout and diagnostic in result.stderr,
+        require(result.returncode == 2 and not result.stdout and diagnostic in result.stderr
+                and b"Traceback" not in result.stderr,
                 f"expected refusal at {diagnostic!r}, got {result.returncode}: {result.stderr!r}")
         print(f"Refused: {diagnostic.decode()}", flush=True)
 
@@ -95,88 +100,60 @@ def journey(cwd, python, env):
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
                 "preflight refusal changed execution state")
 
-    cas.chmod(0o755)
-    refuse("run", VALUES, b"verified bytes in a trusted root")
-    require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
-            "unsafe CAS root refusal changed execution state")
-    cas.chmod(0o700)
-
-    cut = call("run", code=1)["tasks"]
-    producer = cut["configuration"]
-    artifact = producer["object"]["artifact"]
-    blob = blob_for(producer, cas)
-    data = blob.read_bytes()
+    cut = call("run", code=1)
+    producer = cut["tasks"]["configuration"]
+    output = producer.get("outputs", {}).get("return", {})
+    data = configuration_bytes(db)
     encoded_values = json.dumps(VALUES, sort_keys=True)
-    require(cut.keys() == {"configuration", "consume"}
-            and cut["consume"] == {"status": "pending"} and not effect.exists()
-            and producer["status"] == "succeeded"
-            and producer["object"]["codec"] == {"id": "json", "version": 1, "max_bytes": 16777216}
-            and artifact["blob_digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}"
-            and artifact["byte_count"] == str(len(data))
-            and json.dumps(json.loads(data), sort_keys=True) == encoded_values
-            and attempts(db) == [("configuration", 1)], "wrong initial accepted output or cut")
-    deployment, run, revision, receipts = facts(db)
-    require(receipts.keys() == {"configuration"}, "wrong initial receipts")
+    deployment, runs, accepted, tried = engine_facts(db)
+    require(
+        cut["route"] == "engine" and cut["state"] == "active"
+        and cut["tasks"].keys() == {"configuration", "consume"}
+        and cut["tasks"]["consume"]["state"] == "ready"
+        and cut["tasks"]["consume"]["attempts"] == 0 and not effect.exists()
+        and producer["state"] == "succeeded" and producer["attempts"] == 1
+        and output.get("representation") == "inline"
+        and output["digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}"
+        and output["size"] == len(data)
+        and json.dumps(json.loads(data), sort_keys=True) == encoded_values
+        and [task for task, _, _ in accepted] == ["configuration"]
+        and tried == [("configuration", 1)],
+        "wrong initial accepted output or cut",
+    )
     before = db_snapshot(db, ignore_empty_wal=True)
-    refuse("resume", dict(VALUES, count=VALUES["count"] - 1),
-           b"resume plan does not match the retained DAG")
-    require(not effect.exists() and db_snapshot(db, ignore_empty_wal=True) == before
-            and blob.read_bytes() == data and source.read_bytes() == CONSUMER.encode(),
-            "changed snapshot ran work or altered the original plan, CAS or DB")
+    cas_paths = set(cas.rglob("*"))
+    # Another snapshot is another plan revision, which this run does not retain.
+    for values in (dict(VALUES, count=VALUES["count"] - 1), dict(VALUES, enabled=True)):
+        refuse("resume", values, b"ENGINE_RESUME_MISMATCH")
+        require(not effect.exists() and db_snapshot(db, ignore_empty_wal=True) == before
+                and set(cas.rglob("*")) == cas_paths and source.read_bytes() == CONSUMER.encode(),
+                "changed snapshot ran work or altered the original plan, store or DB")
 
     reordered = dict(reversed(list(VALUES.items())))
     final = call("resume", reordered)
     consumer = final["tasks"]["consume"]
     effects = (encoded_values + "\n").encode()
-    end_deployment, end_run, end_revision, end_receipts = facts(db)
-    require(final["tasks"]["configuration"] == producer
-            and consumer["status"] == "succeeded"
+    end_deployment, end_runs, end_accepted, end_tried = engine_facts(db)
+    require(final["tasks"]["configuration"] == producer and final["state"] == "succeeded"
+            and consumer["state"] == "succeeded"
             and type(consumer["value"]) is int and consumer["value"] == VALUES["count"]
             and effect.read_bytes() == effects
-            and (end_deployment, end_run, end_revision) == (deployment, run, revision)
-            and end_receipts.keys() == {"configuration", "consume"}
-            and end_receipts["configuration"] == receipts["configuration"]
-            and attempts(db) == [("configuration", 1), ("consume", 1)]
-            and blob.read_bytes() == data and source.read_bytes() == CONSUMER.encode(),
+            and (end_deployment, end_runs) == (deployment, runs)
+            and [task for task, _, _ in end_accepted] == ["configuration", "consume"]
+            and end_accepted[0] == accepted[0]
+            and end_tried == [("configuration", 1), ("consume", 1)]
+            and configuration_bytes(db) == data and source.read_bytes() == CONSUMER.encode(),
             "exact continuation changed identity or did not consume the original snapshot once")
+    require(call("resume", reordered) == final and engine_facts(db)[3] == end_tried
+            and effect.read_bytes() == effects, "completed resume repeated work")
     source.unlink()
     cas.rename(cwd / "cas-disconnected")
     before = db_snapshot(db, ignore_empty_wal=True)
     require(call("inspect") == final and db_snapshot(db, ignore_empty_wal=True) == before
             and effect.read_bytes() == effects, "passive reopen changed results or performed work")
-    print(f"Exact SDK resume: {encoded_values}; run {run}, revision {revision}, "
-          f"producer commit {receipts['configuration']['commit']}, blob {artifact['blob_digest']}; "
+    print(f"Exact SDK resume: {encoded_values}; {deployment} / {runs}, "
+          f"configuration commit {accepted[0][1]}, value {output['digest']}; "
           "one attempt each, source/CAS-free inspect unchanged", flush=True)
-
-
-def check_substitution(cwd, python, env):
-    prepare(cwd)
-    db, cas = cwd / "run.sqlite", cwd / "cas"
-
-    def invoke(mode):
-        return json.loads(command(
-            f"SDK {mode} substitution control",
-            [python, "-I", "-B", "-c", DRIVER, mode, json.dumps(VALUES)], cwd, env, code=1,
-        ))["tasks"]
-
-    initial = invoke("run")
-    producer = initial["configuration"]
-    original = facts(db)
-    blob = blob_for(producer, cas)
-    data = blob.read_bytes()
-    substitute = data.replace(b"-9007199254740993", b"-9007199254740994")
-    require(len(substitute) == len(data) and substitute != data, "not a same-size substitute")
-    blob.unlink()
-    blob.write_bytes(substitute)
-    blob.chmod(0o400)
-    tasks = invoke("resume")
-    consumer = tasks["consume"]
-    require(tasks["configuration"] == producer and consumer["status"] == "failed"
-            and consumer["stage"] == "input_read" and facts(db) == original
-            and attempts(db) == [("configuration", 1), ("consume", 1)]
-            and not (cwd / "consume.effect").exists(),
-            "substitution ran the consumer, changed the producer, or accepted a new receipt")
-    print("Same-size CAS substitution: durable input_read, no consumer body or receipt", flush=True)
 
 
 def main():
@@ -191,7 +168,6 @@ def main():
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         python = install(root, wheel, env).with_name("python")
         journey(root / "journey", python, env)
-        check_substitution(root / "substituted", python, env)
     print(f"PASS installed ordinary typed configuration SDK (SQLite): {wheel}")
 
 

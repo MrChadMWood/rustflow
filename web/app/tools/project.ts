@@ -185,15 +185,22 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
     for (const a of atts) (invs.get(a.task) ?? invs.set(a.task, []).get(a.task)!).push(a);
     const invRefs: J[] = [];
     if (!opt.lean) {
+      const inputsOf = new Map<string, J[]>();
+      for (const [, tries] of invs) {
+        const last = tries[tries.length - 1];
+        const t = taskById.get(last.task)!;
+        inputsOf.set(last.task, t.inputs.flatMap(k => {
+          const producer = sim.tasks.find(x => x.outputs.includes(k));
+          const up = producer && atts.find(a => a.task === producer.id);
+          return up ? [{ type: "lineage_edge", id: "lineage_edge:" + digest(`${r.id}|${up.task}|${last.task}|${k}`).slice(7, 39), deployment: dep, from: invRef(up), to: invRef(last), layer: "execution", evidence: { kind: "data_input", parameter: k.split(".").pop() }, confidence: "verified" }] : [];
+        }));
+      }
       for (const [, tries] of invs) {
         const last = tries[tries.length - 1];
         const iref = invRef(last);
-        const t = taskById.get(last.task)!;
-        const inputs = t.inputs.flatMap(k => {
-          const producer = sim.tasks.find(x => x.outputs.includes(k));
-          const up = producer && atts.find(a => a.task === producer.id);
-          return up ? [{ type: "lineage_edge", id: "lineage_edge:" + digest(`${r.id}|${up.task}|${last.task}|${k}`).slice(7, 39), deployment: dep, from: invRef(up), to: iref, layer: "execution", evidence: { kind: "data_input", parameter: k.split(".").pop() }, confidence: "verified" }] : [];
-        });
+        const inputs = inputsOf.get(last.task)!;
+        // Since 2.1: the edges out of this invocation (its impact).
+        const consumers = [...inputsOf.values()].flat().filter(e => (e.from as J).task === last.task);
         const data: J = {
           type: "invocation", deployment: dep, run: rref, revision: last.revision, task: last.task, partition_key: last.partition, status: last.status,
           epoch: tries.length, accepted_attempt: last.status === "succeeded" || last.status === "failed" ? attRef(last.id) : null,
@@ -202,6 +209,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
           links: {
             attempts: w.relation(iref, "attempts", tries.map(a => attemptRows.get(a)), REL),
             inputs: w.relation(iref, "inputs", inputs, REL),
+            consumers: w.relation(iref, "consumers", consumers, REL),
             materializations: w.relation(iref, "materializations", tries.flatMap(a => (matsByAttempt.get(a) ?? []).map(matJson)), REL),
           },
         };
@@ -429,7 +437,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   };
 
   const root = {
-    type: "export", id: sim.generation, format: { name: "rustflow.read", version: "2.0" }, namespace: sim.namespace,
+    type: "export", id: sim.generation, format: { name: "rustflow.read", version: "2.1" }, namespace: sim.namespace,
     captured_at: iso(sim.cut), published_at: iso(sim.published), previous_generation: sim.previousGeneration,
     window: { from: iso(sim.start), to: iso(sim.cut) },
     cut: { kind: "selected_native_sha256", digest: digest(sim.generation + "|cut"), sources: [{

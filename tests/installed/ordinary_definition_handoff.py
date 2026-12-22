@@ -5,17 +5,22 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import ModuleType
 
-from flow_sdk import authoring, local
-from flow_sdk._ordinary_definition import _candidate, _context, _prepare
-from flow_sdk.local_config import ConfigSnapshot
-
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_rerun import facts
-from ordinary_typed_config import CONSUMER, VALUES, attempts, blob_for, install
-from ordinary_typed_config_cli import refuse
+
+# The source-side authoring step uses this checkout's SDK (the wheel ships no
+# `flow_sdk.authoring`); the installed subprocesses run with -I and never see it.
+sys.path.insert(0, str(ROOT / "python"))
+from flow_sdk import authoring, local  # noqa: E402
+from flow_sdk._ordinary_definition import _candidate, _context, _prepare  # noqa: E402
+from flow_sdk.local_config import ConfigSnapshot  # noqa: E402
+
+from ordinary_typed_config_cli import (  # noqa: E402
+    CONSUMER, VALUES, configuration_bytes, engine_facts, install, refuse,
+)
 
 SCHEMA = {"enabled": bool, "count": int, "label": str}
 SOURCE = CONSUMER.replace(
@@ -108,10 +113,7 @@ def journey(cwd, flow, env, prepared):
     proof.write_bytes(definition)
     cas.mkdir(mode=0o700)
     storage = ["--db", db, "--artifact-root", cas]
-    refuse(
-        flow, cwd, env, ["run", proof, *storage],
-        b"only imports, a docstring and synchronous function definitions",
-    )
+    refuse(flow, cwd, env, ["run", proof, *storage], b"local source needs at least one @task function")
     require(set(cwd.iterdir()) == {proof, cas} and not list(cas.iterdir()),
             "raw Definition reached execution")
     source.write_bytes(worker)
@@ -120,25 +122,26 @@ def journey(cwd, flow, env, prepared):
         cwd, env, code=1,
     ))
     producer = cut["tasks"]["configuration"]
-    blob = blob_for(producer, cas)
-    data = blob.read_bytes()
-    deployment, run, revision, receipts = facts(db)
+    data = configuration_bytes(db)
+    deployment, runs, accepted, tried = engine_facts(db)
     expected = json.dumps(VALUES, sort_keys=True)
     require(
-        cut["tasks"]["consume"] == {"status": "pending"} and not effect.exists()
-        and producer["status"] == "succeeded"
+        cut["route"] == "engine" and cut["state"] == "active"
+        and cut["tasks"]["consume"]["state"] == "ready"
+        and cut["tasks"]["consume"]["attempts"] == 0 and not effect.exists()
+        and producer["state"] == "succeeded"
         and json.dumps(json.loads(data), sort_keys=True) == expected
-        and receipts.keys() == {"configuration"} and attempts(db) == [("configuration", 1)],
-        "first worker did not leave the exact accepted producer and pending consumer",
+        and [task for task, _, _ in accepted] == ["configuration"]
+        and tried == [("configuration", 1)],
+        "first worker did not leave the exact accepted producer and ready consumer",
     )
     before, paths = db_snapshot(db, ignore_empty_wal=True), set(cas.rglob("*"))
     substitute = cwd / "substitute.py"
     for alternative in alternatives:
         substitute.write_bytes(alternative)
-        refuse(flow, cwd, env, ["resume", substitute, *storage],
-               b"resume plan does not match the retained DAG")
+        refuse(flow, cwd, env, ["resume", substitute, *storage], b"ENGINE_RESUME_MISMATCH")
         require(not effect.exists() and db_snapshot(db, ignore_empty_wal=True) == before
-                and set(cas.rglob("*")) == paths and blob.read_bytes() == data,
+                and set(cas.rglob("*")) == paths and configuration_bytes(db) == data,
                 "plan refusal changed the store or ran the consumer")
     substitute.unlink()
     proof.unlink()
@@ -146,30 +149,32 @@ def journey(cwd, flow, env, prepared):
     # The original prepared bytes, not a current evaluation, select the plan.
     resume = [flow, "resume", source, *storage]
     final = json.loads(command("stock exact resume", resume, cwd, env))
-    end_deployment, end_run, end_revision, end_receipts = facts(db)
+    end_deployment, end_runs, end_accepted, end_tried = engine_facts(db)
     consumer = final["tasks"]["consume"]
     require(
-        final["tasks"]["configuration"] == producer and consumer["status"] == "succeeded"
-        and consumer["object"]["codec"] == producer["object"]["codec"]
-        and blob_for(consumer, cas).read_bytes() == str(VALUES["count"]).encode()
+        final["tasks"]["configuration"] == producer and final["state"] == "succeeded"
+        and consumer["state"] == "succeeded"
+        # The checked source declares a JSON v1 consumer output.
+        and configuration_bytes(db, "consume") == str(VALUES["count"]).encode()
+        and consumer["outputs"]["return"]["representation"] == "inline"
         and effect.read_text(encoding="utf-8") == expected + "\n"
-        and (end_deployment, end_run, end_revision) == (deployment, run, revision)
-        and end_receipts.keys() == {"configuration", "consume"}
-        and end_receipts["configuration"] == receipts["configuration"]
-        and attempts(db) == [("configuration", 1), ("consume", 1)]
-        and source.read_bytes() == worker and blob.read_bytes() == data,
-        "resume replaced source, bindings, codec, run, producer bytes or receipt",
+        and (end_deployment, end_runs) == (deployment, runs)
+        and [task for task, _, _ in end_accepted] == ["configuration", "consume"]
+        and end_accepted[0] == accepted[0]
+        and end_tried == [("configuration", 1), ("consume", 1)]
+        and source.read_bytes() == worker and configuration_bytes(db) == data,
+        "resume replaced source, bindings, run, producer bytes or receipt",
     )
     require(json.loads(command("completed resume", resume, cwd, env)) == final
             and effect.read_text(encoding="utf-8") == expected + "\n"
-            and facts(db)[3] == end_receipts and attempts(db) == [("configuration", 1), ("consume", 1)],
+            and engine_facts(db) == (end_deployment, end_runs, end_accepted, end_tried),
             "completed replay repeated work")
     source.unlink()
     cas.rename(cwd / "disconnected-cas")
     before = db_snapshot(db, ignore_empty_wal=True)
     require(json.loads(command("passive reopen", [flow, "inspect", "--db", db], cwd, env)) == final
             and db_snapshot(db, ignore_empty_wal=True) == before, "inspection was not passive")
-    print(f"Exact source-only resume {run}/{revision}; original producer {receipts['configuration']['commit']}")
+    print(f"Exact source-only resume {runs}; original producer {accepted[0][1]}")
 
 
 def main():

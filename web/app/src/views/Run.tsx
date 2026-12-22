@@ -6,6 +6,7 @@ import { cmd } from "../model/commands.ts";
 import * as data from "../model/data.ts";
 import { bytes, clock, count, dateTime, duration, humanize, ms, shortId } from "../model/format.ts";
 import { PLACEMENT_REASON, status } from "../model/status.ts";
+import { ReceiptLineage } from "./ReceiptLineage.tsx";
 import type { Attempt, Invocation, InvocationRef, Materialization, Run, Worker } from "../source/types.ts";
 
 const MAX = 5000;
@@ -91,13 +92,22 @@ function RunBody({ d, params }: { d: Loaded; params: URLSearchParams }) {
           <button type="button" aria-pressed={by === "task"} onClick={() => setP({ by: null })}>By task</button>
           <button type="button" aria-pressed={by === "worker"} onClick={() => setP({ by: "worker" })}>By worker</button></div>} flush>
           {!atts.length ? <p class="empty-note pad">{d.attempts ? "No attempts in this run." : <>Attempts are <NR kind="not exported" /> for this run.</>}</p>
-            : timed ? <Gantt atts={atts} by={by} cut={app.cut} sel={sel} onPick={a => setP({ attempt: a.id, task: null })} workers={d.workers} />
-            : <AttemptTable atts={atts} by={by} sel={sel} onPick={a => setP({ attempt: a.id, task: null })} workers={d.workers} />}
+            : timed ? <Gantt atts={atts} by={by} cut={app.cut} sel={sel} onPick={a => setP({ attempt: a.id, task: null, path: null, via: null })} workers={d.workers} />
+            : <AttemptTable atts={atts} by={by} sel={sel} onPick={a => setP({ attempt: a.id, task: null, path: null, via: null })} workers={d.workers} />}
         </Card>
-        <Card title="Attempt">{sel ? <AttemptPanel a={sel} workers={d.workers} /> : <p class="muted">Select an attempt in the timeline.</p>}</Card>
+        <div class="stack">
+          <Card title="Attempt">{sel ? <AttemptPanel a={sel} workers={d.workers} /> : <p class="muted">Select an attempt in the timeline.</p>}</Card>
+          {sel?.accepted && <Card title="Task receipt lineage and impact" id="receipt-lineage"><Receipt a={sel} params={params} /></Card>}
+        </div>
       </div>
     </>
   );
+}
+
+function Receipt({ a, params }: { a: Attempt; params: URLSearchParams }) {
+  const app = useApp();
+  const inv = useAsync(() => app.src.get<Invocation>(a.invocation), [a.id]);
+  return <Show a={inv} what="Reading the receipt">{i => i ? <ReceiptLineage inv={i} params={params} /> : <p><NR kind="not exported" /></p>}</Show>;
 }
 
 const workerName = (ws: Map<string, Worker>, a: Attempt) => a.worker ? ws.get(a.worker.id!)?.logical_id ?? shortId(a.worker.id!, 10) : null;

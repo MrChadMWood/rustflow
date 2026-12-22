@@ -169,9 +169,11 @@ ordinary_shared_join	6.449
 noop_merge_consumption	6.262
 ordinary_landing_schema	6.168
 postgres-ordinary_familiar_tasks	5.926
+ordinary_definition_handoff	5.900
 asset_yaml_materialization	5.682
 ordinary-sensor-rounds	5.66
 structural_columns	5.654
+ordinary_typed_config_sdk	5.500
 ordinary_artifact_recompute	5.376
 competing_target_writers	5.309
 many_runs	5.000
