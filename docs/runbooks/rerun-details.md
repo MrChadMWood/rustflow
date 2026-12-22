@@ -142,6 +142,15 @@ seeds, configured placement or deferral on this route. For YAML JSON, use
 an unconfigured SQLite or dedicated PostgreSQL parent and its original
 `--artifact-root`.
 
+A linked rerun on the execution engine (`flow rerun --parent RUN`) accepts an
+edited manifest or implementation instead. It compares each task with the
+parent: a task runs again when its own producer entry, its function, the
+roles of an asset it binds or the shared code of the implementation file
+changed, and its dependants run with it. A comment, `dag_id`, key order,
+fragment layout, an added producer or a removed producer that nothing
+depends on changes no other task. See
+[Change the code](rerun.md#change-the-code).
+
 ## Trace a linked target's supplied inputs
 
 For an unconfigured SQLite linked rerun with sealed input evidence, including

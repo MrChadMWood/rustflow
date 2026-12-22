@@ -1085,20 +1085,36 @@ def check_engine_yaml(root, flow, python, env, *, postgres=None):
         "A": ("run", "changed"), "B": ("run", "selected"),
         "C": ("run", "downstream"), "D": ("run", "downstream"),
     }
-    # A manifest byte or a module byte outside every task function changes
-    # every task: nothing is bound.
-    for file, exact, edit in (
-        (source, YAML_PYTHON, b"\r\n# Python bytes changed"),
-        (manifest, YAML_DAG, b"# YAML bytes changed\r\n"),
+    # A module byte outside every task function changes every task:
+    # nothing is bound.
+    source.write_bytes(YAML_PYTHON + b"\r\n# Python bytes changed")
+    try:
+        check_decision(
+            json.loads(store.invoke("edited tasks.py", [*downstream, "--dry-run"])),
+            revision, receipts, every,
+        )
+    finally:
+        source.write_bytes(YAML_PYTHON)
+    # A manifest byte reaches a task only through its own entry: a comment
+    # changes no task, and an edit of D's entry changes D alone.
+    entry = b"  D:\r\n    callable: tasks.D\r\n"
+    require(YAML_DAG.count(entry) == 1, "YAML fixture lost D's entry")
+    for label, edit, seeds, actions in (
+        ("comment", YAML_DAG + b"# YAML bytes changed\r\n", downstream,
+         {**every, "A": ("bind", "reused")}),
+        ("D's entry", YAML_DAG.replace(entry, entry + b"    after: [A]\r\n"), select("B"), {
+            "A": ("bind", "reused"), "B": ("run", "selected"),
+            "C": ("skip", "not_selected"), "D": ("run", "changed"),
+        }),
     ):
-        file.write_bytes(exact + edit)
+        manifest.write_bytes(edit)
         try:
             check_decision(
-                json.loads(store.invoke(f"edited {file.name}", [*downstream, "--dry-run"])),
-                revision, receipts, every,
+                json.loads(store.invoke(f"edited dag.yaml {label}", [*seeds, "--dry-run"])),
+                revision, receipts, actions,
             )
         finally:
-            file.write_bytes(exact)
+            manifest.write_bytes(YAML_DAG)
     # An edit inside B's function changes B and its dependants only.
     failure = b'raise ValueError("deliberate fixture failure")'
     require(YAML_PYTHON.count(failure) == 1, "YAML fixture lost its failure")

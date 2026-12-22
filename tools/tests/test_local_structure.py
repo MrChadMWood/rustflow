@@ -709,15 +709,11 @@ class Native(Folder):
         values = {"extract": 3, "customer_keys": 4, "product_keys": 5, "total": 45, "side": 0}
         from flow_sdk import _local_engine_rerun
 
-        # As for SC05, YAML roles come from an assets file: the manifest's
-        # digest is part of the lowered module every task shares.
-        assets_text = 'schema_version: 1\nassets:\n  "crm:customers": {roles: {key: customer_id}}\n' \
-            '  "erp:products": {roles: {key: [sku, region]}}\n'
-        self.yaml.write_text(_REUSE_YAML.replace(assets_text.split("\n", 1)[1], ""), encoding="utf-8")
-        assets_file = self.write("assets.yaml", assets_text)
         for label, source, edits, kwargs in (
             ("python", self.write("reuse.py", _REUSE), _REUSE, {}),
-            ("yaml", assets_file, assets_text, {"yaml": self.yaml, "assets": assets_file}),
+            # YAML roles stay in the manifest: a role edit changes only the
+            # tasks that bind the asset.
+            ("yaml", self.yaml, _REUSE_YAML, {"yaml": self.yaml}),
         ):
             with self.subTest(label):
                 module = self.tasks if kwargs else source
@@ -747,6 +743,69 @@ class Native(Folder):
                 if not kwargs:
                     rebound = edits.replace("bind(source=products", "bind(source=customers")
                     self.assertEqual(decision(source, rebound, edits), ("bind", "bind", "run", "run"))
+
+    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
+    def test_yaml_manifest_edits_recompute_only_the_tasks_they_change(self):
+        # A manifest edit is not code every task shares: a task's own entry,
+        # the roles of an asset it binds or its function in tasks.py change
+        # it (and its dependants); other edits reuse the parent's receipts.
+        self.tasks.write_text(_REUSE_TASKS, encoding="utf-8")
+        self.yaml.write_text(_REUSE_YAML, encoding="utf-8")
+        local.run(self.tasks, self.db, yaml=self.yaml, run_id="parent")
+        from flow_sdk import _local_engine_rerun
+
+        names = ("extract", "customer_keys", "product_keys", "total", "side")
+
+        def decision(path, text, original, selected="side"):
+            path.write_text(text, encoding="utf-8")
+            try:
+                report = _local_engine_rerun.rerun(self.tasks, "parent", [selected], db=self.db,
+                                                   dry_run=True, yaml=self.yaml)
+            finally:
+                path.write_text(original, encoding="utf-8")
+            actions = {row["task"]: row["action"] for row in report["decision"]["tasks"]}
+            return {name: actions.pop(name) for name in names if name in actions}, actions
+
+        manifest, tasks = (self.yaml, _REUSE_YAML), (self.tasks, _REUSE_TASKS)
+        bind = dict.fromkeys(names, "bind") | {"side": "run"}
+        added = _REUSE_YAML + (
+            "  extra_keys:\n    callable: tasks.count_keys\n    inputs:\n"
+            "      rows: {task: extract, output: result}\n"
+            '    bind: {source: "crm:customers"}\n'
+        )
+        removed = _REUSE_YAML.replace(_REUSE_YAML[_REUSE_YAML.index("  total:"):_REUSE_YAML.index("  side:")], "")
+        for label, (path, original), text, expected, new in (
+            ("unchanged", manifest, _REUSE_YAML, bind, {}),
+            ("comment and dag_id", manifest, "# edited\n" + _REUSE_YAML.replace("dag_id: reuse", "dag_id: other"),
+             bind, {}),
+            ("one task's entry", manifest, _REUSE_YAML.replace("retry: {delay_ms: 10}\n    inputs:\n"
+                                                               "      rows: {task: extract, output: result}\n"
+                                                               '    bind: {source: "erp:products"}',
+                                                               "retry: {delay_ms: 20}\n    inputs:\n"
+                                                               "      rows: {task: extract, output: result}\n"
+                                                               '    bind: {source: "erp:products"}'),
+             bind | {"product_keys": "run", "total": "run"}, {}),
+            ("one asset's role", manifest, _REUSE_YAML.replace("[sku, region]", "[sku]"),
+             bind | {"product_keys": "run", "total": "run"}, {}),
+            ("the shared callable", tasks, _REUSE_TASKS.replace("return rows +", "return 1 + rows +"),
+             bind | {"customer_keys": "run", "product_keys": "run", "total": "run"}, {}),
+            ("shared module code", tasks, _REUSE_TASKS.replace("from flow_sdk", "import os\nfrom flow_sdk"),
+             dict.fromkeys(names, "run"), {}),
+            ("an added task", manifest, added, bind, {"extra_keys": "run"}),
+            ("a removed leaf", manifest, removed, {name: bind[name] for name in names if name != "total"}, {}),
+        ):
+            with self.subTest(label):
+                self.assertEqual(decision(path, text, original), (expected, new))
+        # The role edit runs: product_keys keeps its definition and the
+        # parent's code, and reads the new roles; the others are bound.
+        self.yaml.write_text(_REUSE_YAML.replace("[sku, region]", "[sku]"), encoding="utf-8")
+        report = _local_engine_rerun.rerun(self.tasks, "parent", ["side"], db=self.db, run_id="child",
+                                           yaml=self.yaml)
+        values = {name: task.get("value") for name, task in report["report"]["tasks"].items()}
+        self.assertEqual((values["customer_keys"], values["product_keys"], values["total"]), (4, 4, 44))
+        resumed = local.resume(self.tasks, self.db, yaml=self.yaml, run_id="child")
+        self.assertTrue(report["report"]["revision"])
+        self.assertEqual(resumed["revision"], report["report"]["revision"])
 
     def test_existing_manifest_reports_no_new_members(self):
         # SC22 at the native boundary: no assets or bind, no new members.

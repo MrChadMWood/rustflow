@@ -322,6 +322,41 @@ def check_python_substitute_refusal(case, retained):
     substitute.unlink()
 
 
+def check_rerun_changes(case, retained):
+    """A linked rerun preview of an edited manifest or tasks.py: only the
+    tasks an edit reaches, and their dependants, re-execute; the others bind
+    the parent's receipts."""
+    _, run, _, receipts = case.facts()
+
+    def decision(label, path, text):
+        original = path.read_text(encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
+        try:
+            report = json.loads(case.cli(
+                f"rerun preview: {label}", "rerun", case.source, "--yaml", case.manifest,
+                *case.storage, "--parent", run, "--from", "gate", "--dry-run",
+            ))
+        finally:
+            path.write_text(original, encoding="utf-8")
+        return {row["task"]: row["action"] for row in report["decision"]["tasks"]}
+
+    reused = {task: "bind" for task in receipts} | {"gate": "run", "join": "skip"}
+    for label, path, text, changed in (
+        ("comment and dag_id", case.manifest,
+         "# edited\n" + YAML.replace("dag_id: ordinary_scalars", "dag_id: renamed"), ()),
+        ("one entry", case.manifest,
+         YAML.replace("  number:\n    callable: tasks.number\n",
+                      "  number:\n    callable: tasks.number\n    after: [flag]\n"), ("number", "join")),
+        ("one function", case.source, TASKS.replace("return 41", "return 40 + 1"), ("number", "join")),
+        ("shared module code", case.source, "import os\n" + TASKS,
+         ("empty", "flag", "number", "join")),
+    ):
+        require(text not in (YAML, TASKS), f"rerun preview {label}: fixture did not apply")
+        actual = decision(label, path, text)
+        require(actual == reused | dict.fromkeys(changed, "run"), f"rerun preview {label}: {actual}")
+        require(case.snapshot() == retained, f"rerun preview {label}: changed the store")
+
+
 def check_source_free_recovery(case, original, expected):
     def recovery(verb, *args):
         return json.loads(
@@ -395,6 +430,8 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     if yaml and fail:
         check_python_substitute_refusal(case, retained)
         require(effects() == wanted, f"{name}: refused Python substitute executed a body")
+        check_rerun_changes(case, retained)
+        require(effects() == wanted, f"{name}: a rerun preview executed a body")
     case.source.unlink()
     if yaml:
         case.manifest.unlink()

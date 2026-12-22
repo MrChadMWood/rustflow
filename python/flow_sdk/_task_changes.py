@@ -21,7 +21,19 @@ retained source with the new one without importing or executing either:
   function.bind(...)`` or ``Name = task(...)(function)`` statement when
   that is on its own lines. An edit to the function changes every task it
   backs; an edit to one task's statement changes that task (and the tasks
-  whose code names it).
+  whose code names it);
+- a module lowered from a YAML manifest (it holds the generated ``# RustFlow
+  YAML source <digest>`` comment and ``from flow_sdk.local import task``
+  lines) is compared as its implementation file plus generated options.
+  The two generated lines are not shared bytes: the digest pins the exact
+  manifest for a resume, but a manifest edit reaches a task only through
+  its own generated ``@task(...)`` decorator or ``name = task(...)(f)``
+  statement, or through the roles of an asset it binds (its inputs, which
+  the engine compares). A decorator belongs to the producer named like the
+  function, not to other producers of that function. Generated options of
+  tasks that are not compared (a producer added or removed) are not shared
+  bytes either; a compared task, or a shared statement, whose code names
+  such a function or task changes with it.
 
 The request is ``{"version": 1, "parent": SOURCE, "source": SOURCE,
 "tasks": [NAME, ...]}``, with optional ``"functions": {NAME: FUNCTION}``
@@ -35,6 +47,7 @@ error leaves this process; a malformed request exits with 2.
 
 import ast
 import json
+import re
 import sys
 import warnings
 
@@ -83,7 +96,78 @@ def _own_lines(node, lines):
     return node.col_offset == 0 and (not tail or tail.startswith(b"#"))
 
 
-def _split(source, names):
+_YAML_HEADER = re.compile(rb"# RustFlow YAML source sha256:[0-9a-f]{64}(?:\r\n|\r|\n)?")
+_YAML_IMPORT = re.compile(rb"from flow_sdk\.local import task(?:\r\n|\r|\n)?")
+
+
+def _generated_task(node):
+    """Whether ``node`` is a generated ``task`` or ``task(...)`` decorator."""
+    return (isinstance(node, ast.Name) and node.id == "task") or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "task"
+    )
+
+
+def _yaml_view(source, names):
+    """``(text, decorators, statements)`` for a module lowered from YAML,
+    else ``None``.
+
+    ``text`` is the module without its two generated header lines, without
+    every generated decorator and without the generated ``name =
+    task(...)(f)`` statements of tasks outside ``names``, and without one
+    final line ending (the lowering adds one before such statements).
+    ``decorators`` maps each decorated function to its decorator line and
+    ``statements`` each removed statement's task to its line.
+    """
+    tree = ast.parse(source, filename="<plan source>")
+    lines = source.encode("utf-8").splitlines(keepends=True)
+    headers = [
+        node for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.lineno >= 2
+        and _YAML_IMPORT.fullmatch(lines[node.lineno - 1])
+        and _YAML_HEADER.fullmatch(lines[node.lineno - 2])
+    ]
+    if len(headers) != 1:
+        return None
+    drop = {headers[0].lineno - 2, headers[0].lineno - 1}
+    decorators, statements = {}, {}
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.decorator_list:
+            continue
+        [decorator] = node.decorator_list if len(node.decorator_list) == 1 else [None]
+        if (
+            decorator is None or not _generated_task(decorator)
+            or decorator.lineno != node.lineno - 1 or decorator.end_lineno != decorator.lineno
+            or not lines[decorator.lineno - 1].startswith(b"@")
+        ):
+            raise _Unsplittable("not a generated decorator")
+        decorators[node.name] = lines[decorator.lineno - 1]
+        drop.add(decorator.lineno - 1)
+    # The generated statements end the module, one per line.
+    for node in reversed(tree.body):
+        if not (
+            isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and node.lineno == node.end_lineno
+            and _own_lines(node, lines)
+        ):
+            break
+        found = _structure.backing(node.value)
+        if found is None or found[1] != "task":
+            break
+        name = node.targets[0].id
+        if name not in names:
+            if name in statements:
+                raise _Unsplittable("a task statement is repeated")
+            statements[name] = lines[node.lineno - 1]
+            drop.add(node.lineno - 1)
+    text = b"".join(line for number, line in enumerate(lines) if number not in drop)
+    for ending in (b"\r\n", b"\n", b"\r"):
+        if text.endswith(ending):
+            text = text[:-len(ending)]
+            break
+    return text.decode("utf-8"), decorators, statements
+
+
+def _split(source, names, extra=frozenset()):
     """`(shared, code, refs, shared_refs, declarations)`: the module bytes
     outside the named task definitions and structural declarations with one
     placeholder per task, each task's definition bytes, the names each
@@ -128,7 +212,7 @@ def _split(source, names):
     for name, node in declarations.items():
         spans[name] = (node.lineno, node.end_lineno, node)
     ordered = sorted(spans.items(), key=lambda item: item[1][0])
-    known = names | declarations.keys()
+    known = names | declarations.keys() | extra
     shared, code, refs = [], {}, {}
     cursor = 1
     for name, (first, last, node) in ordered:
@@ -151,16 +235,36 @@ def unchanged(parent, source, names, functions=None):
     names = list(names)
     functions = functions or {}
     wanted = {functions.get(name, name) for name in names}
+    own = {name for name in names if name not in functions}
     try:
-        before = _split(parent, wanted)
-        after = _split(source, wanted)
+        views = [_yaml_view(text, set(names)) for text in (parent, source)]
+        if None in views:
+            # A Python module (or one source of each kind): compare it whole.
+            texts, options, extra = (parent, source), set(), frozenset()
+        else:
+            (texts, decorators, statements) = zip(*views)
+            # A compared task's own decorator is its own; another function
+            # that became or stopped being a task, or another task's
+            # statement, is named by code that sees the change.
+            options = {
+                name for name in own
+                if decorators[0].get(name) != decorators[1].get(name)
+            }
+            extra = frozenset(
+                name
+                for generated in (decorators, statements)
+                for name in generated[0].keys() | generated[1].keys()
+                if name not in wanted and generated[0].get(name) != generated[1].get(name)
+            )
+        before = _split(texts[0], wanted, extra)
+        after = _split(texts[1], wanted, extra)
     except (_Unsplittable, SyntaxError, ValueError):
         return [False] * len(names)
     # The same placeholders in the same places: the same tasks and
     # declarations, and every other byte equal.
     if before[0] != after[0]:
         return [False] * len(names)
-    changed = {name for name in before[1] if before[1][name] != after[1][name]}
+    changed = {name for name in before[1] if before[1][name] != after[1][name]} | extra
     # Shared statements that call a task function, or read a declaration,
     # see its new code.
     if (after[3] | before[3]) & changed:
@@ -178,7 +282,7 @@ def unchanged(parent, source, names, functions=None):
     # statement's span, which names the function; otherwise the function's.
     return [
         (name if name in before[1] and name not in wanted else functions.get(name, name))
-        not in changed
+        not in changed and name not in options
         for name in names
     ]
 

@@ -99,6 +99,18 @@ task whose code did not change keeps the original definition. If it has to
 run again, it runs the original code, so its result never comes from a mix of
 old and new code. Preview with `--dry-run` to see what will run.
 
+In a YAML workflow a task's code is its function in the implementation file
+and its own entry under `producers`: `inputs`, `after`, `bind` and its uses,
+`retry` and its other options. Editing one entry changes that task alone.
+Editing a function changes every producer that names it, and editing the
+roles of an asset changes the tasks that bind it, wherever the roles are
+declared. Adding a producer, or removing one that no task depends on, leaves
+the other tasks reusable. No manifest key is shared by every task: comments,
+`dag_id`, the order of keys and the split into fragments change no task. In
+the implementation file, an import, a helper or other code outside the named
+functions still changes every task. `flow resume` still needs both files
+byte for byte.
+
 ## Continue a rerun after the runner stops
 
 The new run is a run like any other. Continue it with `flow resume`, the

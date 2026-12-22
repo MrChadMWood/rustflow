@@ -279,6 +279,8 @@ fn module_text(code: &CodeRef) -> Option<&str> {
 /// one function share its code: an edit to the function changes all of
 /// them, an edit to one task's `name = function.bind(...)` statement only
 /// that task, and a task that now runs another function always changes.
+/// A module lowered from YAML is compared as its implementation file plus
+/// each task's generated options: its manifest digest line is not shared.
 ///
 /// A definition commits to its code identity, so a task that keeps an
 /// earlier definition also keeps the earlier code it ran

@@ -1,11 +1,14 @@
 """Static per-task comparison used by linked engine reruns of an edited source."""
 
+import copy
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
+from flow_sdk import local
 from flow_sdk._task_changes import unchanged
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -177,6 +180,115 @@ class TaskChanges(unittest.TestCase):
                 reply = call(bad)
                 self.assertEqual((reply.returncode, reply.stdout), (2, b""))
                 self.assertNotIn(b"return y", reply.stderr)
+
+
+YAML_TASKS = '''\
+"""Plain functions a manifest names."""
+
+
+def extract():
+    return 3
+
+
+def count(rows):
+    return rows + 1
+
+
+def total(a, b):
+    return a + b
+
+
+def side():
+    return 0
+
+
+def spare(rows):
+    return rows
+'''
+
+YAML_TASK_NAMES = ["extract", "customer_keys", "product_keys", "total", "side"]
+YAML_FUNCTIONS = {"customer_keys": "count", "product_keys": "count"}
+YAML_PRODUCERS = {
+    "extract": {"inputs": {}},
+    "customer_keys": {"inputs": {"rows": "extract"}, "function": "count"},
+    "product_keys": {"inputs": {"rows": "extract"}, "function": "count", "retry": {"delay_ms": 10}},
+    "total": {"inputs": {"a": "customer_keys", "b": "product_keys"}},
+    "side": {"inputs": {}},
+}
+
+
+class YamlTaskChanges(unittest.TestCase):
+    """A module lowered from a manifest: the manifest digest is not shared code."""
+
+    def lower(self, producers=YAML_PRODUCERS, text=YAML_TASKS, digest="a"):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "tasks.py").write_text(text, encoding="utf-8")
+        return local._lower_yaml_tasks(
+            folder / "tasks.py", "sha256:" + digest * 64, producers, {name: (1, 1) for name in producers},
+        )["source"]
+
+    def changed(self, source, names=YAML_TASK_NAMES, parent=None):
+        parent = self.lower() if parent is None else parent
+        functions = {name: YAML_FUNCTIONS[name] for name in names if name in YAML_FUNCTIONS}
+        return [name for name, keep in zip(names, unchanged(parent, source, names, functions)) if not keep]
+
+    def edited(self, task, **options):
+        producers = copy.deepcopy(YAML_PRODUCERS)
+        producers[task].update(options)
+        return producers
+
+    def test_a_manifest_edit_outside_the_tasks_changes_nothing(self):
+        self.assertIn("# RustFlow YAML source sha256:" + "a" * 64, self.lower())
+        self.assertEqual(self.changed(self.lower(digest="b")), [])
+
+    def test_a_task_entry_edit_changes_that_task(self):
+        self.assertEqual(self.changed(self.lower(self.edited("side", after=["extract"]), digest="b")), ["side"])
+        self.assertEqual(self.changed(self.lower(self.edited("total", retry={"delay_ms": 5}))), ["total"])
+        # One producer of a shared callable: its own statement.
+        self.assertEqual(self.changed(self.lower(self.edited("product_keys", retry={"delay_ms": 20}))),
+                         ["product_keys"])
+        self.assertEqual(self.changed(self.lower(self.edited("customer_keys", retry={"delay_ms": 1}))),
+                         ["customer_keys"])
+
+    def test_an_implementation_edit_changes_the_tasks_it_backs(self):
+        self.assertEqual(self.changed(self.lower(text=YAML_TASKS.replace("rows + 1", "rows + 2"))),
+                         ["customer_keys", "product_keys"])
+        self.assertEqual(self.changed(self.lower(text=YAML_TASKS.replace("a + b", "a - b"))), ["total"])
+        self.assertEqual(self.changed(self.lower(text=YAML_TASKS.replace("\n\n\ndef extract", "\nimport os\n\n\ndef extract"))), YAML_TASK_NAMES)
+        # An unselected function is shared module code.
+        self.assertEqual(self.changed(self.lower(text=YAML_TASKS.replace("return rows\n", "return 0\n"))),
+                         YAML_TASK_NAMES)
+
+    def test_adding_or_removing_a_task_keeps_the_others(self):
+        producers = copy.deepcopy(YAML_PRODUCERS)
+        producers["spare"] = {"inputs": {"rows": "extract"}}
+        producers["third_keys"] = {"inputs": {"rows": "extract"}, "function": "count"}
+        # A producer named like a shared callable configures only itself.
+        producers["count"] = {"inputs": {"rows": "extract"}, "retry": {"delay_ms": 3}}
+        added = self.lower(producers, digest="b")
+        self.assertEqual(self.changed(added), [])
+        # And back: removing tasks nothing depends on.
+        self.assertEqual(self.changed(self.lower(), parent=added), [])
+        without = {name: entry for name, entry in YAML_PRODUCERS.items() if name != "side"}
+        self.assertEqual(self.changed(self.lower(without), YAML_TASK_NAMES[:-1]), [])
+        # Removing the last generated statement keeps the module's final bytes.
+        bare = YAML_TASKS.rstrip("\n")
+        self.assertEqual(self.changed(self.lower(without, bare), YAML_TASK_NAMES[:-1], self.lower(text=bare)), [])
+
+    def test_code_naming_a_new_task_changes_with_it(self):
+        # The planner refuses such code; the comparison stays conservative.
+        producers = copy.deepcopy(YAML_PRODUCERS)
+        producers["spare"] = {"inputs": {"rows": "extract"}}
+
+        def naming(source):
+            return source.replace("    return 0\n", "    return spare(0)\n", 1)
+
+        self.assertEqual(self.changed(naming(self.lower(producers)), parent=naming(self.lower())), ["side"])
+
+    def test_a_python_module_with_the_comment_is_still_python(self):
+        commented = "# RustFlow YAML source sha256:" + "a" * 64 + "\n" + PARENT
+        self.assertEqual(names(unchanged(commented, commented.replace("LIMIT = 3", "LIMIT = 4"),
+                                         ["a", "b", "c", "d"])), ["a", "b", "c", "d"])
 
 
 if __name__ == "__main__":

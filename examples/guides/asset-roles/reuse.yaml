@@ -1,5 +1,12 @@
 schema_version: 1
 dag_id: reuse
+assets:
+  "crm:customers":
+    roles:
+      key: customer_id
+  "erp:products":
+    roles:
+      key: [sku, region]
 producers:
   customer_keys:
     callable: tasks.count_keys

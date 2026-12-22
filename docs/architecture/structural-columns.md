@@ -30,8 +30,8 @@ part of these phases; the YAML addendum removed its cases SC09 to SC11.
   whole role map and the stated uses. Changing any role of a bound asset
   changes that task; another asset's roles do not. A Python declaration on its
   own lines (`name = asset(...)`, or a `Uses` alias) changes only the tasks
-  whose code names it; an assets file keeps a role edit scoped to the bound
-  tasks.
+  whose code names it. A role edit in a YAML manifest, a fragment or an
+  assets file changes only the bound tasks.
 - The engine delivers each bound parameter as an `AssetView`. A body lookup of
   an undeclared role raises `UndeclaredRole` and fails the attempt.
 
@@ -86,9 +86,18 @@ One function may back several tasks, each with its own bindings.
 - Linked reruns: an edit of the function changes every task it backs; an edit
   of one binding statement, or of the roles of an asset only that statement
   names, changes only that task. Dependants change as before. A task that now
-  runs another function keeps nothing of its parent. In YAML the manifest's
-  digest is part of the lowered module, so a manifest edit changes every task;
-  roles kept in an assets file stay scoped.
+  runs another function keeps nothing of its parent. In YAML, a task's code
+  is its function and its own generated options (the decorator of a producer
+  named like the function, or its `name = task(...)(f)` statement). The
+  lowered module's manifest digest and import lines are not shared code,
+  and neither are the generated options of a producer that is added or
+  removed. So an edit of one producer's entry changes that task, a role edit
+  changes the tasks that bind the asset, and a comment, `dag_id`, key order
+  or fragment layout changes no task. No key of a version 1 manifest is
+  shared by every task; shared code of the implementation file still is.
+  The digest stays in the lowered module, so the plan revision and the
+  resume pin still cover the exact manifest bytes, and an unchanged manifest
+  lowers to the same source as before (SC22).
 
 ## Display
 

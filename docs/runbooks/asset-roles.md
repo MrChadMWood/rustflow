@@ -169,10 +169,6 @@ function once and bind it once per asset. Each binding is a task of its own.
     --8<-- "examples/guides/asset-roles/tasks.py"
     ```
 
-    ```yaml title="assets.yaml"
-    --8<-- "examples/guides/asset-roles/assets.yaml"
-    ```
-
     Two producers name the same callable, `tasks.count_keys`. Each producer
     is a task with its own bindings and options.
 
@@ -180,7 +176,7 @@ Run either one, in a fresh directory:
 
 ```sh
 flow run reuse.py --db reuse.sqlite --run-id reuse
-flow run tasks.py --yaml reuse.yaml --assets assets.yaml --db reuse.sqlite --run-id reuse
+flow run tasks.py --yaml reuse.yaml --db reuse.sqlite --run-id reuse
 ```
 
 `customer_keys` returns 1 and `product_keys` returns 2. Each task has its own
@@ -194,15 +190,18 @@ A [rerun](rerun.md) treats the tasks of one function like this:
 - An edit of one task's binding, or of the roles of an asset only that task
   binds, changes that task alone. Its dependants change with it.
 
-Preview it after changing the roles of `erp:products`:
+Preview it after changing the roles of `erp:products` in `reuse.py` or in
+`reuse.yaml`:
 
 ```sh
 flow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run
+flow rerun tasks.py --yaml reuse.yaml --parent reuse --from report --db reuse.sqlite --dry-run
 ```
 
 `customer_keys` keeps its result (`bind`); `product_keys` and `report` run
-again. With YAML, keep the roles in the assets file, as here: an edit to the
-manifest changes every task.
+again. In YAML, an edit to one producer's entry changes that task alone, and
+an edit of `count_keys` in `tasks.py` changes both producers. See
+[what a rerun runs again](rerun.md#change-the-code).
 
 ## See the roles of a run
 
@@ -236,7 +235,8 @@ own card.
 A task's inputs include the roles of the assets it binds. Changing any role of
 a bound asset is a change to that task: a [rerun](rerun.md) runs it and its
 dependants again. Changing the roles of an asset a task does not bind leaves
-that task's results reusable.
+that task's results reusable. This holds wherever the roles are declared: in
+the YAML manifest, one of its fragments, an assets file or the Python module.
 
 Roles declared in the Python module work the same way when the declaration
 (`name = asset(...)`, or a `Uses` alias) has its own lines. Only a task whose

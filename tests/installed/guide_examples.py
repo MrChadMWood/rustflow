@@ -895,15 +895,14 @@ def asset_roles(root, env):
     require(chosen == expected, f"python rerun: {chosen}")
 
     work = new_dir(root, "asset-roles-yaml")
-    copy("asset-roles", work, "tasks.py", "reuse.yaml", "assets.yaml")
-    ran = report(page.run(
-        work, "flow run tasks.py --yaml reuse.yaml --assets assets.yaml --db reuse.sqlite --run-id reuse"))
+    copy("asset-roles", work, "tasks.py", "reuse.yaml")
+    ran = report(page.run(work, "flow run tasks.py --yaml reuse.yaml --db reuse.sqlite --run-id reuse"))
     require({task: row["value"] for task, row in ran["tasks"].items()} == values, f"{ran}")
-    assets = work / "assets.yaml"
-    assets.write_text(assets.read_text().replace("[sku, region]", "[sku]"))
-    chosen = actions(flow(work, env, "rerun", "tasks.py", "--yaml", "reuse.yaml", "--assets", "assets.yaml",
-                          "--parent", "reuse", "--from", "report", "--db", "reuse.sqlite",
-                          "--dry-run").stdout)
+    # The roles are in the manifest: its edit changes only the bound task.
+    manifest = work / "reuse.yaml"
+    manifest.write_text(manifest.read_text().replace("[sku, region]", "[sku]"))
+    line = "flow rerun tasks.py --yaml reuse.yaml --parent reuse --from report --db reuse.sqlite --dry-run"
+    chosen = actions(page.run(work, line))
     require(chosen == expected, f"YAML rerun: {chosen}")
     page.finish()
 

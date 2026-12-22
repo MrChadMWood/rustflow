@@ -567,12 +567,16 @@ TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py /absolute/
 ```
 
 The journey runs the same roles declared in Python and in a YAML manifest with
-an assets file on the execution engine. Each body reads its column names from
+an assets file on the execution engine, and one function bound to two assets
+with the roles in the manifest. Each body reads its column names from
 the delivered view; `flow inspect` and the stopped catalog show the stored
 roles and bindings with their uses origin. A missing role, a repeated
 declaration, conflicting uses and an unknown bound asset are refused by
 `flow plan` and `flow run` without opening the store, and a linked rerun dry
-run recomputes the bound tasks only when the bound asset's roles change.
+run recomputes the bound tasks only when the bound asset's roles change. In
+the manifest, a comment or `dag_id` edit recomputes nothing, an edit of one
+producer's entry or of one asset's roles recomputes that producer and its
+dependants, and an added producer or a removed leaf leaves the others bound.
 
 ### Resume a run
 

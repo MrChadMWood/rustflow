@@ -6,7 +6,8 @@ show the roles from the stored plan. A missing role, a repeated declaration and
 conflicting uses are refused before the store is opened, and a linked rerun
 recomputes only the tasks whose bound asset changed. One function bound to two
 assets, in Python and in YAML, runs as two tasks with their own receipts,
-retries and holds; a function edit recomputes both, a role edit one.
+retries and holds; a function edit recomputes both, a role edit one. A YAML
+manifest edit recomputes only the tasks whose entry or bound roles it changes.
 """
 
 import argparse
@@ -196,6 +197,13 @@ def side():
 REUSE_MANIFEST = """\
 schema_version: 1
 dag_id: reuse
+assets:
+  "crm:customers":
+    roles:
+      key: customer_id
+  "erp:products":
+    roles:
+      key: [sku, region]
 producers:
   customer_keys:
     callable: tasks.count_keys
@@ -212,17 +220,6 @@ producers:
       b: {task: product_keys, output: result}
   side:
     callable: tasks.side
-"""
-
-REUSE_ASSETS = """\
-schema_version: 1
-assets:
-  "crm:customers":
-    roles:
-      key: customer_id
-  "erp:products":
-    roles:
-      key: [sku, region]
 """
 
 REUSE_EXPECTED = {
@@ -459,7 +456,7 @@ def reuse_decision(case, label, argv, path, text):
     finally:
         path.write_text(original, encoding="utf-8")
     actions = {row["task"]: row["action"] for row in report["decision"]["tasks"]}
-    return tuple(actions[name] for name in ("customer_keys", "product_keys", "total"))
+    return tuple(actions.pop(name, "absent") for name in ("customer_keys", "product_keys", "total", "side")), actions
 
 
 def check_reuse(journey, postgres):
@@ -478,21 +475,34 @@ def check_reuse(journey, postgres):
          ("bind", "run", "run")),
     ):
         actual = reuse_decision(case, f"reuse python {label}", argv, source, text)
-        require(actual == expected, f"reuse python {label}: {actual}")
+        require(actual == ((*expected, "run"), {}), f"reuse python {label}: {actual}")
     check_reuse_hold(case, "reuse python", argv)
 
     case = Case(journey, "reuse_yaml", postgres)
     tasks = case.write("tasks.py", REUSE_TASKS)
-    case.write("dag.yaml", REUSE_MANIFEST)
-    assets = case.write("assets.yaml", REUSE_ASSETS)
-    argv = [tasks, "--yaml", case.cwd / "dag.yaml", "--assets", assets]
+    manifest = case.write("dag.yaml", REUSE_MANIFEST)
+    argv = [tasks, "--yaml", manifest]
     check_reuse_run(case, "reuse YAML", argv)
-    for label, path, text, expected in (
-        ("function", tasks, REUSE_TASKS.replace("return len(", "return 0 + len("), ("run", "run", "run")),
-        ("roles", assets, REUSE_ASSETS.replace("[sku, region]", "[sku]"), ("bind", "run", "run")),
+    # A manifest edit changes only the tasks it reaches: a task's own entry,
+    # the roles of an asset it binds, or the function in tasks.py.
+    entry = 'retry: {delay_ms: 10}\n    bind: {source: "erp:products"}'
+    added = REUSE_MANIFEST.replace("  side:", '  more_keys:\n    callable: tasks.count_keys\n'
+                                   '    bind: {source: "crm:customers"}\n  side:')
+    leaf = REUSE_MANIFEST[REUSE_MANIFEST.index("  total:"):REUSE_MANIFEST.index("  side:")]
+    for label, path, text, expected, new in (
+        ("function", tasks, REUSE_TASKS.replace("return len(", "return 0 + len("),
+         ("run", "run", "run", "run"), {}),
+        ("comment and dag_id", manifest, "# edited\n" + REUSE_MANIFEST.replace("dag_id: reuse", "dag_id: other"),
+         ("bind", "bind", "bind", "run"), {}),
+        ("one entry", manifest, REUSE_MANIFEST.replace(entry, entry.replace("10", "20")),
+         ("bind", "run", "run", "run"), {}),
+        ("roles", manifest, REUSE_MANIFEST.replace("[sku, region]", "[sku]"), ("bind", "run", "run", "run"), {}),
+        ("added task", manifest, added, ("bind", "bind", "bind", "run"), {"more_keys": "run"}),
+        ("removed leaf", manifest, REUSE_MANIFEST.replace(leaf, ""), ("bind", "bind", "absent", "run"), {}),
     ):
+        require(text not in (REUSE_MANIFEST, REUSE_TASKS), f"reuse YAML {label}: fixture did not apply")
         actual = reuse_decision(case, f"reuse YAML {label}", argv, path, text)
-        require(actual == expected, f"reuse YAML {label}: {actual}")
+        require(actual == (expected, new), f"reuse YAML {label}: {actual}")
     check_reuse_hold(case, "reuse YAML", argv)
 
 
