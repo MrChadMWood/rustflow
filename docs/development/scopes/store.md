@@ -528,8 +528,6 @@ rewriting that history outside the native store.
 
 ```sh
 python3 -B tests/installed/ordinary_upstream.py "$INSTALLED_FLOW"
-python3 -B tests/installed/ordinary_placed_upstream.py "$PREVIEW_WHEEL"
-python3 -B tests/installed/ordinary_placed_upstream.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 python3 -B tests/installed/linked_ancestry.py "$INSTALLED_FLOW"
 python3 -B tests/installed/ordinary_linked_json.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 ```

@@ -69,7 +69,7 @@ output codecs, artifacts, `all_done`, or deferral are outside this option,
 except that on a checkpoint root the same declaration permits
 [re-entry from its committed checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 after a lost continuation.
-Supply the replacement placement file to resume a configured run. A prepared
+A prepared
 completion with no confirmed receipt remains held even under `retry_safe`.
 For an [YAML DAG](yaml-dag-details.md#opt-in-to-recovery-after-losing-a-running-task),
 declare `loss_policy: retry_safe` and resume with both original files.
@@ -835,9 +835,7 @@ deliberately with `recovery-activate --expect-incarnation "$fresh"` (add
 `--postgres`, or `--db retained.sqlite`). Activation records another new
 incarnation. The ended writer keeps its original fence as history only: a
 replayed end or a claim by any earlier worker is refused as stale. Continue
-with `flow resume` and the exact source, `--yaml` manifest when applicable,
-and, for a configured graph, a replacement placement with `expected_revision`
-set to the retained revision. Once the continuation is due, a worker
+with `flow resume` and the exact source and `--yaml` manifest when applicable. Once the continuation is due, a worker
 registered under the new incarnation claims it as a fresh attempt and
 re-enters the body once with the retained checkpoint; queued work then runs.
 After a lost continuation, the fresh attempt takes the next epoch; the lost
@@ -896,9 +894,7 @@ under an earlier incarnation is refused as stale. Keep old runners stopped and
 isolated anyway; activation does not prove that a previous process has exited.
 
 Continue with `flow resume` and the exact source, `--yaml` manifest when
-applicable, and the same `--artifact-root` or `--object-store`. For a
-configured graph, supply a replacement placement with `expected_revision` set
-to the retained revision. Only the queued tasks run. They read the retained
+applicable, and the same `--artifact-root` or `--object-store`. Only the queued tasks run. They read the retained
 accepted objects and register new workers under the fresh incarnation.
 Accepted producers do not run again, and the source database stays fenced.
 
@@ -925,8 +921,7 @@ flow recovery-validate --postgres --expect-incarnation "$old" \
   --object-store /absolute/private/object-store.json
 flow recovery-activate --postgres --expect-incarnation "$old" \
   --object-store /absolute/private/object-store.json
-flow resume dag.py --postgres --object-store /absolute/private/object-store.json \
-  --placement replacement.json
+flow resume dag.py --postgres --object-store /absolute/private/object-store.json
 ```
 
 Validation and activation read every retained reference at its exact pinned
@@ -984,9 +979,7 @@ Run both journeys with the CPython version matching the wheel:
 ```sh
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_named_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_restore_activation.py /absolute/path/to/preview.whl
@@ -996,7 +989,6 @@ python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_checkpoint_restore.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_checkpoint_restore.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
-python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 --yaml --placed
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker
 python3 -B tests/installed/ordinary_fault_boundaries.py /absolute/path/to/preview.whl --paused-worker --postgres

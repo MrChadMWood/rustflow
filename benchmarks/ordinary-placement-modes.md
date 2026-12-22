@@ -1,5 +1,9 @@
 # Installed placement modes: shared, affinity and owned domains
 
+> **Removed.** The driver `tools/ordinary_placement_measurement.py` and the
+> ordinary placement route it measured were deleted. WP16 has no measurement on
+> the shared deployment surface yet. This page records the removed driver's design.
+
 This R32-M6-02 driver compares the worker placement modes of
 [worker policy §7](../docs/architecture/r3.2/WORKER-PLACEMENT.md#7-performance-contract)
 (acceptance case WP16) on one installed wheel. Every treatment runs the same

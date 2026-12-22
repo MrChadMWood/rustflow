@@ -25,41 +25,6 @@ and `flow_sdk.local.cancel("transform", postgres=True)`. Select exactly one
 backend. The command refuses an absent preview run or unknown task rather than
 creating a store or adding a task.
 
-### Configured built-in JSON tasks
-
-The same command cancels one task in a configured built-in JSON v1 DAG on
-SQLite or dedicated local PostgreSQL with a same-host CAS. Cancel and inspect
-use retained native metadata and work with the source, placement file, and
-CAS unavailable. Acknowledgements have the same meanings below. Cancellation
-preserves accepted predecessor receipts and bytes, as well as the original
-attempt's worker, placement revision, and any recorded retry time.
-
-To continue independent work, [replace the cohort](task-placement.md#activate-placement)
-with the current `expected_revision`, exact source and task requirements, and
-the original CAS. Replacement verifies the accepted bytes required by
-remaining work and preserves the cancellation even after the old retry time
-passes. The old worker can still reach its return; its cancelled fence cannot
-accept that result. SQLite can reject the lease refresh before object
-publication; configured PostgreSQL can reject the completion itself. Inspect
-the retained hold in either case.
-
-### Configured stock named JSON consumers
-
-On local SQLite and dedicated Unix-socket PostgreSQL, use the same `cancel`
-command for a pending scalar consumer in a configured stock named JSON graph.
-Select the exact task name, not its input slot. Cancellation and inspection
-need neither the authoring files, the placement file, nor the local CAS.
-A consumer retained offline can be cancelled even though its declared
-profile is compatible. The acknowledgement is `cancelled_before_dispatch`;
-repeating it leaves the consumer at epoch zero with no attempt or receipt.
-
-With the exact original plan and compatible replacement policy, other tasks
-can still finish. The cancelled consumer stays cancelled, and accepted
-producer and sibling receipts are preserved. This pre-dispatch route makes
-no assertion about physical stop. Once the producer and independent sibling
-have succeeded, a configured fanout with exactly one epoch-zero cancellation
-qualifies for [passive recovery](recovery.md#passive-recovery-of-configured-named-json).
-
 ## Interpret the acknowledgement
 
 A successful call acknowledges the native decision, for example:
