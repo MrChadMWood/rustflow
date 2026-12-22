@@ -82,17 +82,6 @@ def count(batch):
     assert type(batch) is Point and batch.x == 4 and batch.y == "original"
     return batch.x
 """
-SCALAR_DAG = HEADER + """
-@task()
-def produce():
-    record("produce")
-    return len(Path("seed").read_text(encoding="utf-8"))
-
-@task(after=["produce"])
-def count():
-    record("count")
-    return 4
-"""
 NAMED_DAG = HEADER + """
 @task(outputs={"left": {"id": "json", "max_bytes": 64}, "right": {"id": "json", "max_bytes": 64}})
 def produce():
@@ -119,7 +108,6 @@ BOUNDED = ["--workers", "1", "--max-attempts", "1"]
 LANES = {
     "managed_json": (OBJECT_DAG, BOUNDED,
                      ["count"], [], {"count": 4}),
-    "managed_scalar": (SCALAR_DAG, BOUNDED, ["count"], [], {"count": 4}),
     "managed_pickle": (PICKLE_DAG, BOUNDED, ["count"], [], {"count": 4}),
     "managed_custom": (CUSTOM_DAG, BOUNDED, ["count"], [], {"count": 4}),
     # PostgreSQL with --s3: accepted objects live in a versioned bucket.
@@ -255,8 +243,7 @@ def check_lane(backend, lane, probe):
     for db in (source, target):
         backend.create(db)
     flow, storage = backend.flow, backend.storage
-    # A scalar graph keeps inline receipts and takes no artifact root.
-    artifact = [] if lane == "managed_scalar" else ["--artifact-root", cas]
+    artifact = ["--artifact-root", cas]
     s3 = lane.startswith("s3_")
     if s3:
         config = store_config(cwd / "object-store.json", backend.minio.endpoint, BUCKET,

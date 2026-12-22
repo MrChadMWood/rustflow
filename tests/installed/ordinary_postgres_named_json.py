@@ -205,6 +205,7 @@ def check_exact_resume(case):
     assert retained == original and consumer.startswith("consumer|local:")
     check_effects(case.cwd, {"producer": 1, "consumer": 1})
 
+    before = case.snapshot()
     assert case.report("resume", *case.execution) == finished
     manifest = case.manifest if "--yaml" in case.authoring else ""
     assert case.sdk_report(case.source, case.cas, manifest) == finished
