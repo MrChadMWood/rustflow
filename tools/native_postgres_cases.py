@@ -305,8 +305,9 @@ MINIO = (
 # Ignored tests that need provisioning this gate does not own. Each names the
 # maintained driver that does; the inventory test refuses unknown omissions.
 _INSTALLED_PROBE = (
-    "probe run by an installed journey with --stale-fence-probe after it stages "
-    "the copy (tests/installed/ordinary_recovery.py, ordinary_restore_activation.py)"
+    "probe of an old-route copy, run by an installed journey with "
+    "--stale-fence-probe after it stages the copy (tests/installed/ordinary_recovery.py); "
+    "engine copies are fenced by their incarnation (ordinary_restore_activation.py)"
 )
 DEDICATED = {
     f"{LOCAL}::activated_copy_refuses_live_source_authority": _INSTALLED_PROBE,

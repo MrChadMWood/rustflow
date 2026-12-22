@@ -1183,6 +1183,11 @@ def recovery_status(db=None, *, postgres=False)
 
 Read the existing deployment's version-1 namespace, incarnation and active state.
 
+On an execution-engine deployment each `recovery_*` function runs the
+matching `flow restore` verb with the same arguments and returns its
+report (`"route": "engine"`). Engine validation verifies every stored
+value; a problem raises LocalCommandError naming it.
+
 ### recovery_deactivate
 
 ```python
