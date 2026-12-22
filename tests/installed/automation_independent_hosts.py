@@ -139,7 +139,7 @@ class Journey:
         self.record("isolation", world.isolation_report())
         for host in self.hosts.values():
             host.install(wheel)
-            for sub in ("plans", "snapshots", "tmp"):
+            for sub in ("plans", "snapshots"):
                 (host.dir / sub).mkdir(mode=0o700)
 
     # ---------------------------------------------------------------- hosts
