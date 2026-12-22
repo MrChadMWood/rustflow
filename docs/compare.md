@@ -25,10 +25,10 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
     ```python title="orders.py"
     from csv import DictReader
 
-    from flow_sdk.local import task
+    from flow_sdk.local import run, task
 
 
-    @task(output_codec="json")
+    @task
     def read_orders():
         with open("orders.csv", newline="", encoding="utf-8") as source:
             return list(DictReader(source))
@@ -37,25 +37,23 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
     @task(inputs={"orders": "read_orders"})
     def paid_total(orders):
         return sum(int(o["amount_cents"]) for o in orders if o["status"] == "paid")
-    ```
 
-    ```python title="run.py"
-    from flow_sdk.local import run
 
-    report = run("orders.py", db="orders.sqlite", artifact_root="artifacts")
-    print(report["tasks"]["paid_total"]["value"])
+    if __name__ == "__main__":
+        print(run(__file__, db="orders.sqlite")["tasks"]["paid_total"]["value"])
     ```
 
     ```sh
-    mkdir -m 700 artifacts
-    python run.py
+    python orders.py
     ```
 
-    RustFlow plans `orders.py` without importing it, so the `run` call is in a
-    second file. The saved rows are in `orders.sqlite`: if a run stops after
-    `read_orders`, `flow resume orders.py --db orders.sqlite --artifact-root
-    "$PWD/artifacts"` finishes `paid_total` from them, and `flow run` starts a
-    run from the shell the same way.
+    The script runs both tasks and prints the total. RustFlow plans the file
+    without running its `__main__` block, and workers import it as `orders`,
+    so the block runs only in your process. The rows `read_orders` returns
+    are saved with the run in `orders.sqlite`. From the shell, `flow run
+    orders.py --db orders.sqlite` starts the same run, and if a run stops
+    after `read_orders`, `flow resume orders.py --db orders.sqlite` finishes
+    `paid_total` from the saved rows.
 
 === "Dagster"
 
@@ -168,7 +166,7 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
 | | RustFlow | Dagster | Prefect | Airflow |
 | --- | --- | --- | --- | --- |
 | Unit you write | Task (function) | Asset or op | Task inside a flow | Task inside a DAG |
-| What runs it locally | The Python `run` call or the `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
+| What runs it locally | The Python script, or the `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
 | Where state lives | SQLite file or PostgreSQL | Dagster instance storage (`DAGSTER_HOME`) | Prefect API database | Airflow metadata database |
 | Continue after a crash | `flow resume`; finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
 | Uncertain attempt | Held for an operator by default | Retried or failed by policy | Retried or failed by policy | Retried or failed by policy |

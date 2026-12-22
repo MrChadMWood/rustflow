@@ -1,10 +1,13 @@
 """Run the tutorials' documented commands against an exact installed wheel.
 
 A fresh venv installs only the wheel. The workflow files come from
-`examples/tutorials/`, which the tutorials include, and every command this
-journey runs must appear verbatim in a shell block of its tutorial, and every
-documented command must run unless `EXPECTED_UNRUN` names it with a reason. The
-test checks the exit status and results each page tells the reader to expect.
+`examples/tutorials/`. The first tutorial shows its files inline: the journey
+extracts the page's titled blocks (`page_files`), requires them to equal the
+example files and runs them as shown. The other tutorials include their files.
+Every command this journey runs must appear verbatim in a shell block of its
+tutorial, and every documented command must run unless `EXPECTED_UNRUN` names
+it with a reason. The test checks the exit status and results each page tells
+the reader to expect.
 
 The World Bank tutorial is the recorded-response variant: the extract's API
 host is replaced with a loopback server that returns
@@ -22,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,6 +59,32 @@ EXPECTED_UNRUN = {
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+# A fenced block at any indentation, such as one inside a content tab.
+FENCE = re.compile(r"^( *)```([^\n]*)\n(.*?)^\1```$", re.MULTILINE | re.DOTALL)
+
+
+def page_blocks(path, tab=None):
+    """The fenced blocks of a page, dedented, as ``(info, text)``. With
+    ``tab``, only the blocks of that content tab (``=== "tab"``)."""
+    text = path.read_text(encoding="utf-8")
+    if tab is not None:
+        (text,) = [part for part in re.split(r"^=== ", text, flags=re.MULTILINE)
+                   if part.startswith(f'"{tab}"')]
+        text = text.split("\n## ", 1)[0]
+    return [(info.strip(), textwrap.dedent(body)) for _, info, body in FENCE.findall(text)]
+
+
+def page_files(path, tab=None):
+    """The page's blocks with a ``title``, by title: the files it shows."""
+    files = {}
+    for info, text in page_blocks(path, tab):
+        title = re.search(r'title="([^"]+)"', info)
+        if title:
+            require(title[1] not in files, f"{path.name} shows {title[1]} twice")
+            files[title[1]] = text
+    return files
 
 
 def shell_lines(page):
@@ -133,30 +163,34 @@ def install(root, wheel, env):
 def first_workflow(work, env):
     page = Tutorial("first-workflow.md", work, env)
     require(page.run("flow --version").startswith("RustFlow "), "flow --version")
-    for name in ("orders.csv", "orders.py"):
-        shutil.copyfile(EXAMPLES / "first-workflow" / name, work / name)
+    files = page_files(TUTORIALS / "first-workflow.md")
+    require(set(files) == {"orders.csv", "orders.py"}, f"first-workflow.md files: {sorted(files)}")
+    for name, text in files.items():
+        example = EXAMPLES / "first-workflow" / name
+        require(text == example.read_text(encoding="utf-8"),
+                f"first-workflow.md shows a different {name} than {example.relative_to(ROOT)}")
+        (work / name).write_text(text, encoding="utf-8")
+    rows = list(csv.DictReader(files["orders.csv"].splitlines()))
 
-    page.run("mkdir -m 700 artifacts")
-    page.run(
-        'flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts" --max-attempts 1',
-        code=1,
-    )
-    report = tasks(page.run("flow inspect --db orders.sqlite"))
+    printed = page.run("python orders.py")
+    require(printed == "4000\n", f"python orders.py printed {printed!r}")
+
+    page.run("flow run orders.py --db stopped.sqlite --max-attempts 1", code=1)
+    report = tasks(page.run("flow inspect --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "pending"})
     require(
-        set(report["read_orders"]["outputs"]) == {"return"} and "value" not in report["read_orders"],
-        f"the extract must be stored output metadata, not its rows: {report}",
+        set(report["read_orders"]["outputs"]) == {"return"}
+        and report["read_orders"].get("value") == rows,
+        f"the extract must show its saved rows and how they are stored: {report}",
     )
 
     page.run("mv orders.csv orders.csv.saved")
-    report = tasks(
-        page.run('flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"')
-    )
+    report = tasks(page.run("flow resume orders.py --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
     require(report["paid_total"].get("value") == 4000, f"paid total: {report}")
 
     page.run("mv orders.py orders.py.saved")
-    report = tasks(page.run("flow inspect --db orders.sqlite"))
+    report = tasks(page.run("flow inspect --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
     require(report["paid_total"].get("value") == 4000, f"source-free inspect: {report}")
     page.finish()

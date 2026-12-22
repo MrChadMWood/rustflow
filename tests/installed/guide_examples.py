@@ -1,8 +1,10 @@
 """Run the guides' documented commands against an exact installed wheel.
 
-The sibling of `tutorial_examples.py` for the Guides tab. The `compare`
-journey extracts the RustFlow tab's Python from `docs/compare.md` and runs it. A fresh venv
-installs only the wheel. The workflow files come from `examples/guides/`,
+The sibling of `tutorial_examples.py` for the Guides tab. The `compare` and
+`why` journeys extract the single-file `orders.py` that `docs/compare.md` (its
+RustFlow tab) and `docs/get-started/why.md` show inline, require it to equal
+the first tutorial's file, and run it with `python orders.py` and the `flow`
+commands their prose names. A fresh venv installs only the wheel. The workflow files come from `examples/guides/`,
 which the guides include, and every command this journey runs as a reader
 would must appear verbatim in a shell block of its guide (a line continued
 with a backslash counts as one command). Every documented command must run
@@ -27,13 +29,14 @@ import textwrap
 import time
 from pathlib import Path
 
-from tutorial_examples import install, require
+from tutorial_examples import install, page_blocks, page_files, require
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples/guides"
 GUIDES = ROOT / "docs/runbooks"
 COMPARE = ROOT / "docs/compare.md"
-ORDERS_CSV = ROOT / "examples/tutorials/first-workflow/orders.csv"
+WHY = ROOT / "docs/get-started/why.md"
+FIRST_WORKFLOW = ROOT / "examples/tutorials/first-workflow"
 # Documented commands this journey does not run, by page, with the reason.
 EXPECTED_UNRUN = {
     "retry.md": {},
@@ -916,73 +919,85 @@ def asset_roles(root, env):
     page.finish()
 
 
-def compare_tab(name):
-    """The fenced blocks of the compare page's tab, dedented, as (info, text)."""
-    page = COMPARE.read_text(encoding="utf-8")
-    (tab,) = [part for part in re.split(r"^=== ", page, flags=re.MULTILINE)
-              if part.startswith(f'"{name}"')]
-    tab = tab.split("\n## ", 1)[0]
-    return [
-        (info.strip(), textwrap.dedent(text))
-        for info, text in re.findall(r"^    ```([^\n]*)\n(.*?)^    ```$", tab,
-                                     re.MULTILINE | re.DOTALL)
-    ]
+def single_file(root, env, name, path, tab=None, *, also_run=False):
+    """The inline ``orders.py`` of a page, run as shown: ``python orders.py``
+    prints the total and ``flow resume`` finishes a stopped run from the
+    saved rows after the CSV is gone. With ``also_run``, the page's prose
+    also names ``flow run``, which starts the same run from the shell."""
+    files = page_files(path, tab)
+    require(set(files) == {"orders.py"}, f"{path.name} files: {sorted(files)}")
+    source = files["orders.py"]
+    require(source == (FIRST_WORKFLOW / "orders.py").read_text(encoding="utf-8"),
+            f"{path.name} shows a different orders.py than the first tutorial")
+    shown = [text for info, text in page_blocks(path, tab) if info == "sh"]
+    require(shown == ["python orders.py\n"], f"{path.name} commands: {shown}")
+    prose = " ".join(path.read_text(encoding="utf-8").split())
+    resume_line = "flow resume orders.py --db orders.sqlite"
+    run_line = "flow run orders.py --db orders.sqlite"
+    require(f"`{resume_line}`" in prose, f"{path.name} no longer shows {resume_line}")
+    require((f"`{run_line}`" in prose) == also_run, f"{path.name}: {run_line} shown: {not also_run}")
 
-
-def compare(root, env):
-    """The RustFlow tab of the compare page, extracted and run as shown."""
-    blocks = compare_tab("RustFlow")
-    files = {info.split('title="')[1].rstrip('"'): text
-             for info, text in blocks if info.startswith("python title=")}
-    require(set(files) == {"orders.py", "run.py"}, f"compare page files: {sorted(files)}")
-    (shown,) = [text for info, text in blocks if info == "sh"]
-    require(shown.splitlines() == ["mkdir -m 700 artifacts", "python run.py"],
-            f"compare page commands: {shown}")
-    prose = " ".join(COMPARE.read_text(encoding="utf-8").split())
-    resume_text = 'flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"'
-    require(resume_text in prose, "the compare page no longer shows the resume command")
-
-    def prepare(name):
-        work = new_dir(root, name)
-        for file, text in files.items():
-            (work / file).write_text(text, encoding="utf-8")
-        shutil.copyfile(ORDERS_CSV, work / "orders.csv")
+    def prepare(suffix, text=source):
+        work = new_dir(root, f"{name}-{suffix}")
+        (work / "orders.py").write_text(text, encoding="utf-8")
+        shutil.copyfile(FIRST_WORKFLOW / "orders.csv", work / "orders.csv")
         return work
+
+    def finished(value, what):
+        expect_states(value, {"read_orders": "succeeded", "paid_total": "succeeded"})
+        require(value["tasks"]["paid_total"]["value"] == 4000, f"{what}: {value}")
 
     def resume(work):
         """The resume the page's prose shows, with the source CSV gone."""
         (work / "orders.csv").unlink()
-        result = subprocess.run(
-            ["flow", "resume", "orders.py", "--db", "orders.sqlite",
-             "--artifact-root", str(work / "artifacts")],
-            cwd=work, env=env, capture_output=True, text=True, check=False)
+        result = shell(work, env, resume_line)
         require(result.returncode == 0, f"resume: {result.stdout}{result.stderr}")
-        value = report(result.stdout)
-        expect_states(value, {"read_orders": "succeeded", "paid_total": "succeeded"})
-        require(value["tasks"]["paid_total"]["value"] == 4000, f"resume: {value}")
+        finished(report(result.stdout), "resume")
 
-    # The commands as shown: the script runs the pipeline and prints the total.
-    work = prepare("compare")
-    for line in shown.splitlines():
-        result = shell(work, env, line)
-        require(result.returncode == 0, f"{line}: {result.stderr}")
-    require(result.stdout.strip() == "4000", f"paid total: {result.stdout!r}")
+    # The command as shown: the script runs the pipeline and prints the total.
+    work = prepare("shown")
+    result = shell(work, env, "python orders.py")
+    require(result.returncode == 0, f"python orders.py: {result.stderr}")
+    require(result.stdout == "4000\n", f"paid total: {result.stdout!r}")
+    finished(inspect(work, env, "orders.sqlite"), "inspect")
     resume(work)
 
+    # From another directory, `run(__file__)` still finds the file; the
+    # database and the CSV are the caller's relative paths.
+    work = prepare("elsewhere")
+    (work / "code").mkdir()
+    (work / "orders.py").rename(work / "code/orders.py")
+    result = shell(work, env, "python code/orders.py")
+    require(result.stdout == "4000\n", f"python code/orders.py: {result.stdout!r}{result.stderr}")
+    require((work / "orders.sqlite").is_file() and not (work / "code/orders.sqlite").exists(),
+            "the database must be the caller's relative path")
+
     # A run that stops after one task attempt finishes from the saved rows.
-    work = prepare("compare-stopped")
-    call = 'artifact_root="artifacts")'
-    require(call in files["run.py"], "run.py no longer passes artifact_root")
-    (work / "run.py").write_text(
-        files["run.py"].replace(call, 'artifact_root="artifacts", max_attempts=1)'),
-        encoding="utf-8")
-    (work / "artifacts").mkdir(mode=0o700)
-    stopped = subprocess.run(["python", "run.py"], cwd=work, env=env,
-                             capture_output=True, text=True, check=False)
+    call = 'db="orders.sqlite")'
+    require(source.count(call) == 1, "orders.py no longer passes db=\"orders.sqlite\"")
+    work = prepare("stopped", source.replace(call, 'db="orders.sqlite", max_attempts=1)'))
+    stopped = shell(work, env, "python orders.py")
     require(stopped.returncode != 0, "a one-attempt run must stop before paid_total")
+    require("LocalRunIncomplete" in stopped.stderr, f"stopped run: {stopped.stderr}")
     expect_states(inspect(work, env, "orders.sqlite"),
                   {"read_orders": "succeeded", "paid_total": "ready"})
     resume(work)
+
+    if also_run:
+        work = prepare("flow-run")
+        result = shell(work, env, run_line)
+        require(result.returncode == 0, f"{run_line}: {result.stdout}{result.stderr}")
+        finished(report(result.stdout), run_line)
+
+
+def compare(root, env):
+    """The RustFlow tab of the compare page, extracted and run as shown."""
+    single_file(root, env, "compare", COMPARE, "RustFlow", also_run=True)
+
+
+def why(root, env):
+    """The Why RustFlow page's example, extracted and run as shown."""
+    single_file(root, env, "why", WHY)
 
 
 JOURNEYS = {
@@ -994,6 +1009,7 @@ JOURNEYS = {
     "rerun": rerun,
     "asset-roles": asset_roles,
     "compare": compare,
+    "why": why,
 }
 
 

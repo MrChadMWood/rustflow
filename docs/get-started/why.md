@@ -19,23 +19,40 @@ it stopped. Finished tasks are not run again; their saved results are passed to
 the tasks that still need them.
 
 ```python title="orders.py"
---8<-- "examples/tutorials/first-workflow/orders.py"
+from csv import DictReader
+
+from flow_sdk.local import run, task
+
+
+@task
+def read_orders():
+    with open("orders.csv", newline="", encoding="utf-8") as source:
+        return list(DictReader(source))
+
+
+@task(inputs={"orders": "read_orders"})
+def paid_total(orders):
+    return sum(int(o["amount_cents"]) for o in orders if o["status"] == "paid")
+
+
+if __name__ == "__main__":
+    print(run(__file__, db="orders.sqlite")["tasks"]["paid_total"]["value"])
 ```
 
 ```sh
-mkdir -m 700 artifacts
-flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts" --max-attempts 1
-flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
+python orders.py
 ```
 
-The first command stops after one task attempt. The second finishes the report
-using the rows already saved, even if `orders.csv` is gone by then. The
+The script runs both tasks and prints the total. If a run stops after
+`read_orders`, `flow resume orders.py --db orders.sqlite` finishes the report
+from the rows already saved, even if `orders.csv` is gone by then. The
 [first tutorial](../tutorials/first-workflow.md) walks through it.
 
 What sets RustFlow apart:
 
-- **No service to start.** The `flow` command and a SQLite file are enough. The
-  runner exits when the work is done or stopped; nothing keeps running.
+- **No service to start.** A Python script or the `flow` command, and a SQLite
+  file, are enough. The runner exits when the work is done or stopped;
+  nothing keeps running.
 - **Finished results are kept exactly.** Each task's accepted result is stored
   once, with its identity. Resume, rerun and downstream tasks read that result;
   they do not recompute it.

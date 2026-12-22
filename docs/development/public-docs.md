@@ -168,8 +168,14 @@ The site build and `python3 tools/project.py test-tools`
 
 ## Included example files
 
-Tutorials and guides do not type complete workflow files in Markdown. They
-include files from `examples/` with a Snippets line inside a fenced block:
+Tutorials and guides do not type complete workflow files in Markdown, with
+one exception: the first workflow's single-file `orders.py`, which the first
+tutorial, the Why RustFlow page and the RustFlow tab of the comparison show
+inline so that a reader sees the whole program. Each copy must equal
+`examples/tutorials/first-workflow/` (`tools/tests/test_docs_inline_examples.py`
+checks it), and the installed journeys run the blocks they extract from the
+pages. Other pages include files from `examples/` with a Snippets line inside
+a fenced block:
 
 ````md
 ```python title="orders.py"

@@ -81,6 +81,30 @@ report = run("dag.py", db="sdk.sqlite", workers=1)
 retained = inspect(db="sdk.sqlite")
 ```
 
+A workflow file can also run itself. Import `run` (or `resume`, `inspect` or
+another function of `flow_sdk.local`) next to `task`, call it under
+`if __name__ == "__main__":`, and start the file with `python dag.py`:
+
+```python
+from flow_sdk.local import run, task
+
+
+@task
+def extract():
+    return 21
+
+
+if __name__ == "__main__":
+    print(run(__file__, db="run.sqlite")["tasks"]["extract"]["value"])
+```
+
+RustFlow plans the file without running that block, and each worker imports
+the file under its own module name, never as `__main__`, so the block runs
+only in your process. A call to `run` outside the block is refused with
+`ENTRY_POINT_UNGUARDED`, because every worker that imports the file would run
+it again. `__file__` finds the file from any directory; a relative `db` and
+the files your tasks open are relative to the current directory.
+
 A database can hold many runs: each `flow run` starts a new one. Once it
 holds several, name one with `--run-id NAME` on `inspect`, `resume` and
 `cancel`; `flow runs list --db run.sqlite` lists them. The report names the

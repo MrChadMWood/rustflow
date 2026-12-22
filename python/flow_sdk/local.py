@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import tokenize
-from types import CodeType
+from types import CodeType, FunctionType
 import warnings
 from collections.abc import Callable
 from typing import Any, overload
@@ -1308,6 +1308,94 @@ def _resource_dependencies(node):
     return _required_parameters(node)
 
 
+# The flow_sdk.local names a task module imports to declare its plan.
+_DECLARATION_IMPORTS = frozenset((
+    "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
+    "asset", "AssetView", "Uses",
+))
+
+
+def _entry_points():
+    """The public functions of flow_sdk.local that start or read work
+    (``run``, ``resume``, ``inspect`` and the rest). A task module may import
+    them, and the other public names, for its ``__main__`` block."""
+    return frozenset(
+        name for name in __all__
+        if name not in _DECLARATION_IMPORTS and type(globals()[name]) is FunctionType
+    )
+
+
+def _main_guard(node):
+    """Whether a module-level statement is ``if __name__ == "__main__":``.
+
+    No worker imports a task module as ``__main__``, so the guarded block
+    runs only when the file itself is the program (``python orders.py``),
+    never while planning or in an attempt."""
+    test = node.test if isinstance(node, ast.If) else None
+    return (
+        isinstance(test, ast.Compare) and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and isinstance(test.left, ast.Name) and test.left.id == "__name__"
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value == "__main__"
+    )
+
+
+def _check_main_guard(node):
+    if node.orelse:
+        raise _declaration_error(
+            node.orelse[0], 'an if __name__ == "__main__": block cannot have an else branch'
+        )
+    for inner in ast.walk(node):
+        if any(map(_task_decorator, getattr(inner, "decorator_list", ()))):
+            raise _declaration_error(
+                inner, "declare tasks as synchronous functions at module scope"
+            )
+
+
+def _import_time_nodes(node):
+    """The nodes of a module-level statement that run when the module is
+    imported: all but the bodies of functions and lambdas, whose decorators
+    and defaults do run."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            stack.extend(getattr(current, "decorator_list", ()))
+            stack.extend(current.args.defaults)
+            stack.extend(default for default in current.args.kw_defaults if default)
+        else:
+            stack.extend(ast.iter_child_nodes(current))
+
+
+def _check_entry_calls(tree):
+    """Refuse a call to an imported entry point outside the ``__main__``
+    block: every worker imports the module, so the call would start the
+    work again from inside each attempt."""
+    entry_names = {
+        alias.asname or alias.name
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local" and not node.level
+        for alias in node.names if alias.name in _entry_points()
+    }
+    if not entry_names:
+        return
+    for statement in tree.body:
+        if _main_guard(statement):
+            continue
+        for node in _import_time_nodes(statement):
+            if (
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in entry_names
+            ):
+                raise _declaration_error(node, (
+                    f"ENTRY_POINT_UNGUARDED: {node.func.id}() at module scope would run "
+                    "again each time a worker imports this module; call it under "
+                    'if __name__ == "__main__":'
+                ))
+
+
 def _imports(node):
     if isinstance(node, ast.ImportFrom):
         if (
@@ -1319,14 +1407,11 @@ def _imports(node):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            alias.name in (
-                "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
-                "asset", "AssetView", "Uses",
-            )
-            and alias.asname is None
+            alias.name in __all__
+            and (alias.name not in _DECLARATION_IMPORTS or alias.asname is None)
             for alias in node.names
         ):
-            return [alias.name for alias in node.names]
+            return [alias.asname or alias.name for alias in node.names]
         modules = [node.module]
     else:
         modules = [alias.name for alias in node.names]
@@ -1336,8 +1421,9 @@ def _imports(node):
     ):
         raise _declaration_error(
             node,
-            "only standard library imports and local task, resource, RetryTask, COMPLETED_EMPTY, "
-            "AssetResult, defer, asset, AssetView and Uses imports are supported",
+            "only standard library imports, the local task, resource, RetryTask, "
+            "COMPLETED_EMPTY, AssetResult, defer, asset, AssetView and Uses declarations "
+            "and the other public flow_sdk.local names are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -1555,6 +1641,7 @@ def _plan(
     scope, and no other statement may rebind a task's name.
     """
     tree, code = _parse_source(source)
+    _check_entry_calls(tree)
     asset_names, roles, aliases = _structure_declarations(tree, assets_in)
     task_limit = _plan_task_limit()
     generators = {
@@ -1751,6 +1838,10 @@ def _plan(
         ):
             if isinstance(node.value.value, str):
                 continue
+        if _main_guard(node):
+            # Runs only as the program itself, so planning ignores it.
+            _check_main_guard(node)
+            continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             try:
                 names = _imports(node)
@@ -4383,6 +4474,22 @@ def run(
     object_store=None, slots=None, run_id=None, assets=None, trust_codecs=False,
 ):
     """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
+
+    A task file can run itself with ``python orders.py``. Import ``run``
+    next to ``task`` and call it at the end of the file, under a
+    ``__main__`` guard:
+
+        if __name__ == "__main__":
+            print(run(__file__, db="orders.sqlite")["tasks"]["paid_total"]["value"])
+
+    Planning never runs that block, and workers import the file under its own
+    module name, never as ``__main__``, so the block runs only in the calling
+    process. A call to ``run`` or another function of this module outside
+    the block is refused with ``ENTRY_POINT_UNGUARDED``: every worker that
+    imports the file would run it again. The program's ``__file__`` is an
+    absolute path, so the file is found from any working directory; a
+    relative ``db`` and the files the tasks open are relative to the
+    working directory.
 
     A scalar plan runs on the execution engine: the SQLite file or
     PostgreSQL schema holds many runs, ``workers`` (or ``slots``) is 1 to

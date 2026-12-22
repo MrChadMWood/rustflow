@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import tomllib
 from html.parser import HTMLParser
 from tempfile import mkdtemp
@@ -265,7 +266,7 @@ def docstring_markdown(text):
         if lines[0].lstrip().startswith(">>>"):
             blocks.append(fenced(inspect.cleandoc(paragraph), "pycon").rstrip("\n"))
         elif blocks and all(line.startswith("    ") for line in lines):
-            blocks.append(fenced(inspect.cleandoc(paragraph), "text").rstrip("\n"))
+            blocks.append(fenced(textwrap.dedent(paragraph), "text").rstrip("\n"))
         else:
             blocks.append(inline_markdown(paragraph).strip())
     return "\n\n".join(blocks) + "\n"
@@ -497,7 +498,10 @@ def sdk_reference(root):
         "`from flow_sdk.local import task`. This page lists the names in "
         "`flow_sdk.local.__all__` by purpose, then the module's other public "
         "definitions. It is generated from the module source; Python keeps "
-        "each docstring, so `help(flow_sdk.local.task)` shows the same text.\n",
+        "each docstring, so `help(flow_sdk.local.task)` shows the same text. "
+        "A workflow file may also import `run`, `resume` or any other name here "
+        "and call it under `if __name__ == \"__main__\":`, so that `python "
+        "orders.py` runs it; see [`run`](#run).\n",
         "".join(f"- [{title}](#{heading_anchor(title)})\n" for title, _ in groups),
     ]
     for title, names in groups:

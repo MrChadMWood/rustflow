@@ -158,7 +158,8 @@ class LocalPlanning(unittest.TestCase):
             invalid = {
                 "unsupported option": "@task(retries=2)\ndef bad(): pass\n",
                 "aliased RetryTask": "from flow_sdk.local import RetryTask as retry\n",
-                "unsupported local import": "from flow_sdk.local import resume\n",
+                "unsupported local import": "from flow_sdk.local import _native\n",
+                "unguarded entry point": "from flow_sdk.local import resume\nresume(__file__, 'db')\n",
                 "default": f"def helper(arg={effect}): pass\n",
                 "annotation": f"def helper(arg: {effect}): pass\n",
                 "nested decorator": "def helper():\n    @task\n    def bad(): pass\n",
