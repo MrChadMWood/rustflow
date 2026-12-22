@@ -39,6 +39,7 @@ postgres-ordinary_multi_materialization	62.144
 postgres-ordinary_materialization_dag	61.806
 ordinary_postgres_json	61.027
 ordinary_retry_budget	60.429
+shared_deployment_workers	60.000
 ordinary_rerun	59.514
 ordinary_restore_activation	57.899
 ordinary_postgres_rerun	56.149
@@ -54,6 +55,8 @@ ordinary_deadline	43.242
 postgres-ordinary_hold	41.836
 postgres-worked-case-orders-merge	41.396
 postgres-concurrent-kill	41.138
+shared_deployment_eligibility	40.000
+shared_deployment_isolated_nodes	40.000
 postgres-remote-destination	39.778
 yaml-sqlite-retry-safe-loss	38.561
 postgres-ordinary_materialization_artifact_restore	38.027

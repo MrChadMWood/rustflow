@@ -18,9 +18,9 @@ the only channel between the nodes.
 The operator submits a plan and never runs a task. ``left`` requires the
 ``alpha`` capability (only node-a declares it) and ``right`` requires
 ``beta`` (only node-b); ``join`` consumes both accepted values. Each body
-reports its hostname and which of the operator's and the other node's paths it
-can see: none. The run completes, and its values crossed between the nodes
-only through the database.
+reports its hostname and which of the operator's and both nodes' directories it
+can see: exactly its own (a positive control for the probe). The run
+completes, and its values crossed between the nodes only through the database.
 """
 
 import argparse
@@ -43,27 +43,37 @@ import socket
 from flow_sdk.local import task
 
 PATHS = {paths!r}
+HOSTS = ["node-a", "node-b"]
 
 
 def where():
-    return {{"host": socket.gethostname(),
-            "visible": sorted(p for p in PATHS if os.path.exists(p))}}
+    # Deployment workers exchange scalar values, so each body reports one
+    # integer: its host index * 8 + a bit mask of the PATHS it can see.
+    host = socket.gethostname()
+    seen = sum(1 << bit for bit, path in enumerate(PATHS) if os.path.exists(path))
+    return (HOSTS.index(host) + 1 if host in HOSTS else 7) * 8 + seen
 
 
 @task(requires=["alpha"])
 def left():
-    return {{"value": 20, **where()}}
+    return where()
 
 
 @task(requires=["beta"])
 def right():
-    return {{"value": 22, **where()}}
+    return where()
 
 
 @task(inputs={{"a": "left", "b": "right"}})
 def join(a, b):
-    return {{"value": a["value"] + b["value"], "hosts": [a["host"], b["host"]], **where()}}
+    return (a * 64 + b) * 64 + where()
 """
+HOSTS = {1: "node-a", 2: "node-b"}
+
+
+def where(code, paths):
+    """Decode one body's report into (host, visible paths)."""
+    return HOSTS.get(code // 8, "unknown"), [path for bit, path in enumerate(paths) if code >> bit & 1]
 
 
 def install(root, wheel):
@@ -198,22 +208,27 @@ def journey(root, wheel):
 
         final = wait_for("the isolated run to settle", settled)
         require(final["state"] == "succeeded", f"isolated run: {final}")
+        paths = [str(operator), str(a.home), str(b.home)]
         tasks = final["tasks"]
-        left, right, join = (tasks[name]["value"] for name in ("left", "right", "join"))
-        require(left["host"] == "node-a" and right["host"] == "node-b",
-                f"capabilities did not pin the branches to their nodes: {left} {right}")
-        require(join["value"] == 42 and join["hosts"] == ["node-a", "node-b"],
-                f"join did not consume both accepted values: {join}")
+        joined = tasks["join"]["value"]
+        reports = {
+            "left": where(tasks["left"]["value"], paths),
+            "right": where(tasks["right"]["value"], paths),
+            "join": where(joined % 64, paths),
+        }
+        require(reports["left"][0] == "node-a" and reports["right"][0] == "node-b",
+                f"capabilities did not pin the branches to their nodes: {reports}")
+        require(joined // 64 == tasks["left"]["value"] * 64 + tasks["right"]["value"],
+                f"join did not consume both accepted values: {tasks}")
         own = {"node-a": str(a.home), "node-b": str(b.home)}
-        for name, value in (("left", left), ("right", right), ("join", join)):
-            require(value["visible"] in ([], [own[value["host"]]]),
-                    f"{name} on {value['host']} saw another node's or the operator's files: "
-                    f"{value['visible']}")
+        for name, (host, visible) in reports.items():
+            require(host in own and visible == [own[host]],
+                    f"{name} on {host} saw {visible}, not only its own node directory")
         listed = flow_json(flow, env, cwd, "workers", "list", "--backend", "team")
         require({w["logical_id"] for w in listed["workers"]} == {"node-a", "node-b"},
                 f"registry: {listed}")
-        print(f"isolated nodes: left on {left['host']}, right on {right['host']}, "
-              f"join on {join['host']} = {join['value']}; no body saw another node's files")
+        print(f"isolated nodes: left on {reports['left'][0]}, right on {reports['right'][0]}, "
+              f"join on {reports['join'][0]}; each body saw only its own node directory")
     finally:
         for node in nodes:
             node.stop()

@@ -27,6 +27,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
+SHARED_FIXTURE = ROOT / "tests/postgres_shared_deployment_fixture.sh"
 sys.path.insert(0, str(INSTALLED))
 try:
     from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, PYTHON_LANES, check_postgres_version
@@ -641,6 +642,11 @@ _JOURNEY_GROUPS = (
             # Stock S3 OpenLineage route against a disposable versioned MinIO.
             journey("s3_observation", name="s3-observation-route"),
             postgres("ordinary_shared_join"),
+            # Shared deployments: flow deploy and flow worker over verified TLS
+            # to the disposable 16.4 of tests/postgres_shared_deployment_fixture.sh.
+            journey("shared_deployment_workers"),
+            journey("shared_deployment_eligibility"),
+            journey("shared_deployment_isolated_nodes"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
@@ -1134,9 +1140,11 @@ class Gate:
             args.extend(("--wheel-sha256", wheel_digest))
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
+        # A shared deployment lane runs inside its own TLS PostgreSQL fixture.
+        fixture = (SHARED_FIXTURE,) if script.startswith("shared_deployment_") else ()
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):
-            self.command((interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
+            self.command((*fixture, interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
 
     def installed(self, interpreter, lane, wheel, wheel_digest):
         """Run every journey of a lane across --installed-jobs workers, longest first.

@@ -228,7 +228,7 @@ class QualificationTests(unittest.TestCase):
                     self.assertTrue(self.gate.installed(interpreter, lane, wheel, self.cut))
                 self.assertEqual(
                     [call.args for call in command.call_args_list
-                     if call.args[0][4].name == spec.args[0]],
+                     if str(call.args[0][4]).endswith("/" + spec.args[0])],
                     [(
                         (
                             interpreter, "-E", "-s", "-B",
@@ -304,7 +304,7 @@ class QualificationTests(unittest.TestCase):
             self.assertTrue(self.gate.installed("/mock/python3.14", lane, wheel, self.cut))
         self.assertEqual(
             [call.args for call in command.call_args_list
-             if call.args[0][4].name == spec.args[0] and "--renewal" in call.args[0]],
+             if str(call.args[0][4]).endswith("/" + spec.args[0]) and "--renewal" in call.args[0]],
             [(
                 (
                     "/mock/python3.14", "-E", "-s", "-B",
