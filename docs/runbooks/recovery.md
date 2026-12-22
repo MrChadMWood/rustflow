@@ -39,7 +39,7 @@ held after its lease expires; a fresh runner can still run eligible independent
 tasks.
 
 For an unconfigured scalar DAG on SQLite or a scalar DAG on dedicated Unix-socket
-PostgreSQL (with or without placement), an author can explicitly permit a task
+PostgreSQL, an author can explicitly permit a task
 to run again after losing a dispatched attempt:
 
 ```python
@@ -181,7 +181,7 @@ hold on loss, refusal of an automatic repeat, exact resume comparison,
 --postgres` and adopted on success, a lost replacement's reconciliation,
 [`release-without-repeat`](#release-protected-exclusion-without-permission-to-repeat),
 run-wide cancellation and `flow rerun --postgres` of unaffected tasks behave
-as on SQLite, with the same denial codes and records. Configured placement, managed outputs, artifacts,
+as on SQLite, with the same denial codes and records. Managed outputs, artifacts,
 named outputs, assets, control rules, deadlines, checkpoint deferral,
 `loss_policy`, extended retry budgets and recovery copy are refused.
 Native fencing does not stop an old process or prove its effects.
@@ -433,7 +433,7 @@ and validation verify accepted bytes against the retained codec descriptors
 and exact artifact references. Authoring files and Python decoder packages are
 not needed: recovery does not import task code or decode objects. A missing,
 corrupt, or substituted object prevents publication or validation. The copied
-database retains the original incarnation, receipts, and placement history and
+database retains the original incarnation and receipts and
 stays inactive, and neither it nor the fenced source can resume. Continue
 only by [activating the copy](#activate-a-restored-cut). Keep the
 original CAS separately; the copy contains only SQLite metadata.
@@ -488,9 +488,9 @@ Copy and validation require exact bytes for **both** named slots in the
 trusted local artifact root, including the cancelled consumer's slot.
 
 After verification, `flow inspect` can read either backend's inactive copy
-with source, placement file and CAS offline. The copy retains the original
+with source and CAS offline. The copy retains the original
 inactive incarnation, producer bundle, successful consumer receipts, and the
-policy and admission history. A cancelled consumer remains cancelled with no
+admission history. A cancelled consumer remains cancelled with no
 attempt or receipt. Plain and linked resume of the inactive copy are
 refused; [activation](#activate-a-restored-cut) is the only way
 to continue it.
@@ -720,10 +720,8 @@ flow recovery-validate --postgres --expect-incarnation "$old" \
 flow inspect --postgres
 ```
 
-Validation reads each historical attempt against the policy that admitted it,
-checks the retained graph, retry history and receipts, and verifies exact
-referenced JSON bytes. It requires neither the Python source nor the placement
-file. Keep the CAS immutable and retained through validation. The dump does
+Validation checks the retained graph, retry history and receipts, and verifies exact
+referenced JSON bytes. It does not require the Python source. Keep the CAS immutable and retained through validation. The dump does
 not include CAS bytes, and a missing or corrupt object refuses validation.
 The load keeps the original incarnation and remains inactive. Neither the
 source nor the loaded copy can run more tasks until the copy is
@@ -783,7 +781,7 @@ are outside this route.
 ## Copy and activate a scalar checkpoint cut
 
 This route supports one scalar `checkpoint_v1` root authored in
-Python or YAML, with or without configured placement. Its first attempt must
+Python or YAML. Its first attempt must
 have ended in one retained checkpoint. The cut is either **settled**, with
 the second attempt accepted, or **waiting**: the continuation has not been
 dispatched yet, whether or not it is already due. A root that declared
@@ -825,9 +823,8 @@ flow inspect --postgres
 
 The copy report includes `source_incarnation` and the fresh inactive
 `incarnation`. Read-only validation and inspection need no source, YAML
-manifest, placement file or artifact store. Both attempts (or the ended
-writer alone), the checkpoint, any receipt and admitted placement revisions
-remain attributed to the original deployment. `resume` refuses the inactive
+manifest or artifact store. Both attempts (or the ended
+writer alone), the checkpoint and any receipt remain attributed to the original deployment. `resume` refuses the inactive
 copy.
 
 To continue a cut without an absolute cutoff, activate the staged copy
@@ -886,8 +883,8 @@ history and returns it. A missing or corrupt object, an active database, or a
 wrong expected incarnation refuses and changes nothing. Repeating activation
 refuses because the expected incarnation is no longer current.
 
-Activation keeps the namespace, plan, receipts, object references, placement
-and retry history. Each historical attempt and worker registration stays
+Activation keeps the namespace, plan, receipts, object references and retry
+history. Each historical attempt and worker registration stays
 attributed to the incarnation that admitted it. Old workers do not regain
 authority: their registrations are history only, and a claim or completion
 under an earlier incarnation is refused as stale. Keep old runners stopped and

@@ -185,7 +185,7 @@ required postcondition, have a task depend on it with `after`;
 that task will be blocked if the hook fails or does not apply.
 Graphs without hook declarations keep their existing behavior and report
 shape. This route is for `run`, exact `resume`, and `inspect`, not managed
-objects, configured placement, deadlines, deferral, `RetrySafe`, or linked
+objects, deadlines, deferral, `RetrySafe`, or linked
 execution.
 
 ## Bind a resource to a Python task

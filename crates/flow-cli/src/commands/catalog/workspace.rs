@@ -434,7 +434,7 @@ impl<'a> Src<'a> {
             "invocation":invocation_ref(self.inc, &inv.id),"number":a.epoch,
             "status":self.attempt_status[k],"accepted":accepted,
             "worker":worker_ref(self.inc, &a.worker),
-            "placement_revision":a.placement_revision.map(|r| r.to_string()),
+            "placement_revision":null,
             "ready_at":at(l.ready_at_ms)?,"claimed_at":at(l.claimed_at_ms)?,
             "started_at":at(started)?,"finished_at":at(finished)?,
             "ended_at":at(l.ended_at_ms)?,"ended_as":ended_as,
@@ -979,14 +979,9 @@ fn project_into(
                 RELATION_ROWS,
                 |i| src.attempt_json(tries[i]),
             )?;
-            let runtime = w
-                .runtime
-                .as_deref()
-                .and_then(|r| serde_json::from_str::<Value>(r).ok())
-                .filter(Value::is_object);
             let data = json!({"type":"worker","id":w.incarnation,"deployment":deployment_ref(inc),
                 "logical_id":w.logical_id,"pools":null,"task_groups":null,"labels":null,
-                "runtime":runtime,"admission":null,"registered_at":at(w.registered_at_ms)?,
+                "runtime":null,"admission":null,"registered_at":at(w.registered_at_ms)?,
                 "last_heartbeat_at":at(last_seen.get(w.incarnation.as_str()).copied())?,
                 "host":if w.host.is_some() {json!({"name":w.host,"cpus":null,"memory_bytes":null})} else {Value::Null},
                 "capacity":if w.slots.is_some() {json!({"slots":w.slots})} else {Value::Null},

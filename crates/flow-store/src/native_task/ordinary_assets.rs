@@ -31,7 +31,7 @@ pub(super) fn route(conn: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT once_only = 0 AND scope_count > 0 AND gated_dispatch = 0
-                AND placement IS NULL AND retry_delay_ms IS NULL AND retry_safe = 0
+                AND retry_delay_ms IS NULL AND retry_safe = 0
                 AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_binding IS NULL AND protected_consumption IS NULL
                 AND gated_recipe IS NULL AND combined_plan IS NULL
@@ -137,8 +137,8 @@ fn validate(
 impl SqliteTaskStore {
     /// Install one fresh ordinary graph with its asset contracts, declared
     /// write scopes and (optionally) object descriptor map atomically. No
-    /// task can dispatch before the whole plan is committed. Placement,
-    /// retries on asset tasks, joins and cutoffs are not part of this route.
+    /// task can dispatch before the whole plan is committed. Retries on
+    /// asset tasks, joins and cutoffs are not part of this route.
     pub fn submit_local_asset_plan(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -173,11 +173,10 @@ impl SqliteTaskStore {
                 let pin = declared.get(task.invocation.id.task.as_str());
                 Self::prepare_bound_submission(
                     task.invocation,
-                    None,
                     task.predecessors,
                     pin.map(|(writes, _)| writes),
                     pin.map(|(_, raw)| raw.as_str()),
-                    Some(placement::CompletionPin::FreshPreview(task.retry)),
+                    Some(submission::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
             }
             let revision = &tasks[0].invocation.id.revision;

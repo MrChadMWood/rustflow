@@ -161,7 +161,7 @@ impl PostgresTasks {
                 && valid_key(attempt)
                 && match scope {
                     Active => true,
-                    InactiveLinked(pin) | InactivePlacedNamed(pin) => pin == deployment.incarnation,
+                    InactiveLinked(pin) => pin == deployment.incarnation,
                     PassiveNamedCopy(pin) => valid_key(pin) && pin != deployment.incarnation,
                 },
         )?;
@@ -174,9 +174,6 @@ impl PostgresTasks {
             }
             InactiveLinked(_) => {
                 local_preview::validate_inactive_named_link_metadata(&mut tx, deployment)?
-            }
-            InactivePlacedNamed(_) => {
-                local_preview::validate_inactive_placed_named_metadata(&mut tx, deployment)?
             }
             PassiveNamedCopy(_) => (),
         }
@@ -192,7 +189,6 @@ impl PostgresTasks {
                 &root.task,
                 attempt,
                 Some((root, &read)),
-                matches!(scope, InactivePlacedNamed(_)),
             )?
         };
         let ancestry = if matches!(scope, InactiveLinked(_)) {

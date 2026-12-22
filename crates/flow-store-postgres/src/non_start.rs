@@ -149,10 +149,9 @@ impl PostgresTasks {
             if self.deployment != request.authority {
                 return Err(Rejection::Stale.into());
             }
-            // Same order as ordinary claims: placement/worker, invocation(s),
+            // Same order as ordinary claims: worker, invocation(s),
             // ordered write anchors, then the exact consumption progress scope.
-            let policy = placement::lock_head(tx, false)?;
-            let slot = placement::registered_slot(tx, &self.deployment, worker)?;
+            submission::registered_slot(tx, &self.deployment, worker)?;
             lock_invocations(tx, request)?;
             let Some(prior) = read_decision(tx, &self.deployment.namespace, &request.original)?
             else {
@@ -186,7 +185,6 @@ impl PostgresTasks {
             if predecessors::successful(tx, id, &replacement.predecessors)?.is_none() {
                 return Ok(None);
             }
-            placement::check_claim(tx, policy, &replacement, worker, &slot)?;
             match write_scope::check_claim(tx, id, Some(request.hold_generation))? {
                 Some(true) => (),
                 None => return Ok(None),
@@ -206,7 +204,7 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             let (attempt, _, generation) =
-                protected::insert_claim(tx, &replacement, 1, worker, lease_ms, policy, true)?
+                protected::insert_claim(tx, &replacement, 1, worker, lease_ms, true)?
                     .ok_or(Error::Invariant)?;
             let generation = generation.ok_or(Error::Invariant)?;
             if tx.execute(

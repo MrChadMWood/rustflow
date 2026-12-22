@@ -105,8 +105,8 @@ struct OrderedSubmission {
 }
 
 impl OrderedSubmission {
-    fn pin(&self) -> placement::CompletionPin<'_> {
-        placement::CompletionPin::ProtectedConsumption {
+    fn pin(&self) -> submission::CompletionPin<'_> {
+        submission::CompletionPin::ProtectedConsumption {
             binding: &self.admission,
             contract: &self.invocation.output_contract,
             intent: &self.encoded_intent,
@@ -906,7 +906,6 @@ impl SqliteTaskStore {
         )?;
         let submit = Self::prepare_bound_submission(
             &prepared.invocation,
-            None,
             &[],
             Some(writes),
             None,

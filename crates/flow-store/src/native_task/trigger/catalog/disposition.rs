@@ -192,7 +192,7 @@ impl SqliteTaskStore {
             let trigger = schedule.trigger();
             let run =
                 trigger_run_id(&deployment.namespace, trigger, key).ok_or(Rejection::Invalid)?;
-            let (task, _) = catalog_root(&cut, &run)?;
+            let task = catalog_root(&cut, &run)?;
             match root {
                 OccurrenceRoot::Empty {
                     deployment: expected,

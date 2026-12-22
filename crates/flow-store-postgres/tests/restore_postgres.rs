@@ -384,7 +384,7 @@ fn seed_restore_source() {
         assert!(store.acknowledge_outcome(&name).unwrap());
     }
     let child = task("child", LossPolicy::Hold);
-    store.submit_after(&child, None, &["done".into()]).unwrap();
+    store.submit_after(&child, &["done".into()]).unwrap();
     let cut = CatalogTaskCut {
         task: "catalog-task".into(),
         definition: child.definition,

@@ -101,8 +101,7 @@ pub(super) fn read_contract(
         }
         #[cfg(target_os = "linux")]
         if (NamedReturnContract::is_builtin_pair(contract.slots())
-            || (stored.placement.is_none()
-                && SqliteTaskStore::supports_stock_named_slots(contract.slots())))
+            || SqliteTaskStore::supports_stock_named_slots(contract.slots()))
             && !super::executable_origin::guarded(conn, id)?
             && super::ordinary_inputs::pins_named_producer(conn, id)?
         {
@@ -123,11 +122,10 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         self.submit_bound(
             invocation,
-            None,
             &[],
             None,
             None,
-            Some(placement::CompletionPin::Named(contract)),
+            Some(submission::CompletionPin::Named(contract)),
         )
     }
 
@@ -146,11 +144,10 @@ impl SqliteTaskStore {
         )?;
         let submit = Self::prepare_bound_submission(
             invocation,
-            None,
             &[],
             None,
             None,
-            Some(placement::CompletionPin::NamedPreview(contract)),
+            Some(submission::CompletionPin::NamedPreview(contract)),
         )?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
@@ -174,7 +171,7 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        super::preview_retry::verify_pins(&tx, invocation, &[], None, None)?;
+        super::preview_retry::verify_pins(&tx, invocation, &[], None)?;
         tx.commit()?;
         Ok(())
     }
@@ -399,11 +396,10 @@ mod tests {
             store
                 .submit_bound(
                     &invocation,
-                    None,
                     &[],
                     None,
                     None,
-                    Some(placement::CompletionPin::NamedPreview(&contract)),
+                    Some(submission::CompletionPin::NamedPreview(&contract)),
                 )
                 .unwrap();
             super::super::executable_origin::retain(&store.conn, &invocation.id, pin).unwrap();

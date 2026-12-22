@@ -2302,7 +2302,7 @@ pub const PLAN_ASSETS: usize = 64;
 /// Resource bindings of one task.
 pub const TASK_RESOURCES: usize = 16;
 /// Source files the SDK hashes for one pinned custom-codec package.
-pub const PLACED_CODEC_SOURCE_FILES: usize = 4096;
+pub const CODEC_SOURCE_FILES: usize = 4096;
 
 /// The static limits the SDK reads (generated into the native-limits block
 /// of `python/flow_sdk/local.py`); `flow-local limits --json` adds the
@@ -2313,13 +2313,13 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
         ("artifact_bytes", super::MAX_ARTIFACT_BYTES),
         ("asset_checks", MAX_ASSET_CHECKS),
         ("assets_per_task", ASSETS_PER_TASK),
+        ("codec_source_files", CODEC_SOURCE_FILES),
         ("keyed_child_bytes", MAX_KEYED_CHILD_BYTES),
         (
             "materialization_assets",
             flow_store::native_task::preview_materialization::MAX_OUTPUTS,
         ),
         ("once_scopes", super::MAX_ONCE_SCOPES),
-        ("placed_codec_source_files", PLACED_CODEC_SOURCE_FILES),
         ("plan_assets", PLAN_ASSETS),
         ("plan_source_bytes", MAX_PLAN_SOURCE_BYTES),
         ("plan_tasks_ceiling", MAX_PLAN_TASKS),

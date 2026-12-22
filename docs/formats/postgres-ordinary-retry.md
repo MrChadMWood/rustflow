@@ -4,7 +4,7 @@ The PostgreSQL 16+ local preview can pin a retry budget for an explicitly
 classified ordinary task failure. The delay is 1–60,000 ms. As on SQLite, the
 unconfigured scalar route accepts `max_retries` 1–3 and fixed or exponential
 backoff; the delay of retry *n* is `delay_ms << (n - 1)` capped at 60,000 ms
-for exponential backoff. Configured placement keeps one fixed-delay retry. The
+for exponential backoff. The
 policy does not change the invocation's hold-on-loss policy. Protected,
 scoped and write-once tasks do not use this route.
 
@@ -13,8 +13,7 @@ scoped and write-once tasks do not use this route.
 - `submit_preview_retry` requires the active preview marker. The invocation row
   pins its definition, inputs, ordinary output contract, canonical predecessor
   set, nullable `ordinary_retry_delay_ms`, `ordinary_retry_max` (default 1)
-  and `ordinary_retry_exponential` (default false) together. A constraint
-  allows an extended policy only without placement. An exact replay cannot
+  and `ordinary_retry_exponential` (default false) together. An exact replay cannot
   reset any state; changing the delay, adding or removing the policy, or
   changing other pins conflicts. `verify_preview_retry` compares those pins in
   a read-only snapshot; it never inserts a missing invocation.

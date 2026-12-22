@@ -222,21 +222,8 @@ impl Authority<'_> {
                 {
                     return Err(Rejection::Conflict.into());
                 }
-                let stored = read_invocation(tx, &attempt.admission.invocation.id)?
-                    .ok_or(Rejection::Stale)?;
-                if stored.placement.is_some()
-                    && !ordinary_inputs::read_named(tx)?
-                        .is_some_and(|plan| plan.is_producer(&stored.invocation.id))
-                {
-                    return Err(Rejection::Conflict.into());
-                }
-                super::preview_retry::verify_pins(
-                    tx,
-                    &attempt.admission.invocation,
-                    &[],
-                    None,
-                    stored.placement.as_deref(),
-                )?;
+                read_invocation(tx, &attempt.admission.invocation.id)?.ok_or(Rejection::Stale)?;
+                super::preview_retry::verify_pins(tx, &attempt.admission.invocation, &[], None)?;
                 Ok(None)
             }
             Self::OriginProducer(attempt) => {
@@ -249,7 +236,7 @@ impl Authority<'_> {
                     || !(if replay {
                         attempt.origin.matches_accepted_producer(tx)?
                     } else {
-                        placement::registered_slot(
+                        submission::registered_slot(
                             tx,
                             &completion.fence.deployment,
                             &completion.fence.worker_incarnation,

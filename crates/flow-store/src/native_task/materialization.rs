@@ -132,7 +132,7 @@ impl SqliteTaskStore {
             .map_err(|_| Rejection::Invalid)?;
         let raw = contract.canonical_json();
         let submit =
-            Self::prepare_bound_submission(invocation, None, &[], Some(&writes), Some(&raw), None)?;
+            Self::prepare_bound_submission(invocation, &[], Some(&writes), Some(&raw), None)?;
         self.write(|tx, deployment| {
             #[cfg(target_os = "linux")]
             if super::preview_materialization::exists(tx)? {
@@ -202,11 +202,10 @@ impl SqliteTaskStore {
         require(invocation.output_contract == contract.digest() && admission.writes() == &writes)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
-            Some(placement::CompletionPin::Protected(
+            Some(submission::CompletionPin::Protected(
                 &admission.binding_pin(),
             )),
         )
@@ -241,11 +240,10 @@ impl SqliteTaskStore {
             .map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
-            capture_pin.map(super::placement::CompletionPin::Capture),
+            capture_pin.map(super::submission::CompletionPin::Capture),
         )
     }
 

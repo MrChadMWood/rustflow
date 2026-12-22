@@ -1,8 +1,7 @@
 -- Closed installed-preview history. Check this before projecting a bounded
 -- plan or interpreting acceptance bundles. The normal schema's keys and
 -- validated foreign keys remain the base of the retained history checks.
-SELECT ($2::boolean OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy))
-   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_head)
+SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_head)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_evaluation)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_request_intent)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_evaluation_request)
@@ -36,13 +35,13 @@ SELECT ($2::boolean OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy
           OR (i.epoch > 1
               AND NOT (i.ordinary_retry_delay_ms IS NOT NULL AND i.epoch <= i.ordinary_retry_max + 1)
               -- A checkpoint continuation, or a retry-safe root's re-entries.
-              AND NOT ($3::boolean AND i.checkpoint_v1
+              AND NOT ($2::boolean AND i.checkpoint_v1
                        AND (i.epoch = 2 OR (i.retry_safe AND i.epoch <= 4))))
           OR array_ndims(i.predecessors) > 1 OR array_lower(i.predecessors, 1) <> 1
           OR (NOT $1::boolean AND i.state = 'active'))
    AND NOT EXISTS (
        SELECT 1 FROM flow_native_v1.attempt a
-       WHERE (a.state = 'expired' AND NOT ($3::boolean AND EXISTS (
+       WHERE (a.state = 'expired' AND NOT ($2::boolean AND EXISTS (
                   SELECT 1 FROM flow_native_v1.invocation r
                   WHERE (r.run, r.revision, r.task) = (a.run, a.revision, a.task)
                     AND r.checkpoint_v1 AND r.retry_safe)))

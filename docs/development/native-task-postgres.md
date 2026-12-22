@@ -431,8 +431,8 @@ deployment incarnation history are unsupported. Use an administrative client.
    survive. A physical clone (base backup, PITR, storage snapshot or promoted
    replica) keeps that identity and must be fenced externally.
    `stage_restore` clears the stored flag; validation, activation and the
-   inactive catalog ancestry pins (`inactive_linked`, `inactive_placed_named`
-   and a passive named copy) refuse until it is cleared.
+   inactive catalog ancestry pins (`inactive_linked` and a passive named
+   copy) refuse until it is cleared.
 3. Call `PostgresTasks::stage_restore(&mut admin, &copied)` with the exact
    dumped namespace/incarnation. It durably disables native writes on the
    copy without changing task/history rows. Then call

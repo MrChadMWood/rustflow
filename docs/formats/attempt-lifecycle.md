@@ -59,8 +59,7 @@ on restore activation.
 PostgreSQL bounds these columns with constraint `worker_host_v1`.
 
 Unconfigured local workers record slot `index - 1` of the process group's
-worker count. Configured placement workers record their position in the
-accepted snapshot. Other registrations record the node only.
+worker count. Other registrations record the node only.
 
 `invocation_lifecycle (run, revision, task, submitted_at_ms)` has one row per
 invocation. On PostgreSQL it has a foreign key to `invocation` and the

@@ -38,7 +38,6 @@ fn mapped_native_storage_checks_guard_and_request_run_rollback() {
     let submit_and_guard = |store: &mut SqliteTaskStore, invocation: &Invocation, input: &[u8]| {
         let submit = SqliteTaskStore::prepare_bound_submission(
             invocation,
-            None,
             &[],
             Some(&destination),
             None,

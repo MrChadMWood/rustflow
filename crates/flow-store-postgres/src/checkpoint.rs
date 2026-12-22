@@ -274,9 +274,8 @@ impl PostgresTasks {
                 return Err(Rejection::Stale.into());
             }
             let id = &fence.invocation;
-            let head = placement::lock_head_state(tx, false)?;
             let invocation = lock_invocation(tx, id)?;
-            preview_materialization::verify_mixed_request(tx, &self.deployment, id, &head, bundle)?;
+            preview_materialization::verify_mixed_request(tx, &self.deployment, id, bundle)?;
             let replay = replay_completion(
                 tx,
                 &self.deployment.namespace,
@@ -317,9 +316,8 @@ impl PostgresTasks {
         self.command(|tx| {
             let id = &completion.fence.invocation;
             if id.run == preview_materialization::RUN {
-                let head = placement::lock_head_state(tx, false)?;
                 lock_invocation(tx, id)?.ok_or(Error::Invariant)?;
-                preview_materialization::verify_route(tx, &self.deployment, id, &head)?;
+                preview_materialization::verify_route(tx, &self.deployment, id)?;
             }
             let prior = replay_completion(
                 tx,
@@ -939,49 +937,39 @@ impl<'a> PreparedAcceptance<'a> {
         {
             return Ok(accepted);
         }
-        let materialization_head = if id.run == preview_materialization::RUN {
+        let materialization = id.run == preview_materialization::RUN;
+        if materialization {
             if capture.is_some() || confirmation.is_some() {
                 return Err(Rejection::Conflict.into());
             }
-            Some(placement::lock_head_state(tx, false)?)
-        } else {
-            if route == Evidence::VerifiedLocalMaterialization {
-                return Err(Rejection::Conflict.into());
-            }
-            None
-        };
-        // A configured-S3 runner return takes the same placement lock as a
-        // local one; the operator shared-S3 route has no placement head.
+        } else if route == Evidence::VerifiedLocalMaterialization {
+            return Err(Rejection::Conflict.into());
+        }
         let runner_return = route == Evidence::VerifiedLocalReturn
             || route == Evidence::VerifiedLocalAsset
             || (route == Evidence::VerifiedS3Return
                 && deployment.namespace == NAMESPACE
                 && id.run == RUN
                 && ordinary_object::has_configured_s3(tx, deployment)?);
-        let local_return_head = if runner_return && materialization_head.is_none() {
+        if runner_return && !materialization {
             local_preview::require_preview(tx, deployment)?;
-            // Match claim lock order; completion uses the admitted fence even
-            // if the installed policy has since been replaced.
-            Some(placement::lock_head_state(tx, false)?)
-        } else {
-            None
-        };
+        }
         let invocation = lock_invocation(tx, id)?;
         if route == Evidence::VerifiedLocalMixed {
+            if !materialization {
+                return Err(Error::Invariant);
+            }
             preview_materialization::verify_mixed_request(
                 tx,
                 deployment,
                 id,
-                materialization_head.as_ref().ok_or(Error::Invariant)?,
                 bundle.ok_or(Error::Invariant)?,
             )?;
         }
         // A same-task completion may have committed while we waited on its lock.
         if let Some(accepted) = replay(tx)? {
-            if route != Evidence::VerifiedLocalMixed
-                && let Some(head) = &materialization_head
-            {
-                preview_materialization::verify_route(tx, deployment, id, head)?;
+            if route != Evidence::VerifiedLocalMixed && materialization {
+                preview_materialization::verify_route(tx, deployment, id)?;
             }
             return Ok(accepted);
         }
@@ -1075,12 +1063,12 @@ impl<'a> PreparedAcceptance<'a> {
                 tx, deployment, invocation, completion, bundle, ordinary,
             )?
         };
-        if let Some(head) = materialization_head {
+        if materialization {
             use preview_materialization::Role;
             let role = if route == Evidence::VerifiedLocalMixed {
                 Role::MixedProducer // checked above under the same lock
             } else {
-                preview_materialization::verify_route(tx, deployment, id, &head)?
+                preview_materialization::verify_route(tx, deployment, id)?
             };
             if !match completion.status {
                 OutcomeStatus::Succeeded => match role {
@@ -1104,9 +1092,8 @@ impl<'a> PreparedAcceptance<'a> {
             }
         } else if route == Evidence::VerifiedLocalReturn {
             if !object_plan {
-                let head = local_return_head.ok_or(Error::Invariant)?;
-                if head.revision.is_some() || head.installed_preview {
-                    return Err(Rejection::Conflict.into());
+                if !runner_return {
+                    return Err(Error::Invariant);
                 }
                 validate(bundle.and_then(preview_artifact).is_some())?;
                 bundle::validate_artifact_invocation(tx, invocation)?;

@@ -78,10 +78,7 @@ function showOrdinaryAncestry(parent, ancestry) {
             field(anchor, "Retained parent revision", retained.revision);
         }
     }
-    if (ancestry.inactive_placed_named) {
-        field(anchor, "Target incarnation", ancestry.deployment.incarnation);
-    }
-    if (ancestry.inactive_linked || ancestry.inactive_placed_named) {
+    if (ancestry.inactive_linked) {
         field(anchor, "Target state at export", "Inactive");
         add(parent, "p", "Retained metadata under the original target incarnation. Backup validation and artifact availability are not established by this view.");
     }
@@ -91,9 +88,6 @@ function showOrdinaryAncestry(parent, ancestry) {
         if (ancestry.nodes.some(node => node.control_only.length || node.retained_control_only?.length)) {
             add(parent, "p", "Control-only predecessors come from the retained task declarations. They are not supplied DATA inputs.");
         }
-    }
-    if (ancestry.nodes[0].placement_revision) {
-        add(parent, "p", "Placement revisions identify historical admissions. They do not establish current worker liveness or permission to replay.");
     }
     list(parent, "Supplied inputs", ancestry.edges, (li, edge) => {
         const upstream = edge.upstream_slot ? `${edge.upstream} (slot ${edge.upstream_slot})` : edge.upstream;
@@ -106,7 +100,6 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(pins, "Attempt", node.attempt);
         field(pins, "Commit", node.commit);
         field(pins, "Outcome digest", node.outcome);
-        if (node.placement_revision) field(pins, "Historical placement revision", node.placement_revision);
         if (node.control_only) field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
         if (node.retained_control_only) field(pins, "Retained control-only predecessors", node.retained_control_only.join(", "));
         return pins;

@@ -144,11 +144,10 @@ impl SqliteTaskStore {
             super::ordinary_deferral::refuse_present(tx)?;
             Self::prepare_bound_submission(
                 producer,
-                None,
                 &[],
                 None,
                 None,
-                Some(placement::CompletionPin::FreshPreview(None)),
+                Some(submission::CompletionPin::FreshPreview(None)),
             )?(tx, deployment)?;
             ordinary_object::insert(tx, &producer.id.revision, &object_digest, &object_bytes)?;
             tx.execute_batch(SCHEMA)?;
@@ -469,7 +468,7 @@ fn read_authority(
     {
         return Err(CommandError::Format);
     }
-    preview_retry::verify_pins(tx, &retained.producer, &[], None, None)?;
+    preview_retry::verify_pins(tx, &retained.producer, &[], None)?;
     if objects.codec(tx, &retained.producer.id)?.is_none() {
         return Err(CommandError::Format);
     }
@@ -524,7 +523,7 @@ impl Source {
         }
         let accepted = tx.query_row(
             "SELECT i.state = 'accepted' AND t.state = 'accepted'
-                    AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+                    AND t.dispatch_gate IS NULL
              FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
              JOIN attempt t USING (run, revision, task, epoch) WHERE a.commit_id = ?1",
             [commit],
@@ -626,11 +625,10 @@ impl Source {
             )?;
             SqliteTaskStore::prepare_bound_submission(
                 &invocation,
-                None,
                 parent,
                 None,
                 None,
-                Some(placement::CompletionPin::KeyedChild),
+                Some(submission::CompletionPin::KeyedChild),
             )?(tx, deployment)?;
         }
         tx.execute(
@@ -701,7 +699,7 @@ impl Source {
             if row.get_ref(5)?.as_str().ok() != Some(&invocation.inputs) {
                 return Err(CommandError::Format);
             }
-            preview_retry::verify_pins(tx, &invocation, parent, None, None)?;
+            preview_retry::verify_pins(tx, &invocation, parent, None)?;
             children.push(child);
         }
         let seal = self.seal(children);

@@ -85,11 +85,10 @@ impl SqliteTaskStore {
             for task in tasks {
                 Self::prepare_bound_submission(
                     task.invocation,
-                    None,
                     task.predecessors,
                     None,
                     None,
-                    Some(placement::CompletionPin::FreshPreview(task.retry)),
+                    Some(submission::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
             }
             insert(tx, &tasks[0].invocation.id.revision, &digest, &bytes)?;
@@ -354,10 +353,6 @@ impl RetainedPlan {
         !self.linked && self.revision == revision && self.digest == digest && self.bytes == bytes
     }
 
-    pub(super) fn supports_placement(&self) -> bool {
-        !self.linked
-    }
-
     // Used by the native writer and local CAS preflight. Shape and size are
     // pinned by the stored descriptor, not by the caller's I/O budget.
     pub(super) fn codec<'a>(
@@ -366,14 +361,12 @@ impl RetainedPlan {
         id: &InvocationId,
     ) -> Result<Option<&'a ObjectCodec>> {
         let stored = read_invocation(conn, id)?.ok_or(Rejection::Stale)?;
-        let configured = super::preview_placement::mode(conn)?;
         if super::ordinary_assets::route(conn, id)? {
             // An asset task pins its own contract in the same fresh graph;
             // it never returns an object.
             if id.revision != self.revision
                 || stored.invocation.definition != self.revision
                 || self.linked
-                || configured.is_some()
                 || super::ordinary_assets::read(conn, id)?.is_none()
             {
                 return Err(CommandError::Format);
@@ -386,13 +379,8 @@ impl RetainedPlan {
             || stored.invocation.output_contract != self.digest
             || (stored.invocation.loss_policy != LossPolicy::Hold
                 && !super::ordinary_deferral::reentry_root(conn, &stored)?)
-            || stored.placement.is_some() != configured.is_some()
-            || configured.is_some_and(|(installed, _)| {
-                !self.supports_placement() || installed.graph_revision != self.revision
-            })
-            // Joins and cutoffs belong to the fresh unconfigured graph only.
-            || ((stored.all_done || stored.deadline_at_ms.is_some())
-                && (self.linked || stored.placement.is_some()))
+            // Joins and cutoffs belong to the fresh graph only.
+            || ((stored.all_done || stored.deadline_at_ms.is_some()) && self.linked)
             || stored.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !preview_retry::ordinary_route(conn, id)?
         {

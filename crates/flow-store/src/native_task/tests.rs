@@ -6,7 +6,6 @@ mod bundle;
 mod cancellation;
 mod claim_race;
 mod discovery;
-mod placement;
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -138,8 +137,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     let clockless = scratch.path().join("84.sqlite");
     let conn = Connection::open(&clockless).unwrap();
     conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
-    conn.execute_batch(&preview_retry::stock_schema(schema).unwrap())
-        .unwrap();
+    conn.execute_batch(&schema).unwrap();
     conn.execute_batch(ordinary_inputs::SCHEMA).unwrap();
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
@@ -314,7 +312,7 @@ fn ready_sweep_bounds_blocked_pages_and_revisits_newly_unblocked_work() {
     for number in 0..96 {
         let mut child = parent.clone();
         child.id.task = format!("blocked-{number:03}");
-        writer.submit_after(&child, None, &edges).unwrap();
+        writer.submit_after(&child, &edges).unwrap();
     }
     let independent = submit(&mut writer, "unrelated", LossPolicy::Hold);
     let observed = SqliteTaskStore::open(&path).unwrap();
@@ -370,14 +368,14 @@ fn required_success_stays_pinned_across_reopen() {
     other_revision.id.revision = "v2".into();
     store.submit(&other_revision).unwrap();
     let edges = [parent.id.task.clone()];
-    store.submit_after(&child, None, &edges).unwrap();
-    store.submit_after(&child, None, &edges).unwrap();
+    store.submit_after(&child, &edges).unwrap();
+    store.submit_after(&child, &edges).unwrap();
     assert!(matches!(
         store.submit(&child),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
-        store.submit_after(&parent, None, &edges),
+        store.submit_after(&parent, &edges),
         Err(CommandError::Rejected(Rejection::Invalid))
     ));
     let worker = store.register_worker("producer").unwrap();

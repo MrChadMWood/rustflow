@@ -66,7 +66,7 @@ fn read_workspace_at(
 ) -> Result<CatalogWorkspaceSource, Error> {
     let workers = tx
         .query(
-            "SELECT incarnation, logical_id, runtime, host, slot::bigint, slots::bigint,
+            "SELECT incarnation, logical_id, host, slot::bigint, slots::bigint,
                     registered_at_ms
              FROM flow_native_v1.worker ORDER BY incarnation LIMIT $1",
             &[&limit(MAX_WORKSPACE_WORKERS)],
@@ -76,11 +76,10 @@ fn read_workspace_at(
             Ok(CatalogWorkspaceWorker {
                 incarnation: row.try_get(0)?,
                 logical_id: row.try_get(1)?,
-                runtime: row.try_get(2)?,
-                host: row.try_get(3)?,
-                slot: row.try_get(4)?,
-                slots: row.try_get(5)?,
-                registered_at_ms: row.try_get(6)?,
+                host: row.try_get(2)?,
+                slot: row.try_get(3)?,
+                slots: row.try_get(4)?,
+                registered_at_ms: row.try_get(5)?,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -111,7 +110,7 @@ fn read_workspace_at(
     let mut attempts = Vec::new();
     let mut at = 0;
     for row in tx.query(
-        "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker, a.placement_revision, a.state,
+        "SELECT a.run, a.revision, a.task, a.id, a.epoch, a.worker, a.state,
                 a.retry_recorded_ms, a.retry_eligible_ms,
                 l.ready_at_ms, l.claimed_at_ms, l.ended_at_ms, l.last_renewed_at_ms, l.renewals,
                 l.ended_as, l.reported, l.worker_started_at_ms, l.worker_finished_at_ms,
@@ -126,29 +125,28 @@ fn read_workspace_at(
             at += 1;
         }
         validate(invocations.get(at).is_some_and(|i| i.id == id))?;
-        let state: String = row.try_get(7)?;
+        let state: String = row.try_get(6)?;
         attempts.push(CatalogWorkspaceAttempt {
             id: row.try_get(3)?,
             invocation: at,
             epoch: row.try_get(4)?,
             worker: row.try_get(5)?,
-            placement_revision: row.try_get(6)?,
             state: WorkspaceAttemptState::from_postgres(&state).ok_or(Error::Invariant)?,
-            retry_failed_at_ms: row.try_get(8)?,
-            retry_eligible_at_ms: row.try_get(9)?,
+            retry_failed_at_ms: row.try_get(7)?,
+            retry_eligible_at_ms: row.try_get(8)?,
             lifecycle: CatalogWorkspaceLifecycle {
-                ready_at_ms: row.try_get(10)?,
-                claimed_at_ms: row.try_get(11)?,
-                ended_at_ms: row.try_get(12)?,
-                last_renewed_at_ms: row.try_get(13)?,
-                renewals: row.try_get(14)?,
-                ended_as: row.try_get(15)?,
-                reported: row.try_get(16)?,
-                worker_started_at_ms: row.try_get(17)?,
-                worker_finished_at_ms: row.try_get(18)?,
-                cpu_ms: row.try_get(19)?,
-                peak_rss_bytes: row.try_get(20)?,
-                failure: row.try_get(21)?,
+                ready_at_ms: row.try_get(9)?,
+                claimed_at_ms: row.try_get(10)?,
+                ended_at_ms: row.try_get(11)?,
+                last_renewed_at_ms: row.try_get(12)?,
+                renewals: row.try_get(13)?,
+                ended_as: row.try_get(14)?,
+                reported: row.try_get(15)?,
+                worker_started_at_ms: row.try_get(16)?,
+                worker_finished_at_ms: row.try_get(17)?,
+                cpu_ms: row.try_get(18)?,
+                peak_rss_bytes: row.try_get(19)?,
+                failure: row.try_get(20)?,
             },
         });
     }

@@ -269,21 +269,16 @@ pub(super) struct Declaration<'a> {
 }
 
 impl Declaration<'_> {
-    pub(super) fn insert(
-        &self,
-        tx: &Connection,
-        task: &Invocation,
-        placement: &[u8],
-    ) -> Result<()> {
+    pub(super) fn insert(&self, tx: &Connection, task: &Invocation) -> Result<()> {
         scheduled_capture::check_predecessor(tx, self.binding.capture, self.binding.predecessor)?;
         let id = &task.id;
         // Only the schedule-specific writer may insert this reserved run.
         // Do not upsert: the replay branch checks the original declaration.
         tx.execute(
             "INSERT INTO invocation
-             (run, revision, task, definition, inputs, output_contract, retry_safe, placement,
+             (run, revision, task, definition, inputs, output_contract, retry_safe,
               scope_count, required_outputs, capture_contract)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9)",
             params![
                 id.run,
                 id.revision,
@@ -291,7 +286,6 @@ impl Declaration<'_> {
                 task.definition,
                 task.inputs,
                 task.output_contract,
-                placement,
                 self.writes.scopes().len() as i64,
                 self.output_pin,
                 self.capture_pin,

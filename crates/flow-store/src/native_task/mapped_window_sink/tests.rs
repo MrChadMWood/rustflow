@@ -134,7 +134,7 @@ fn exact_day_claim_and_verified_bytes_publish_only_on_the_original_fence() {
     let mut unrelated = plan.roots[0].clone();
     unrelated.id.task = "unrelated".into();
     assert!(matches!(
-        writer.submit_after(&unrelated, None, &[]),
+        writer.submit_after(&unrelated, &[]),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert!(ordinary_inputs::read(&reader.conn).is_err());

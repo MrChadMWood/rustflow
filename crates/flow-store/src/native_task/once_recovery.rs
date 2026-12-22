@@ -49,9 +49,8 @@ impl SqliteTaskStore {
             if write_scope::check_reservations_except(tx, id, Some(hold.generation))? != Some(true) {
                 return Ok(None);
             }
-            let slot = placement::registered_slot(tx, authority, worker)?;
-            let policy = placement::check_claim(tx, &candidate.invocation, candidate.placement.as_deref(), worker, &slot)?;
-            let (fence, _) = protected::begin_attempt(tx, authority, id, 1, worker, lease_ms, policy, Some(DispatchGate::Reserved.label()))?;
+            submission::registered_slot(tx, authority, worker)?;
+            let (fence, _) = protected::begin_attempt(tx, authority, id, 1, worker, lease_ms, Some(DispatchGate::Reserved.label()))?;
             let generation = write_scope::reserve(tx, id, fence.epoch)?;
             if tx.execute("INSERT INTO once_recovery_use VALUES (?1,?2,?3)", params![hold.generation, fence.attempt, generation])? != 1
                 || tx.execute("UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0", [hold.generation])? != 1

@@ -85,9 +85,7 @@ fn consume_pin(tx: &mut Transaction<'_>, expected: &Deployment) -> Result<(), Er
     let pristine = has_pin_table(tx)?
         && tx
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.placement_head
-                         WHERE singleton AND revision IS NULL AND NOT installed_preview)
-            AND NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id <> $1)
+                "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id <> $1)
             AND EXISTS (SELECT 1 FROM flow_native_v1.local_preview_v1
                          WHERE singleton AND NOT linked AND NOT ordinary_inputs_sealed
                            AND ordinary_input_bindings IS NULL
@@ -116,7 +114,7 @@ fn consume_pin(tx: &mut Transaction<'_>, expected: &Deployment) -> Result<(), Er
                 relkind = 'r' AND relpersistence = 'p'
            FROM pg_class WHERE relnamespace = 'flow_native_v1'::regnamespace
             AND relkind IN ('r', 'p', 'v', 'm', 'f')
-            AND relname NOT IN ('deployment', 'deployment_incarnation', 'placement_head',
+            AND relname NOT IN ('deployment', 'deployment_incarnation',
                                 'local_preview_v1', 'preprovisioned_json_v1')
           ORDER BY relname LIMIT 65",
         &[],

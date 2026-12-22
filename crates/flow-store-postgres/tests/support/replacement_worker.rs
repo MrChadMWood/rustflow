@@ -142,7 +142,7 @@ pub(super) fn seed_and_take_over(
             output_contract: blob_digest(b"ordinary return"),
             loss_policy: LossPolicy::RetrySafe,
         };
-        store.submit_after(&invocation, None, &parents).unwrap();
+        store.submit_after(&invocation, &parents).unwrap();
         let initial = ReplacementWorker::new(
             &deployment,
             &invocation,

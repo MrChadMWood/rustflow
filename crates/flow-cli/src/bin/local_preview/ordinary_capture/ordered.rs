@@ -633,7 +633,7 @@ fn definite_refusal(error: DispatchError<flow_store_postgres::Error>) -> Error {
         // claim transaction; it is definite and not an ordering decision.
         DispatchError::Claim(flow_store_postgres::Error::Rejected(
             Rejection::Stale | Rejection::Inactive,
-        )) => Error::PlacementRegistrationStale,
+        )) => Error::RegistrationStale,
         // Another declaration or claim rejection before any dispatch grant.
         DispatchError::Preflight(flow_store_postgres::Error::Rejected(rejection))
         | DispatchError::Claim(flow_store_postgres::Error::Rejected(rejection)) => {
@@ -796,7 +796,7 @@ mod refusal_tests {
         ] {
             assert!(matches!(
                 definite_refusal(DispatchError::Claim(Store::Rejected(rejection))),
-                Error::PlacementRegistrationStale
+                Error::RegistrationStale
             ));
         }
         // After a grant, or without a domain refusal, the outcome stays

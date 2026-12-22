@@ -32,16 +32,15 @@ impl SqliteTaskStore {
             for task in tasks {
                 Self::prepare_bound_submission(
                     task.invocation,
-                    None,
                     task.predecessors,
                     None,
                     None,
                     // An object link pins each task's exact retry policy
                     // (fixed or bounded budget) on its fresh target graph.
                     if plan.objects.is_some() {
-                        Some(placement::CompletionPin::FreshPreview(task.retry))
+                        Some(submission::CompletionPin::FreshPreview(task.retry))
                     } else {
-                        task.retry.map(placement::CompletionPin::PreviewRetry)
+                        task.retry.map(submission::CompletionPin::PreviewRetry)
                     },
                 )?(tx, deployment)?;
             }
@@ -199,15 +198,14 @@ pub(super) fn validate_link_graph(tx: &Connection, link: &PreviewRerun) -> Resul
     // Reject incompatible routes and bound fields before verify_pins reads them.
     // The graph check is deliberately independent of attempts/outcome progress.
     let incompatible: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM placement_policy)
-             OR EXISTS (SELECT 1 FROM preview_object_plan)
+        "SELECT EXISTS (SELECT 1 FROM preview_object_plan)
              OR EXISTS (SELECT 1 FROM declared_write)
              OR EXISTS (SELECT 1 FROM write_reservation)
              OR EXISTS (SELECT 1 FROM invocation WHERE
                  length(CAST(definition AS BLOB)) != 71 OR length(CAST(inputs AS BLOB)) != 71
                  OR length(CAST(output_contract AS BLOB)) != 71
                  OR length(CAST(predecessors AS BLOB)) > 8385
-                 OR placement IS NOT NULL OR scope_count != 0 OR gated_dispatch != 0
+                 OR scope_count != 0 OR gated_dispatch != 0
                  OR required_outputs IS NOT NULL OR capture_contract IS NOT NULL
                  OR consumption_contract IS NOT NULL OR protected_binding IS NOT NULL
                  OR protected_consumption IS NOT NULL OR gated_recipe IS NOT NULL
@@ -219,11 +217,11 @@ pub(super) fn validate_link_graph(tx: &Connection, link: &PreviewRerun) -> Resul
         return Err(CommandError::Format);
     }
     for task in tasks {
-        verify_pins(tx, task.invocation, task.predecessors, task.retry, None)
+        verify_pins(tx, task.invocation, task.predecessors, task.retry)
             .map_err(|_| CommandError::Format)?;
     }
     if link.named_input.is_some() {
-        super::preview_recovery::check_ordinary_graph(tx, false, false, false)?;
+        super::preview_recovery::check_ordinary_graph(tx, false, false)?;
         super::ordinary_deferral::refuse_present(tx)?;
         if super::executable_origin::present(tx)?
             || super::named_returns::local_graph(tx)?

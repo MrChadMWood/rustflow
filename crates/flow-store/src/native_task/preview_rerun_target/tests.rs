@@ -195,7 +195,7 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
     let worker = store.register_worker("linked-json-test").unwrap();
     let mut extra = invocations[0].clone();
     extra.id.task = "synthetic".into();
-    assert!(store.submit_after(&extra, None, &[]).is_err());
+    assert!(store.submit_after(&extra, &[]).is_err());
     assert!(
         store
             .conn

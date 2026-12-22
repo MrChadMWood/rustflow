@@ -12,8 +12,7 @@ The [shared retry contract](retry-details.md) defines the caller obligations.
 - `invocation.retry_delay_ms` is nullable and immutable through native commands.
   `submit_preview_retry` inserts it with the invocation and canonical required-
   success predecessor set under the same immediate transaction. The opt-in
-  route is ordinary preview with `LossPolicy::Hold`: no placement declaration,
-  protected admission, write scope, or dispatch gate. Generic submission cannot
+  route is ordinary preview with `LossPolicy::Hold`: no protected admission, write scope, or dispatch gate. Generic submission cannot
   replay an opt-in invocation by omitting its policy.
 - `verify_preview_retry` compares the exact invocation, predecessor set, policy
   and route in one active-deployment read snapshot. It neither inserts missing

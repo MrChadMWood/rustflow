@@ -51,11 +51,10 @@ impl SqliteTaskStore {
         require(is_pin(&invocation.output_contract))?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             None,
             None,
-            Some(super::placement::CompletionPin::LateReport),
+            Some(super::submission::CompletionPin::LateReport),
         )
     }
 

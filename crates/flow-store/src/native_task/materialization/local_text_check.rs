@@ -464,11 +464,10 @@ impl SqliteTaskStore {
                     .map_err(|_| Rejection::Invalid)?;
                 Self::prepare_bound_submission(
                     &binding.evaluation,
-                    None,
                     &[],
                     Some(&writes),
                     Some(&raw),
-                    Some(placement::CompletionPin::PreviewLocalTextCheck),
+                    Some(submission::CompletionPin::PreviewLocalTextCheck),
                 )?(tx, deployment)?;
             }
             Ok(binding)

@@ -123,11 +123,6 @@ fn retry_safe_preview_requires_the_original_expired_prefix_and_fences_old_comple
     );
     store.submit_local_preview_plan(&plan).unwrap();
     assert!(store.submit(&invocation("extra")).is_err());
-    assert!(
-        store
-            .activate_placement(None, &PolicySnapshot::default())
-            .is_err()
-    );
     let mut mismatched = plan;
     let mut changed = task.clone();
     changed.loss_policy = LossPolicy::Hold;
@@ -293,12 +288,8 @@ fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work
             .is_err()
     );
     assert!(store.verify_preview_retry(&join, &parents, None).is_err());
-    assert!(store.submit_after(&join, None, &parents).is_err());
+    assert!(store.submit_after(&join, &parents).is_err());
     assert!(store.submit(&invocation("extra")).is_err());
-    assert!(matches!(
-        store.activate_placement(None, &PolicySnapshot::default()),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
     assert!(
         store
             .prepare_local_preview_rerun_with_selection(&plan, &["a".into()], false, false)
@@ -747,7 +738,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
             parent_keys,
             policy,
         ),
-        store.submit_after(&child, None, parent_keys),
+        store.submit_after(&child, parent_keys),
     ] {
         assert!(matches!(
             error,

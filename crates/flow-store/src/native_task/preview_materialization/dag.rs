@@ -661,14 +661,14 @@ fn submit_ordinary(
 ) -> Result<()> {
     SqliteTaskStore::prepare_bound_submission(
         invocation,
-        None,
         after,
         None,
         None,
-        Some(placement::CompletionPin::PreviewMaterializationFollower),
+        Some(submission::CompletionPin::PreviewMaterializationFollower),
     )?(tx, deployment)
 }
 
+#[cfg(test)]
 pub(super) fn installed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
@@ -832,7 +832,7 @@ fn ordinary_state(
             "SELECT a.state,a.id,a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker
                  WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,1)
                  AND a.deadline > 0 AND a.deployment = ?4 AND w.deployment = a.deployment
-                 AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL",
+                 AND a.dispatch_gate IS NULL",
             params![id.run, id.revision, id.task, deployment.incarnation],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -878,25 +878,24 @@ fn check_binding(
     outputs: Option<&str>,
     assets: Option<&str>,
 ) -> Result<StoredInvocation> {
-    check_placed_binding(tx, expected, after, writes, outputs, assets, false)
+    check_producer_binding(tx, expected, after, writes, outputs, assets, false)
 }
 
-/// A standalone all-required producer may also carry a placement binding.
-fn check_placed_binding(
+/// A standalone all-required producer may also pin a staging retry.
+fn check_producer_binding(
     tx: &Connection,
     expected: &Invocation,
     after: &[String],
     writes: Option<&flow_model::protected_admission::WriteSet>,
     outputs: Option<&str>,
     assets: Option<&str>,
-    placeable: bool,
+    standalone: bool,
 ) -> Result<StoredInvocation> {
     let id = &expected.id;
     let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     let canonical_after = serde_json::to_string(after).map_err(|_| CommandError::Format)?;
     if &stored.invocation != expected
-        || (stored.placement.is_some() && !placeable)
-        || (stored.retry.is_some() && !placeable)
+        || (stored.retry.is_some() && !standalone)
          || stored.predecessors != canonical_after
         || !write_scope::matches_declaration(tx, id, writes)?
         || !tx.query_row(
@@ -969,7 +968,7 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
     if let Some(raw) = &retained {
         let plan = PreviewMaterialization::parse_retained_assets(id, raw)?;
         let writes = plan.writes()?;
-        let stored = check_placed_binding(
+        let stored = check_producer_binding(
             tx,
             &plan.invocation,
             &[],
@@ -978,8 +977,6 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
             Some(raw),
             true,
         )?;
-        // Checks that only an all-required batch under its sole policy is placed.
-        super::placed_revision(tx, &plan, &stored)?;
         // Only the standalone all-required batch may pin a staging retry.
         if stored
             .retry

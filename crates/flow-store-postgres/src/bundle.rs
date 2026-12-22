@@ -145,7 +145,7 @@ impl PostgresTasks {
         self.complete_inner(completion, None, Some(bundle))
     }
 
-    /// Accept one bounded local JSON object, an unplaced ordinary byte return,
+    /// Accept one bounded local JSON object, an ordinary byte return,
     /// or the exact artifact-capable prerequisite of a materialization preview.
     /// The trusted preview runner supplies its CAS; no artifact I/O runs in SQL.
     #[cfg(target_os = "linux")]
@@ -169,8 +169,7 @@ impl PostgresTasks {
         let reference = local_return(bundle).ok_or(Rejection::Invalid)?;
         if id.run == preview_materialization::RUN {
             self.inspect(|tx| {
-                let head = placement::read_head_state(tx)?;
-                if preview_materialization::verify_route(tx, &self.deployment, id, &head)?
+                if preview_materialization::verify_route(tx, &self.deployment, id)?
                     != preview_materialization::Role::ArtifactPrerequisite
                 {
                     return Err(Rejection::Conflict.into());
@@ -339,16 +338,12 @@ pub(super) fn read_bundle(
             revision: row.try_get(3)?,
             task: row.try_get(4)?,
         };
-        let head = placement::read_head_state(tx)?;
         if !row.try_get::<_, bool>(5)? {
             return Err(Error::Invariant);
         }
         let shape = if materialization {
-            preview_materialization::verify_bundle(tx, deployment, &id, &head, commit, &bundle)
-        } else if !local_preview::has_marker(tx)?
-            || head.revision.is_some()
-            || head.installed_preview
-        {
+            preview_materialization::verify_bundle(tx, deployment, &id, commit, &bundle)
+        } else if !local_preview::has_marker(tx)? {
             Err(Error::Invariant)
         } else {
             let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
@@ -370,7 +365,6 @@ pub(super) fn validate_artifact_invocation(
 ) -> Result<(), Error> {
     let pins = &invocation.invocation;
     if !invocation.ordinary
-        || invocation.placement.is_some()
         || !pins.is_valid()
         || pins.id.run != RUN
         || !valid_digest(&pins.id.revision)

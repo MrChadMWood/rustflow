@@ -87,7 +87,6 @@ impl PostgresTasks {
             .map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
@@ -199,7 +198,7 @@ fn standalone(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, E
         && tx
             .query_one(
                 "SELECT NOT retry_safe AND ordinary_retry_delay_ms IS NULL
-                    AND cardinality(predecessors) = 0 AND placement IS NULL
+                    AND cardinality(predecessors) = 0
                     AND capture_contract IS NULL AND protected_binding IS NULL
                     AND consumption_contract IS NULL AND protected_consumption IS NULL
                     AND NOT once_only AND NOT gated_dispatch

@@ -222,7 +222,7 @@ impl MappedVerifier<'_> {
         let binding = self.binding(deployment, operation, worker);
         let tx = store.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
-        placement::registered_slot(&tx, deployment, worker)?;
+        submission::registered_slot(&tx, deployment, worker)?;
         binding.check_first_claim(&tx, deployment, &binding.invocation.id, worker)?;
         tx.commit()?;
         Ok(binding)
@@ -373,8 +373,7 @@ impl<'a> PreparedMappedResult<'a> {
         if history.held || history.accepted {
             return Err(Rejection::Stale.into());
         }
-        let slot = placement::registered_slot(tx, deployment, binding.worker)?;
-        placement::check_claim(tx, &binding.invocation, None, binding.worker, &slot)?;
+        submission::registered_slot(tx, deployment, binding.worker)?;
         Ok(())
     }
 

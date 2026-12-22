@@ -144,12 +144,12 @@ LIMIT_MEANINGS = {
     "(`flow materialize` and mapped windows).",
     "asset_checks": "Declared asset checks of one task.",
     "assets_per_task": "Declared assets of one `flow run` task.",
+    "codec_source_files": "Source files hashed for one pinned "
+    "custom-codec package.",
     "keyed_child_bytes": "Largest keyed-children result of one task, in bytes.",
     "materialization_assets": "Declared assets of one task materialized with "
     "`flow materialize`.",
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
-    "placed_codec_source_files": "Source files hashed for one pinned "
-    "custom-codec package.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
     "imports the plan's module and runs its top level.",

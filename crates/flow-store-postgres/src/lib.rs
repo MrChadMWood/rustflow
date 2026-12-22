@@ -1,4 +1,4 @@
-//! PostgreSQL coordination for prebound native task invocations.
+//! PostgreSQL coordination for native task invocations.
 
 use std::{cell::RefCell, fmt};
 
@@ -42,9 +42,8 @@ mod capture_order;
 mod ordered_consumption;
 pub use flow_store::native_task::OrderedCaptureBoundary;
 pub use ordered_consumption::{
-    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_INBOX_CAPABILITY, LOCAL_ORDERS_INBOX_TASK, LOCAL_ORDERS_MERGE,
-    LOCAL_ORDERS_MERGE_CAPABILITY, LOCAL_ORDERS_MERGE_TASK, MergeSensorHandoff, MergeSensorResult,
-    MergeSensorWake, OrderedConsumptionPins, OrderedConsumptionStatus, local_orders_placement,
+    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, MergeSensorHandoff, MergeSensorResult, MergeSensorWake,
+    OrderedConsumptionPins, OrderedConsumptionStatus,
 };
 mod catalog_task;
 mod checkpoint;
@@ -74,15 +73,11 @@ mod ordinary_object;
 pub use ordinary_object::ManagedObjectStorage;
 mod ordinary_retry;
 mod outbox;
-mod owned_domain;
-pub use owned_domain::{
-    ActiveTasks, DomainGrant, DomainSpec, DomainState, OwnedDomain, OwnedPlacement,
-};
-#[cfg(all(unix, any(test, unix)))]
+#[cfg(unix)]
 #[doc(hidden)]
 pub mod owned_control;
-mod placement;
 mod plan_approval;
+mod submission;
 pub use plan_approval::{ApprovalRecord, ApprovalState, ApprovedTask, MAX_APPROVAL_RECORDS};
 mod predecessors;
 mod preview_completion;
@@ -99,7 +94,6 @@ mod version_check_gate;
 mod worker_checkpoint;
 mod write_scope;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
-pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
@@ -107,7 +101,6 @@ pub use trigger::{
 
 pub enum Error {
     Rejected(Rejection),
-    PlacementDenied(PlacementDenial),
     /// A definite ordered-declaration refusal, decided before any write.
     OrderRefused(flow_core::capture_order::OrderRefusal),
     Database(postgres::Error),
@@ -146,7 +139,6 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
-            Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::OrderRefused(reason) => {
                 write!(f, "ordered declaration refused: {}", reason.code())
             }
@@ -451,15 +443,6 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.deployment')
                     AND attname = 'physical_binding' AND attnotnull AND NOT attisdropped)
-               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-                  WHERE attrelid = to_regclass('flow_native_v1.placement_head')
-                    AND attname = 'installed_preview' AND NOT attisdropped)
-               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-                  WHERE attrelid = to_regclass('flow_native_v1.placement_head')
-                    AND attname = 'owned_domains' AND NOT attisdropped)
-               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
-                 WHERE conrelid = to_regclass('flow_native_v1.worker')
-                   AND conname = 'worker_runtime_v1' AND contype = 'c' AND convalidated)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.worker')
                    AND conname = 'worker_host_v1' AND contype = 'c' AND convalidated)
@@ -475,13 +458,6 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND 13 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.attempt_lifecycle')
                    AND attname IN ('attempt', 'ready_at_ms', 'claimed_at_ms', 'renewals', 'last_renewed_at_ms', 'ended_at_ms', 'ended_as', 'reported', 'worker_started_at_ms', 'worker_finished_at_ms', 'cpu_ms', 'peak_rss_bytes', 'failure_message') AND NOT attisdropped)
-               AND to_regclass('flow_native_v1.scheduling_domain') IS NOT NULL
-               AND to_regclass('flow_native_v1.scheduling_domain_member') IS NOT NULL
-               AND to_regclass('flow_native_v1.scheduling_domain_generation') IS NOT NULL
-               AND to_regclass('flow_native_v1.scheduling_domain_admission') IS NOT NULL
-               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-                  WHERE attrelid = to_regclass('flow_native_v1.scheduling_domain')
-                    AND attname = 'plan_digest' AND NOT attisdropped)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
                    AND conname = 'invocation_named_returns_v4' AND contype = 'c' AND convalidated)
@@ -567,7 +543,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'ordinary_retry_max', 'ordinary_retry_exponential', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
                AND 6 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v4') AND contype = 'c' AND convalidated)",
+                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_v5') AND contype = 'c' AND convalidated)",
             &[],
         )?
         .get(0);
@@ -589,7 +565,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass(r.relation) AND t.tgname = r.name
           AND t.tgfoid = to_regprocedure(r.procedure) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR (r.name NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation','record_invocation_submitted','record_attempt_claimed','record_attempt_renewed','record_attempt_ended')
+          AND (t.tgenabled = 'A' OR (r.name NOT IN ('protect_invocation_loss_policy','protect_preview_terminal_rule','keep_preview_completion','protect_plan_approval','protect_plan_revocation','record_invocation_submitted','record_attempt_claimed','record_attempt_renewed','record_attempt_ended')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = r.events AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
@@ -605,7 +581,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
     )), false)
     FROM unnest($1::text[], $2::text[], $3::int2[], $4::text[], $5::text[], $6::text[])
         AS r(name, procedure, events, body, definition, relation)";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 16] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 15] = [
         (
             "protect_plan_approval",
             "flow_native_v1.protect_plan_approval()",
@@ -637,14 +613,6 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
             "CREATE TRIGGER protect_preview_terminal_rule BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON flow_native_v1.preview_all_done FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.protect_preview_terminal_rule()",
             include_str!("task_v1.sql"),
             "flow_native_v1.preview_all_done",
-        ),
-        (
-            "protect_named_placement",
-            "flow_native_v1.protect_named_placement()",
-            23,
-            "CREATE TRIGGER protect_named_placement BEFORE INSERT OR UPDATE ON flow_native_v1.invocation FOR EACH ROW EXECUTE FUNCTION flow_native_v1.protect_named_placement()",
-            include_str!("task_v1.sql"),
-            "flow_native_v1.invocation",
         ),
         (
             "protect_invocation_loss_policy",
@@ -834,7 +802,6 @@ struct LockedInvocation {
     invocation: Invocation,
     state: String,
     epoch: i64,
-    placement: Option<Vec<u8>>,
     predecessors: Vec<String>,
     protected: bool,
     gated_dispatch: bool,
@@ -882,7 +849,7 @@ fn read_invocation(
         ("NULL::boolean", "")
     };
     let row = tx.query_opt(
-        &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
+        &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
                 ordinary_retry_max, ordinary_retry_exponential,
                 (NOT retry_safe OR checkpoint_v1) AND scope_count = 0 AND protected_binding IS NULL
@@ -907,20 +874,19 @@ fn read_invocation(
             },
             state: row.get(4),
             epoch: row.get(5),
-            placement: row.get(6),
-            predecessors: row.get(7),
-            protected: row.get(8),
-            gated_dispatch: row.get(9),
-            once_only: row.get(10),
+            predecessors: row.get(6),
+            protected: row.get(7),
+            gated_dispatch: row.get(8),
+            once_only: row.get(9),
             retry: ordinary_retry::decode_policy(
+                row.try_get(10)?,
                 row.try_get(11)?,
                 row.try_get(12)?,
-                row.try_get(13)?,
             )?,
-            ordinary: row.try_get(14)?,
-            deadline_at_ms: row.try_get(15)?,
-            checkpoint_v1: row.try_get(16)?,
-            all_done: row.try_get(17)?,
+            ordinary: row.try_get(13)?,
+            deadline_at_ms: row.try_get(14)?,
+            checkpoint_v1: row.try_get(15)?,
+            all_done: row.try_get(16)?,
         })
     })
     .transpose()
@@ -1069,11 +1035,9 @@ fn register_worker_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     worker: &str,
-    runtime: Option<&flow_core::worker_policy::RuntimeObservation>,
     host: &flow_model::native_lifecycle::WorkerHost,
 ) -> Result<String, Error> {
-    let runtime = runtime.map(|observed| observed.encode()).transpose()?;
-    lifecycle::register(tx, deployment, worker, runtime, host)
+    lifecycle::register(tx, deployment, worker, host)
 }
 
 impl TaskCommands for PostgresTasks {
@@ -1086,11 +1050,11 @@ impl TaskCommands for PostgresTasks {
     fn register_worker(&mut self, worker: &str) -> Result<String, Error> {
         validate(valid_key(worker))?;
         let host = flow_model::native_lifecycle::WorkerHost::detect();
-        self.command(|tx| register_worker_in(tx, &self.deployment, worker, None, &host))
+        self.command(|tx| register_worker_in(tx, &self.deployment, worker, &host))
     }
 
     fn submit(&mut self, invocation: &Invocation) -> Result<(), Error> {
-        self.submit_bound(invocation, None, &[], None, None, None)
+        self.submit_bound(invocation, &[], None, None, None)
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage, Error> {
@@ -1132,16 +1096,11 @@ impl TaskCommands for PostgresTasks {
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Error> {
         validate(id.is_valid())?;
         self.command(|tx| {
-            let preview_head = if id.run == preview_materialization::RUN {
-                Some(placement::lock_head_state(tx, false)?)
-            } else {
-                None
-            };
             let Some(invocation) = lock_invocation(tx, id)? else {
                 return Ok(Cancellation::NotFound);
             };
-            if let Some(head) = preview_head
-                && preview_materialization::verify_route(tx, &self.deployment, id, &head)?
+            if id.run == preview_materialization::RUN
+                && preview_materialization::verify_route(tx, &self.deployment, id)?
                     == preview_materialization::Role::MixedProducer
             {
                 return Err(Rejection::Conflict.into());

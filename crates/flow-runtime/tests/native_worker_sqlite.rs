@@ -276,7 +276,6 @@ fn fresh_worker_executes_catalog_planned_trigger_task() {
                 output_contract: blob_digest(b"ordinary-return"),
                 loss_policy: LossPolicy::Hold,
             },
-            None,
             &["predecessor".into()],
         )
         .unwrap();
@@ -618,9 +617,7 @@ mod replacement {
         };
         let predecessors = vec!["producer".to_string()];
         submit(&mut planner, "producer", LossPolicy::Hold);
-        planner
-            .submit_after(&invocation, None, &predecessors)
-            .unwrap();
+        planner.submit_after(&invocation, &predecessors).unwrap();
         let producer_worker = planner.register_worker("producer").unwrap();
         let production = planner
             .claim(&id("producer"), &producer_worker, LONG_LEASE)

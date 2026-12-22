@@ -995,10 +995,6 @@ def check_preflight(
             "source": option('retry={"delay_ms": 1}'),
             "tasks": [{**producer, "retry": {"delay_ms": 1}}],
         },
-        "placement": {
-            **frame,
-            "placement": {"profiles": {"worker": {"capabilities": []}}},
-        },
         "repair-source": {**frame, "repair_source": subset},
         "no-artifacts": {**frame, "artifacts": False},
     }
@@ -1075,10 +1071,6 @@ def check_preflight(
                 **pair_frame,
                 "source": pair_option('retry={"delay_ms": 1}'),
                 "tasks": [{**pair_producer, "retry": {"delay_ms": 1}}],
-            },
-            "placement": {
-                **pair_frame,
-                "placement": wire_refusals["placement"]["placement"],
             },
             "repair-source": {**pair_frame, "repair_source": pair},
             "no-artifacts": {**pair_frame, "artifacts": False},

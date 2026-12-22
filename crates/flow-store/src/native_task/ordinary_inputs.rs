@@ -1,10 +1,9 @@
 //! Stock ordinary input maps. The invocation digest remains the binding authority.
 
 use super::*;
-use flow_model::{ordinary_object::CodecId, result_bundle::NamedReturnContract};
 use local_preview::{MAX_PLAN_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, input_bindings_digest};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 // Canonical bindings of every task at the plan ceiling with short names.
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -63,27 +62,10 @@ enum NamedPlan {
 }
 
 impl StockNamed {
-    pub(super) fn supports_placement(&self, contract: &NamedReturnContract) -> bool {
-        contract
-            .slots()
-            .values()
-            .all(|codec| codec.id == CodecId::Json)
-            && self
-                .consumers
-                .values()
-                .map(|binding| &binding.slot)
-                .collect::<BTreeSet<_>>()
-                .len()
-                == self.consumers.len()
-    }
-
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
         id.run == RUN && id.revision == self.revision && id.task == self.producer
     }
 
-    pub(super) fn is_consumer(&self, id: &InvocationId) -> bool {
-        id.run == RUN && id.revision == self.revision && self.consumers.contains_key(&id.task)
-    }
     pub(super) fn new(
         producer: &InvocationId,
         dependencies: &[(&Invocation, &LocalNamedInput)],
@@ -155,13 +137,10 @@ impl StockNamed {
         require(producer.is_valid() && (1..=2).contains(&self.consumers.len()))?;
         let contract = named_returns::read_contract(tx, &producer)?.ok_or(CommandError::Format)?;
         let root = read_invocation(tx, &producer)?.ok_or(CommandError::Format)?;
-        let placed = super::preview_placement::mode(tx)?.is_some();
         require(
             root.invocation.inputs == input_bindings_digest(&BTreeMap::new())?
                 && root.invocation.loss_policy == LossPolicy::Hold
                 && SqliteTaskStore::supports_stock_named_slots(contract.slots())
-                && root.placement.is_some() == placed
-                && (!placed || self.supports_placement(&contract))
                 && !executable_origin::guarded(tx, &producer)?
                 && tx.query_row(
                     "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 4)",
@@ -169,7 +148,7 @@ impl StockNamed {
                     |row| row.get(0),
                 )?,
         )?;
-        preview_retry::verify_pins(tx, &root.invocation, &[], None, root.placement.as_deref())?;
+        preview_retry::verify_pins(tx, &root.invocation, &[], None)?;
         for (name, binding) in &self.consumers {
             let consumer = id(name);
             require(
@@ -185,8 +164,7 @@ impl StockNamed {
                 &contract,
                 &binding.slot,
             )?;
-            require(follower.placement.is_some() == placed)?;
-            input.verify_pins(tx, &follower.invocation, follower.placement.as_deref())?;
+            input.verify_pins(tx, &follower.invocation)?;
             input.verify_accepted(tx, &consumer)?;
         }
         Ok(())
@@ -317,18 +295,10 @@ fn validate(tx: &Connection, revision: &str, bindings: &OrdinaryInputBindings) -
     require(
         !bindings.is_empty() && bindings.len() <= MAX_PLAN_TASKS as usize && valid_digest(revision),
     )?;
-    if ordinary_deferral::placed_root(tx)?.is_none() || !predecessors::object_graph(tx)? {
-        ordinary_deferral::refuse_present(tx)?;
-    }
+    ordinary_deferral::refuse_present(tx)?;
     let namespace: String =
         tx.query_row("SELECT namespace FROM deployment", [], |row| row.get(0))?;
-    let eligible = match preview_placement::mode(tx)? {
-        None => preview_retry::unconfigured_route(tx)?,
-        Some((installed, _)) => {
-            installed.graph_revision == revision
-                && ordinary_object::read(tx)?.is_some_and(|plan| plan.supports_placement())
-        }
-    };
+    let eligible = preview_retry::unconfigured_route(tx)?;
     require(
         namespace == NAMESPACE
             && eligible

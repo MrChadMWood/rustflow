@@ -1253,7 +1253,7 @@ impl Plan {
     /// An unconfigured object graph on either local backend may add
     /// control-only `all_done` joins and absolute task cutoffs, in one plan
     /// and beside classified retries (the scalar route keeps joins and
-    /// cutoffs apart). Placement, linked and repaired revisions, named
+    /// cutoffs apart). Linked and repaired revisions, named
     /// outputs, deferral and asset declarations keep their own routes.
     fn is_scheduled_object_plan(&self, ordinary: Option<OrdinaryExecution>) -> bool {
         ordinary.is_some()
@@ -2802,9 +2802,8 @@ mod tests {
             let read = read(combined.as_bytes()).unwrap();
             assert!(read.has_all_done() && read.has_deadlines());
         }
-        // The scalar route keeps joins and cutoffs apart, a plan naming the
-        // deleted placement route is refused, and PostgreSQL keeps a cutoff
-        // task without retry.
+        // The scalar route keeps joins and cutoffs apart, and PostgreSQL
+        // keeps a cutoff task without retry.
         let scalar = combined.replace(
             r#","output_codec":{"id":"json","version":1,"max_bytes":64}"#,
             "",
@@ -2815,8 +2814,6 @@ mod tests {
         );
         let scalar = scalar.replace(r#""artifacts":true,"#, "");
         assert!(Plan::read_ordinary_sqlite(scalar.as_bytes()).is_err());
-        let placed = plan(r#","placement":{"profiles":{"local":{}}}"#);
-        assert!(Plan::read_ordinary_sqlite(placed.as_bytes()).is_err());
         let both = combined.replace(
             r#""inputs":{},"retry""#,
             r#""inputs":{},"deadline_at_ms":1,"retry""#,
@@ -2826,7 +2823,7 @@ mod tests {
     }
 
     #[test]
-    fn placement_is_refused_and_postgres_pins_custom_object_origins() {
+    fn postgres_pins_custom_object_origins() {
         let plan = r#"{
             "version":1, "source":"...", "artifacts":true,
             "tasks":[{"name":"a","inputs":{},"output_codec":{
@@ -2849,23 +2846,10 @@ mod tests {
         // SQLite objects derive no such pin.
         assert!(Plan::read_ordinary_sqlite(pinned.as_bytes()).is_err());
         assert!(Plan::read_ordinary_postgres(plan.as_bytes()).is_err());
-        // The placement route is deleted: a plan that names it is refused by
-        // every reader, whatever else it declares.
-        let placed = pinned.replace(
-            r#""tasks":"#,
-            r#""placement":{"profiles":{"local":{}}}, "tasks":"#,
-        );
-        for read in [
-            Plan::read_ordinary_sqlite,
-            Plan::read_ordinary_postgres,
-            Plan::read_linked,
-        ] {
-            assert!(read(placed.as_bytes()).is_err());
-        }
     }
 
     #[test]
-    fn object_checkpoints_have_no_route_without_placement() {
+    fn object_checkpoints_have_no_route() {
         let mut plan = serde_json::json!({
             "version": 1, "source": "...", "artifacts": true,
             "codec_origins": [["pkg.codec", blob_digest(b"origin")]],
@@ -2919,7 +2903,7 @@ mod tests {
             ],
         });
         let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
-        // Object roots no longer re-enter: that route was placement-only.
+        // Object roots do not re-enter.
         assert!(Plan::read_ordinary_sqlite(&bytes(&object)[..]).is_err());
         assert!(Plan::read_ordinary_postgres(&bytes(&object)[..]).is_err());
 

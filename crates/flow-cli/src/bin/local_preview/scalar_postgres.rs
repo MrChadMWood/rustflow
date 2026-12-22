@@ -207,21 +207,20 @@ impl Cohort {
         self.launcher.deployment()
     }
 
-    /// The unconfigured scalar route (not placement, objects or approvals).
+    /// The scalar route (not objects or approvals).
     pub(super) fn unconfigured_scalar(&self) -> bool {
         self.route == Route::Scalar
     }
 
     pub(super) fn report(&mut self, link: Option<&PreviewRerun>) -> Result<u8> {
         if let Some(snapshot) = self.completed.take() {
-            return Ok(u8::from(!report(snapshot, link, None)?));
+            return Ok(u8::from(!report(snapshot, link)?));
         }
         match self.route {
             Route::Approved => Err(Error::Contract),
             Route::Scalar | Route::Bytes | Route::Json => Ok(u8::from(!report(
                 self.launcher.preview_snapshot(deadline())?,
                 link,
-                None,
             )?)),
         }
     }
@@ -465,7 +464,7 @@ impl Worker {
         }
         self.commands
             .get_mut()
-            .claim_preview_continuation(id, worker, LEASE_MS, None, started + EXCHANGE_BUDGET)
+            .claim_preview_continuation(id, worker, LEASE_MS, started + EXCHANGE_BUDGET)
             .map_err(|_| Error::LeaseLost)
     }
 
@@ -600,7 +599,7 @@ impl Worker {
         let cutoff = exchange_deadline(watch.window()?)?;
         let mut commands = self.commands.borrow_mut();
         if self.route == Route::Json {
-            commands.lookup_preview_json_predecessor(commit, with_bundle, false, cutoff)?
+            commands.lookup_preview_json_predecessor(commit, with_bundle, cutoff)?
         } else if self.route == Route::Approved {
             commands.lookup_approved_predecessor(commit, with_bundle, cutoff)?
         } else if self.route == Route::Bytes {
@@ -664,7 +663,6 @@ impl Worker {
                     completion,
                     bundle.ok_or(Error::Contract)?,
                     (&verify, limit),
-                    false,
                     window.verification_deadline(),
                     || window.io_deadline().min(deadline()),
                 )
@@ -678,7 +676,7 @@ impl Worker {
             ),
             (Route::Json, None) => self
                 .acceptance
-                .complete_preview_json_inline(completion, bundle, false, until),
+                .complete_preview_json_inline(completion, bundle, until),
             (Route::Approved, None) => {
                 self.acceptance
                     .complete_approved_inline(completion, bundle, || {
@@ -754,7 +752,7 @@ impl Worker {
     ) -> bool {
         let mut readback = self.readback.borrow_mut();
         let receipt = if self.route == Route::Json {
-            readback.lookup_preview_json(completion, bundle, false, deadline())
+            readback.lookup_preview_json(completion, bundle, deadline())
         } else if self.route == Route::Approved {
             readback.lookup_approved_inline(completion, bundle, deadline())
         } else if self.route == Route::Bytes {

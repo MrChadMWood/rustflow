@@ -75,8 +75,7 @@ case causes an automatic retry.
 
 ### Plan admission diagnostics
 
-The SDK checks argument values (`workers`, `max_attempts`, path and placement
-document shape) but holds no backend, storage or route combination rules. Before
+The SDK checks argument values (`workers`, `max_attempts` and paths) but holds no backend, storage or route combination rules. Before
 `run`, `resume`, `resume_linked` or `rerun` launches anything, it sends the exact
 request to the native admission table (`flow-local plan check --json`). A refusal
 raises `PlanRefused`, a subclass of both `ValueError` and `LocalCommandError`.
@@ -109,7 +108,7 @@ retries to settlement. Without `run_id`, `resume` continues the one run of the
 same plan that is still active, and `inspect`, `cancel` and `cancel_run`
 address the deployment's only run; with several candidates they raise
 `ENGINE_RUN_REQUIRED`, listing recent runs. A plan with a later-stage facet
-(artifact root, object store, placement, deferral, hooks, ...) keeps its old
+(artifact root, object store, deferral, hooks, ...) keeps its old
 route with one or two workers. Every
 trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
 hooks keep their `after`-only shape. A data input of a join whose rule
@@ -311,7 +310,7 @@ report without source or CAS access.
 ## Static source rules
 
 - The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
-  (specialized routes such as placement, named returns, deferral, once,
+  (specialized routes such as named returns, deferral, once,
   keyed children, mapped windows and linked repair keep 64 KiB and 64 tasks,
   refused natively with `PLAN_TOO_LARGE_FOR_ROUTE`). The planner validates
   syntax, declarations, bindings and the whole graph without importing source,

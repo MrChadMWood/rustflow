@@ -4,7 +4,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flow_core::worker_policy::{DefinitionRevision, Ineligible, WorkerFacts};
 use flow_model::{
     identity::blob_digest,
     native_task::{
@@ -14,7 +13,7 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store_postgres::{Error, PlacementDenial, PolicySnapshot, PostgresTasks, TaskPlacement};
+use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
 fn client() -> Client {
@@ -195,7 +194,6 @@ fn declared_overlap_arbitrates_without_blocking_other_assets() {
 
 const S24_NAMESPACE: &str = "workspace:r128:00000000000000000000000000000024";
 const WAREHOUSE: &str = "s24_warehouse";
-const CAPABILITY: &str = "postgres:write";
 
 fn ordinary_invocation(task: &str, run: &str) -> Invocation {
     Invocation {
@@ -213,14 +211,6 @@ fn ordinary_invocation(task: &str, run: &str) -> Invocation {
 
 fn resource(name: &str) -> WriteSet {
     WriteSet::new(key(S24_NAMESPACE), &[WriteScope::Resource(key(name))]).unwrap()
-}
-
-fn placement(inv: &Invocation) -> TaskPlacement {
-    TaskPlacement {
-        runtime: None,
-        task: inv.id.task.clone(),
-        capabilities: [CAPABILITY.into()].into(),
-    }
 }
 
 fn inline(value: ReturnValue) -> ResultBundle {
@@ -272,90 +262,23 @@ fn ordinary_compaction_and_ingestion_share_resource_admission() {
     let mut loader = PostgresTasks::attach(b, deployment.clone()).unwrap();
     let maintenance_worker = maintainer.register_worker("maintainer").unwrap();
     let ingestion_worker = loader.register_worker("loader").unwrap();
-    let denied_worker = loader.register_worker("no-capability").unwrap();
     let compact = ordinary_invocation("compact", "maintenance");
     let ingest = ordinary_invocation("ingest", "ingestion");
     let unrelated = ordinary_invocation("unrelated", "other");
-    let tasks = [&compact, &ingest, &unrelated];
-    let mut policy = PolicySnapshot {
-        tasks: tasks.map(|inv| inv.id.task.clone()).into(),
-        ..PolicySnapshot::default()
-    };
-    for (incarnation, slot, qualified) in [
-        (&maintenance_worker, "maintainer", true),
-        (&ingestion_worker, "loader", true),
-        (&denied_worker, "no-capability", false),
-    ] {
-        policy.workers.insert(
-            incarnation.clone(),
-            WorkerFacts {
-                slot: slot.into(),
-                supported: tasks
-                    .map(|inv| DefinitionRevision {
-                        task: inv.id.task.clone(),
-                        revision: inv.definition.clone(),
-                    })
-                    .into(),
-                capabilities: if qualified {
-                    [CAPABILITY.into()].into()
-                } else {
-                    Default::default()
-                },
-                ..WorkerFacts::default()
-            },
-        );
-    }
-    maintainer.activate_placement(None, &policy).unwrap();
-
     let writes = resource("warehouse");
     let other = resource("other");
-    maintainer
-        .submit_scoped_placed(&compact, &writes, &placement(&compact))
-        .unwrap();
-    loader
-        .submit_scoped_placed(&ingest, &writes, &placement(&ingest))
-        .unwrap();
-    loader
-        .submit_scoped_placed(&unrelated, &other, &placement(&unrelated))
-        .unwrap();
-    assert!(matches!(
-        loader.claim(&ingest.id, &denied_worker, 60_000),
-        Err(Error::PlacementDenied(PlacementDenial::Incompatible(reasons)))
-        if reasons == [Ineligible::MissingCapability(CAPABILITY.into())]
-    ));
-    let (epoch, attempts, reservations): (i64, i64, i64) = {
-        let row = admin
-            .query_one(
-                "SELECT epoch,
-                    (SELECT count(*) FROM flow_native_v1.attempt a
-                     WHERE (a.run, a.revision, a.task) = (i.run, i.revision, i.task)),
-                    (SELECT count(*) FROM flow_native_v1.write_reservation r
-                     WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))
-                 FROM flow_native_v1.invocation i WHERE (run, revision, task) = ($1, $2, $3)",
-                &[&ingest.id.run, &ingest.id.revision, &ingest.id.task],
-            )
-            .unwrap();
-        (row.get(0), row.get(1), row.get(2))
-    };
-    assert_eq!((epoch, attempts, reservations), (0, 0, 0));
-
+    maintainer.submit_scoped(&compact, &writes).unwrap();
+    loader.submit_scoped(&ingest, &writes).unwrap();
+    loader.submit_scoped(&unrelated, &other).unwrap();
     let maintenance = maintainer
         .claim(&compact.id, &maintenance_worker, 60_000)
         .unwrap()
         .unwrap();
     assert!(matches!(
-        loader.submit_scoped_placed(&ingest, &other, &placement(&ingest)),
+        loader.submit_scoped(&ingest, &other),
         Err(Error::Rejected(Rejection::Conflict))
     ));
-    let mut changed_placement = placement(&ingest);
-    changed_placement.capabilities.clear();
-    assert!(matches!(
-        loader.submit_scoped_placed(&ingest, &writes, &changed_placement),
-        Err(Error::Rejected(Rejection::Conflict))
-    ));
-    loader
-        .submit_scoped_placed(&ingest, &writes, &placement(&ingest))
-        .unwrap();
+    loader.submit_scoped(&ingest, &writes).unwrap();
     assert!(
         loader
             .claim(&ingest.id, &ingestion_worker, 60_000)

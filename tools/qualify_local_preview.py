@@ -208,7 +208,6 @@ def preview_databases():
         ("PREVIEW_MATERIALIZATION_BATCH", "materialization_batch"),
         ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
         ("PREVIEW_MATERIALIZATION_PARTIAL", "materialization_partial"),
-        ("PREVIEW_MATERIALIZATION_PLACED", "materialization_placed"),
         ("PREVIEW_MATERIALIZATION_STAGING_RETRY", "materialization_staging_retry"),
         ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
         *(
@@ -299,11 +298,6 @@ NATIVE = (
                 test_args="--exact",
             ),
             cargo_test(
-                "preview-configured-checkpoint",
-                "-p flow-store-postgres --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
-                databases=(("PREVIEW_CHECKPOINT_PLACEMENT", "preview_checkpoint_placement"),),
-            ),
-            cargo_test(
                 "preview-retained-loss-policy",
                 "-p flow-store-postgres --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
                 databases=(("LOSS_POLICY", "preview_loss_policy"),),
@@ -318,18 +312,6 @@ NATIVE = (
                 "preview-atomic-plan-rollback",
                 "local_preview_postgres atomic_plan::rollback_late_insert",
                 databases=(("PREVIEW_PLAN_ROLLBACK", "preview_plan_rollback"),),
-                test_args="--exact",
-            ),
-            pg_test(
-                "preview-configured-scalar-restore",
-                "local_preview_postgres configured_placement::configured_placement_rollback_cas_and_claim_race",
-                databases=(("PREVIEW_PLACEMENT", "preview_scalar_placement"),),
-                test_args="--exact",
-            ),
-            pg_test(
-                "preview-configured-json-cut",
-                "local_preview_postgres configured_placement::configured_json_rechecks_cut_after_concurrent_completion",
-                databases=(("PREVIEW_JSON_PLACEMENT", "preview_json_placement"),),
                 test_args="--exact",
             ),
             pg_test(

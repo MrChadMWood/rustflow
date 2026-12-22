@@ -120,17 +120,15 @@ pub(super) fn project(
     }
     let pin = run.request.catalog_cut()?.ok_or(CommandError::Format)?;
     let cut = catalog::read_cut(tx, pin)?.ok_or(CommandError::Format)?;
-    let (invocation, placement) = catalog::catalog_root(&cut, &run.id)?;
+    let invocation = catalog::catalog_root(&cut, &run.id)?;
     let writes = scope.writes(deployment)?;
     if projected {
-        catalog::check_planned(tx, &invocation, &placement)?;
+        catalog::check_planned(tx, &invocation)?;
         if !write_scope::matches_declaration(tx, &invocation.id, Some(&writes))? {
             return Err(CommandError::Format);
         }
     } else {
-        SqliteTaskStore::prepare_scoped_sensor_submission(&invocation, &placement, &writes)?(
-            tx, deployment,
-        )?;
+        SqliteTaskStore::prepare_scoped_sensor_submission(&invocation, &writes)?(tx, deployment)?;
         if tx.execute(
             "UPDATE sensor_target_slice SET projected = 1
              WHERE (trigger_key, request_key) = (?1, ?2)",

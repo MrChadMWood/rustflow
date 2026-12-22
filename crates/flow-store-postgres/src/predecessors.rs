@@ -7,16 +7,8 @@ use flow_store::native_task::local_preview::{NAMESPACE, output_contract};
 impl PostgresTasks {
     /// Submit after already registered tasks in the same run and revision.
     /// The complete edge set is immutable, including on a submit replay.
-    pub fn submit_after(
-        &mut self,
-        invocation: &Invocation,
-        placement: Option<&TaskPlacement>,
-        tasks: &[String],
-    ) -> Result<(), Error> {
-        let bytes = placement
-            .map(TaskPlacement::encode_for_submit)
-            .transpose()?;
-        self.submit_bound(invocation, bytes.as_deref(), tasks, None, None, None)
+    pub fn submit_after(&mut self, invocation: &Invocation, tasks: &[String]) -> Result<(), Error> {
+        self.submit_bound(invocation, tasks, None, None, None)
     }
 }
 

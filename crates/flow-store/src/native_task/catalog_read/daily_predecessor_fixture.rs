@@ -80,7 +80,6 @@ impl Reservation {
         self.check_witnesses(tx, deployment, id)?;
         SqliteTaskStore::prepare_bound_submission(
             &self.consumer,
-            None,
             &[],
             Some(&self.writes),
             None,

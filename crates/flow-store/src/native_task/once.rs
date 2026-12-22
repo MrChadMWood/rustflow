@@ -58,7 +58,6 @@ impl SqliteTaskStore {
         }
         if &stored.invocation != invocation
             || stored.predecessors != keys
-            || stored.placement.is_some()
             || !write_scope::matches_declaration(&tx, id, Some(writes))?
         {
             return Err(Rejection::Conflict.into());
@@ -77,11 +76,10 @@ impl SqliteTaskStore {
         OnceAdmission::for_writes(writes).map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
             predecessors,
             Some(writes),
             None,
-            Some(placement::CompletionPin::Once { gated }),
+            Some(submission::CompletionPin::Once { gated }),
         )
     }
 

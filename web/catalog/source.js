@@ -302,21 +302,14 @@ async function ordinaryAncestry(run, root) {
     const passive = v != null && Object.hasOwn(v, "receipt_origin");
     const linked = v != null && Object.hasOwn(v, "parent");
     const inactiveLinked = v != null && Object.hasOwn(v, "inactive_linked");
-    const inactivePlaced = v != null && Object.hasOwn(v, "inactive_placed_named");
     const retainedUpstream = v != null && Object.hasOwn(v, "retained_upstream");
     if (passive) fields.push("receipt_origin");
     if (linked) fields.push("parent");
     if (inactiveLinked) fields.push("inactive_linked");
-    if (inactivePlaced) fields.push("inactive_placed_named");
     if (retainedUpstream) fields.push("retained_upstream");
-    const placed = Array.isArray(v?.nodes)
-        && v.nodes.some(n => n != null && Object.hasOwn(n, "placement_revision"));
-    const nodeFields = ["task", "attempt", "commit", "outcome", "control_only"];
-    if (placed) nodeFields.push("placement_revision");
-    const node = n => shape(n, ...nodeFields)
+    const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
         && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
-        && list(n.control_only, 64, nativeKey)
-        && (!placed || (positiveI64(n.placement_revision) && n.commit === `local:${n.attempt}`));
+        && list(n.control_only, 64, nativeKey);
     const edge = e => (shape(e, "consumer", "input", "upstream")
         || shape(e, "consumer", "input", "upstream", "upstream_slot"))
         && Object.values(e).every(nativeKey);
@@ -331,8 +324,7 @@ async function ordinaryAncestry(run, root) {
         && Array.isArray(run.attempts)
         && (!retainedUpstream || (linked && v.parent?.capture && !inactiveLinked
             && v.retained_upstream?.root?.path !== `generations/${root.generation}/root.json`))
-        && (!inactiveLinked || (linked && v.inactive_linked === true))
-        && (!inactivePlaced || (placed && !linked && !passive && v.inactive_placed_named === true)))) return false;
+        && (!inactiveLinked || (linked && v.inactive_linked === true)))) return false;
     if (linked) {
         if (passive || !v.parent || typeof v.parent !== "object") return false;
         return Object.hasOwn(v.parent, "capture")
@@ -342,7 +334,6 @@ async function ordinaryAncestry(run, root) {
     if (!(list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task))) return false;
     const named = v.edges.some(e => Object.hasOwn(e, "upstream_slot"));
-    if (placed && (!named || passive)) return false;
     if (passive && !(named && shape(v.receipt_origin, "namespace", "incarnation")
         && v.receipt_origin.namespace === native.workspace && nativeKey(v.receipt_origin.incarnation)
         && v.receipt_origin.incarnation !== native.incarnation)) return false;

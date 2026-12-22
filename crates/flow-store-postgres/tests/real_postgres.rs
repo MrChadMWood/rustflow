@@ -423,7 +423,7 @@ fn races_recovery_and_replay_on_postgres() {
     replacement_client.submit(&parent).unwrap();
     for (task, predecessor) in [(&blocked, &held), (&child, &parent)] {
         replacement_client
-            .submit_after(task, None, std::slice::from_ref(&predecessor.id.task))
+            .submit_after(task, std::slice::from_ref(&predecessor.id.task))
             .unwrap();
     }
     let parent_claim = replacement_client

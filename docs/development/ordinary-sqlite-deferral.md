@@ -92,7 +92,7 @@ explicitly committed checkpoint" as the checkpoint-continuation recovery
   without a classified failure, and the plan to have no retry or cutoff.
 - On SQLite the root is identified either by `placed_deferral_root`
   (configured placement) or, for an unconfigured scalar plan, by the
-  immutable singleton `unplaced_reentry_root` (format 106). The unplaced row
+  immutable singleton `reentry_root` (format 106). The unplaced row
   is written only at fresh submission by `submit_local_preview_reentry_plan`,
   and its insert trigger requires a fresh, ready, unplaced, retry-safe root
   without predecessors, retry or cutoff, no other RetrySafe task, and no

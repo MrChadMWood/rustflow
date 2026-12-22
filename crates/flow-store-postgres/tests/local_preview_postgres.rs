@@ -94,8 +94,6 @@ fn refuse_loss_policy_edit(admin: &mut Client, name: &str, retry_safe: bool) {
     assert_ne!(retained, retry_safe);
 }
 
-mod configured_placement;
-
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "probe for the installed live-source fixture, after activating the restored target"]
@@ -1508,8 +1506,8 @@ fn local_preview_exact_reopen_and_retained_evidence() {
     for invocation in [&root, &fail, &lost] {
         call(first.submit(invocation));
     }
-    call(first.submit_after(&dependent, None, std::slice::from_ref(&root.id.task)));
-    call(first.submit_after(&blocked, None, std::slice::from_ref(&fail.id.task)));
+    call(first.submit_after(&dependent, std::slice::from_ref(&root.id.task)));
+    call(first.submit_after(&blocked, std::slice::from_ref(&fail.id.task)));
     let mut read = connect(url);
     read.batch_execute("SET default_transaction_read_only = on")
         .unwrap();
@@ -1857,63 +1855,10 @@ mod atomic_plan {
             store.submit_local_preview_plan(&plan),
             Err(Error::Rejected(Rejection::Inactive))
         ));
-        let policy = flow_store_postgres::PolicySnapshot {
-            tasks: plan
-                .iter()
-                .map(|task| task.invocation.id.task.clone())
-                .collect(),
-            ..Default::default()
-        }
-        .encode_for_activation()
-        .unwrap();
         admin
             .batch_execute("UPDATE flow_native_v1.deployment SET active = true")
             .unwrap();
-        admin
-            .execute(
-                "INSERT INTO flow_native_v1.placement_policy VALUES (1, $1)",
-                &[&policy],
-            )
-            .unwrap();
-        // A revision without the installed marker is an invalid preview head.
-        admin
-            .batch_execute("UPDATE flow_native_v1.placement_head SET revision = 1")
-            .unwrap();
-        assert!(matches!(
-            store.submit_local_preview_plan(&plan),
-            Err(Error::Invariant)
-        ));
-        // A valid installed placement head also excludes ordinary submission.
-        admin
-            .batch_execute("UPDATE flow_native_v1.placement_head SET installed_preview = true")
-            .unwrap();
-        assert!(matches!(
-            store.submit_local_preview_plan(&plan),
-            Err(Error::Rejected(Rejection::Conflict))
-        ));
         let reader = call(PostgresTasks::open_local_preview(connect(&url)));
-        assert!(
-            admin
-                .query_one(
-                    "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation)
-                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker)
-                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt)
-                    AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head
-                                WHERE singleton AND installed_preview AND revision=1)
-                    AND (SELECT count(*) FROM flow_native_v1.placement_policy)=1
-                    AND EXISTS (SELECT 1 FROM flow_native_v1.placement_policy
-                                WHERE revision=1 AND snapshot=$1)",
-                    &[&policy],
-                )
-                .unwrap()
-                .get::<_, bool>(0)
-        );
-        admin
-            .batch_execute(
-                "UPDATE flow_native_v1.placement_head SET revision = NULL, installed_preview = false;
-             DELETE FROM flow_native_v1.placement_policy",
-            )
-            .unwrap();
         assert_empty(&reader, &mut admin);
 
         // A fixture-only trigger proves that a preceding row was inserted and
@@ -2161,7 +2106,7 @@ fn local_preview_named_cancellation_arbitrates_and_reopens() {
         call(worker_store.submit(item));
     }
     for item in [&blocked, &child] {
-        call(worker_store.submit_after(item, None, std::slice::from_ref(&queued.id.task)));
+        call(worker_store.submit_after(item, std::slice::from_ref(&queued.id.task)));
     }
 
     for name in ["absent", "queue", "Queued"] {
@@ -2360,7 +2305,7 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
     call(first.submit_preview_retry(&child, std::slice::from_ref(&target.id.task), None));
     call(first.submit_preview_retry(&target, dependencies, policy));
     assert!(matches!(
-        first.submit_after(&target, None, dependencies),
+        first.submit_after(&target, dependencies),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
@@ -2960,7 +2905,7 @@ fn local_preview_run_cancellation_keeps_each_task_winner() {
     let root = task("root");
     let child = task("child");
     call(worker_store.submit(&root));
-    call(worker_store.submit_after(&child, None, std::slice::from_ref(&root.id.task)));
+    call(worker_store.submit_after(&child, std::slice::from_ref(&root.id.task)));
     {
         let mut read = connect(&url);
         assert!(
@@ -2992,9 +2937,9 @@ fn local_preview_run_cancellation_keeps_each_task_winner() {
         let child = task("child");
         let other = task("other");
         call(worker_store.submit(&done));
-        call(worker_store.submit_after(&target, None, std::slice::from_ref(&done.id.task)));
-        call(worker_store.submit_after(&child, None, std::slice::from_ref(&target.id.task)));
-        call(worker_store.submit_after(&other, None, std::slice::from_ref(&done.id.task)));
+        call(worker_store.submit_after(&target, std::slice::from_ref(&done.id.task)));
+        call(worker_store.submit_after(&child, std::slice::from_ref(&target.id.task)));
+        call(worker_store.submit_after(&other, std::slice::from_ref(&done.id.task)));
         let admitted = call(worker_store.claim(&done.id, &worker, 60_000)).unwrap();
         succeed(&mut worker_store, admitted, ReturnValue::Null);
         let admitted = call(worker_store.claim(&target.id, &worker, 60_000)).unwrap();

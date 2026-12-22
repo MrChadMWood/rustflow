@@ -93,9 +93,9 @@ pub(super) fn claim_with<'pool, 'plan>(
             drop(in_flight.local.take());
             return Ok(None);
         }
-        // The synchronous store returns a domain/placement refusal without
-        // committing the claim. Other errors provide no such evidence here.
-        Err(error @ (PgError::Rejected(_) | PgError::PlacementDenied(_))) => {
+        // The synchronous store returns a refusal without committing the
+        // claim. Other errors provide no such evidence here.
+        Err(error @ PgError::Rejected(_)) => {
             drop(in_flight.local.take());
             return Err(ClaimFailure::Rejected(error));
         }

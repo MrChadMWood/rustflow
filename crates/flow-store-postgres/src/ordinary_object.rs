@@ -4,9 +4,7 @@ use super::*;
 use flow_model::{
     identity::blob_digest,
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
-    preview_submission::{
-        PreviewSubmission, TerminalRules, validate_checkpoint_preview_plan, validate_preview_plan,
-    },
+    preview_submission::{PreviewSubmission, TerminalRules, validate_preview_plan},
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::OrdinaryInputBindings;
@@ -17,7 +15,7 @@ const MAX_PLAN_BYTES: usize = 65_536;
 // A separate, explicitly admitted PostgreSQL route. The original shared S3
 // encoding is the unprefixed canonical ObjectPlan and remains unchanged.
 const LOCAL_PLAN_TAG: &[u8] = b"rustflow/pg-local-json/v1\0";
-// The same runner-managed routes (placement, retry, codecs, input pins) with
+// The same runner-managed routes (retry, codecs, input pins) with
 // accepted bytes in a deployment-configured versioned S3 bucket. Each accepted
 // reference pins the exact provider version.
 const CONFIGURED_S3_PLAN_TAG: &[u8] = b"rustflow/pg-configured-s3/v1\0";
@@ -43,7 +41,7 @@ enum Storage {
 
 /// Where the trusted installed runner keeps accepted managed-object bytes.
 /// The choice is pinned in the retained plan and its output contract; a
-/// resume, placement replacement or acceptance with the other storage is
+/// resume or acceptance with the other storage is
 /// refused rather than reinterpreted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ManagedObjectStorage {
@@ -66,7 +64,6 @@ impl From<ManagedObjectStorage> for Storage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlanRoute {
     Ordinary,
-    Placed,
     Linked,
 }
 
@@ -220,7 +217,7 @@ impl PostgresTasks {
 
     /// Install a fresh ordinary graph with immutable output codec pins. Tasks
     /// absent from the map must return inline scalars; the others require an
-    /// exact versioned S3 return through `complete_s3_bundle`. No placement,
+    /// exact versioned S3 return through `complete_s3_bundle`. No
     /// retry, restore, private CAS, or linked revisions on this route.
     pub fn submit_shared_object_plan(
         &mut self,
@@ -305,8 +302,6 @@ pub(super) struct ObjectPlanPins<'a, 'plan> {
     digest: String,
     bytes: Vec<u8>,
     storage: Storage,
-    /// The placed object-input checkpoint consumer, if the graph has one.
-    checkpoint: Option<&'a InvocationId>,
 }
 
 static NO_RULES: TerminalRules = TerminalRules::new();
@@ -364,79 +359,6 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         )
     }
 
-    pub(super) fn placed_local_json(
-        deployment: &'a Deployment,
-        tasks: &'a [PreviewSubmission<'plan>],
-        objects: &ObjectPlan,
-        storage: ManagedObjectStorage,
-    ) -> Result<Self, Error> {
-        Self::validate_for(
-            deployment,
-            tasks,
-            objects,
-            &NO_DEADLINES,
-            storage.into(),
-            PlanRoute::Placed,
-        )
-    }
-
-    /// A placed local-CAS graph whose scalar-output consumer of managed
-    /// objects is the authored checkpoint root. Its `RetrySafe` declaration
-    /// authorizes only re-entry from the committed checkpoint.
-    pub(super) fn placed_local_checkpoint(
-        deployment: &'a Deployment,
-        tasks: &'a [PreviewSubmission<'plan>],
-        objects: &ObjectPlan,
-        storage: ManagedObjectStorage,
-        root: &'a InvocationId,
-    ) -> Result<Self, Error> {
-        validate(storage == ManagedObjectStorage::LocalCas)?;
-        let (digest, bytes) = validate_request(
-            deployment,
-            tasks,
-            objects,
-            &NO_DEADLINES,
-            Storage::LocalCas,
-            PlanRoute::Placed,
-            Some(root),
-        )?;
-        Ok(Self {
-            deployment,
-            tasks,
-            deadlines: &NO_DEADLINES,
-            rules: &NO_RULES,
-            digest,
-            bytes,
-            storage: Storage::LocalCas,
-            checkpoint: Some(root),
-        })
-    }
-
-    pub(super) fn checkpoint_root(&self) -> Option<&'a InvocationId> {
-        self.checkpoint
-    }
-
-    /// Validate a placed local graph before a dedicated database exists.
-    pub(super) fn validate_placed_local(
-        tasks: &[PreviewSubmission<'_>],
-        objects: &ObjectPlan,
-    ) -> Result<(), Error> {
-        let deployment = Deployment {
-            namespace: NAMESPACE.into(),
-            incarnation: String::new(),
-        };
-        validate_request(
-            &deployment,
-            tasks,
-            objects,
-            &NO_DEADLINES,
-            Storage::LocalCas,
-            PlanRoute::Placed,
-            None,
-        )
-        .map(drop)
-    }
-
     /// The manifest retains the full source codec plan, even for omitted
     /// invocations. The caller must have verified the exact link first.
     pub(super) fn linked_local_json(
@@ -479,7 +401,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         route: PlanRoute,
     ) -> Result<Self, Error> {
         let (digest, bytes) =
-            validate_request(deployment, tasks, objects, deadlines, storage, route, None)?;
+            validate_request(deployment, tasks, objects, deadlines, storage, route)?;
         Ok(Self {
             deployment,
             tasks,
@@ -488,7 +410,6 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             digest,
             bytes,
             storage,
-            checkpoint: None,
         })
     }
 
@@ -519,9 +440,6 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         tx: &mut impl TransactionSql,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        if placement::read_head(tx)?.is_some() {
-            return Err(Rejection::Conflict.into());
-        }
         let plan = self.read_retained(tx)?;
         if plan.runner_managed() {
             local_preview::ordinary_inputs::verify(tx, self.deployment, Some(&plan), inputs)?;
@@ -542,7 +460,6 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
                 task.invocation,
                 task.predecessors,
                 task.retry,
-                None,
                 self.deadlines.get(&task.invocation.id.task).copied(),
             )?;
         }
@@ -551,25 +468,17 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
 
     pub(super) fn install(self, tx: &mut impl TransactionSql) -> Result<(), Error> {
         local_preview::prepare_fresh_plan(tx, self.deployment)?;
-        if placement::lock_head(tx, false)?.is_some() || local_preview::has_link(tx)? || exists(tx)?
-        {
+        if local_preview::has_link(tx)? || exists(tx)? {
             return Err(Rejection::Conflict.into());
         }
-        self.insert(tx, &BTreeMap::new())?;
+        self.insert(tx)?;
         local_preview::insert_terminal_rules(tx, &self.tasks[0].invocation.id.revision, self.rules)
     }
 
-    pub(super) fn insert(
-        &self,
-        tx: &mut impl TransactionSql,
-        bindings: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<(), Error> {
-        local_preview::insert_plan_with(tx, self.tasks, bindings, |task| match task.retry {
-            _ if self.checkpoint == Some(&task.invocation.id) => {
-                placement::CompletionPin::PreviewDeferral(None)
-            }
-            Some(retry) => placement::CompletionPin::PreviewRetry(Some(retry)),
-            None => placement::CompletionPin::PreviewCutoff(
+    pub(super) fn insert(&self, tx: &mut impl TransactionSql) -> Result<(), Error> {
+        local_preview::insert_plan_with(tx, self.tasks, |task| match task.retry {
+            Some(retry) => submission::CompletionPin::PreviewRetry(Some(retry)),
+            None => submission::CompletionPin::PreviewCutoff(
                 self.deadlines.get(&task.invocation.id.task).copied(),
             ),
         })?;
@@ -592,44 +501,20 @@ fn validate_request(
     deadlines: &BTreeMap<String, i64>,
     storage: Storage,
     route: PlanRoute,
-    checkpoint: Option<&InvocationId>,
 ) -> Result<(String, Vec<u8>), Error> {
-    match checkpoint {
-        None => validate_preview_plan(tasks)?,
-        Some(root) => {
-            validate_checkpoint_preview_plan(tasks, root)?;
-            // The placed local-CAS consumer of managed objects: a scalar
-            // output, no classified retry or cutoff, and at least one
-            // predecessor that hands it a managed object.
-            validate(
-                storage == Storage::LocalCas
-                    && route == PlanRoute::Placed
-                    && deadlines.is_empty()
-                    && !objects.outputs.contains_key(&root.task)
-                    && tasks.iter().any(|task| {
-                        task.invocation.id == *root
-                            && task.retry.is_none()
-                            && task
-                                .predecessors
-                                .iter()
-                                .any(|name| objects.outputs.contains_key(name))
-                    }),
-            )?;
-        }
-    }
+    validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
-    // Linked local routes keep built-in JSON. A fresh local graph, configured
-    // (shared or owned) or not, also accepts trusted pickle and packaged
-    // custom codecs: the exact codec pins and the trusted runner's origin
-    // pins are verified with the same local CAS acceptance on either route.
-    // Runner-managed cutoffs belong to the fresh unconfigured route only.
+    // Linked local routes keep built-in JSON. A fresh local graph also
+    // accepts trusted pickle and packaged custom codecs: the exact codec pins
+    // and the trusted runner's origin pins are verified with the same local
+    // CAS acceptance. Runner-managed cutoffs belong to the fresh route only.
     validate(
         storage == Storage::SharedS3
             || ((deadlines.is_empty() || route == PlanRoute::Ordinary)
                 && (route != PlanRoute::Linked || local_codecs(objects))),
     )?;
     // Linked revisions read the original local CAS; configured S3 graphs
-    // support fresh run, exact resume and placement, not linked execution.
+    // support fresh run and exact resume, not linked execution.
     validate(!(storage == Storage::ConfiguredS3 && route == PlanRoute::Linked))?;
     let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_PLAN_BYTES)?;
@@ -637,12 +522,11 @@ fn validate_request(
     validate(tasks.iter().all(|task| {
         task.invocation.id.run == RUN
             && task.invocation.output_contract == digest
-            && task.retry.is_none_or(|policy| match route {
-                // The unconfigured runner-managed route (local CAS or a
-                // configured versioned bucket) pins the bounded budget and
-                // backoff, as the unconfigured scalar route does.
+            && task.retry.is_none_or(|_| match route {
+                // The runner-managed route (local CAS or a configured
+                // versioned bucket) pins the bounded budget and backoff, as
+                // the scalar route does.
                 PlanRoute::Ordinary => storage.runner_managed(),
-                PlanRoute::Placed => storage.runner_managed() && !policy.is_extended(),
                 // A linked revision keeps its source's exact policy on the
                 // unconfigured local CAS route.
                 PlanRoute::Linked => storage == Storage::LocalCas,
@@ -694,8 +578,8 @@ fn plan_digest(objects: &ObjectPlan, storage: Storage, canonical: &[u8]) -> Stri
 }
 
 impl Storage {
-    /// Routes owned by the trusted installed runner (placement, one retry,
-    /// trusted codecs, ordinary input pins), whatever holds the bytes.
+    /// Routes owned by the trusted installed runner (retry, trusted codecs,
+    /// ordinary input pins), whatever holds the bytes.
     fn runner_managed(self) -> bool {
         matches!(self, Self::LocalCas | Self::ConfiguredS3)
     }
@@ -797,17 +681,10 @@ pub(super) fn read_for_namespace(
 pub(super) fn preview_json(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
-    placed: bool,
 ) -> Result<RetainedPlan, Error> {
     local_preview::require_preview(tx, deployment)?;
     let plan = read(tx, deployment)?.ok_or(Rejection::Conflict)?;
-    validate(
-        plan.runner_managed()
-            && placement::read_head_state(tx)?
-                .preview_revision()?
-                .is_some()
-                == placed,
-    )?;
+    validate(plan.runner_managed())?;
     Ok(plan)
 }
 
@@ -840,41 +717,15 @@ impl RetainedPlan {
         self.storage == Storage::ConfiguredS3
     }
 
-    /// Placed runner-managed graphs pin one fixed retry; an unconfigured
-    /// runner-managed graph (local CAS or configured versioned S3) pins the
-    /// bounded budget of the unconfigured route. The operator shared-S3
-    /// route takes none.
+    /// A runner-managed graph (local CAS or configured versioned S3) pins
+    /// the bounded retry budget. The operator shared-S3 route takes none.
     pub(super) fn allows_retry(&self) -> bool {
         self.runner_managed()
     }
 
-    /// `checkpoint` is the loss policy of the placed object-input checkpoint
-    /// root: its first segment, continuation and (under `RetrySafe`) two
-    /// re-entries from the same committed checkpoint.
-    pub(super) fn valid_attempt_history(
-        &self,
-        placed: bool,
-        retry: Option<RetryPolicy>,
-        epoch: i64,
-        checkpoint: Option<LossPolicy>,
-    ) -> bool {
-        if let Some(policy) = checkpoint {
-            return self.local_cas()
-                && placed
-                && retry.is_none()
-                && epoch
-                    <= if policy == LossPolicy::RetrySafe {
-                        4
-                    } else {
-                        2
-                    };
-        }
+    pub(super) fn valid_attempt_history(&self, retry: Option<RetryPolicy>, epoch: i64) -> bool {
         match retry {
-            Some(policy) => {
-                self.allows_retry()
-                    && (!placed || !policy.is_extended())
-                    && epoch <= i64::from(policy.max_retries) + 1
-            }
+            Some(policy) => self.allows_retry() && epoch <= i64::from(policy.max_retries) + 1,
             None => epoch <= 1,
         }
     }
@@ -945,23 +796,9 @@ impl RetainedPlan {
             || pins.definition != self.revision
             || pins.output_contract != self.digest
             || !locked.ordinary
-            || locked.placement.is_some()
-                != (self.runner_managed()
-                    && placement::read_head_state(tx)?
-                        .preview_revision()?
-                        .is_some())
-            || !self.valid_attempt_history(
-                locked.placement.is_some(),
-                locked.retry,
-                locked.epoch,
-                locked
-                    .checkpoint_v1
-                    .then_some(locked.invocation.loss_policy),
-            )
-            || (locked.invocation.loss_policy == LossPolicy::RetrySafe && !locked.checkpoint_v1)
-            || (self.runner_managed()
-                && locked.deadline_at_ms.is_some()
-                && locked.placement.is_some())
+            || locked.checkpoint_v1
+            || !self.valid_attempt_history(locked.retry, locked.epoch)
+            || locked.invocation.loss_policy == LossPolicy::RetrySafe
             || locked.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !write_scope::matches_declaration(tx, &pins.id, None)?
         {
@@ -1139,8 +976,7 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::SharedS3,
-                PlanRoute::Ordinary,
-                None
+                PlanRoute::Ordinary
             )
             .is_ok()
         );
@@ -1162,13 +998,11 @@ mod tests {
                 &objects,
                 &BTreeMap::new(),
                 Storage::LocalCas,
-                PlanRoute::Ordinary,
-                None
+                PlanRoute::Ordinary
             )
             .is_ok()
         );
-        // A fresh unconfigured local CAS plan may pin cutoffs; a placed
-        // local route may not (runner-managed cutoffs are fresh-route only).
+        // A fresh local CAS plan may pin cutoffs.
         assert!(
             validate_request(
                 &deployment,
@@ -1176,22 +1010,9 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::LocalCas,
-                PlanRoute::Ordinary,
-                None
+                PlanRoute::Ordinary
             )
             .is_ok()
-        );
-        assert!(
-            validate_request(
-                &deployment,
-                &local_tasks,
-                &objects,
-                &exact,
-                Storage::LocalCas,
-                PlanRoute::Placed,
-                None
-            )
-            .is_err()
         );
         for invalid in [
             BTreeMap::from([("unknown".into(), 1)]),
@@ -1204,8 +1025,7 @@ mod tests {
                     &objects,
                     &invalid,
                     Storage::SharedS3,
-                    PlanRoute::Ordinary,
-                    None
+                    PlanRoute::Ordinary
                 ),
                 Err(Error::Rejected(Rejection::Invalid))
             ));
@@ -1218,14 +1038,12 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::SharedS3,
-                PlanRoute::Ordinary,
-                None
+                PlanRoute::Ordinary
             ),
             Err(Error::Rejected(Rejection::Invalid))
         ));
-        // Configured S3 storage has exactly the local route's retry rules
-        // (one fixed retry when placed, the bounded budget when not), and
-        // each storage accepts only its own pinned output contract. Linked
+        // Configured S3 storage has exactly the local route's retry rules,
+        // and each storage accepts only its own pinned output contract. Linked
         // revisions keep the source policy on local CAS.
         for (storage, other) in [
             (
@@ -1248,18 +1066,9 @@ mod tests {
                 retry: Some(RetryPolicy::fixed(1)),
             });
             tasks[1].retry = None;
-            assert!(
-                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_ok()
-            );
-            assert!(
-                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, other).is_err()
-            );
             assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_ok());
             assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, other).is_err());
             tasks[0].retry.as_mut().unwrap().max_retries = 2;
-            assert!(
-                ObjectPlanPins::placed_local_json(&deployment, &tasks, &objects, storage).is_err()
-            );
             assert!(ObjectPlanPins::local_json(&deployment, &tasks, &objects, storage).is_ok());
             // A linked revision keeps its source's exact policy, on local CAS only.
             assert_eq!(

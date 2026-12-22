@@ -56,7 +56,7 @@ impl PostgresTasks {
             // Use the ordinary submission path under the same active-deployment
             // lock. The same-run/revision check and self-edge refusal above the
             // insert make this singleton predecessor list canonical.
-            placement::submit_bound_in(tx, &bound, None, &[predecessor], None, None, None)?;
+            submission::submit_bound_in(tx, &bound, &[predecessor], None, None, None)?;
             Ok(true)
         })
     }

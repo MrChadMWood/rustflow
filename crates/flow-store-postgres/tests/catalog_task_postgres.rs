@@ -1,16 +1,13 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
     thread,
     time::{Duration, Instant},
 };
 
-use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
 use flow_model::native_task::{
     Completion, Deployment, LossPolicy, OutcomeStatus, Rejection, TaskCommands, trigger_run_id,
 };
 use flow_store_postgres::{
-    CatalogTaskCut, Error, PolicySnapshot, PostgresTasks, TaskPlacement, TriggerEvaluation,
-    TriggerRequest, TriggerRun,
+    CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation, TriggerRequest, TriggerRun,
 };
 use postgres::{Client, Config, NoTls};
 
@@ -129,16 +126,7 @@ fn exact_catalog_task_waits_then_replays_under_intent_lock() {
         Err(Error::Rejected(Rejection::Stale))
     ));
     assert!(store.ready(None, 10).unwrap().ready.is_empty());
-    let placement = TaskPlacement {
-        runtime: None,
-        task: pinned.task.clone(),
-        capabilities: BTreeSet::new(),
-    };
-    for submission in [
-        store.submit(&expected),
-        store.submit_placed(&expected, &placement),
-        store.submit_after(&expected, Some(&placement), &[]),
-    ] {
+    for submission in [store.submit(&expected), store.submit_after(&expected, &[])] {
         assert!(matches!(
             submission,
             Err(Error::Rejected(Rejection::Invalid))
@@ -250,62 +238,11 @@ fn exact_catalog_task_waits_then_replays_under_intent_lock() {
     assert_eq!(planning.join().unwrap().unwrap(), Some(expected.clone()));
     assert_eq!(replaying.join().unwrap().unwrap(), Some(expected.clone()));
 
-    // A mismatching persisted task cannot be adopted, replayed, or acknowledged.
-    let stored_placement: Vec<u8> = observer
-        .query_one(
-            "SELECT placement FROM flow_native_v1.invocation WHERE run = $1",
-            &[&run.id],
-        )
-        .unwrap()
-        .get(0);
-    assert_eq!(stored_placement, placement.encode_for_submit().unwrap());
-    let replace_placement = |client: &mut Client, bytes: Option<&[u8]>| {
-        assert_eq!(
-            client
-                .execute(
-                    "UPDATE flow_native_v1.invocation SET placement = $2 WHERE run = $1",
-                    &[&run.id, &bytes]
-                )
-                .unwrap(),
-            1
-        );
-    };
-    replace_placement(&mut admin, None);
-    assert!(matches!(
-        store.plan_catalog_trigger_task(&run),
-        Err(Error::Rejected(Rejection::Conflict))
-    ));
-    assert!(matches!(
-        store.acknowledge_trigger_request(&run),
-        Err(Error::Rejected(Rejection::Conflict))
-    ));
-    assert_eq!(store.pending_trigger_requests(10).unwrap(), pending);
-    replace_placement(&mut admin, Some(&stored_placement));
     store.acknowledge_trigger_request(&run).unwrap();
     store.acknowledge_trigger_request(&run).unwrap();
     assert!(store.pending_trigger_requests(10).unwrap().is_empty());
 
     let worker = store.register_worker("loader").unwrap();
-    store
-        .activate_placement(
-            None,
-            &PolicySnapshot {
-                tasks: BTreeSet::from([pinned.task.clone()]),
-                workers: BTreeMap::from([(
-                    worker.clone(),
-                    WorkerFacts {
-                        slot: "loader".into(),
-                        supported: BTreeSet::from([DefinitionRevision {
-                            task: pinned.task.clone(),
-                            revision: pinned.definition.clone(),
-                        }]),
-                        ..WorkerFacts::default()
-                    },
-                )]),
-                ..PolicySnapshot::default()
-            },
-        )
-        .unwrap();
     let admission = store.claim(&expected.id, &worker, 60_000).unwrap().unwrap();
     assert_eq!(admission.invocation, expected);
     assert!(admission.predecessors.is_empty());

@@ -595,7 +595,6 @@ class LocalCommands(unittest.TestCase):
             "--postgres and --artifact-root support built-in JSON v1 task objects.",
             help_text,
         )
-        self.assertNotIn("--placement", help_text)
         with (
             contextlib.redirect_stderr(io.StringIO()),
             patch("flow_sdk.local.subprocess.run") as native,

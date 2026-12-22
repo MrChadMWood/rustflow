@@ -1,8 +1,6 @@
-//! Re-entry of a placed or unplaced `RetrySafe` checkpoint root after a lost
-//! continuation.
+//! Re-entry of a `RetrySafe` checkpoint root after a lost continuation.
 #![cfg(target_os = "linux")]
 
-use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
 use flow_model::{
     identity::blob_digest,
     native_task::{
@@ -13,12 +11,11 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
-    CommandError, PolicySnapshot, SqliteTaskStore, TaskPlacement,
+    CommandError, SqliteTaskStore,
     local_preview::{NAMESPACE, RUN, TaskState, output_contract},
 };
 use rusqlite::Connection;
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
@@ -119,24 +116,16 @@ fn accepted(raw: &Connection, task: &str) -> i64 {
     .unwrap()
 }
 
-struct Placed {
+struct Fixture {
     store: SqliteTaskStore,
     worker: String,
     root: Invocation,
     child: Invocation,
 }
 
-/// A scalar checkpoint root with a dependent child on one slot: placed, or
-/// unconfigured with the root recorded durably when it declares RetrySafe.
-fn setup(db: &std::path::Path, root_policy: LossPolicy, placement: bool) -> Placed {
-    if placement {
-        placed(db, root_policy)
-    } else {
-        unplaced(db, root_policy)
-    }
-}
-
-fn unplaced(db: &std::path::Path, root_policy: LossPolicy) -> Placed {
+/// A scalar checkpoint root with a dependent child on one slot, recorded
+/// durably as the re-entry root when it declares RetrySafe.
+fn fixture(db: &std::path::Path, root_policy: LossPolicy) -> Fixture {
     let root = task("root", root_policy);
     let child = task("child", LossPolicy::Hold);
     let parents = [root.id.task.clone()];
@@ -161,69 +150,7 @@ fn unplaced(db: &std::path::Path, root_policy: LossPolicy) -> Placed {
         store.submit_local_preview_plan(&tasks).unwrap();
     }
     let worker = store.register_worker("slot").unwrap();
-    Placed {
-        store,
-        worker,
-        root,
-        child,
-    }
-}
-
-/// A placed scalar checkpoint root with a dependent child on one slot.
-fn placed(db: &std::path::Path, root_policy: LossPolicy) -> Placed {
-    let root = task("root", root_policy);
-    let child = task("child", LossPolicy::Hold);
-    let parents = [root.id.task.clone()];
-    let tasks = [
-        PreviewSubmission {
-            invocation: &root,
-            predecessors: &[],
-            retry: None,
-        },
-        PreviewSubmission {
-            invocation: &child,
-            predecessors: &parents,
-            retry: None,
-        },
-    ];
-    let names = [root.id.task.clone(), child.id.task.clone()];
-    let bindings = names
-        .iter()
-        .map(|name| {
-            (
-                name.clone(),
-                TaskPlacement {
-                    runtime: None,
-                    task: name.clone(),
-                    capabilities: BTreeSet::new(),
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let policy = PolicySnapshot {
-        tasks: names.iter().cloned().collect(),
-        workers: BTreeMap::from([(
-            "slot".to_owned(),
-            WorkerFacts {
-                slot: "slot".into(),
-                supported: names
-                    .iter()
-                    .map(|name| DefinitionRevision {
-                        task: name.clone(),
-                        revision: root.definition.clone(),
-                    })
-                    .collect(),
-                ..WorkerFacts::default()
-            },
-        )]),
-        ..PolicySnapshot::default()
-    };
-    let mut store = SqliteTaskStore::initialize(db, NAMESPACE).unwrap();
-    let (_, workers) = store
-        .configure_local_preview_deferral(&tasks, &bindings, None, &policy, &root.id)
-        .unwrap();
-    let worker = workers["slot"].clone();
-    Placed {
+    Fixture {
         store,
         worker,
         root,
@@ -241,30 +168,21 @@ fn root_state(store: &SqliteTaskStore, root: &InvocationId) -> TaskState {
         .state
 }
 
+/// The unconfigured scalar root re-enters its committed checkpoint.
 #[test]
-fn lost_continuation_reenters_the_committed_checkpoint_on_a_new_fence() {
-    reenters(true);
+fn lost_continuation_reenters_the_committed_checkpoint() {
+    reenters();
 }
 
-/// The unconfigured scalar root re-enters exactly like the placed one.
-#[test]
-fn unplaced_lost_continuation_reenters_the_committed_checkpoint() {
-    reenters(false);
-}
-
-fn reenters(placement: bool) {
-    let scratch = Scratch::new(if placement {
-        "reenter"
-    } else {
-        "reenter-unplaced"
-    });
+fn reenters() {
+    let scratch = Scratch::new("reenter");
     let db = scratch.db();
-    let Placed {
+    let Fixture {
         mut store,
         worker,
         root,
         child,
-    } = setup(&db, LossPolicy::RetrySafe, placement);
+    } = fixture(&db, LossPolicy::RetrySafe);
     let raw = Connection::open(&db).unwrap();
     let first = store
         .claim(&root.id, &worker, MAX_LEASE_MS)
@@ -389,28 +307,19 @@ fn reenters(placement: bool) {
 }
 
 #[test]
-fn reentry_is_bounded_and_never_covers_an_uncheckpointed_first_segment() {
-    bounded(true);
+fn reentry_is_bounded_and_holds_an_uncheckpointed_first_segment() {
+    bounded();
 }
 
-#[test]
-fn unplaced_reentry_is_bounded_and_holds_an_uncheckpointed_first_segment() {
-    bounded(false);
-}
-
-fn bounded(placement: bool) {
-    let scratch = Scratch::new(if placement {
-        "bounded"
-    } else {
-        "bounded-unplaced"
-    });
+fn bounded() {
+    let scratch = Scratch::new("bounded");
     let db = scratch.db();
-    let Placed {
+    let Fixture {
         mut store,
         worker,
         root,
         ..
-    } = setup(&db, LossPolicy::RetrySafe, placement);
+    } = fixture(&db, LossPolicy::RetrySafe);
     let raw = Connection::open(&db).unwrap();
     let first = store.claim(&root.id, &worker, 1).unwrap().unwrap();
     wait_until(&raw, first.lease_until_ms);
@@ -432,18 +341,14 @@ fn bounded(placement: bool) {
     );
     drop(store);
 
-    let scratch = Scratch::new(if placement {
-        "ceiling"
-    } else {
-        "ceiling-unplaced"
-    });
+    let scratch = Scratch::new("ceiling");
     let db = scratch.db();
-    let Placed {
+    let Fixture {
         mut store,
         worker,
         root,
         ..
-    } = setup(&db, LossPolicy::RetrySafe, placement);
+    } = fixture(&db, LossPolicy::RetrySafe);
     let raw = Connection::open(&db).unwrap();
     let first = store
         .claim(&root.id, &worker, MAX_LEASE_MS)
@@ -488,39 +393,7 @@ fn bounded(placement: bool) {
 }
 
 #[test]
-fn default_hold_and_unconfigured_roots_keep_holding_lost_continuations() {
-    // Without the declaration a lost continuation stays held.
-    let scratch = Scratch::new("hold");
-    let db = scratch.db();
-    let Placed {
-        mut store,
-        worker,
-        root,
-        ..
-    } = placed(&db, LossPolicy::Hold);
-    let raw = Connection::open(&db).unwrap();
-    let first = store
-        .claim(&root.id, &worker, MAX_LEASE_MS)
-        .unwrap()
-        .unwrap();
-    let ack = store
-        .defer_ordinary_preview(&first.fence, 1, CHECKPOINT)
-        .unwrap();
-    wait_until(&raw, ack.eligible_at_ms);
-    let (lost, _) = store
-        .claim_deferred_ordinary_preview(&root.id, &worker, 1)
-        .unwrap()
-        .unwrap();
-    wait_until(&raw, lost.lease_until_ms);
-    assert_eq!(store.recover_expired(&root.id).unwrap(), Recovery::Held);
-    assert!(
-        store
-            .claim_deferred_ordinary_preview(&root.id, &worker, MAX_LEASE_MS)
-            .unwrap()
-            .is_none()
-    );
-    drop(store);
-
+fn unconfigured_roots_cannot_checkpoint_and_reentry_scope_is_exact() {
     // An unconfigured RetrySafe task is an ordinary loss-recovery task and
     // cannot commit a checkpoint at all.
     let scratch = Scratch::new("unconfigured");
@@ -545,8 +418,8 @@ fn default_hold_and_unconfigured_roots_keep_holding_lost_continuations() {
     ));
     drop(store);
 
-    // The durable unplaced root is exactly one input-free RetrySafe root.
-    let scratch = Scratch::new("unplaced-scope");
+    // The durable re-entry root is exactly one input-free RetrySafe root.
+    let scratch = Scratch::new("reentry-scope");
     let db = scratch.db();
     let root = task("root", LossPolicy::RetrySafe);
     let held = task("root", LossPolicy::Hold);
@@ -585,64 +458,30 @@ fn default_hold_and_unconfigured_roots_keep_holding_lost_continuations() {
         .unwrap();
     assert_eq!(invocations, 0);
     drop(store);
-    // A recorded unplaced root keeps its graph unconfigured and scalar.
-    let scratch = Scratch::new("unplaced-recorded");
-    let Placed {
-        mut store,
-        root,
-        child,
-        ..
-    } = unplaced(&scratch.db(), LossPolicy::RetrySafe);
-    let names = [root.id.task.clone(), child.id.task.clone()];
+    // A recorded re-entry root keeps its graph unconfigured and scalar.
+    let scratch = Scratch::new("reentry-recorded");
+    let Fixture {
+        store, root, child, ..
+    } = fixture(&scratch.db(), LossPolicy::RetrySafe);
     let tasks = [submission(&root, &[]), submission(&child, &parents)];
-    let bindings = names
-        .iter()
-        .map(|name| {
-            (
-                name.clone(),
-                TaskPlacement {
-                    runtime: None,
-                    task: name.clone(),
-                    capabilities: BTreeSet::new(),
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    assert!(
-        store
-            .configure_local_preview_deferral(
-                &tasks,
-                &bindings,
-                None,
-                &PolicySnapshot::default(),
-                &root.id
-            )
-            .is_err()
-    );
     // Generic routes that cannot consume deferral refuse the recorded plan.
     assert!(store.verify_local_preview_plan(&tasks).is_err());
 }
 
 #[test]
 fn waiting_reentry_can_be_cancelled_before_dispatch() {
-    for placement in [true, false] {
-        cancelled(placement);
-    }
+    cancelled();
 }
 
-fn cancelled(placement: bool) {
-    let scratch = Scratch::new(if placement {
-        "cancel"
-    } else {
-        "cancel-unplaced"
-    });
+fn cancelled() {
+    let scratch = Scratch::new("cancel");
     let db = scratch.db();
-    let Placed {
+    let Fixture {
         mut store,
         worker,
         root,
         ..
-    } = setup(&db, LossPolicy::RetrySafe, placement);
+    } = fixture(&db, LossPolicy::RetrySafe);
     let raw = Connection::open(&db).unwrap();
     let first = store
         .claim(&root.id, &worker, MAX_LEASE_MS)
@@ -711,28 +550,19 @@ fn restore(
 /// incarnation; no lost or earlier fence regains authority.
 #[test]
 fn reentered_checkpoint_histories_restore_and_activate() {
-    restores(true);
+    restores();
 }
 
-#[test]
-fn unplaced_reentered_checkpoint_histories_restore_and_activate() {
-    restores(false);
-}
-
-fn restores(placement: bool) {
-    let scratch = Scratch::new(if placement {
-        "restore"
-    } else {
-        "restore-unplaced"
-    });
+fn restores() {
+    let scratch = Scratch::new("restore");
     // Settled after one expired continuation and an accepted re-entry.
     let source = scratch.0.join("settled.sqlite");
-    let Placed {
+    let Fixture {
         mut store,
         worker,
         root,
         child,
-    } = setup(&source, LossPolicy::RetrySafe, placement);
+    } = fixture(&source, LossPolicy::RetrySafe);
     let raw = Connection::open(&source).unwrap();
     let first = store
         .claim(&root.id, &worker, MAX_LEASE_MS)
@@ -795,12 +625,12 @@ fn restores(placement: bool) {
 
     // Waiting to re-enter after its first continuation was lost.
     let source = scratch.0.join("waiting.sqlite");
-    let Placed {
+    let Fixture {
         mut store,
         worker,
         root,
-        child,
-    } = setup(&source, LossPolicy::RetrySafe, placement);
+        ..
+    } = fixture(&source, LossPolicy::RetrySafe);
     let raw = Connection::open(&source).unwrap();
     let first = store
         .claim(&root.id, &worker, MAX_LEASE_MS)
@@ -842,11 +672,7 @@ fn restores(placement: bool) {
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     // A replacement cohort of the new incarnation re-enters exactly once.
-    let fresh = if placement {
-        fresh_cohort(&mut copy, &root, &child)
-    } else {
-        copy.register_worker("fresh").unwrap()
-    };
+    let fresh = copy.register_worker("fresh").unwrap();
     let (next, bytes) = copy
         .claim_deferred_ordinary_preview(&root.id, &fresh, MAX_LEASE_MS)
         .unwrap()
@@ -880,56 +706,4 @@ fn restores(placement: bool) {
         [(1, "deferred".into()), (2, "expired".into())]
     );
     assert_eq!(store.local_preview_recovery_status().unwrap(), (old, false));
-}
-
-fn fresh_cohort(copy: &mut SqliteTaskStore, root: &Invocation, child: &Invocation) -> String {
-    let names = [root.id.task.clone(), child.id.task.clone()];
-    let parents = [root.id.task.clone()];
-    let tasks = [
-        PreviewSubmission {
-            invocation: root,
-            predecessors: &[],
-            retry: None,
-        },
-        PreviewSubmission {
-            invocation: child,
-            predecessors: &parents,
-            retry: None,
-        },
-    ];
-    let bindings = names
-        .iter()
-        .map(|name| {
-            (
-                name.clone(),
-                TaskPlacement {
-                    runtime: None,
-                    task: name.clone(),
-                    capabilities: BTreeSet::new(),
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let policy = PolicySnapshot {
-        tasks: names.iter().cloned().collect(),
-        workers: BTreeMap::from([(
-            "fresh".to_owned(),
-            WorkerFacts {
-                slot: "fresh".into(),
-                supported: names
-                    .iter()
-                    .map(|name| DefinitionRevision {
-                        task: name.clone(),
-                        revision: root.definition.clone(),
-                    })
-                    .collect(),
-                ..WorkerFacts::default()
-            },
-        )]),
-        ..PolicySnapshot::default()
-    };
-    let (_, workers) = copy
-        .configure_local_preview_deferral(&tasks, &bindings, Some(1), &policy, &root.id)
-        .unwrap();
-    workers["fresh"].clone()
 }

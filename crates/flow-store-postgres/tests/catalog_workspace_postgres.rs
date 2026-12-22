@@ -88,10 +88,8 @@ fn workspace_source_reads_every_run_and_retained_predecessors_once() {
     let prepare = invocation("nightly", "prepare");
     let totals = invocation("nightly", "totals");
     store.submit(&raw).unwrap();
-    store.submit_after(&prepare, None, &["raw".into()]).unwrap();
-    store
-        .submit_after(&totals, None, &["prepare".into()])
-        .unwrap();
+    store.submit_after(&prepare, &["raw".into()]).unwrap();
+    store.submit_after(&totals, &["prepare".into()]).unwrap();
     for id in [&raw.id, &prepare.id, &totals.id] {
         run_task(&mut store, id, true);
     }

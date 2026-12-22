@@ -25,8 +25,7 @@ snapshot, without acquiring deployment or invocation row locks. It checks the
 marker and identity again, then the retained rows for the reserved
 `local-preview-v1` run: one revision, at most 100,000 tasks (the hard
 ceiling behind the configurable plan limit), required-success
-predecessors, the inline scalar output contract, hold-on-loss, and no
-placement or protected admission. The source-free read validates retained
+predecessors, the inline scalar output contract, hold-on-loss, and no protected admission. The source-free read validates retained
 identity and input digest pins, not the source or bytes behind the input digests.
 A successful receipt must match the retained attempt and carry the exact
 canonical null, Boolean, or signed 64-bit integer result bundle and digest.

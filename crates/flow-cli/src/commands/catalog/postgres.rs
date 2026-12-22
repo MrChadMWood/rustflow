@@ -120,8 +120,6 @@ struct AncestrySelection {
     receipt_origin_incarnation: Option<String>,
     #[serde(default)]
     inactive_linked: bool,
-    #[serde(default)]
-    inactive_placed_named: bool,
 }
 
 fn select_origin<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -134,12 +132,10 @@ impl AncestrySelection {
         match (
             self.receipt_origin_incarnation.as_deref(),
             self.inactive_linked,
-            self.inactive_placed_named,
         ) {
-            (None, false, false) => Ok(Active),
-            (None, true, false) => Ok(InactiveLinked(incarnation)),
-            (None, false, true) => Ok(InactivePlacedNamed(incarnation)),
-            (Some(origin), false, false) if valid_key(origin) && origin != incarnation => {
+            (None, false) => Ok(Active),
+            (None, true) => Ok(InactiveLinked(incarnation)),
+            (Some(origin), false) if valid_key(origin) && origin != incarnation => {
                 Ok(PassiveNamedCopy(origin))
             }
             _ => Err(SELECTION),

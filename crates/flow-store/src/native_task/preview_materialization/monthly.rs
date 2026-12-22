@@ -176,7 +176,6 @@ impl StagedMonthlyMaterialization {
         )?;
         if !pinned
             || stored.invocation != self.invocation
-            || stored.placement.is_some()
             || stored.predecessors != "[]"
             || stored.retry.is_some()
             || stored.deadline_at_ms.is_some()
@@ -317,11 +316,10 @@ impl SqliteTaskStore {
         require(matches!(self.schema, NativeSchema::Configured))?;
         let submit = Self::prepare_bound_submission(
             &plan.invocation,
-            None,
             &[],
             Some(&plan.writes),
             Some(&plan.canonical),
-            Some(placement::CompletionPin::MonthlyMaterialization),
+            Some(submission::CompletionPin::MonthlyMaterialization),
         )?;
         self.write(|tx, current| {
             executable_origin::require_deployment(current, expected)?;

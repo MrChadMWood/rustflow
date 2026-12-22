@@ -44,7 +44,6 @@ pub(super) fn late_route(tx: &mut impl TransactionSql, id: &InvocationId) -> Res
         && is_late_pin(&row.invocation.output_contract)
         && row.ordinary
         && row.retry.is_none()
-        && row.placement.is_none()
         && row.predecessors.is_empty()
         && write_scope::matches_declaration(tx, id, None)?
         && !tx
@@ -115,11 +114,10 @@ impl PostgresTasks {
             .map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
-            Some(placement::CompletionPin::Checked(contract)),
+            Some(submission::CompletionPin::Checked(contract)),
         )
     }
 
@@ -160,11 +158,10 @@ impl PostgresTasks {
             .map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
-            pin.map(placement::CompletionPin::Capture),
+            pin.map(submission::CompletionPin::Capture),
         )
     }
 
@@ -181,11 +178,10 @@ impl PostgresTasks {
         )?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             None,
             None,
-            Some(placement::CompletionPin::LateReported),
+            Some(submission::CompletionPin::LateReported),
         )
     }
 

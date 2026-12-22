@@ -368,7 +368,7 @@ def consumer(value):
         let view =
             flow_store_postgres::PostgresTasks::inspect_local_preview(&mut read_only).unwrap();
         assert_eq!(view.object_plan.as_ref(), Some(objects));
-        assert!(view.link.is_none() && view.placement_revision.is_none());
+        assert!(view.link.is_none());
         assert_snapshot(&view.tasks, objects, case);
         // Exact metadata replay without the object must not repeat storage I/O.
         let mut reopened = endpoint.open_worker(&claim.fence.deployment).unwrap();

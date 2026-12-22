@@ -30,7 +30,7 @@ pub const MAX_PLAN_TASKS: u32 = flow_model::preview_submission::MAX_PLAN_TASKS a
 /// Candidates examined by one readiness query. A poll holds at most one page;
 /// a sweep advances by the page cursor until it ends.
 pub const READY_PAGE: u32 = flow_model::native_task::MAX_DISCOVERY_PAGE;
-/// Task bound of the specialized preview routes (worker placement, named
+/// Task bound of the specialized preview routes (named
 /// returns, authored deferral, once-only scopes, keyed children, mapped
 /// windows and linked rerun selections). These routes read, stage or verify
 /// their whole graph per attempt and are not measured beyond this size.
@@ -185,11 +185,9 @@ pub(super) struct PreviewRoute {
     expected: Option<InvocationId>,
     binding: Option<(InvocationId, super::ordinary_deferral::Retained)>,
     authored_deferral: bool,
-    configured: Option<super::preview_placement::Installed>,
     control: bool,
     deadlines: bool,
     objects: Option<ordinary_object::RetainedPlan>,
-    object_checkpoint: bool,
     named_graph: bool,
     stock_named: Option<super::ordinary_inputs::StockNamed>,
     loss_recovery: bool,
@@ -240,7 +238,7 @@ impl SqliteTaskStore {
             TaskState::Deferred { eligible_at_ms } | TaskState::RetryWaiting { eligible_at_ms }
                 if bound =>
             {
-                eligible_at_ms <= at && super::ordinary_deferral::replacement_ready(&tx, expected)?
+                eligible_at_ms <= at
             }
             _ => false,
         };
@@ -343,13 +341,6 @@ impl SqliteTaskStore {
         })? {
             let passive = if ordinary_deferral::present(&tx)? {
                 Some(super::preview_recovery::read_checkpoint_history(
-                    &tx,
-                    &self.deployment,
-                )?)
-            } else if super::preview_placement::installed(&tx)?.is_some()
-                && super::named_returns::local_graph(&tx)?
-            {
-                Some(super::preview_recovery::read_inactive_placed_named_history(
                     &tx,
                     &self.deployment,
                 )?)
@@ -526,8 +517,7 @@ impl SqliteTaskStore {
                 )
             }
         };
-        let placed_root = super::ordinary_deferral::placed_root(tx)?;
-        // The durable root: placed, or an unplaced scalar RetrySafe root.
+        // The durable scalar RetrySafe root.
         let checkpoint_root = super::ordinary_deferral::checkpoint_root(tx)?;
         if checkpoint_root.as_ref().is_some_and(|root| {
             expected.is_some_and(|expected| expected != root)
@@ -537,14 +527,9 @@ impl SqliteTaskStore {
         }
         let expected = expected.or(checkpoint_root.as_ref()).cloned();
         let authored_deferral = expected.is_some() || binding.is_some();
-        let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
         let control = predecessors::control_graph(tx)?;
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
-        let object_checkpoint = placed_root.is_some()
-            && objects
-                .as_ref()
-                .is_some_and(|plan| plan.supports_placement());
         let named_graph = super::named_returns::local_graph(tx)?;
         let stock_named = if named_graph {
             super::ordinary_inputs::read_named(tx)?
@@ -552,14 +537,13 @@ impl SqliteTaskStore {
             None
         };
         let loss_recovery = loss_recovery_graph(tx)?;
-        // Asset tasks join only a fresh, unconfigured scalar or object graph.
+        // Asset tasks join only a fresh scalar or object graph.
         let asset_graph = super::ordinary_assets::present(tx)?;
         if asset_graph
             && (authored_deferral
                 || control
                 || deadlines
                 || loss_recovery
-                || configured.is_some()
                 || named_graph
                 || super::preview_once::graph(tx)?
                 || super::mapped_window_sink::present(tx)?
@@ -573,7 +557,6 @@ impl SqliteTaskStore {
                 || control
                 || deadlines
                 || loss_recovery
-                || configured.is_some()
                 || objects.is_some()
                 || named_graph
                 || super::preview_rerun_target::read_link(tx)?.is_some()
@@ -584,7 +567,6 @@ impl SqliteTaskStore {
         if loss_recovery
             && (authored_deferral
                 || control
-                || configured.is_some()
                 || objects.is_some()
                 || named_graph
                 || !super::preview_retry::unconfigured_route(tx)?)
@@ -593,8 +575,7 @@ impl SqliteTaskStore {
         }
         if authored_deferral
             && (control
-                || configured.is_some() != placed_root.is_some()
-                || (objects.is_some() && !object_checkpoint)
+                || objects.is_some()
                 || named_graph
                 || super::preview_rerun_target::read_link(tx)?.is_some())
         {
@@ -602,40 +583,36 @@ impl SqliteTaskStore {
         }
         if named_graph
             && (objects.is_some()
-                || (configured.is_some() && stock_named.is_none())
                 || control
                 || deadlines
                 || super::preview_rerun_target::read_link(tx)?.is_some())
         {
             return Err(CommandError::Format);
         }
-        // Joins and cutoffs share only a fresh unconfigured object graph,
-        // where they may also share one plan; scalar plans keep them apart.
-        if objects.as_ref().is_some_and(|plan| {
-            ((control || deadlines) && (plan.linked || configured.is_some()))
-                || (configured.is_some() && !plan.supports_placement())
-        }) {
+        // Joins and cutoffs share only a fresh object graph, where they may
+        // also share one plan; scalar plans keep them apart.
+        if objects
+            .as_ref()
+            .is_some_and(|plan| (control || deadlines) && plan.linked)
+        {
             return Err(CommandError::Format);
         }
         if deadlines
             && ((control && objects.is_none())
-                || configured.is_some()
                 || super::preview_rerun_target::read_link(tx)?.is_some())
         {
             return Err(CommandError::Format);
         }
-        if checkpoint_root != placed_root && (configured.is_some() || objects.is_some()) {
+        if checkpoint_root.is_some() && objects.is_some() {
             return Err(CommandError::Format);
         }
         Ok(PreviewRoute {
             expected,
             binding,
             authored_deferral,
-            configured,
             control,
             deadlines,
             objects,
-            object_checkpoint,
             named_graph,
             stock_named,
             loss_recovery,
@@ -652,11 +629,9 @@ impl SqliteTaskStore {
             expected,
             binding,
             authored_deferral,
-            configured,
             control,
             deadlines,
             objects,
-            object_checkpoint,
             named_graph,
             stock_named,
             loss_recovery,
@@ -679,20 +654,16 @@ impl SqliteTaskStore {
                             WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
                         NOT EXISTS (SELECT 1 FROM write_reservation w
                             WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)))))
-                        OR (coalesce(substr(i.required_outputs, 1, ?6) = ?7, 0)
+                        OR (coalesce(substr(i.required_outputs, 1, ?5) = ?6, 0)
                             AND i.once_only = 0 AND i.scope_count > 0)) AND
-                        (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
-                        t.dispatch_gate IS NULL AND
-                        NOT EXISTS (SELECT 1 FROM attempt x WHERE
-                            (x.run, x.revision, x.task) = (i.run, i.revision, i.task)
-                            AND (x.placement_revision IS NOT NULL) != ?4),
+                        i.gated_dispatch = 0 AND t.dispatch_gate IS NULL,
                         i.epoch, i.retry_delay_ms, i.retry_max, i.retry_exponential, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
-                        i.output_contract = ?3, i.placement, j.rule,
+                        i.output_contract = ?3, j.rule,
                         (i.once_only = 0 OR (i.scope_count > 0 AND i.retry_delay_ms IS NULL))
                             AND (i.required_outputs IS NULL
-                                OR coalesce(substr(i.required_outputs, 1, ?6) = ?7, 0))
+                                OR coalesce(substr(i.required_outputs, 1, ?5) = ?6, 0))
                             AND i.capture_contract IS NULL
                             AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
                             AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
@@ -701,12 +672,12 @@ impl SqliteTaskStore {
                         a.bundle IS NOT NULL,
                         a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL,
                         i.named_only, i.named_returns IS NOT NULL, i.retry_safe, i.origin_required,
-                        coalesce(substr(i.required_outputs, 1, ?6) = ?7, 0)
+                        coalesce(substr(i.required_outputs, 1, ?5) = ?6, 0)
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
                  LEFT JOIN preview_all_done j USING (run, revision, task)
-                 WHERE i.run <> ?5
+                 WHERE i.run <> ?4
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
             let mut rows = stmt.query(params![
@@ -717,7 +688,6 @@ impl SqliteTaskStore {
                 objects
                     .as_ref()
                     .map_or(artifact_contract.as_str(), |plan| plan.digest.as_str()),
-                configured.is_some(),
                 super::preview_once::REPEAT_RUN,
                 super::ordinary_assets::PIN_PREFIX.len() as i64,
                 super::ordinary_assets::PIN_PREFIX,
@@ -748,14 +718,14 @@ impl SqliteTaskStore {
                 {
                     return Err(CommandError::Format);
                 }
-                let named = row.get::<_, bool>(24)?;
-                if named != row.get::<_, bool>(25)? || (named && !named_graph) {
+                let named = row.get::<_, bool>(23)?;
+                if named != row.get::<_, bool>(24)? || (named && !named_graph) {
                     return Err(CommandError::Format);
                 }
                 if named {
                     super::named_returns::read_contract(tx, &id)?.ok_or(CommandError::Format)?;
                 }
-                let asset = row.get::<_, bool>(28)?;
+                let asset = row.get::<_, bool>(27)?;
                 let mut asset_contract = if asset {
                     Some(super::ordinary_assets::read(tx, &id)?.ok_or(CommandError::Format)?)
                 } else {
@@ -763,45 +733,28 @@ impl SqliteTaskStore {
                 };
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
-                let retry_safe: bool = row.get(26)?;
+                let retry_safe: bool = row.get(25)?;
                 // Only the durable checkpoint root may re-enter after loss.
                 let reentry = retry_safe && checkpoint_root.as_ref() == Some(&id);
                 if (retry_safe
                     && !reentry
                     && (!loss_recovery
                         || retry.is_some()
-                        || row.get::<_, Option<i64>>(21)?.is_some()))
+                        || row.get::<_, Option<i64>>(20)?.is_some()))
                     || (loss_recovery
-                        && (artifacts || !row.get::<_, bool>(20)? || row.get::<_, bool>(27)?))
+                        && (artifacts || !row.get::<_, bool>(19)? || row.get::<_, bool>(26)?))
                 {
                     return Err(CommandError::Format);
                 }
                 if let Some(plan) = &objects
-                    && (plan.revision != id.revision || !row.get::<_, bool>(20)?)
+                    && (plan.revision != id.revision || !row.get::<_, bool>(19)?)
                 {
                     return Err(CommandError::Format);
                 }
                 if (control || deadlines || retry.is_some_and(|policy| policy.is_extended()))
-                    && (artifacts || !row.get::<_, bool>(20)?)
+                    && (artifacts || !row.get::<_, bool>(19)?)
                 {
                     return Err(CommandError::Format);
-                }
-                if let Some(installed) = &configured {
-                    if artifacts || id.revision != installed.graph_revision || control || deadlines
-                    {
-                        return Err(CommandError::Format);
-                    }
-                    let bytes: Vec<u8> = row.get(18)?;
-                    let binding: TaskPlacement =
-                        serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
-                    if binding.task != id.task
-                        || binding
-                            .encode_for_submit()
-                            .map_err(|_| CommandError::Format)?
-                            != bytes
-                    {
-                        return Err(CommandError::Format);
-                    }
                 }
                 // Asset tasks pin their own contract outside the shared mode.
                 if !asset && *artifact_mode.get_or_insert(artifacts) != artifacts {
@@ -814,7 +767,7 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 let terminal_rule = row
-                    .get::<_, Option<i32>>(19)?
+                    .get::<_, Option<i32>>(18)?
                     .map(|code| TerminalRule::from_code(code).ok_or(CommandError::Format))
                     .transpose()?;
                 if named_graph
@@ -824,7 +777,7 @@ impl SqliteTaskStore {
                         predecessors.len() != 1 || artifacts
                     }) || retry.is_some()
                         || terminal_rule.is_some()
-                        || !row.get::<_, bool>(20)?)
+                        || !row.get::<_, bool>(19)?)
                 {
                     return Err(CommandError::Format);
                 }
@@ -847,10 +800,8 @@ impl SqliteTaskStore {
                                 + i64::from(deferred))
                     || (authored_deferral
                         && (artifacts
-                            || !row.get::<_, bool>(20)?
-                            || (!object_checkpoint
-                                && (deferred || expected == Some(&id))
-                                && !predecessors.is_empty())
+                            || !row.get::<_, bool>(19)?
+                            || ((deferred || expected == Some(&id)) && !predecessors.is_empty())
                             || super::executable_origin::guarded(tx, &id)?
                             || tx.query_row(
                                 "SELECT EXISTS (SELECT 1 FROM attempt
@@ -876,7 +827,7 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 let eligible_at: Option<i64> = row.get(14)?;
-                let deadline_at_ms: Option<i64> = row.get(21)?;
+                let deadline_at_ms: Option<i64> = row.get(20)?;
                 let expired = deadline_at_ms.filter(|deadline| *deadline <= at);
                 let pending = || {
                     expired.map_or(TaskState::Queued, |deadline_at_ms| {
@@ -885,7 +836,7 @@ impl SqliteTaskStore {
                 };
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
                     ("ready", None, None, None) if epoch == 0 => pending(),
-                    // A lost continuation of the placed RetrySafe root: the
+                    // A lost continuation of the RetrySafe root: the
                     // next segment re-enters the same committed checkpoint.
                     ("ready", Some("expired"), None, None) if reentry && deferred => expired
                         .map_or(
@@ -946,7 +897,7 @@ impl SqliteTaskStore {
                         let receipt = lookup(tx, NAMESPACE, &commit)?
                             .ok_or(CommandError::Format)?
                             .completion;
-                        if receipt.fence.invocation != id || !row.get::<_, bool>(23)? {
+                        if receipt.fence.invocation != id || !row.get::<_, bool>(22)? {
                             return Err(CommandError::Format);
                         }
                         let worker = receipt.fence.worker_incarnation;
@@ -973,12 +924,12 @@ impl SqliteTaskStore {
                         }
                     }
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {
-                        if loss_recovery && !row.get::<_, bool>(23)? {
+                        if loss_recovery && !row.get::<_, bool>(22)? {
                             return Err(CommandError::Format);
                         }
                         if objects.is_some()
-                            && (bytes.is_some() != row.get::<_, bool>(22)?
-                                || !row.get::<_, bool>(23)?)
+                            && (bytes.is_some() != row.get::<_, bool>(21)?
+                                || !row.get::<_, bool>(22)?)
                         {
                             return Err(CommandError::Format);
                         }
@@ -1098,11 +1049,6 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
-        if configured.is_some_and(|installed| {
-            usize::try_from(installed.task_count).ok() != Some(tasks.len())
-        }) {
-            return Err(CommandError::Format);
-        }
         if control {
             let count: u32 = tx.query_row(
                 "SELECT count(*) FROM (SELECT 1 FROM preview_all_done LIMIT ?1)",
@@ -1157,14 +1103,12 @@ impl SqliteTaskStore {
     }
 }
 
-/// An unconfigured graph whose tasks may run again after loss. A durable
+/// A graph whose tasks may run again after loss. A durable
 /// checkpoint root's `RetrySafe` declaration only permits re-entry from its
 /// committed checkpoint and does not make its graph a loss-recovery graph.
 pub(super) fn loss_recovery_graph(tx: &Connection) -> Result<bool> {
     let root = if super::ordinary_deferral::enabled(tx)? {
-        "AND NOT EXISTS (SELECT 1 FROM placed_deferral_root r
-             WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))
-         AND NOT EXISTS (SELECT 1 FROM unplaced_reentry_root r
+        "AND NOT EXISTS (SELECT 1 FROM reentry_root r
              WHERE (r.run, r.revision, r.task) = (i.run, i.revision, i.task))"
     } else {
         ""
@@ -1183,7 +1127,7 @@ pub(super) fn loss_recovery_graph(tx: &Connection) -> Result<bool> {
 fn validate_loss_prefix(tx: &Connection, id: &InvocationId, epoch: i64, at: i64) -> Result<()> {
     let mut stmt = tx.prepare(
         "SELECT a.epoch, a.id, a.worker, a.deployment, a.deadline, a.state, h.sequence,
-                c.epoch IS NOT NULL, a.placement_revision IS NULL AND a.dispatch_gate IS NULL
+                c.epoch IS NOT NULL, a.dispatch_gate IS NULL
                     AND a.named_input IS NULL AND (a.state != 'dispatch' OR a.deployment =
                         (SELECT incarnation FROM deployment WHERE singleton = 1)),
                 f.epoch IS NOT NULL
@@ -1258,10 +1202,8 @@ pub(super) fn require_fresh(tx: &Connection) -> Result<()> {
         "SELECT EXISTS (SELECT 1 FROM invocation)
              OR EXISTS (SELECT 1 FROM preview_rerun_link)
              OR EXISTS (SELECT 1 FROM deployment WHERE preview_rerun_digest IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM preview_placement)
              OR EXISTS (SELECT 1 FROM preview_environment)
              OR EXISTS (SELECT 1 FROM preview_object_plan)
-             OR EXISTS (SELECT 1 FROM placement_policy)
              OR EXISTS (SELECT 1 FROM worker)
              OR EXISTS (SELECT 1 FROM trigger_evaluation)
              OR EXISTS (SELECT 1 FROM trigger_request_intent)
@@ -1321,19 +1263,5 @@ fn cancel_preview_task(
         revision: preview.revision.clone().ok_or(CommandError::Format)?,
         task: task.into(),
     };
-    if preview
-        .stock_named
-        .as_ref()
-        .is_some_and(|plan| plan.is_consumer(&id))
-        && super::preview_placement::installed(tx)?.is_some()
-    {
-        let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
-        // A sealed configured consumer can be cancelled only before
-        // its first dispatch. Private claims and their fences stay
-        // subject to the existing route.
-        if stored.epoch == 0 && matches!(stored.state.as_str(), "ready" | "cancelled") {
-            return cancel_stored(tx, deployment, stored);
-        }
-    }
     cancel_in_transaction(tx, deployment, &id)
 }

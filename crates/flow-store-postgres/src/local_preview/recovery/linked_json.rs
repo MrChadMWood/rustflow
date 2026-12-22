@@ -15,7 +15,7 @@ pub(super) fn validate_settled(
                 && receipt.commit == format!("local:{}", receipt.fence.attempt)
                 && receipt.fence.epoch == 1
         }) && tx
-            .query_one(include_str!("../recovery.sql"), &[&false, &false, &false])?
+            .query_one(include_str!("../recovery.sql"), &[&false, &false])?
             .try_get::<_, bool>(0)?
             && tx
                 .query_one(include_str!("linked_json.sql"), &[&deployment.incarnation])?

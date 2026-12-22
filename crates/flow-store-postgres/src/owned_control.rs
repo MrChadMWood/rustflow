@@ -809,9 +809,7 @@ impl Exchange<'_> {
                 self.commit()?;
                 Ok(value)
             }
-            Err(
-                error @ (Error::Rejected(_) | Error::PlacementDenied(_) | Error::UnsupportedFormat),
-            ) => {
+            Err(error @ (Error::Rejected(_) | Error::UnsupportedFormat)) => {
                 self.batch("ROLLBACK")?;
                 Err(error)
             }

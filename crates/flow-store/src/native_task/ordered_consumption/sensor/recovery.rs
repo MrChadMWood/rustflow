@@ -68,7 +68,7 @@ pub(in crate::native_task) fn validate_passive_history(
          LEFT JOIN accepted a ON (a.run, a.revision, a.task) = (i.run, i.revision, i.task)
          WHERE substr(e.trigger_key, 1, length(?1)) = ?1 AND i.gated_dispatch = 1
            AND i.gated_recipe IS NOT NULL AND i.scope_count = 1 AND i.predecessors = '[]'
-           AND i.placement IS NULL AND i.deadline_at_ms IS NULL
+           AND i.deadline_at_ms IS NULL
            AND i.combined_plan IS NULL AND i.once_only = 0
            AND q.ordinal = 0 AND i.epoch = 1
            AND ((a.consumption IS NOT NULL AND a.succeeded = 1 AND a.bundled = 0 AND a.epoch = 1)
@@ -252,7 +252,7 @@ fn validate_dispatched_hold(
         "SELECT a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker AND w.deployment = a.deployment
          WHERE a.id = ?1 AND (a.run, a.revision, a.task) = (?2, ?3, ?4)
            AND a.epoch = ?5 AND a.deployment = ?6 AND a.state = 'held'
-           AND a.deadline > 0 AND a.placement_revision IS NULL",
+           AND a.deadline > 0",
         params![hold.attempt, id.run, id.revision, id.task, hold.epoch, deployment.incarnation],
         |row| row.get(0),
     )?;

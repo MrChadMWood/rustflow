@@ -739,7 +739,6 @@ fn read_cut(tx: &mut impl TransactionSql, digest: &str) -> Result<Option<Catalog
 
 pub(super) struct CatalogInvocation {
     invocation: Invocation,
-    placement: Vec<u8>,
 }
 
 impl CatalogInvocation {
@@ -762,16 +761,7 @@ impl CatalogInvocation {
         {
             return Err(Error::Invariant);
         }
-        let placement = TaskPlacement {
-            runtime: None,
-            task: cut.task.clone(),
-            capabilities: Default::default(),
-        }
-        .encode_for_submit()?;
-        Ok(Self {
-            invocation,
-            placement,
-        })
+        Ok(Self { invocation })
     }
 
     fn insert(&self, tx: &mut Transaction<'_>) -> Result<(), Error> {
@@ -780,8 +770,8 @@ impl CatalogInvocation {
         let [run, rev, key] = params(&invocation.id);
         if tx.execute(
             "INSERT INTO flow_native_v1.invocation
-             (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
-             VALUES ($1, $2, $3, $4, $5, $6, false, $7)",
+             (run, revision, task, definition, inputs, output_contract, retry_safe)
+             VALUES ($1, $2, $3, $4, $5, $6, false)",
             &[
                 run,
                 rev,
@@ -789,7 +779,6 @@ impl CatalogInvocation {
                 &invocation.definition,
                 &invocation.inputs,
                 &invocation.output_contract,
-                &self.placement,
             ],
         )? != 1
         {
@@ -804,7 +793,7 @@ impl CatalogInvocation {
         let invocation = &self.invocation;
         let rows = tx.query(
             "SELECT run, revision, task, definition, inputs, output_contract,
-                    retry_safe, placement, predecessors
+                    retry_safe, predecessors
              FROM flow_native_v1.invocation WHERE run = $1 LIMIT 2",
             &[&invocation.id.run],
         )?;
@@ -816,8 +805,7 @@ impl CatalogInvocation {
                     && row.try_get::<_, &str>(4)? == invocation.inputs
                     && row.try_get::<_, &str>(5)? == invocation.output_contract
                     && !row.try_get::<_, bool>(6)?
-                    && row.try_get::<_, Option<&[u8]>>(7)? == Some(self.placement.as_slice())
-                    && row.try_get::<_, Vec<String>>(8)?.is_empty() =>
+                    && row.try_get::<_, Vec<String>>(7)?.is_empty() =>
             {
                 Ok(true)
             }

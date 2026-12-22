@@ -31,6 +31,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "policy_publication_refuses_ambiguity_overlap_and_invalid_documents",
             publication_refusals,
         ),
+        (
+            "a_soft_preference_waits_for_a_preferred_worker_then_falls_back_within_the_eligible_set",
+            soft_preference,
+        ),
     ]
 }
 
@@ -556,4 +560,88 @@ fn publication_refusals<B: Backend>(h: &mut Harness<B>) {
         Refusal::Ineligible(vec![Ineligibility::WorkerNotRouted])
     );
     assert_eq!(tasks_of(&claim_all(&mut e, &node)), ["t"]);
+}
+
+fn soft_preference<B: Backend>(h: &mut Harness<B>) {
+    const FALLBACK: i64 = 60_000;
+    let mut e = h.engine();
+    let run = e
+        .submit(
+            &placed(
+                vec![
+                    task("load"),
+                    after("report", TriggerRule::AllSuccess, &["load"]),
+                ],
+                &[("load", &[], &["etl"]), ("report", &[], &["etl"])],
+            ),
+            &request("prefer"),
+        )
+        .unwrap();
+    let warm = e
+        .register_worker_with("warm", "h", r#"{"pools":["etl","warm"]}"#)
+        .unwrap();
+    let cold = e
+        .register_worker_with("cold", "h", r#"{"pools":["etl"]}"#)
+        .unwrap();
+    let other = e
+        .register_worker_with("other", "h", r#"{"pools":["other"]}"#)
+        .unwrap();
+    e.publish_policy(
+        &policy(serde_json::json!({"group_routes": {"etl": {
+            "pools": ["etl"],
+            "prefer": {"pools": ["warm"], "fallback_after_ms": FALLBACK},
+        }}})),
+        None,
+    )
+    .unwrap();
+    let load = id(&run, "load");
+    let report = id(&run, "report");
+    // A ready task waits for a preferred worker; the others are told when
+    // they may take it.
+    let refusal = refused(e.claim(&cold, &Selector::only(&load), LEASE));
+    let Refusal::NotPreferred { fallback_at_ms } = refusal else {
+        panic!("expected a preference refusal, got {refusal:?}");
+    };
+    assert!(fallback_at_ms > e.now_ms().unwrap());
+    assert!(claim_all(&mut e, &cold).is_empty());
+    assert!(claim_all(&mut e, &other).is_empty());
+    let first = admit(&mut e, &warm, &load);
+    e.complete(&succeed(&first, "load-1")).unwrap();
+    // The dependent became ready at the acceptance: its own wait starts then.
+    let accepted = e.now_ms().unwrap();
+    h.controls.advance(FALLBACK - SLACK);
+    assert!(claim_all(&mut e, &cold).is_empty());
+    // After the delay any hard-eligible worker may claim it, never another.
+    h.controls
+        .advance(accepted + FALLBACK - e.now_ms().unwrap());
+    assert!(claim_all(&mut e, &other).is_empty());
+    assert_eq!(
+        refused(e.claim(&other, &Selector::only(&report), LEASE)),
+        Refusal::Ineligible(vec![Ineligibility::PoolNotRouted])
+    );
+    assert_eq!(tasks_of(&claim_all(&mut e, &cold)), ["report"]);
+
+    // Groups that disagree on a preference are refused at publication.
+    assert_eq!(
+        invalid_codes(e.publish_policy(
+            &policy(serde_json::json!({
+                "groups": {"a": {"tasks": ["load"]}, "b": {"tasks": ["load"]}},
+                "group_routes": {
+                    "a": {"prefer": {"workers": ["warm"], "fallback_after_ms": 1}},
+                    "b": {"prefer": {"workers": ["cold"], "fallback_after_ms": 1}},
+                },
+            })),
+            None,
+        )),
+        ["AMBIGUOUS_PREFERENCE"]
+    );
+    assert_eq!(
+        invalid_codes(e.publish_policy(
+            &policy(serde_json::json!({"task_routes": {"load": {
+                "prefer": {"pools": [], "fallback_after_ms": 0},
+            }}})),
+            None,
+        )),
+        ["INVALID_POLICY"]
+    );
 }

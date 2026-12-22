@@ -22,9 +22,7 @@ SELECT i.run, i.revision, i.task,
     AND (EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan p WHERE p.revision = i.revision)
          OR (to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
              AND to_regclass('flow_native_v1.preview_rerun_link') IS NULL
-             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)
-             AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head
-                         WHERE singleton AND revision IS NULL AND NOT installed_preview)))
+             AND NOT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)))
  )) AND (j.task IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.unnest(i.predecessors) p(task)
     WHERE NOT COALESCE((

@@ -45,17 +45,9 @@ The same proof is available in a
 [selected static SQLite export](#publish-one-exact-sqlite-named-output-consumers-ancestry)
 or [selected PostgreSQL export](local-catalogs.md#publish-one-exact-postgresql-data-ancestry-root).
 
-This route covers accepted first attempts in unplaced and unlinked
+This route covers accepted first attempts in unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
-and managed JSON results. It covers configured trusted pickle on SQLite,
-including the original producer and replacement consumer after exact artifact
-repair. It also covers configured built-in JSON on both stores, including a
-successful accepted classified retry as the selected attempt or an upstream
-receipt. The reader verifies the retained
-retry prefix and checks each attempt against its own historical placement
-policy, including across compatible worker replacement. A failed or
-superseded attempt cannot select the accepted result.
-The current placement profile and worker processes are unnecessary. A run
+and managed JSON results. A failed or superseded attempt cannot select the accepted result. Worker processes are unnecessary. A run
 that predates input-map sealing for its route cannot supply ancestry; replacing
 its workers does not reconstruct that evidence. Unconfigured retries and
 loss-recovery epochs are outside this reader. Supplied DATA ancestry confers
@@ -163,19 +155,6 @@ authoring files and all RustFlow processes offline, open the run page.
 **Supplied DATA ancestry** shows the producer slot, consumer parameter and the
 two exact accepted receipts. The general attempt list may include the sibling
 consumer; its binding and receipt are outside the selected ancestry.
-For settled configured stock named JSON, the same selector also shows the
-producer and consumer's historical placement revisions. In an offline
-replacement, the later consumer may have a different revision from the
-producer whose slot it was supplied. Both receipts remain under the same
-deployment. This configured selector requires the active, settled database
-at export and does not grant replay or establish current worker liveness.
-For a settled inactive configured copy, append
-`--inactive-placed-named-incarnation "$INCARNATION"` to the exact SQLite
-selector, pinning the original incarnation. It rechecks the inactive
-metadata and shows the same historical placement revisions. A cancelled
-consumer with no attempt does not appear in the attempt list; select its
-successful sibling. This view does not attest to earlier backup validation
-or current artifact availability.
 
 On the linked target page, the attempt list contains only the fresh target
 attempt. The ancestry section separately shows the target result, the retained

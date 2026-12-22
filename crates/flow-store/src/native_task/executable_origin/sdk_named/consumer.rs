@@ -60,7 +60,7 @@ impl<'a> SdkConsumerAttempt<'a> {
         require_active(&tx, &native.deployment)?;
         let fence = &self.admission.fence;
         let lease = active_deadline(&tx, &native.deployment, fence, now(&tx)?)?;
-        placement::registered_slot(&tx, &fence.deployment, &fence.worker_incarnation)?;
+        submission::registered_slot(&tx, &fence.deployment, &fence.worker_incarnation)?;
         if !self.origin.matches_consumer_phase(&tx, (1, "claimed"))? {
             return Err(Rejection::Conflict.into());
         }
@@ -167,7 +167,7 @@ impl SdkConsumerResult<'_> {
         let state = if replay {
             "accepted"
         } else {
-            placement::registered_slot(
+            submission::registered_slot(
                 tx,
                 &completion.fence.deployment,
                 &completion.fence.worker_incarnation,

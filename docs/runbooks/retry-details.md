@@ -106,10 +106,8 @@ retried attempt that commits its object is the one a join or consumer reads.
 Dedicated PostgreSQL applies the same bounded budget to unconfigured scalar
 runs and to unconfigured object runs with a local artifact root or a
 versioned S3 `--object-store`; there each attempt uploads its own object
-version and only the accepted attempt's exact version is pinned. Placed
-PostgreSQL objects keep one fixed retry.
-Non-default policies are refused on raw bytes-artifact, configured scalar
-placement, materialization, and linked scalar rerun routes; a linked object
+version and only the accepted attempt's exact version is pinned.
+Non-default policies are refused on raw bytes-artifact, materialization, and linked scalar rerun routes; a linked object
 rerun keeps its source's bounded budget. There is no
 jitter. Uncertain loss still does not authorize repetition.
 
@@ -148,7 +146,7 @@ dispatches to finish or recover reports without registering workers,
 even if multiple workers were requested. Ready work and outstanding dispatches
 still use normal coordination and recovery; a native error remains exit 2.
 
-Deadline-bearing plans cannot use configured placement, artifact mode,
+Deadline-bearing plans cannot use artifact mode,
 declared assets, materialization, linked rerun or linked resume. A scalar
 plan cannot also declare `all_done`; an unconfigured managed-object plan with
 `--artifact-root` can combine cutoffs with

@@ -100,6 +100,10 @@ pub(super) fn refusal_json(refusal: &Refusal) -> Value {
         Refusal::WorkerOfOtherIncarnation => json!({"code": "worker_of_other_incarnation"}),
         Refusal::WorkerDraining => json!({"code": "worker_draining"}),
         Refusal::InputUnreachable => json!({"code": "input_unreachable"}),
+        Refusal::NotPreferred { fallback_at_ms } => json!({
+            "code": "not_preferred",
+            "fallback_at_ms": fallback_at_ms,
+        }),
     }
 }
 

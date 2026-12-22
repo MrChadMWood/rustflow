@@ -195,8 +195,7 @@ must contain only the selected scalar producers, the whole input producer,
 and their consumer with exactly those DATA edges. It must not contain the
 unselected producers, even as disconnected tasks. Version 1 of this weekly
 profile runs without publishing. Only version 3 can publish with these
-inputs, as described below. Neither supports codecs, configured placement or
-PostgreSQL.
+inputs, as described below. Neither supports codecs or PostgreSQL.
 
 Use `bind-window`, `run-window`, `resume-window` and `inspect-window` with the
 same pins as the scalar weekly route. `bind-window` reports the mapping
@@ -417,4 +416,4 @@ and predecessor bounds (at most 63 source tasks plus one consumer), along
 with the registry reader and planner limits. It does not expand products of
 axis values or accept partial results when a limit is exceeded. This route
 does not select a civil window, publish mapped outputs, or support
-PostgreSQL, rerun selection, placement, or linked repair.
+PostgreSQL, rerun selection or linked repair.

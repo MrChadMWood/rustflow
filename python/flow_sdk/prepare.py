@@ -175,7 +175,7 @@ def _check_zip_extra(raw, start, end):
         kind, size = _ZIP_EXTRA.unpack_from(raw, start)
         start += _ZIP_EXTRA.size + size
         # Neither ZIP64 sizes nor an alternate Unicode path may override the
-        # headers we verify and use for placement.
+        # headers we verify and use for extraction.
         if start > end or kind in {0x0001, 0x7075}:
             raise ValueError("INVALID_PREPARED_WHEEL")
 

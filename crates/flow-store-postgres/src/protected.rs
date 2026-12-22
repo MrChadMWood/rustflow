@@ -10,7 +10,6 @@ pub(super) enum ClaimRoute<'a> {
     Ordinary,
     /// An operator-approved run. Carries the worker's exact plan-pin digest.
     Approved(&'a str),
-    OwnedOrdinary(owned_domain::DomainGrant<'a>),
     #[cfg(target_os = "linux")]
     StockNamed {
         expected: &'a Invocation,
@@ -92,36 +91,20 @@ impl PostgresTasks {
         invocation: &Invocation,
         admission: &ProtectedAdmission,
     ) -> Result<(), Error> {
-        self.submit_protected_route(invocation, admission, None)
-    }
-
-    /// Pin protected admission together with trusted task placement. Under an
-    /// active placement policy the claim validates the current revision in
-    /// the claim transaction, exactly as for ordinary placed work; placement
-    /// never relaxes the operation keys, write exclusion or hold-on-loss.
-    pub fn submit_protected_placed(
-        &mut self,
-        invocation: &Invocation,
-        admission: &ProtectedAdmission,
-        placement: &TaskPlacement,
-    ) -> Result<(), Error> {
-        let bytes = placement.encode_for_submit()?;
-        self.submit_protected_route(invocation, admission, Some(&bytes))
+        self.submit_protected_route(invocation, admission)
     }
 
     fn submit_protected_route(
         &mut self,
         invocation: &Invocation,
         admission: &ProtectedAdmission,
-        placement: Option<&[u8]>,
     ) -> Result<(), Error> {
         self.submit_bound(
             invocation,
-            placement,
             &[],
             Some(admission.writes()),
             None,
-            Some(placement::CompletionPin::Protected(
+            Some(submission::CompletionPin::Protected(
                 &admission.binding_pin(),
             )),
         )
@@ -248,15 +231,10 @@ impl<'a> ClaimRequest<'a> {
             &Invocation,
             &mut Option<local_preview::stock_named::Resolved>,
         )> = None;
-        let mut domain = None;
         let mut approved = None;
         let (protected, once_only, gated) = match route {
             ClaimRoute::Approved(pins) => {
                 approved = Some(pins);
-                (None, false, false)
-            }
-            ClaimRoute::OwnedOrdinary(grant) => {
-                domain = Some(grant);
                 (None, false, false)
             }
             ClaimRoute::DeferredOrdinary(bytes) => {
@@ -287,11 +265,7 @@ impl<'a> ClaimRequest<'a> {
             (true, None) => return Err(Error::NotApproved),
             (false, Some(_)) => return Err(Rejection::Conflict.into()),
         }
-        let policy = placement::lock_head_state(tx, false)?;
-        if !owned_domain::admits(tx, &policy, id, worker_incarnation, domain)? {
-            return Ok(None);
-        }
-        let (slot, runtime) = placement::registered_worker(tx, deployment, worker_incarnation)?;
+        submission::registered_slot(tx, deployment, worker_incarnation)?;
         let Some(invocation) = lock_invocation(tx, id)? else {
             return Ok(None);
         };
@@ -372,9 +346,9 @@ impl<'a> ClaimRequest<'a> {
             _ => return Ok(None),
         };
         let predecessors = if materialization {
-            preview_materialization::claim_predecessors(tx, deployment, &invocation, &policy)?
+            preview_materialization::claim_predecessors(tx, deployment, &invocation)?
         } else if invocation.all_done.ok_or(Error::Invariant)? {
-            local_preview::claim_control(tx, deployment, &invocation, &policy)?
+            local_preview::claim_control(tx, deployment, &invocation)?
         } else {
             predecessors::successful(tx, id, &invocation.predecessors)?
         };
@@ -387,14 +361,6 @@ impl<'a> ClaimRequest<'a> {
             &invocation,
             named_output.as_ref().map(|(expected, _)| *expected),
             &predecessors,
-        )?;
-        placement::check_claim_observed(
-            tx,
-            policy.revision,
-            &invocation,
-            worker_incarnation,
-            &slot,
-            runtime,
         )?;
         // A retried standalone materialization batch keeps its reservation.
         let transfer = if materialization {
@@ -433,7 +399,7 @@ impl<'a> ClaimRequest<'a> {
                 return Ok(None);
             };
             Some(bytes)
-        } else if ordinary_retry::claimable(tx, &invocation, deployment, &policy, scoped)? {
+        } else if ordinary_retry::claimable(tx, &invocation, deployment, scoped)? {
             None
         } else {
             return Ok(None);
@@ -450,7 +416,6 @@ impl<'a> ClaimRequest<'a> {
             epoch,
             worker_incarnation,
             lease_ms,
-            policy.revision,
             scoped && transfer.is_none(),
         )?
         else {
@@ -488,7 +453,6 @@ pub(super) fn insert_claim(
     epoch: i64,
     worker: &str,
     lease_ms: u32,
-    policy: Option<i64>,
     scoped: bool,
 ) -> Result<Option<InsertedClaim>, Error> {
     let id = &invocation.invocation.id;
@@ -504,9 +468,9 @@ pub(super) fn insert_claim(
     let gate = invocation
         .gated_dispatch
         .then_some(DispatchGate::Reserved.label());
-    let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, placement_revision, dispatch_gate)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
-        &[run, rev, task, &epoch, &worker, &deadline, &policy, &gate])?.try_get(0)?;
+    let attempt = tx.query_one("INSERT INTO flow_native_v1.attempt (run, revision, task, epoch, worker, deadline_ms, dispatch_gate)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        &[run, rev, task, &epoch, &worker, &deadline, &gate])?.try_get(0)?;
     let generation = scoped
         .then(|| write_scope::reserve(tx, id, epoch))
         .transpose()?;

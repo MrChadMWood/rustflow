@@ -106,7 +106,7 @@ pub(super) fn validate_join(
     let mut stmt = conn.prepare(
         "SELECT a.id,a.worker,r.generation,
              (a.epoch = 1 AND (a.revision,a.task,a.deployment) = (?2,?3,?4)
-              AND a.state = ?5 AND a.dispatch_gate IS NULL AND a.placement_revision IS NULL
+              AND a.state = ?5 AND a.dispatch_gate IS NULL
               AND a.named_input IS NULL AND r.epoch = 1 AND r.released = ?6
               AND (r.revision,r.task) = (?2,?3)
               AND EXISTS (SELECT 1 FROM worker w WHERE w.incarnation = a.worker AND w.deployment = ?4)

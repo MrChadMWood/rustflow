@@ -5,13 +5,11 @@ ordinary local preview. It accepts a complete 1–64 task graph in topological
 order with canonical, same-revision required-success predecessors. It checks
 the reserved preview namespace, run and inline-return output contract. Each task
 retains its exact invocation/input pins, Hold loss policy and optional explicit
-failure retry policy. The command does not configure placement or use protected
-admission. Generic native submission routes retain their existing semantics.
+failure retry policy. The command does not use protected admission. Generic native submission routes retain their existing semantics.
 
 SQLite schema and deployment initialization are separate from plan registration.
 In one `BEGIN IMMEDIATE` transaction, registration checks that the caller's
-deployment incarnation is active and that no invocation or placement policy
-exists. It binds every row through the native invocation submission logic. A
+deployment incarnation is active and that no invocation exists. It binds every row through the native invocation submission logic. A
 later failure rolls back the earlier rows; readers see either no tasks or the
 complete submitted graph. The command does not claim work. A writer that arrives
 after a successful registration cannot use this command to append or replay a

@@ -629,7 +629,7 @@ impl Prepared {
             |row| row.get(0),
         )?)?;
         for root in &self.roots {
-            preview_retry::verify_pins(tx, root, &[], None, None)?;
+            preview_retry::verify_pins(tx, root, &[], None)?;
             require(write_scope::matches_declaration(tx, &root.id, None)?)?;
         }
         let id = &self.sink.id;
@@ -651,7 +651,6 @@ impl Prepared {
                 && stored.invocation == self.sink
                 && stored.predecessors == expected
                 && stored.retry.is_none()
-                && stored.placement.is_none()
                 && !stored.all_done
                 && stored.deadline_at_ms.is_none()
                 && !executable_origin::guarded(tx, id)?
@@ -678,21 +677,30 @@ impl Prepared {
         deployment: &Deployment,
         id: &InvocationId,
     ) -> Result<Option<Receipt>> {
-        let row = tx.query_row(
+        let row = tx
+            .query_row(
                 "SELECT a.commit_id, a.digest, a.bundle, t.id, t.worker
                  FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
                  JOIN attempt t USING (run, revision, task, epoch)
                  JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
                  WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
                    AND a.epoch = 1 AND i.state = 'accepted' AND t.state = 'accepted'
-                   AND t.deployment = ?4 AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+                   AND t.deployment = ?4 AND t.dispatch_gate IS NULL
                    AND t.named_input IS NULL AND a.succeeded = 1 AND length(a.bundle) <= 512
                    AND a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL
                    AND a.named_bundle = 0 AND a.named_input IS NULL",
                 params![id.run, id.revision, id.task, deployment.incarnation],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?,
-                         r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
-            ).optional()?;
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
         let Some((commit, outcome, bytes, attempt, worker_incarnation)) = row else {
             return Ok(None);
         };
@@ -911,7 +919,7 @@ fn verify_claim(tx: &Connection, plan: &Prepared, fence: &Fence, released: bool)
              JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
              WHERE c.attempt = ?1 AND t.id = c.attempt AND t.worker = ?2 AND t.deployment = ?3
                 AND (r.run,r.revision,r.task,r.epoch) = (?4,?5,?6,1) AND r.released = ?7
-                AND t.state = ?8 AND i.state = ?9 AND t.placement_revision IS NULL
+                AND t.state = ?8 AND i.state = ?9
                 AND t.dispatch_gate IS NULL AND t.named_input IS NULL",
             params![
                 fence.attempt,
@@ -1037,11 +1045,10 @@ impl SqliteTaskStore {
                 })?,
             )?;
             for root in &plan.roots {
-                Self::prepare_bound_submission(root, None, &[], None, None, None)?(tx, deployment)?;
+                Self::prepare_bound_submission(root, &[], None, None, None)?(tx, deployment)?;
             }
             Self::prepare_bound_submission(
                 &plan.sink,
-                None,
                 &plan.predecessors,
                 Some(&plan.writes),
                 Some(&contract),

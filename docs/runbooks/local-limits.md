@@ -28,8 +28,7 @@ publication or approval command is involved.
 
 The support direction for the initial release is CPython 3.13 or newer and
 PostgreSQL 16 or newer, with unmodified dependencies. That direction
-is not a list of tested configurations. The installed object and placement
-journeys were last exercised on one Linux x86-64 host
+is not a list of tested configurations. The installed object journeys were last exercised on one Linux x86-64 host
 (glibc 2.43) with CPython 3.14.7 (producers and runners) and CPython 3.13.5 (a
 separately provisioned consumer slot from the matching `cp313` wheel), stock
 SQLite 3.53.3, the `postgres:16.4` image over a private Unix socket, MinIO
@@ -57,7 +56,7 @@ Read it without source using `flow environment --db run.sqlite` or
 `flow_sdk.local.environment(db="run.sqlite")`. This is the original launch
 interpreter's diagnostic identity, not evidence about each task or worker.
 No record is created by inspection. A missing report is an error, not a fallback
-to current diagnostics. PostgreSQL runs, configured placement, materialization,
+to current diagnostics. PostgreSQL runs, materialization,
 and linked rerun targets do not record this launch report.
 
 Reinstalling the same wheel at a different venv path does not by itself prevent
@@ -103,7 +102,7 @@ above the limit is refused before any state is written with
 `PLAN_TOO_LARGE: the plan has more than N tasks, the configured limit; ...`;
 it is never truncated. An invalid setting is refused with
 `PLAN_LIMIT_INVALID`. Each task keeps at most 64 predecessors and the source
-at most 8 MiB. Specialized routes (configured placement, named returns,
+at most 8 MiB. Specialized routes (named returns,
 checkpoint deferral, once, keyed children, mapped windows, asset selection
 and linked repair) keep 64 tasks and 64 KiB of source and refuse a larger
 plan with `PLAN_TOO_LARGE_FOR_ROUTE`.
@@ -178,7 +177,7 @@ The native materialization claim and atomic required-output acceptance still
 govern publication; an accepted prerequisite is resolved from its
 exact receipt. This route does not expose materialization retry or resume.
 The [dedicated local PostgreSQL routes](postgres-preview.md#renewal-and-lost-replies)
-use the same supervisor for unconfigured and placed scalar returns, raw byte returns, local JSON,
+use the same supervisor for scalar returns, raw byte returns, local JSON,
 linked execution, configured checkpoints, stock named returns and the
 one-shot materialization graph.
 

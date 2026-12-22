@@ -234,14 +234,13 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
         require_position(&tx, schedule.trigger(), operands.capture)?;
-        let (task, placement) = catalog_root(schedule.target(), &id.run)?;
+        let task = catalog_root(schedule.target(), &id.run)?;
         let state = read_state(
             &tx,
             deployment,
             &task,
             operands.capture,
             operands.batch.as_ref().map(|batch| batch.bundle),
-            Some(&placement),
         )?;
         tx.commit()?;
         Ok(state)

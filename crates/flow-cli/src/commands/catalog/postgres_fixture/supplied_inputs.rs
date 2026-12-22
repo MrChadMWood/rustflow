@@ -65,7 +65,7 @@ fn postgres_static_supplied_input_generations() {
                  GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.attempt,
                      flow_native_v1.worker, flow_native_v1.acceptance TO {READER}, {LIMITED};
                  GRANT SELECT ON flow_native_v1.preview_materialization_v1,
-                     flow_native_v1.placement_head, flow_native_v1.invocation,
+                     flow_native_v1.invocation,
                      flow_native_v1.declared_write, flow_native_v1.write_reservation,
                      flow_native_v1.outcome_outbox, flow_native_v1.deployment_incarnation TO {READER};"
             ))

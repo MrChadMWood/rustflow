@@ -153,7 +153,7 @@ def main(argv):
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--db", metavar="PATH", help="execution-engine SQLite database")
     backend.add_argument(
-        "--postgres", action="store_true", help="trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
+        "--postgres", action="store_true", help="PostgreSQL via RUSTFLOW_POSTGRES_DSN",
     )
     parser.add_argument(
         "--slots", type=int, default=1, metavar="N", help="concurrent task bodies (default 1)",

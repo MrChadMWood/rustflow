@@ -154,8 +154,9 @@ pub struct GroupSpec {
     pub children: BTreeSet<String>,
 }
 
-/// One hard route. Within a dimension any listed value matches; across
-/// dimensions every listed one must match.
+/// One route. Within a dimension any listed value matches; across
+/// dimensions every listed one must match. `pools` and `workers` are hard;
+/// `prefer` only ranks the workers they admit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteSpec {
@@ -165,6 +166,33 @@ pub struct RouteSpec {
     /// Logical worker ids (`flow worker --logical-id`): a hard pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<BTreeSet<String>>,
+    /// Soft preference among the eligible workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer: Option<PreferSpec>,
+}
+
+/// A soft preference (`WORKER-PLACEMENT.md` section 3): a ready task waits
+/// up to `fallback_after_ms` on the database clock for a preferred worker.
+/// After that any hard-eligible worker may claim it; the fallback never
+/// widens the eligible set. A preferred worker matches either list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreferSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pools: Option<BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<BTreeSet<String>>,
+    pub fallback_after_ms: u32,
+}
+
+/// The longest fallback delay of a preference: one day.
+pub const MAX_FALLBACK_MS: u32 = 86_400_000;
+
+/// What a preference means for one hard-eligible worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preference {
+    pub preferred: bool,
+    pub fallback_after_ms: u32,
 }
 
 impl RouteSpec {
@@ -356,6 +384,10 @@ impl PolicySpec {
         for route in self.group_routes.values().chain(self.task_routes.values()) {
             names.extend(route.pools.iter().flatten());
             names.extend(route.workers.iter().flatten());
+            if let Some(prefer) = &route.prefer {
+                names.extend(prefer.pools.iter().flatten());
+                names.extend(prefer.workers.iter().flatten());
+            }
         }
         for (task, facts) in &self.requires {
             names.push(task);
@@ -374,7 +406,7 @@ impl PolicySpec {
         }
         for (name, route) in self.group_routes.iter().chain(&self.task_routes) {
             let empty_dimension = |set: &Option<BTreeSet<String>>| set.as_ref().is_some_and(empty);
-            if (route.pools.is_none() && route.workers.is_none())
+            if (route.pools.is_none() && route.workers.is_none() && route.prefer.is_none())
                 || empty_dimension(&route.pools)
                 || empty_dimension(&route.workers)
             {
@@ -383,6 +415,22 @@ impl PolicySpec {
                     Some(name),
                     "a route names at least one pool or worker in each dimension it lists",
                 ));
+            }
+            if let Some(prefer) = &route.prefer {
+                if (prefer.pools.is_none() && prefer.workers.is_none())
+                    || empty_dimension(&prefer.pools)
+                    || empty_dimension(&prefer.workers)
+                    || !(1..=MAX_FALLBACK_MS).contains(&prefer.fallback_after_ms)
+                {
+                    found.push(diagnostic(
+                        "INVALID_POLICY",
+                        Some(name),
+                        format!(
+                            "a preference names at least one pool or worker in each dimension \
+                             it lists and a fallback_after_ms from 1 to {MAX_FALLBACK_MS}"
+                        ),
+                    ));
+                }
             }
         }
         for (name, domain) in &self.domains {
@@ -425,6 +473,19 @@ impl PolicySpec {
             Ok(groups) => groups,
             Err(_) => return found,
         };
+        for task in self.tasks() {
+            if let Err(disagree) = self.preference(&groups, &task) {
+                found.push(diagnostic(
+                    "AMBIGUOUS_PREFERENCE",
+                    Some(&task),
+                    format!(
+                        "task {task} inherits different preferences from groups {}; give it a \
+                         task route",
+                        disagree.join(" and ")
+                    ),
+                ));
+            }
+        }
         for (name, domain) in &self.domains {
             match groups.expand(&domain.members.core()) {
                 Ok(tasks) => {
@@ -446,6 +507,42 @@ impl PolicySpec {
             }
         }
         found
+    }
+
+    /// The preference of `task`: its task route's, else the one its group
+    /// routes agree on. `Err` names the groups that disagree.
+    fn preference(
+        &self,
+        groups: &TaskGroups,
+        task: &str,
+    ) -> Result<Option<&PreferSpec>, Vec<String>> {
+        if let Some(route) = self.task_routes.get(task) {
+            return Ok(route.prefer.as_ref());
+        }
+        let inherited: Vec<(&String, Option<&PreferSpec>)> = self
+            .group_routes
+            .iter()
+            .filter(|(group, _)| {
+                groups
+                    .expand(
+                        &Selection {
+                            groups: BTreeSet::from([(*group).clone()]),
+                            ..Selection::default()
+                        }
+                        .core(),
+                    )
+                    .is_ok_and(|members| members.contains(task))
+            })
+            .map(|(group, route)| (group, route.prefer.as_ref()))
+            .collect();
+        match inherited.split_first() {
+            None => Ok(None),
+            Some(((_, first), rest)) if rest.iter().all(|(_, other)| other == first) => Ok(*first),
+            Some(_) => Err(inherited
+                .iter()
+                .map(|(group, _)| (*group).clone())
+                .collect()),
+        }
     }
 
     fn routes(&self) -> Routes {
@@ -728,6 +825,8 @@ pub struct Eligibility {
     pub domain: Option<String>,
     /// Task groups the task is a member of under this policy, ascending.
     pub groups: Vec<String>,
+    /// The task's soft preference, when its route has one.
+    pub preference: Option<Preference>,
 }
 
 /// Evaluate a task for a worker under the accepted placement rows.
@@ -854,6 +953,9 @@ pub fn evaluate(
         )));
         return verdict;
     }
+    // An ambiguous preference (refused at publication; plan-declared
+    // memberships can still produce one) ranks nobody: it is only soft.
+    let prefer = policy.preference(&groups, task).ok().flatten().cloned();
     let hard = match HardPolicy::compile(groups, routes) {
         Ok(hard) => hard,
         // Publication refuses ambiguity among the policy's own groups, so an
@@ -886,6 +988,19 @@ pub fn evaluate(
             return verdict;
         }
     };
+    if let Some(prefer) = prefer {
+        verdict.preference = Some(Preference {
+            preferred: prefer
+                .pools
+                .as_ref()
+                .is_some_and(|pools| !pools.is_disjoint(&profile.pools))
+                || prefer
+                    .workers
+                    .as_ref()
+                    .is_some_and(|workers| workers.contains(&worker.logical_id)),
+            fallback_after_ms: prefer.fallback_after_ms,
+        });
+    }
     let mut required = declared.requires.clone();
     if let Some(more) = policy.requires.get(task) {
         required.extend(more.iter().cloned());
@@ -919,9 +1034,6 @@ pub fn evaluate(
             Ineligible::UnsupportedRevision => Ineligibility::UnsupportedDefinition,
             // Queues are matched above; the task catalog always holds the task.
             Ineligible::QueueMismatch | Ineligible::UnknownTask => continue,
-            Ineligible::Runtime(mismatch) => {
-                Ineligibility::Capability(format!("runtime mismatch {mismatch:?}"))
-            }
         });
     }
     verdict.reasons.sort();

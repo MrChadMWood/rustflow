@@ -273,14 +273,13 @@ pub(super) fn prepare_replacement(
         id: replacement.clone(),
         ..stored.invocation.clone()
     };
-    if !placement::submit_bound_any(
+    if !submission::submit_bound_any(
         tx,
         &replacement,
-        None,
         &[],
         Some(&request.original.writes),
         None,
-        Some(placement::CompletionPin::Once { gated: true }),
+        Some(submission::CompletionPin::Once { gated: true }),
     )? {
         return Err(Error::Invariant);
     }

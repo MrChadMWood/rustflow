@@ -19,7 +19,7 @@ from .local import (
     _identifier,
     _mixed_producer,
     _pinned_codec_modules,
-    _placed_codec_origins,
+    _codec_origins,
     _plan,
     _reject_all_done,
     _reject_deadlines,
@@ -214,7 +214,7 @@ def _verify(raw):
                 raise ValueError("exact keyed leaf declaration required")
         if parameter == "codec_origins":
             modules = _pinned_codec_modules(_task_entries(tasks))
-            if not modules or _placed_codec_origins(modules) != message[parameter]:
+            if not modules or _codec_origins(modules) != message[parameter]:
                 raise ValueError("exact installed custom codec origins required")
         return
     if open_scope or message.keys() != {

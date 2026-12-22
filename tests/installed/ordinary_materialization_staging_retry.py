@@ -61,7 +61,7 @@ def native(db, pg):
             return con.execute(f"SELECT {fields} FROM {tables}").fetchall()
 
     attempts = sorted(
-        rows("epoch, id, worker, placement_revision", f"{prefix}attempt")
+        rows("epoch, id, worker", f"{prefix}attempt")
     )
     if pg:
         audit = sorted(

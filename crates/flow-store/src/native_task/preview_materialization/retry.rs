@@ -30,14 +30,13 @@ pub(super) fn supports(plan: &PreviewMaterialization, policy: RetryPolicy) -> bo
 
 /// Verify every earlier (or the current waiting) attempt is a classified
 /// staging failure under the pinned policy, admitted to the same deployment
-/// lineage and placement revision. Returns the number of retained failures.
+/// lineage. Returns the number of retained failures.
 pub(super) fn failures(
     tx: &Connection,
     deployment: &Deployment,
     plan: &PreviewMaterialization,
     stored: &StoredInvocation,
     current_failed: bool,
-    placement_revision: Option<i64>,
 ) -> Result<i64> {
     let Some(policy) = stored.retry else {
         return Ok(0);
@@ -64,14 +63,13 @@ pub(super) fn failures(
          JOIN preview_retry_failure f USING (run, revision, task, epoch)
          WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) AND a.epoch <= ?4
            AND a.deployment = ?5 AND w.deployment = a.deployment
-           AND a.placement_revision IS ?6 AND a.dispatch_gate IS NULL",
+           AND a.dispatch_gate IS NULL",
         params![
             id.run,
             id.revision,
             id.task,
             through,
-            deployment.incarnation,
-            placement_revision
+            deployment.incarnation
         ],
         |r| r.get(0),
     )?;

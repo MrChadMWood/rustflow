@@ -357,11 +357,11 @@ fn read_settled_occurrence(
     let binding = read_binding(tx, &trigger, &admission.key)?.ok_or(CommandError::Format)?;
     let cut = read_cut(tx, &registration.digest)?.ok_or(CommandError::Format)?;
     let run = trigger_run_id(namespace, &trigger, &admission.key).ok_or(CommandError::Format)?;
-    let (root, placement) = catalog_root(&cut, &run)?;
+    let root = catalog_root(&cut, &run)?;
     if binding.pending || binding.run_id.as_deref() != Some(&run) || root != *task {
         return Err(CommandError::Format);
     }
-    check_planned(tx, &root, &placement)?;
+    check_planned(tx, &root)?;
     if &validate_settled(tx, namespace, &root, &registration, &admission, &trigger)? != receipt {
         return Err(Rejection::Conflict.into());
     }

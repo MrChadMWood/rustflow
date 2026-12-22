@@ -109,7 +109,6 @@ impl SqliteTaskStore {
             .map_err(|_| Rejection::Invalid)?;
         self.submit_bound(
             invocation,
-            None,
             &[],
             Some(&writes),
             Some(&contract.canonical_json()),
@@ -191,7 +190,7 @@ fn check_pin(
         }
         let standalone: bool = conn.query_row(
             "SELECT retry_safe = 0 AND retry_delay_ms IS NULL AND predecessors = '[]'
-                AND placement IS NULL AND capture_contract IS NULL AND protected_binding IS NULL
+                AND capture_contract IS NULL AND protected_binding IS NULL
                 AND consumption_contract IS NULL AND once_only = 0 AND gated_dispatch = 0
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
             params![id.run, id.revision, id.task],
@@ -286,7 +285,7 @@ fn sliced_root_route(conn: &Connection, id: &InvocationId, protected: bool) -> R
     Ok(standalone_output_id(id)
         && conn.query_row(
             "SELECT retry_safe = 0 AND retry_delay_ms IS NULL AND predecessors = '[]'
-                AND placement IS NULL AND capture_contract IS NULL
+                AND capture_contract IS NULL
                 AND (protected_binding IS NOT NULL) = ?4
                 AND consumption_contract IS NULL AND protected_consumption IS NULL
                 AND once_only = 0 AND gated_dispatch = 0 AND gated_recipe IS NULL

@@ -16,8 +16,6 @@ CREATE TABLE worker (
     incarnation TEXT PRIMARY KEY,
     deployment TEXT NOT NULL,
     logical_id TEXT NOT NULL,
-    -- Launcher-measured runtime bound once at registration; NULL when unobserved.
-    runtime TEXT CHECK (runtime IS NULL OR length(CAST(runtime AS BLOB)) BETWEEN 2 AND 1024),
     -- Host identity bound once at registration: configured node name or
     -- hostname, and the slot of the process group. NULL when unrecorded.
     host TEXT CHECK (host IS NULL OR (length(CAST(host AS BLOB)) BETWEEN 1 AND 253
@@ -30,20 +28,6 @@ CREATE TABLE worker (
         AND (slots IS NULL OR (slots BETWEEN 1 AND 4096 AND slot >= 0 AND slot < slots)))
 ) STRICT;
 
--- Immutable accepted snapshots. No rows means explicitly unconfigured.
-CREATE TABLE placement_policy (
-    revision INTEGER PRIMARY KEY CHECK (revision > 0),
-    snapshot BLOB NOT NULL CHECK (length(snapshot) BETWEEN 1 AND 262144)
-) STRICT;
-
--- Installed configured preview, distinct from generic prebound placement.
-CREATE TABLE preview_placement (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    first_policy INTEGER NOT NULL REFERENCES placement_policy (revision) CHECK (first_policy = 1),
-    graph_revision TEXT NOT NULL CHECK (length(graph_revision) = 71),
-    task_count INTEGER NOT NULL CHECK (task_count BETWEEN 1 AND 64)
-) STRICT;
-
 CREATE TABLE invocation (
     run TEXT NOT NULL,
     revision TEXT NOT NULL,
@@ -51,7 +35,6 @@ CREATE TABLE invocation (
     definition TEXT NOT NULL,
     inputs TEXT NOT NULL,
     output_contract TEXT NOT NULL,
-    placement BLOB CHECK (length(placement) BETWEEN 1 AND 8192),
     retry_safe INTEGER NOT NULL CHECK (retry_safe IN (0, 1)),
     predecessors TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(predecessors) AND json_type(predecessors) = 'array' AND json_array_length(predecessors) <= 64 AND length(predecessors) <= 8385),
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
@@ -106,14 +89,13 @@ CREATE TABLE invocation (
     retry_exponential INTEGER,
     deadline_at_ms INTEGER CHECK (deadline_at_ms IS NULL OR (
         deadline_at_ms > 0 AND run = 'local-preview-v1' AND definition = revision
-        AND placement IS NULL AND retry_safe = 0 AND scope_count = 0
+        AND retry_safe = 0 AND scope_count = 0
         AND gated_dispatch = 0 AND once_only = 0
     )),
     retry_delay_ms INTEGER CHECK ((retry_delay_ms IS NULL AND retry_max IS NULL AND retry_exponential IS NULL) OR (
         retry_delay_ms IS NOT NULL AND retry_max IS NOT NULL AND retry_exponential IS NOT NULL
         AND retry_delay_ms BETWEEN 1 AND 60000 AND retry_max BETWEEN 1 AND 3
         AND retry_exponential IN (0, 1) AND retry_safe = 0 AND epoch <= retry_max + 1
-        AND ((retry_max = 1 AND retry_exponential = 0) OR placement IS NULL)
         AND scope_count = 0 AND gated_dispatch = 0
     )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
@@ -124,7 +106,7 @@ CREATE TABLE invocation (
     named_only INTEGER NOT NULL DEFAULT 0 CHECK (named_only IN (0, 1)),
     named_returns BLOB CHECK (named_only = (named_returns IS NOT NULL) AND (named_only = 0 OR (
         length(named_returns) BETWEEN 1 AND 32768 AND retry_safe = 0
-        AND placement IS NULL AND predecessors = '[]' AND scope_count = 0
+        AND predecessors = '[]' AND scope_count = 0
         AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
         AND combined_plan IS NULL AND retry_delay_ms IS NULL AND deadline_at_ms IS NULL
         AND run <> 'local-materialization-v1' AND (run <> 'local-preview-v1' OR definition = revision)
@@ -295,12 +277,11 @@ CREATE TABLE attempt (
     deployment TEXT NOT NULL,
     worker TEXT NOT NULL REFERENCES worker (incarnation),
     deadline INTEGER NOT NULL,
-    placement_revision INTEGER REFERENCES placement_policy (revision),
     dispatch_gate TEXT CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
     state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted', 'retry_failed')),
     -- Claim-time provenance for the origin-bound named consumer only.
     named_input BLOB CHECK (named_input IS NULL OR (
-        run = 'local-preview-v1' AND epoch = 1 AND placement_revision IS NULL
+        run = 'local-preview-v1' AND epoch = 1
         AND dispatch_gate IS NULL AND length(named_input) BETWEEN 1 AND 8192)),
     PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)

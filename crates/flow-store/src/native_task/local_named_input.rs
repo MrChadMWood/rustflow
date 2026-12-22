@@ -11,7 +11,6 @@ use flow_model::{
     result_bundle::{NamedReturnContract, ResultBundle},
     workflow::partitions::ports::TaskPort,
 };
-use std::collections::BTreeMap;
 
 // This value comes from the admission snapshot. Its canonical links are
 // retained separately from the consumer's ordinary result.
@@ -94,7 +93,7 @@ impl LocalNamedOriginConsumer<'_> {
         let matches = if replay {
             self.origin.matches_accepted_consumer(tx)?
         } else {
-            placement::registered_slot(tx, &fence.deployment, &fence.worker_incarnation)?;
+            submission::registered_slot(tx, &fence.deployment, &fence.worker_incarnation)?;
             self.origin.matches_consumer(tx, true)?
         };
         if !matches {
@@ -205,25 +204,15 @@ impl LocalNamedInput {
             && invocation.loss_policy == LossPolicy::Hold
     }
 
-    pub(super) fn verify_pins(
-        &self,
-        tx: &Connection,
-        invocation: &Invocation,
-        placement: Option<&[u8]>,
-    ) -> Result<()> {
+    pub(super) fn verify_pins(&self, tx: &Connection, invocation: &Invocation) -> Result<()> {
         if invocation.output_contract != local_preview::output_contract() {
             return Err(Rejection::Conflict.into());
         }
-        self.verify_edge_pins(tx, invocation, placement)
+        self.verify_edge_pins(tx, invocation)
     }
 
     // The origin-bound routes validate the completion contract separately.
-    pub(super) fn verify_edge_pins(
-        &self,
-        tx: &Connection,
-        invocation: &Invocation,
-        placement: Option<&[u8]>,
-    ) -> Result<()> {
+    pub(super) fn verify_edge_pins(&self, tx: &Connection, invocation: &Invocation) -> Result<()> {
         if !self.matches_edge(invocation) {
             return Err(Rejection::Conflict.into());
         }
@@ -232,7 +221,6 @@ impl LocalNamedInput {
             invocation,
             std::slice::from_ref(&self.producer.task),
             None,
-            placement,
         )
     }
 
@@ -468,15 +456,8 @@ impl LocalNamedConsumer {
         {
             return Err(Rejection::Conflict.into());
         }
-        let stored = read_invocation(tx, &self.admission.invocation.id)?.ok_or(Rejection::Stale)?;
-        if stored.placement.is_some()
-            && !ordinary_inputs::read_named(tx)?
-                .is_some_and(|plan| plan.matches_consumer(&stored.invocation.id, &self.input))
-        {
-            return Err(Rejection::Conflict.into());
-        }
-        self.input
-            .verify_pins(tx, &self.admission.invocation, stored.placement.as_deref())?;
+        read_invocation(tx, &self.admission.invocation.id)?.ok_or(Rejection::Stale)?;
+        self.input.verify_pins(tx, &self.admission.invocation)?;
         if self.input.resolve(tx, &self.admission.predecessors)? != self.resolved {
             return Err(Rejection::Conflict.into());
         }
@@ -573,7 +554,7 @@ impl SqliteTaskStore {
         require_active(&tx, &self.deployment)?;
         let fence = &attempt.admission.fence;
         active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
-        placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
+        submission::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
         if !attempt.origin.matches_consumer(&tx, true)? {
             return Err(Rejection::Conflict.into());
         }
@@ -768,12 +749,7 @@ impl SqliteTaskStore {
                 }
             }
             local_preview::require_fresh(tx)?;
-            Self::write_named_dependencies(
-                tx,
-                deployment,
-                (producer, contract, dependencies),
-                None,
-            )?;
+            Self::write_named_dependencies(tx, deployment, (producer, contract, dependencies))?;
             if let Some(plan) = stock_plan {
                 plan.pin(tx)?;
             }
@@ -795,25 +771,13 @@ impl SqliteTaskStore {
         tx: &Connection,
         deployment: &Deployment,
         (producer, contract, dependencies): NamedSubmission<'_>,
-        placements: Option<&BTreeMap<&str, &[u8]>>,
     ) -> Result<()> {
-        let binding = |task: &str| {
-            placements
-                .map(|entries| entries.get(task).copied().ok_or(Rejection::Invalid))
-                .transpose()
-        };
-        let producer_pin = if placements.is_some() {
-            placement::CompletionPin::PlacedNamedPreview(contract)
-        } else {
-            placement::CompletionPin::NamedPreview(contract)
-        };
         Self::prepare_bound_submission(
             producer,
-            binding(&producer.id.task)?,
             &[],
             None,
             None,
-            Some(producer_pin),
+            Some(submission::CompletionPin::NamedPreview(contract)),
         )?(tx, deployment)?;
         for &(consumer, input) in dependencies {
             require(
@@ -822,16 +786,14 @@ impl SqliteTaskStore {
                     && contract.task() == input.port.owner()
                     && contract.slots().contains_key(input.slot()),
             )?;
-            let placement = binding(&consumer.id.task)?;
             Self::prepare_bound_submission(
                 consumer,
-                placement,
                 std::slice::from_ref(&input.producer.task),
                 None,
                 None,
-                Some(placement::CompletionPin::NamedConsumer),
+                Some(submission::CompletionPin::NamedConsumer),
             )?(tx, deployment)?;
-            input.verify_edge_pins(tx, consumer, placement)?;
+            input.verify_edge_pins(tx, consumer)?;
         }
         Ok(())
     }
@@ -896,7 +858,7 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        super::preview_retry::verify_pins(tx, producer, &[], None, None)?;
+        super::preview_retry::verify_pins(tx, producer, &[], None)?;
         for &(consumer, input) in dependencies {
             require(
                 producer.id == input.producer
@@ -904,7 +866,7 @@ impl SqliteTaskStore {
                     && contract.task() == input.port.owner()
                     && contract.slots().contains_key(input.slot()),
             )?;
-            input.verify_pins(tx, consumer, None)?;
+            input.verify_pins(tx, consumer)?;
             input.verify_accepted(tx, &consumer.id)?;
         }
         Ok(snapshot)

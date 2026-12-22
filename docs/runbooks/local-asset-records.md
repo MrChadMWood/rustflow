@@ -73,7 +73,7 @@ includes the materializations and check results.
 This route supports a fresh unconfigured `run` and exact `resume` on SQLite or
 dedicated-socket PostgreSQL with a local artifact root. Recording tasks take no
 `retry`, `loss_policy`, `deadline_at_ms`, `trigger_rule`, `output_codec`,
-`outputs` or `once`, and the plan has no placement, object store, `all_done`
+`outputs` or `once`, and the plan has no object store, `all_done`
 join, deadline, named outputs, deferral or once-only scope. Linked reruns,
 `flow materialize` and partitioned keys keep their own routes. An
 [YAML DAG](yaml-dag-details.md#record-declared-assets) declares the same
@@ -134,7 +134,7 @@ instead for a task's own accepted artifact result, not a materialized asset.
 
 ## Select one declared key
 
-For a source with exactly one task and no inputs, `after`, retry, or placement,
+For a source with exactly one task and no inputs, `after` or retry,
 declare two to four unpartitioned keys and opt in with `subsettable=True`:
 
 ```python
@@ -228,7 +228,7 @@ This build uses SQLite native database format 59. It does not open or migrate
 older formats; use a fresh database for the new preview.
 
 Materialization does not support general mixed DAGs, retry, resume, rerun,
-configured placement, partitions, checks, logical versions, shared or remote
+partitions, checks, logical versions, shared or remote
 storage, protected execution, or historical asset satisfaction. Exact backup repair
 uses the [bounded materialization repair command](#restore-missing-bytes-for-one-materialization)
 described above. An accepted materialization is not proof of logical data change.

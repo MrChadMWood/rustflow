@@ -34,7 +34,7 @@ def producer():
     if mode == "persistent" or attempt == 1:
         obstruction.mkdir(exist_ok=True)
         return {"ns:b": b, "ns:a": a}
-    assert mode in ("transient", "placed-transient") and attempt == 2
+    assert mode == "transient" and attempt == 2
     obstruction.rmdir()
     if mode == "transient":
         # Longer than the 35-second native lease: only renewal keeps it live.

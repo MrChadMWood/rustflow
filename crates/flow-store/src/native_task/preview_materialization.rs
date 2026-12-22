@@ -719,8 +719,7 @@ impl SqliteTaskStore {
     /// Create-only publication of the preview graph, contract and write
     /// declaration. Use ordinary native claim and verified local completion.
     pub fn submit_preview_materialization(&mut self, plan: &PreviewMaterialization) -> Result<()> {
-        self.submit_materialization_graph(plan, None, None, None)
-            .map(|_| ())
+        self.submit_materialization_graph(plan, None, None)
     }
 
     /// Create-only publication of one standalone all-required batch of 2–4
@@ -733,64 +732,7 @@ impl SqliteTaskStore {
         plan: &PreviewMaterialization,
         retry: RetryPolicy,
     ) -> Result<()> {
-        self.submit_materialization_graph(plan, None, None, Some(retry))
-            .map(|_| ())
-    }
-
-    /// Create-only publication of one standalone all-required producer bound
-    /// to a fresh placement policy. The producer is one indivisible task:
-    /// its binding covers every output and the snapshot names logical slots,
-    /// which this transaction registers as fresh worker incarnations before
-    /// activating revision 1. Ordinary native claim then enforces the policy;
-    /// a denied worker takes no attempt. Returns the revision and incarnations.
-    /// Placement replacement, selection, mixed, completed-empty and graph
-    /// routes are not supported.
-    pub fn submit_placed_preview_materialization(
-        &mut self,
-        plan: &PreviewMaterialization,
-        binding: &TaskPlacement,
-        snapshot: &PolicySnapshot,
-    ) -> Result<(i64, BTreeMap<String, String>)> {
-        self.submit_placed_preview_materialization_with(plan, binding, snapshot, None)
-    }
-
-    /// The placed standalone batch with the same staging retry policy as
-    /// [`Self::submit_preview_materialization_with_retry`]. Every attempt is
-    /// admitted under the sole placement revision.
-    pub fn submit_placed_preview_materialization_with_retry(
-        &mut self,
-        plan: &PreviewMaterialization,
-        binding: &TaskPlacement,
-        snapshot: &PolicySnapshot,
-        retry: RetryPolicy,
-    ) -> Result<(i64, BTreeMap<String, String>)> {
-        self.submit_placed_preview_materialization_with(plan, binding, snapshot, Some(retry))
-    }
-
-    fn submit_placed_preview_materialization_with(
-        &mut self,
-        plan: &PreviewMaterialization,
-        binding: &TaskPlacement,
-        snapshot: &PolicySnapshot,
-        retry: Option<RetryPolicy>,
-    ) -> Result<(i64, BTreeMap<String, String>)> {
-        let id = &plan.invocation.id;
-        require(
-            !plan.is_completed_empty()
-                && plan.selection().is_none()
-                && plan.mixed.is_none()
-                && binding.task == id.task
-                && snapshot.tasks.len() == 1
-                && snapshot.tasks.contains(&id.task)
-                && snapshot
-                    .workers
-                    .iter()
-                    .all(|(slot, facts)| slot == &facts.slot),
-        )?;
-        snapshot.verify_offline_definitions(&plan.invocation.definition)?;
-        let bytes = binding.encode_for_submit()?;
-        self.submit_materialization_graph(plan, None, Some((&bytes, snapshot)), retry)?
-            .ok_or(CommandError::Format)
+        self.submit_materialization_graph(plan, None, Some(retry))
     }
 
     /// Atomically install a root and 1–3 scalar tasks. Each follower lists its
@@ -807,9 +749,7 @@ impl SqliteTaskStore {
                 MaterializationGraphPlan::Shared(dag::RetainedPlan::Root(dag)),
             )),
             None,
-            None,
         )
-        .map(|_| ())
     }
 
     /// Atomically install one scalar prerequisite, the producer directly after
@@ -828,9 +768,7 @@ impl SqliteTaskStore {
                 MaterializationGraphPlan::Shared(dag),
             )),
             None,
-            None,
         )
-        .map(|_| ())
     }
 
     /// Atomically install a required-output producer gated by one ordinary
@@ -848,9 +786,7 @@ impl SqliteTaskStore {
             plan,
             Some(InstalledMaterializationGraphPlan::Shared(dag)),
             None,
-            None,
         )
-        .map(|_| ())
     }
 
     /// Atomically install two distinct ordinary scalar roots, a producer that
@@ -864,8 +800,7 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = InstalledMaterializationGraphPlan::two_scalar(plan, prerequisites, followers)?;
-        self.submit_materialization_graph(plan, Some(dag), None, None)
-            .map(|_| ())
+        self.submit_materialization_graph(plan, Some(dag), None)
     }
 
     /// Install the closed SQLite scalar chain with both named DATA inputs.
@@ -879,25 +814,21 @@ impl SqliteTaskStore {
             plan,
             Some(InstalledMaterializationGraphPlan::dependent(plan, chain)?),
             None,
-            None,
         )
-        .map(|_| ())
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
-        placed: Option<(&[u8], &PolicySnapshot)>,
         retry: Option<RetryPolicy>,
-    ) -> Result<Option<(i64, BTreeMap<String, String>)>> {
+    ) -> Result<()> {
         let id = &plan.invocation.id;
         require(
-            (dag.is_none() && placed.is_none())
+            dag.is_none()
                 || (!plan.is_completed_empty()
                     && plan.selection().is_none()
-                    && plan.mixed.is_none()
-                    && (dag.is_none() || placed.is_none())),
+                    && plan.mixed.is_none()),
         )?;
         require(retry.is_none_or(|policy| dag.is_none() && retry::supports(plan, policy)))?;
         let expected = if plan.is_completed_empty() {
@@ -927,11 +858,10 @@ impl SqliteTaskStore {
         };
         let submit = Self::prepare_bound_submission(
             &invocation,
-            placed.map(|(bytes, _)| bytes),
             after,
             Some(&writes),
             Some(&contract),
-            Some(placement::CompletionPin::PreviewMaterialization(retry)),
+            Some(submission::CompletionPin::PreviewMaterialization(retry)),
         )?;
         self.write(|tx, deployment| {
             require_fresh(tx)?;
@@ -957,31 +887,7 @@ impl SqliteTaskStore {
             if let Some(dag) = &dag {
                 dag.submit(tx, deployment, &expected)?;
             }
-            let Some((_, snapshot)) = placed else {
-                return Ok(None);
-            };
-            // Same incarnation rewrite as the configured ordinary preview,
-            // without its preview_placement marker: this graph is not an
-            // ordinary preview and has no replacement route.
-            let mut policy = snapshot.clone();
-            policy.workers.clear();
-            let mut incarnations = BTreeMap::new();
-            for (index, (slot, facts)) in snapshot.workers.iter().enumerate() {
-                let incarnation = register_worker_in_transaction(
-                    tx,
-                    deployment,
-                    slot,
-                    snapshot.registration_runtimes.get(slot),
-                    &flow_model::native_lifecycle::WorkerHost::detect_slot(
-                        index,
-                        snapshot.workers.len(),
-                    ),
-                )?;
-                policy.workers.insert(incarnation.clone(), facts.clone());
-                incarnations.insert(slot.clone(), incarnation);
-            }
-            let revision = placement::activate_in_transaction(tx, deployment, None, &policy)?;
-            Ok(Some((revision, incarnations)))
+            Ok(())
         })
     }
 
@@ -1179,7 +1085,7 @@ pub(super) fn exists(tx: &Connection) -> Result<bool> {
 }
 
 /// The DAG and the pinned standalone coverage routes are closed to generic
-/// submission, placement, and assessed release. Preserve legacy standalone paths.
+/// submission and assessed release. Preserve legacy standalone paths.
 pub(super) fn closed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)
@@ -1454,24 +1360,13 @@ fn inspect_producer(
     use ProducerInspection::*;
     let id = &plan.invocation.id;
     let writes = plan.writes()?;
-    let placement_revision = placed_revision(tx, plan, stored)?;
-    if placement_revision.is_some()
-        && (
-            extra_attempts,
-            extra_accepted,
-            check_writes,
-            check_reservations,
-        ) != (0, 0, 0, 0)
-    {
-        return Err(CommandError::Format);
-    }
     // A retried standalone batch keeps its original reservation; every
     // earlier attempt (or the waiting current one) is a classified failure.
-    let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch, placement_revision)?;
+    let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch)?;
     let waiting = attempt
         .as_ref()
         .is_some_and(|attempt| attempt.state == "retry_failed");
-    let failures = retry::failures(tx, deployment, plan, stored, waiting, placement_revision)?;
+    let failures = retry::failures(tx, deployment, plan, stored, waiting)?;
     if stored.epoch > failures + 1 || (waiting && stored.epoch != failures) {
         return Err(CommandError::Format);
     }
@@ -1489,7 +1384,6 @@ fn inspect_producer(
             extra_accepted,
             check_writes,
             check_reservations,
-            i64::from(placement_revision.is_some()),
             failures,
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1573,7 +1467,7 @@ pub(super) fn inspect_check_attempt(
 ) -> Result<PreviewTextCheckState> {
     use PreviewTextCheckState::*;
     let id = &binding.evaluation.id;
-    let attempt = read_scoped_attempt(tx, deployment, id, epoch, None)?;
+    let attempt = read_scoped_attempt(tx, deployment, id, epoch)?;
     let released = reservation_released(tx, id, epoch, generation)?;
     if generation.is_none() {
         // A scheduled workspace may have many other attempts and write
@@ -1636,40 +1530,11 @@ struct ScopedAttempt {
     worker: String,
 }
 
-/// The sole placement revision of a placed standalone all-required producer,
-/// or `None` for the unplaced routes. A placed producer has no graph, check,
-/// selection, mixed or completed-empty pin, no ordinary preview marker and
-/// exactly one activated policy; there is no replacement route.
-pub(super) fn placed_revision(
-    tx: &Connection,
-    plan: &PreviewMaterialization,
-    stored: &StoredInvocation,
-) -> Result<Option<i64>> {
-    let head = placement::head(tx)?;
-    match (&stored.placement, head) {
-        (None, None) => Ok(None),
-        (Some(_), Some(1))
-            if plan.invocation.id.run == RUN
-                && !plan.is_completed_empty()
-                && plan.selection().is_none()
-                && plan.mixed.is_none()
-                && stored.predecessors == "[]"
-                && super::preview_placement::installed(tx)?.is_none()
-                && !dag::installed(tx)? =>
-        {
-            Ok(Some(1))
-        }
-        _ => Err(CommandError::Format),
-    }
-}
-
-/// A placed standalone producer was admitted only under its sole policy.
 fn read_scoped_attempt(
     tx: &Connection,
     deployment: &Deployment,
     id: &InvocationId,
     epoch: i64,
-    placement_revision: Option<i64>,
 ) -> Result<Option<ScopedAttempt>> {
     let attempt = tx
         .query_row(
@@ -1677,15 +1542,8 @@ fn read_scoped_attempt(
          FROM attempt a JOIN worker w ON w.incarnation = a.worker
          WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,?4)
            AND a.deployment = ?5 AND w.deployment = a.deployment
-           AND a.placement_revision IS ?6 AND a.dispatch_gate IS NULL",
-            params![
-                id.run,
-                id.revision,
-                id.task,
-                epoch,
-                deployment.incarnation,
-                placement_revision
-            ],
+           AND a.dispatch_gate IS NULL",
+            params![id.run, id.revision, id.task, epoch, deployment.incarnation],
             |r| {
                 Ok(ScopedAttempt {
                     state: r.get(0)?,

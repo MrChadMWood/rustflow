@@ -34,8 +34,7 @@ impl PostgresTasks {
         self.command(|tx| {
             if self.deployment != decision.authority { return Err(Rejection::Stale.into()); }
             let namespace = &self.deployment.namespace;
-            let policy = placement::lock_head(tx, false)?;
-            let slot = placement::registered_slot(tx, &self.deployment, worker)?;
+            submission::registered_slot(tx, &self.deployment, worker)?;
             non_start::lock_pair(tx, original, id)?;
             let Some(retained) = read_audit(tx, namespace, original)? else { return Ok(None); };
             if &retained != decision { return Err(Rejection::Conflict.into()); }
@@ -52,7 +51,6 @@ impl PostgresTasks {
             if candidate.epoch != 0 || candidate.state != "ready"
                 || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
             { return Ok(None); }
-            placement::check_claim(tx, policy, &candidate, worker, &slot)?;
             if !write_scope::lock_anchors(tx, id)? { return Err(Error::Invariant); }
             // Re-read guard ownership and overlap after waiting on anchors.
             check_binding(tx, decision, true)?;
@@ -60,7 +58,7 @@ impl PostgresTasks {
             if tx.execute("UPDATE flow_native_v1.write_reservation SET released = true WHERE generation = $1 AND NOT released", &[&hold.generation])? != 1 {
                 return Err(Error::Invariant);
             }
-            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?.ok_or(Error::Invariant)?;
+            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, true)?.ok_or(Error::Invariant)?;
             let generation = generation.ok_or(Error::Invariant)?;
             if tx.execute("INSERT INTO flow_native_v1.once_recovery_use VALUES ($1,$2,$3)", &[&hold.generation,&attempt,&generation])? != 1 {
                 return Err(Error::Invariant);

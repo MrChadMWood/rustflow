@@ -901,10 +901,9 @@ fn shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait() {
     assert!(!call(peer.local_preview_has_work()));
 }
 
-/// Unconfigured local CAS graphs pin trusted pickle v1 and packaged custom
-/// codecs exactly as configured placement does: the immutable descriptor
-/// and its tagged digest are the output contract, exact resume verifies them,
-/// and passive reads validate the retained plan without any placement.
+/// Local CAS graphs pin trusted pickle v1 and packaged custom codecs: the
+/// immutable descriptor and its tagged digest are the output contract, exact
+/// resume verifies them, and passive reads validate the retained plan.
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
 fn unconfigured_local_plan_pins_trusted_codecs() {
@@ -952,7 +951,7 @@ fn unconfigured_local_plan_pins_trusted_codecs() {
     let worker = call(store.register_worker("codec-worker"));
     let admitted = call(store.claim(&tasks[0].id, &worker, 60_000)).unwrap();
     assert_eq!(admitted.fence.epoch, 1);
-    // The retained plan reads back without placement on a passive snapshot.
+    // The retained plan reads back on a passive snapshot.
     let inspected = call(PostgresTasks::inspect_local_preview(&mut admin));
     assert_eq!(inspected.tasks.len(), 3);
     assert!(matches!(

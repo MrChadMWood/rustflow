@@ -1,6 +1,6 @@
 //! Single-root planning against an exact retained, authoritative catalog cut.
 
-use super::super::{Invocation, TaskPlacement, read_invocation, require_active};
+use super::super::{Invocation, read_invocation, require_active};
 use super::{
     dispatch::{insert_run, mark_delivered, read_binding},
     *,
@@ -436,7 +436,7 @@ impl SqliteTaskStore {
             let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
             let id = trigger_run_id(&deployment.namespace, trigger, request_key)
                 .ok_or(Rejection::Invalid)?;
-            let (task, placement) = catalog_root(schedule.target(), &id)?;
+            let task = catalog_root(schedule.target(), &id)?;
             #[cfg(target_os = "linux")]
             let batch = match root {
                 OccurrenceRoot::Batch { binding, .. } => Some(binding.check(deployment, &task)?),
@@ -479,7 +479,7 @@ impl SqliteTaskStore {
                 }
                 let retained = read_admission(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
                 retained.check_replay(&deployment.namespace, &registration, &evaluation)?;
-                check_planned(tx, &task, &placement)?;
+                check_planned(tx, &task)?;
                 #[cfg(target_os = "linux")]
                 if let Some(batch) = &batch {
                     batch.check_retained(tx, &task)?;
@@ -538,8 +538,8 @@ impl SqliteTaskStore {
                 if prior.run_id.as_deref() != Some(&expected) || prior.pending {
                     return Err(CommandError::Format);
                 }
-                let (prior, placement) = catalog_root(schedule.target(), &expected)?;
-                check_planned(tx, &prior, &placement)?;
+                let prior = catalog_root(schedule.target(), &expected)?;
+                check_planned(tx, &prior)?;
                 if !settled(tx, &prior)? {
                     return Ok(ScheduleAdmission::Waiting);
                 }
@@ -561,10 +561,10 @@ impl SqliteTaskStore {
             match root {
                 #[cfg(target_os = "linux")]
                 OccurrenceRoot::Batch { .. } => batch.as_ref().ok_or(CommandError::Format)?
-                    .insert(tx, &task, &placement)?,
-                _ => insert_task(tx, &task, &placement)?,
+                    .insert(tx, &task)?,
+                _ => insert_task(tx, &task)?,
             }
-            check_planned(tx, &task, &placement)?;
+            check_planned(tx, &task)?;
             let ordinal = last.map_or(0, |row| row.ordinal).checked_add(1).ok_or(CommandError::Format)?;
             let evidence = admission_evidence(&deployment.namespace, schedule.pin(), schedule.target_digest(), ordinal, &evaluation, request_key).ok_or(CommandError::Format)?;
             tx.execute("INSERT INTO daily_schedule_admission (trigger_key, ordinal, request_key, evaluation_id, evidence) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -698,11 +698,11 @@ impl SqliteTaskStore {
             if stored != run.id || run.request.payload != binding.payload {
                 return Err(Rejection::Conflict.into());
             }
-            let Some((task, placement)) = pinned_task(tx, run, pin)? else {
+            let Some(task) = pinned_task(tx, run, pin)? else {
                 return Ok(None);
             };
-            insert_task(tx, &task, &placement)?;
-            check_planned(tx, &task, &placement)?;
+            insert_task(tx, &task)?;
+            check_planned(tx, &task)?;
             Ok(Some(task))
         })
     }
@@ -805,7 +805,7 @@ impl SqliteTaskStore {
         }
         let run =
             trigger_run_id(&self.deployment.namespace, trigger, key).ok_or(CommandError::Format)?;
-        let (root, placement) = catalog_root(schedule.target(), &run)?;
+        let root = catalog_root(schedule.target(), &run)?;
         #[cfg(target_os = "linux")]
         if let OccurrenceRoot::Empty {
             deployment,
@@ -843,7 +843,7 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        check_planned(&tx, &root, &placement)?;
+        check_planned(&tx, &root)?;
         #[cfg(target_os = "linux")]
         if matches!(kind, OccurrenceRoot::Empty { .. }) {
             scheduled_capture::check_empty_retained(&tx, &root, &registration, &row)?;
@@ -1102,8 +1102,8 @@ pub(in crate::native_task) fn validate_schedule_history_with_passive_exception(
             if binding.pending || binding.run_id.as_deref() != Some(&run) {
                 return Err(CommandError::Format);
             }
-            let (root, placement) = catalog_root(&cut, &run)?;
-            check_planned(tx, &root, &placement)?;
+            let root = catalog_root(&cut, &run)?;
+            check_planned(tx, &root)?;
             if reserved_capture {
                 scheduled_capture::validate_settled(
                     tx,
@@ -1224,11 +1224,11 @@ fn settled(tx: &Connection, task: &Invocation) -> Result<bool> {
     }
 }
 
-fn insert_task(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {
+fn insert_task(tx: &Connection, task: &Invocation) -> Result<()> {
     let id = &task.id;
-    tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) ON CONFLICT (run, revision, task) DO NOTHING",
-        params![id.run, id.revision, id.task, task.definition, task.inputs, task.output_contract, placement])?;
+    tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0) ON CONFLICT (run, revision, task) DO NOTHING",
+        params![id.run, id.revision, id.task, task.definition, task.inputs, task.output_contract])?;
     Ok(())
 }
 
@@ -1316,8 +1316,8 @@ pub(in crate::native_task) fn read_daily_task(
     read_admission(tx, schedule.trigger(), key)?
         .ok_or(CommandError::Format)?
         .check_replay(&deployment.namespace, &registration, evaluation)?;
-    let (task, placement) = catalog_root(&cut, &run)?;
-    check_planned(tx, &task, &placement)?;
+    let task = catalog_root(&cut, &run)?;
+    check_planned(tx, &task)?;
     Ok(Some(task.id))
 }
 
@@ -1329,11 +1329,7 @@ pub(in crate::native_task) fn check_daily_task_registration(
     require(!reserved_capture_cut(&cut))
 }
 
-fn pinned_task(
-    tx: &Connection,
-    run: &TriggerRun,
-    pin: &str,
-) -> Result<Option<(Invocation, Vec<u8>)>> {
+fn pinned_task(tx: &Connection, run: &TriggerRun, pin: &str) -> Result<Option<Invocation>> {
     let Some(cut) = read_cut(tx, pin)? else {
         return Ok(None);
     };
@@ -1343,18 +1339,11 @@ fn pinned_task(
     Ok(Some(catalog_root(&cut, &run.id)?))
 }
 
-pub(super) fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<(Invocation, Vec<u8>)> {
-    let invocation = cut.invocation(run).ok_or(CommandError::Format)?;
-    let placement = TaskPlacement {
-        runtime: None,
-        task: cut.task.clone(),
-        capabilities: Default::default(),
-    }
-    .encode_for_submit()?;
-    Ok((invocation, placement))
+pub(super) fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<Invocation> {
+    cut.invocation(run).ok_or(CommandError::Format)
 }
 
-pub(super) fn check_planned(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {
+pub(super) fn check_planned(tx: &Connection, task: &Invocation) -> Result<()> {
     let rows: i64 = tx.query_row(
         "SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run = ?1 LIMIT 2)",
         [&task.id.run],
@@ -1364,18 +1353,15 @@ pub(super) fn check_planned(tx: &Connection, task: &Invocation, placement: &[u8]
         return Err(Rejection::Conflict.into());
     }
     let stored = read_invocation(tx, &task.id)?.ok_or(Rejection::Stale)?;
-    if stored.invocation != *task
-        || stored.placement.as_deref() != Some(placement)
-        || stored.predecessors != "[]"
-    {
+    if stored.invocation != *task || stored.predecessors != "[]" {
         return Err(Rejection::Conflict.into());
     }
     Ok(())
 }
 
 pub(super) fn require_planned(tx: &Connection, run: &TriggerRun, pin: &str) -> Result<()> {
-    let (task, placement) = pinned_task(tx, run, pin)?.ok_or(Rejection::Stale)?;
-    check_planned(tx, &task, &placement)
+    let task = pinned_task(tx, run, pin)?.ok_or(Rejection::Stale)?;
+    check_planned(tx, &task)
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -59,7 +59,7 @@ the database, without the source, a worker, or an artifact store.
 record no coverage. `flow run` still accepts `None`, and byte
 materialization can still publish `b""` as a zero-byte artifact.
 Completed-empty mode does not support an artifact store, multiple
-outputs or tasks, selection, placement, retries, continuation or restore,
+outputs or tasks, selection, retries, continuation or restore,
 dependencies, partitions, checks, logical versions, historical asset
 satisfaction, distributed storage, or protected operations.
 If a worker is lost or an acknowledgement is missing, inspect the same database.
@@ -105,7 +105,7 @@ neither output. Atomic publication does not roll back user code's side effects.
 If the worker is lost or a report is missing, inspect the same database; a
 hold on both keys does not authorize another attempt. This mode does not
 support `--asset`, `--completed-empty`, `--dry-run`, subsettable producers,
-other tasks, dependencies, retries, placement,
+other tasks, dependencies, retries,
 continuation or restore, partitions, checks, logical versions, historical
 asset satisfaction, distributed storage, or protected operations.
 
@@ -285,7 +285,7 @@ PostgreSQL retains the original command-only staging diagnostic.
 ### Retry one classified staging failure
 
 A standalone all-required producer of two to four assets can declare one
-fixed staging retry on either backend, with or without `placement`:
+fixed staging retry on either backend:
 
 ```python
 @task(assets=["sales:daily/a", "sales:daily/b"], retry={"delay_ms": 250})

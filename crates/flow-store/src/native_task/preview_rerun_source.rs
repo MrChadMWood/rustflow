@@ -138,17 +138,15 @@ impl SqliteTaskStore {
         if read_link(&tx)?.is_some() {
             return Err(PreviewRerunError::LinkedSource);
         }
-        let (count, placed): (u32, bool) = tx
+        let count: u32 = tx
             .query_row(
-                "SELECT (SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run <> ?2 LIMIT ?1)),
-                        EXISTS (SELECT 1 FROM placement_policy)",
+                "SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run <> ?2 LIMIT ?1)",
                 params![MAX_PLAN_TASKS + 1, super::preview_once::REPEAT_RUN],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .map_err(CommandError::from)?;
         let retained = super::ordinary_object::read(&tx)?;
         if retained.as_ref().map(|plan| &plan.objects) != objects
-            || placed
             || count as usize != source.len()
             || predecessors::deadline_graph(&tx).map_err(PreviewRerunError::from)?
             || (objects.is_none()
@@ -158,20 +156,14 @@ impl SqliteTaskStore {
             return Err(PreviewRerunError::Mismatch);
         }
         for task in source {
-            verify_pins_once(
-                &tx,
-                task.invocation,
-                task.predecessors,
-                task.retry,
-                None,
-                once,
-            )
-            .map_err(|error| match error {
-                CommandError::Rejected(Rejection::Stale | Rejection::Conflict) => {
-                    PreviewRerunError::Mismatch
-                }
-                error => error.into(),
-            })?;
+            verify_pins_once(&tx, task.invocation, task.predecessors, task.retry, once).map_err(
+                |error| match error {
+                    CommandError::Rejected(Rejection::Stale | Rejection::Conflict) => {
+                        PreviewRerunError::Mismatch
+                    }
+                    error => error.into(),
+                },
+            )?;
         }
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
         let parent_revision = read.revision.ok_or(CommandError::Format)?;

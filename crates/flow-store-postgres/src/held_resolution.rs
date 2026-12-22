@@ -30,14 +30,9 @@ impl PostgresTasks {
                 return Err(Rejection::Stale.into());
             }
             let id = &request.hold.summary.invocation;
-            let preview_head = if id.run == preview_materialization::RUN {
-                Some(placement::lock_head_state(tx, false)?)
-            } else {
-                None
-            };
             lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-            if let Some(head) = preview_head
-                && preview_materialization::verify_route(tx, authority, id, &head)?
+            if id.run == preview_materialization::RUN
+                && preview_materialization::verify_route(tx, authority, id)?
                     == preview_materialization::Role::MixedProducer
             {
                 return Err(Rejection::Conflict.into());

@@ -1,7 +1,6 @@
 #![cfg(target_os = "linux")]
 
 use std::{
-    collections::BTreeMap,
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
@@ -9,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
 use flow_model::{
     identity::blob_digest,
     native_task::{
@@ -26,7 +24,7 @@ use flow_store::{
         output_contract, preview_artifact, preview_value_artifact,
     },
 };
-use flow_store_postgres::{Error, PolicySnapshot, PostgresTasks, TaskPlacement};
+use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
 fn connect(url: &str) -> Client {
@@ -130,42 +128,6 @@ fn artifact_graph_reopens_with_exact_retained_and_recomputed_lineage() {
             retry: Some(RetryPolicy::fixed(1)),
         },
     ];
-    let bindings = BTreeMap::from_iter(plan.iter().map(|task| {
-        let name = task.invocation.id.task.clone();
-        (
-            name.clone(),
-            TaskPlacement {
-                runtime: None,
-                task: name,
-                capabilities: ["executor:python".into()].into(),
-            },
-        )
-    }));
-    let policy = PolicySnapshot {
-        tasks: bindings.keys().cloned().collect(),
-        workers: BTreeMap::from([(
-            "local".into(),
-            WorkerFacts {
-                slot: "local".into(),
-                capabilities: ["executor:python".into()].into(),
-                supported: plan
-                    .iter()
-                    .map(|task| DefinitionRevision {
-                        task: task.invocation.id.task.clone(),
-                        revision: revision.clone(),
-                    })
-                    .collect(),
-                ..WorkerFacts::default()
-            },
-        )]),
-        ..PolicySnapshot::default()
-    };
-    assert!(matches!(
-        source.configure_local_preview(&plan, &bindings, None, &policy),
-        Err(Error::Rejected(Rejection::Invalid))
-    ));
-    assert_eq!(source.local_preview_placement_revision().unwrap(), None);
-
     let scalar_producer = Invocation {
         output_contract: output_contract(),
         ..producer.clone()

@@ -435,7 +435,6 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         &object_commit,
         &value,
         (&fixture.cas, 1024),
-        false,
         until(),
         until,
     ));
@@ -532,17 +531,15 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
     let scalar = claim(&mut control, &worker, &graph.invocations[3].id).unwrap();
     assert_eq!(scalar.predecessors.len(), 1);
     let pinned =
-        call(control.lookup_preview_json_predecessor(&required_commit, false, false, until()))
-            .unwrap();
+        call(control.lookup_preview_json_predecessor(&required_commit, false, until())).unwrap();
     assert_eq!(pinned.0.completion, accepted);
     assert!(pinned.1.is_none());
     let mut control = fixture.control(&store);
-    conflict(control.lookup_preview_json_predecessor(&required_commit, true, false, until()));
+    conflict(control.lookup_preview_json_predecessor(&required_commit, true, until()));
     let value = returned(ReturnValue::Integer(7));
     call(fixture.acceptance(&store).complete_preview_json_inline(
         &completion(&scalar.fence, &value),
         Some(&value),
-        false,
         until(),
     ));
 

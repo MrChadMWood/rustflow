@@ -89,7 +89,7 @@ def _add_backend(parser, *, db_help, required=True):
     backend.add_argument(
         "--postgres",
         action="store_true",
-        help="trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
+        help="PostgreSQL via RUSTFLOW_POSTGRES_DSN",
     )
     return backend
 
@@ -323,10 +323,6 @@ def build_parser():
     inactive_ancestry.add_argument(
         "--inactive-linked-incarnation", action="append", metavar="INCARNATION",
         help="with --ancestry, pin the inactive named-rerun target's original incarnation",
-    )
-    inactive_ancestry.add_argument(
-        "--inactive-placed-named-incarnation", action="append", metavar="INCARNATION",
-        help="with --ancestry, pin the inactive configured named graph's original incarnation",
     )
     inactive_ancestry.add_argument(
         "--inactive-attested-capture", action="append", nargs=4,
@@ -899,7 +895,7 @@ def build_parser():
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
-        help="restore exact bytes for an accepted local artifact, placed object, or SQLite named slot",
+        help="restore exact bytes for an accepted local artifact, managed object, or SQLite named slot",
         allow_abbrev=False,
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")
@@ -1848,7 +1844,7 @@ def main(argv=None):
             if any(asset in ("--archive", "--invocations", "--observation", "--transform-metadata",
                              "--supplied-inputs", "--ancestry", "--receipt-lineage",
                              "--retained-upstream", "--inactive-linked-incarnation",
-                             "--inactive-placed-named-incarnation", "--inactive-attested-capture",
+                             "--inactive-attested-capture",
                              "--attested-capture-pins")
                    for asset in options.assets):
                 export_sqlite.error("expected asset keys")
@@ -1860,7 +1856,7 @@ def main(argv=None):
                 if (len(options.receipt_lineage) != 1 or options.assets or options.observation
                         or options.invocations or options.ancestry or options.supplied_inputs
                         or options.retained_upstream or options.inactive_linked_incarnation
-                        or options.inactive_placed_named_incarnation or options.inactive_attested_capture
+                        or options.inactive_attested_capture
                         or options.attested_capture_pins):
                     export_sqlite.error("--receipt-lineage requires one exact selection without other selectors")
                 [pins] = options.receipt_lineage
@@ -1905,13 +1901,11 @@ def main(argv=None):
                     export_sqlite.error("--retained-upstream requires one --ancestry selection")
                 [(parameter, pin)] = options.retained_upstream
                 args.extend(("--retained-upstream", parameter, os.path.abspath(pin)))
-            for flag, pins in (("--inactive-linked-incarnation", options.inactive_linked_incarnation),
-                               ("--inactive-placed-named-incarnation", options.inactive_placed_named_incarnation)):
-                if pins is not None:
-                    if options.ancestry is None or len(pins) != 1:
-                        export_sqlite.error(f"{flag} requires one --ancestry selection")
-                    [incarnation] = pins
-                    args.extend((flag, incarnation))
+            if options.inactive_linked_incarnation is not None:
+                if options.ancestry is None or len(options.inactive_linked_incarnation) != 1:
+                    export_sqlite.error("--inactive-linked-incarnation requires one --ancestry selection")
+                [incarnation] = options.inactive_linked_incarnation
+                args.extend(("--inactive-linked-incarnation", incarnation))
             if options.supplied_inputs is not None:
                 if len(options.supplied_inputs) != 1 or options.assets or options.observation or options.invocations:
                     export_sqlite.error("--supplied-inputs requires one exact selection without other selectors")

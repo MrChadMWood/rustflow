@@ -34,7 +34,7 @@ fn ready_sweep_claims_past_a_held_frontier_and_revisits_without_hint() {
         child.id.task = task.into();
         child.definition = blob_digest(task.as_bytes());
         store
-            .submit_after(&child, None, std::slice::from_ref(&parent.id.task))
+            .submit_after(&child, std::slice::from_ref(&parent.id.task))
             .unwrap();
         child.id
     };

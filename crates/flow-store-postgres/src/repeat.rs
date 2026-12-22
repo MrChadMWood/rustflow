@@ -66,8 +66,7 @@ impl PostgresTasks {
             let namespace = &self.deployment.namespace;
             // Match ordinary claim lock order, with the two invocation rows
             // locked in native order before checking the live hold.
-            let policy = placement::lock_head(tx, false)?;
-            let slot = placement::registered_slot(tx, &self.deployment, worker)?;
+            submission::registered_slot(tx, &self.deployment, worker)?;
             non_start::lock_pair(tx, original, id)?;
             let Some(retained) = read_decision(tx, namespace, original)? else { return Ok(None); };
             if &retained != decision { return Err(Rejection::Conflict.into()); }
@@ -84,7 +83,6 @@ impl PostgresTasks {
             if candidate.epoch != 0 || candidate.state != "ready"
                 || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
             { return Ok(None); }
-            placement::check_claim(tx, policy, &candidate, worker, &slot)?;
             match write_scope::check_claim(tx, id, Some(hold.generation))? {
                 Some(true) => (), None => return Ok(None), Some(false) => return Err(Error::Invariant),
             }
@@ -92,7 +90,7 @@ impl PostgresTasks {
             if !consumption::still_pending(tx, intent)? { return Ok(None); }
             if tx.execute("UPDATE flow_native_v1.write_reservation SET released = true WHERE generation = $1 AND NOT released",
                 &[&hold.generation])? != 1 { return Err(Error::Invariant); }
-            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?.ok_or(Error::Invariant)?;
+            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, true)?.ok_or(Error::Invariant)?;
             let generation = generation.ok_or(Error::Invariant)?;
             if tx.execute("INSERT INTO flow_native_v1.deliberate_repeat_use VALUES ($1,$2,$3)",
                 &[&hold.attempt,&attempt,&generation])? != 1 { return Err(Error::Invariant); }
