@@ -31,6 +31,7 @@ PUBLIC_PAGES = {
     "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
     "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
     "Write Python tasks": "runbooks/local-python-tasks.md",
+    "Pass values and store them": "runbooks/values-and-storage.md",
     "Author a DAG in YAML": "runbooks/yaml-dag.md",
     "Declare asset roles": "runbooks/asset-roles.md",
     "Control task order": "runbooks/control-dag.md",
@@ -78,6 +79,7 @@ NAV_SECTIONS = {
     ],
     "Guides": [
         "runbooks/local-python-tasks.md",
+        "runbooks/values-and-storage.md",
         "runbooks/yaml-dag.md",
         "runbooks/asset-roles.md",
         "runbooks/control-dag.md",

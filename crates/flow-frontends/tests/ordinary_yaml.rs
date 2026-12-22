@@ -60,19 +60,46 @@ fn projects_stock_named_slots_with_distinct_limits_and_selected_input() {
         custom_report["tasks"][1]["named_outputs"]["right"],
         json!({"id":"custom","version":1,"max_bytes":48,"module":"example_codec.runtime"})
     );
-    for changed in [
-        source.replace("id: pickle", "id: custom"),
+    // A manifest with named outputs takes every ordinary producer field and
+    // any number of producers and codecs, as the Python form does.
+    let several = format!(
+        "{source}  third: {{callable: tasks.third, after: [next], retry: {{delay_ms: 10}}}}\n  fourth:\n    callable: tasks.fourth\n    output_codec: json\n    inputs: {{value: {{task: seed, output: left}}}}\n  fifth: {{callable: tasks.fifth, trigger_rule: all_done, after: [fourth, next]}}\n"
+    );
+    for admitted in [
         custom.replace("id: json", "id: custom, module: example_codec.other"),
-        source.replace("version: 1, max_bytes", "version: 2, max_bytes"),
-        source.replace("max_bytes: 48", "max_bytes: 67108864"),
-        source.replace("left:", "result:"),
         source.replace("tasks.next, inputs:", "tasks.next, after: [], inputs:"),
+        // Each slot has its own codec bound (no shared sum).
+        source.replace("max_bytes: 48", "max_bytes: 67108864"),
         source.replace(
             "tasks.next, inputs:",
             "tasks.next, output_codec: json, inputs:",
         ),
+        source.replace("      right:", "      third: {codec: json}\n      right:"),
+        source.replace(
+            "    outputs:\n      left: {codec: {id: json, max_bytes: 8}}\n",
+            "    outputs:\n",
+        ),
+        several,
+    ] {
+        assert!(validate_ordinary_yaml(&admitted).is_ok(), "{admitted}");
+    }
+    let slots = (0..65)
+        .map(|n| format!("      s{n}: {{codec: json}}\n"))
+        .collect::<String>();
+    for changed in [
+        source.replace("id: pickle", "id: custom"),
+        source.replace("version: 1, max_bytes", "version: 2, max_bytes"),
+        source.replace("max_bytes: 48", "max_bytes: 67108865"),
+        source.replace("left:", "result:"),
         source.replace("tasks.next,", "other.next,"),
         source.replace("max_bytes: 8}}", "max_bytes: 8}, optional: true}"),
+        // One declaration encodes the result: named slots or output_codec.
+        source.replace("    outputs:\n", "    output_codec: json\n    outputs:\n"),
+        // The engine's max_output_slots.
+        source.replace(
+            "    outputs:\n      left: {codec: {id: json, max_bytes: 8}}\n",
+            &format!("    outputs:\n{slots}"),
+        ),
     ] {
         assert!(validate_ordinary_yaml(&changed).is_err(), "{changed}");
     }

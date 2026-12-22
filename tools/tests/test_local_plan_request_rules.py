@@ -173,6 +173,18 @@ class PlanRequestRules(unittest.TestCase):
         verdicts = {entry["legacy"] for entry in entries}
         self.assertEqual(verdicts, {"admitted", "refused"})
 
+    def engine_route(self, engine, entry):
+        args = [arg for arg in entry["args"] if not arg.startswith("--") or arg == "--postgres"]
+        args = [arg for arg in args if arg in ("run", "resume", "--postgres")]
+        if not args or args[0] not in ("run", "resume"):
+            return False
+        flags = ["--postgres"] if "--postgres" in args else []
+        result = subprocess.run(
+            [engine, "plan", "route", "--json", *flags],
+            input=self.corpus["frames"][entry["frame"]].encode(), capture_output=True, check=False,
+        )
+        return result.returncode == 0 and json.loads(result.stdout)["route"] == "engine"
+
     def test_built_engine_refuses_exactly_the_legacy_refusals(self):
         engine = os.environ.get("RUSTFLOW_LOCAL_ENGINE")
         if not engine:
@@ -199,8 +211,11 @@ class PlanRequestRules(unittest.TestCase):
             request_rows = [code for code in codes if phases[code] == "request"]
             other_rows = [code for code in codes if phases[code] != "request"]
             with self.subTest(source=entry["source"], args=entry["args"]):
-                if entry["legacy"] == "refused":
-                    self.assertTrue(codes, "a legacy refusal is now admitted")
+                if entry["legacy"] == "refused" and not codes:
+                    # A run or resume of a plan without legacy facets goes to
+                    # the execution engine, which withdrew the old routes'
+                    # pins as each stage moved its facets.
+                    self.assertTrue(self.engine_route(engine, entry), "a legacy refusal is now admitted")
                 if request_rows:
                     self.assertTrue(
                         entry["legacy"] == "refused" or other_rows,

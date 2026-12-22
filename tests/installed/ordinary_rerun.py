@@ -1135,7 +1135,6 @@ def check_engine_yaml(root, flow, python, env, *, postgres=None):
     for flags in (
         ["--asset", "sales:daily"],
         ["--repair-source", source, "--repair-task", "B"],
-        ["--artifact-root", artifacts],
         ["--deferral"],
     ):
         require(
@@ -1148,6 +1147,13 @@ def check_engine_yaml(root, flow, python, env, *, postgres=None):
 
     dry = json.loads(store.invoke("YAML CLI dry-run", [*downstream, "--dry-run"]))
     check_decision(dry, revision, receipts, {**every, "A": ("bind", "reused")})
+    # An engine rerun verifies bound values in the given store (opening it,
+    # as `run` does); these values are inline, so the decision is the same.
+    stored = json.loads(store.invoke(
+        "YAML CLI dry-run with an artifact root",
+        [*downstream, "--dry-run", "--artifact-root", cwd / "rerun-artifacts"],
+    ))
+    check_decision(stored, revision, receipts, {**every, "A": ("bind", "reused")})
     sdk = engine_sdk(python, source, store, "--dry-run", "C", "D", flags=["--upstream"],
                      yaml=manifest)
     upstream = json.loads(store.invoke("YAML SDK upstream dry-run", sdk))

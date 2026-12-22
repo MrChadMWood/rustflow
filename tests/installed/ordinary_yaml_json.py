@@ -1,4 +1,10 @@
-"""Exercise the installed ordinary YAML JSON route on both local stores."""
+"""Exercise installed ordinary YAML JSON values on the engine, on both local stores.
+
+A JSON value above the inline limit is one object in the local
+content-addressed store (`cas/sha256/<aa>/<62 hex>`). Missing or corrupt
+input bytes block their consumer until a resume verifies them again; the
+rest of the graph settles meanwhile.
+"""
 
 import argparse
 from contextlib import closing, nullcontext
@@ -10,6 +16,7 @@ import sqlite3
 import tempfile
 
 from ordinary_objects import check_failure, check_nonresult
+from ordinary_rerun import EngineStore
 from ordinary_resume import lose_runner
 from ordinary_yaml import Case
 from postgres_preview import Journey
@@ -28,7 +35,7 @@ def record(task):
 def a_producer():
     record("a_producer")
     if Path("bad-output").exists():
-        return {1: "not JSON v1"}
+        return {"not JSON": {1, 2}}
     return {"flag": False, "nothing": None, "payload": Path("payload").read_text() * 600000}
 
 
@@ -165,20 +172,25 @@ class ObjectCase(Case):
             names, b"once\n",
         )
 
-    def attempts(self):
+    def store(self):
         if self.pg:
-            return dict(line.split("|") for line in self.journey.sql(
-                self.pg, "SELECT task || '|' || id FROM flow_native_v1.attempt ORDER BY task",
-            ).splitlines())
-        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
-            return dict(db.execute("SELECT task, id FROM attempt"))
+            return EngineStore(self.cwd, self.env, postgres=self.journey, name=self.pg, create=False)
+        return EngineStore(self.cwd, self.env, path=self.db)
+
+    def facts(self):
+        """Deployment identity, the run, its revision and accepted successes."""
+        store = self.store()
+        [(namespace, incarnation)] = store.rows("namespace, incarnation", "deployment")
+        [(run, revision)] = store.rows("run, revision", "run")
+        receipts = dict(store.rows("task, commit_id", "acceptance", "status = ?", "succeeded"))
+        return {"namespace": namespace, "incarnation": incarnation}, run, revision, receipts
+
+    def attempts(self):
+        return dict(self.store().rows("task, id", "attempt"))
 
     def worker_count(self):
-        if self.pg:
-            return int(self.journey.sql(self.pg, "SELECT count(*) FROM flow_native_v1.worker"))
-        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
-            count, = db.execute("SELECT count(*) FROM worker").fetchone()
-            return count
+        [(count,)] = self.store().rows("count(*)", "worker")
+        return count
 
     def check_offline(self, report):
         self.source.unlink()
@@ -195,54 +207,62 @@ def check_scope(case):
     expected = case.report("plan", python)
     assert json.loads(case.sdk("plan")) == expected
     assert case.report("plan", *case.authoring, "--json") == expected
+    # A comment-only manifest change is the same plan.
+    case.manifest.write_text(MANIFEST + "# comment only\n", encoding="utf-8")
+    assert case.report("plan", *case.authoring, "--json") == expected
+    case.manifest.write_text(MANIFEST, encoding="utf-8")
     before = case.snapshot()
+    # YAML with body repair is the old route's linked repair (stage 5).
     rerun = [
         *case.authoring, *(["--postgres"] if case.pg else ["--from-db", case.db]),
         "--artifact-root", case.cas, "--task", "z_consumer", "--dry-run",
+        "--repair-source", python, "--repair-task", "z_consumer",
     ]
-    refused = [
-        ("run", [*case.authoring, *case.storage],
-         "YAML_STORAGE_MISMATCH"),
-        ("rerun", [*rerun, "--repair-source", python, "--repair-task", "z_consumer"],
-         "YAML_WITH_REPAIR"),
-    ]
-    for verb, args, error in refused:
-        assert not case.cli(
-            "unsupported YAML JSON composition", verb, *args, code=2, error=error,
-        ).strip()
-        assert case.snapshot() == before and not list(case.cas.iterdir())
-        case.effects()
-    for codec in ("{id: custom}", "{id: pickle, module: should_not_import}", "{id: json, version: 2}"):
+    assert not case.cli("old-route YAML repair", "rerun", *rerun, code=2,
+                        error="YAML_WITH_REPAIR").strip()
+    assert case.snapshot() == before and not list(case.cas.iterdir())
+    case.effects()
+    for codec, error in (("{id: custom}", None), ("{id: pickle, module: should_not_import}", None),
+                         ("{id: json, version: 2}", None),
+                         # A custom codec runs installed code: refused without
+                         # the trust policy before any state. On PostgreSQL
+                         # with a store the request builder first pins the
+                         # module's installed origin (old-route frame field)
+                         # and refuses a module outside an installed package.
+                         ("{id: custom, module: should_not_import}",
+                          "execution requires the compatible installed custom codec package"
+                          if case.pg else "TRUST_POLICY_FORBIDS_CODEC")):
         case.manifest.write_text(
             MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}", codec),
             encoding="utf-8",
         )
-        assert not case.cli("unsupported codec", "run", *case.execution, code=2).strip()
-        assert case.snapshot() == before and not list(case.cas.iterdir())
-        case.effects()
-    if case.pg:
-        # Unconfigured PostgreSQL pins custom codec origins:
-        # a module outside an installed package is refused before any state.
-        case.manifest.write_text(
-            MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}",
-                             "{id: custom, module: should_not_import}"),
-            encoding="utf-8",
-        )
-        assert not case.cli("unpinned custom codec", "run", *case.execution, code=2).strip()
+        assert not case.cli("unsupported codec", "run", *case.execution, code=2, error=error).strip()
         assert case.snapshot() == before and not list(case.cas.iterdir())
         case.effects()
     case.manifest.write_text(MANIFEST, encoding="utf-8")
 
 
-def accepted_blob(case, producer, *, limit=1048576):
-    codec = {"id": "json", "version": 1, "max_bytes": limit}
-    assert producer["status"] == "succeeded" and producer["object"]["codec"] == codec
+def check_without_store(case):
+    """A value above the inline limit needs an artifact store: without one
+    the producer fails at its output and nothing downstream runs."""
+    (case.cwd / "release").touch()
+    report = case.report("run", *case.authoring, *case.storage, code=1)
+    check_failure(report["tasks"]["a_producer"], "output_too_large",
+                  "an output exceeds the inline value limit and no artifact store is configured")
+    check_nonresult(report["tasks"]["b_held"], "blocked")
+    check_nonresult(report["tasks"]["z_consumer"], "blocked")
+    assert report["tasks"]["zz_independent"]["value"] is False
+    case.effects("a_producer", "zz_independent")
+
+
+def accepted_blob(case, producer):
     expected = b'{"flag":false,"nothing":null,"payload":"' + b"x" * 600000 + b'"}'
     digest = sha256(expected).hexdigest()
-    ref = producer["object"]["artifact"]
-    assert ref["backend"] == "local" and ref["blob_digest"] == f"sha256:{digest}"
-    assert int(ref["byte_count"]) == len(expected)
-    blob = case.cas / ref["workspace_id"] / ("blob-" + digest)
+    assert producer["state"] == "succeeded", producer
+    output = producer["outputs"]["return"]
+    assert output["representation"] == "external" and output["store"].startswith("local-")
+    assert output["digest"] == f"sha256:{digest}" and output["size"] == len(expected)
+    blob = case.cas / "sha256" / digest[:2] / digest[2:]
     assert blob.read_bytes() == expected
     return blob
 
@@ -267,7 +287,7 @@ print(json.dumps(local.run(source, yaml=yaml, artifact_root=cas, **backend)))
         cwd=case.cwd, env=case.env,
     ))
     tasks = report["tasks"]
-    accepted_blob(case, tasks["a_producer"], limit=16 * 1024 * 1024)
+    accepted_blob(case, tasks["a_producer"])
     assert tasks["b_held"]["value"] is None
     assert tasks["z_consumer"]["value"] == 42 and tasks["zz_independent"]["value"] is False
     before = case.facts(), case.attempts(), case.worker_count()
@@ -279,7 +299,7 @@ print(json.dumps(local.run(source, yaml=yaml, artifact_root=cas, **backend)))
 
 def hold(case):
     ack = case.report("cancel", "b_held", *case.storage)
-    assert ack == {"version": 1, "task": "b_held", "disposition": "held"}
+    assert ack["task"] == "b_held" and ack["found"] is True and ack["outcome"] == "held_for_recovery"
 
 
 def alter_blob(blob, fault):
@@ -295,29 +315,40 @@ def check_replacement(case):
     flow = case.journey.flow
     lose_runner([flow, "run", *case.execution], case.cwd, case.env, flow, lambda: hold(case))
     pending = case.report("inspect", *case.storage)["tasks"]
-    for name, status in (("b_held", "held"), ("z_consumer", "pending"), ("zz_independent", "pending")):
+    for name, status in (("b_held", "held"), ("z_consumer", "pending")):
         check_nonresult(pending[name], status)
-    case.effects("a_producer", "b_held", "late_return")
+    # The engine does not order ready roots by name: the independent root
+    # may have run before the held task.
+    early = ("zz_independent",) if pending["zz_independent"]["state"] == "succeeded" else ()
+    if not early:
+        check_nonresult(pending["zz_independent"], "pending")
+    case.effects("a_producer", "b_held", "late_return", *early)
     blob = accepted_blob(case, pending["a_producer"])
     _, _, revision, receipts = case.facts()
     attempts = case.attempts()
-    assert set(receipts) == {"a_producer"} and set(attempts) == {"a_producer", "b_held"}
+    assert set(receipts) == {"a_producer", *early} and set(attempts) == {"a_producer", "b_held", *early}
     case.payload.write_text("would differ if recomputed", encoding="utf-8")
     before = case.snapshot()
-    for path in (case.source, case.manifest):
-        original = path.read_bytes()
-        path.write_bytes(original + b"\n# exact authoring identity changed\n")
-        assert not case.cli("exact resume mismatch", "resume", *case.execution, code=2).strip()
-        assert case.snapshot() == before
-        path.write_bytes(original)
-    if case.pg:
-        for fault in ("missing", "corrupt"):
-            saved = alter_blob(blob, fault)
-            assert not case.cli(f"{fault} retained bytes", "resume", *case.execution, code=2,
-                                error="verified bytes").strip()
-            assert case.snapshot() == before
-            case.effects("a_producer", "b_held", "late_return")
-            saved.replace(blob)
+    # The implementation source is part of the plan revision.
+    original = case.source.read_bytes()
+    case.source.write_bytes(original + b"\n# exact authoring identity changed\n")
+    assert not case.cli("exact resume mismatch", "resume", *case.execution, code=2,
+                        error="ENGINE_RESUME_MISMATCH").strip()
+    assert case.snapshot() == before
+    case.source.write_bytes(original)
+    # Missing, then corrupt, retained bytes: the consumer is not dispatched
+    # and the run is blocked on them; the independent task settles.
+    saved = alter_blob(blob, "missing")
+    blocked = case.report("resume", *case.execution, code=1)
+    consumer = blocked["tasks"]["z_consumer"]
+    assert blocked["state"] == "blocked" and consumer["state"] == "ready" and "value" not in consumer
+    assert [entry["fault"] for entry in consumer["input_unavailable"]] == ["missing"], consumer
+    assert blocked["tasks"]["zz_independent"]["value"] is False
+    case.effects("a_producer", "b_held", "late_return", "zz_independent")
+    blob.write_bytes(saved.read_bytes().replace(b"x", b"y", 1))
+    assert case.report("resume", *case.execution, code=1) == blocked
+    blob.unlink()
+    saved.replace(blob)
     report = case.report("resume", *case.execution, code=1)
     tasks = report["tasks"]
     assert tasks["a_producer"] == pending["a_producer"]
@@ -337,7 +368,8 @@ def check_failure_before_body(case, fault):
         (case.cwd / "bad-output").touch()
         (case.cwd / "release").touch()
         report = case.report("run", *case.execution, code=1)
-        check_failure(report["tasks"]["a_producer"], "encode")
+        check_failure(report["tasks"]["a_producer"], "output_codec",
+                      "TypeError: Object of type set is not JSON serializable")
         check_nonresult(report["tasks"]["z_consumer"], "blocked")
         case.effects("a_producer", "zz_independent")
         assert "z_consumer" not in case.attempts()
@@ -349,7 +381,10 @@ def check_failure_before_body(case, fault):
         before = case.facts()[3]["a_producer"], case.attempts()["a_producer"]
         alter_blob(blob, fault)
         report = case.report("resume", *case.execution, code=1)
-        check_failure(report["tasks"]["z_consumer"], "input_read")
+        consumer = report["tasks"]["z_consumer"]
+        assert report["state"] == "blocked" and consumer["state"] == "ready"
+        assert consumer.get("failure_class") == "input_unavailable" and "value" not in consumer
+        assert [entry["fault"] for entry in consumer["input_unavailable"]] == [fault], consumer
         case.effects("a_producer", "b_held", "late_return", "zz_independent")
         assert "z_consumer" not in case.facts()[3]
         assert (case.facts()[3]["a_producer"], case.attempts()["a_producer"]) == before
@@ -390,16 +425,21 @@ def check_dependency_authoring(case, *, yaml):
         case.effects()
     edited.write_text(original, encoding="utf-8")
     stopped = case.report("run", *execution, "--max-attempts", "1", code=1)
-    assert stopped["tasks"]["a_object"]["status"] == "succeeded"
+    assert stopped["tasks"]["a_object"]["state"] == "succeeded", stopped
     check_nonresult(stopped["tasks"]["consume"], "pending")
     case.effects("a_object")
     identity, run, revision, receipts = case.facts()
     assert set(receipts) == {"a_object"}
     before = case.snapshot()
-    edited.write_text(original + "\n# different retained source\n", encoding="utf-8")
-    assert not case.cli("refuse changed dependency source", "resume", *execution, code=2).strip()
+    # The implementation source is part of the plan revision (a YAML
+    # manifest's comments are not).
+    implementation = case.source if yaml else decorated
+    source_text = implementation.read_text(encoding="utf-8")
+    implementation.write_text(source_text + "\n# different retained source\n", encoding="utf-8")
+    assert not case.cli("refuse changed dependency source", "resume", *execution, code=2,
+                        error="ENGINE_RESUME_MISMATCH").strip()
     assert case.snapshot() == before
-    edited.write_text(original, encoding="utf-8")
+    implementation.write_text(source_text, encoding="utf-8")
     case.payload.write_text("wrong if recomputed", encoding="utf-8")
     sdk = """
 import json, sys
@@ -429,8 +469,8 @@ def check_journey(journey, *, postgres):
     check_scope(case)
     check_replacement(case)
     check_fresh_sdk(ObjectCase(journey, "json_sdk", postgres))
-    faults = ("encode",) if postgres else ("encode", "missing", "corrupt")
-    for fault in faults:
+    check_without_store(ObjectCase(journey, "json_nostore", postgres))
+    for fault in ("encode", "missing", "corrupt"):
         check_failure_before_body(ObjectCase(journey, f"json_{fault}", postgres), fault)
     check_dependency_authoring(ObjectCase(journey, "deps_python", postgres), yaml=False)
     check_dependency_authoring(ObjectCase(journey, "deps_yaml", postgres), yaml=True)

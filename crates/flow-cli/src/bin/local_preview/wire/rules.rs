@@ -74,7 +74,7 @@ pub enum Removal {
 }
 
 /// The last migration stage whose refusals are lifted on the execution engine.
-pub const COMPLETED_STAGE: u8 = 2;
+pub const COMPLETED_STAGE: u8 = 3;
 
 impl Removal {
     /// Whether a completed stage removed this refusal for engine plans.
@@ -971,7 +971,10 @@ pub static RULES: &[Rule] = &[
         code: "BUDGETS_UNSUPPORTED",
         phase: Phase::Wire,
         kind: Kind::BudgetsUnsupported,
-        removal: Removal::Stage(3),
+        // Budgets bound leases, exchanges and staging, whose expiry outcomes
+        // (`held`) are stage 5's recovery rules; budgeted plans stay on the
+        // old route until then.
+        removal: Removal::Stage(5),
         message: "configured budgets apply to unconfigured run and resume without deferral, named returns or materialization",
         hint: "remove budgets",
         check: |i| {

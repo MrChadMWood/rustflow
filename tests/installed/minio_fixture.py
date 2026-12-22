@@ -180,8 +180,11 @@ class FaultProxy:
     ``marker`` (one producer's upload, whatever its key and version);
     ``fail-put`` answers every PUT with 503 without forwarding it;
     ``unversioned-put`` forwards the PUT but strips ``x-amz-version-id``;
-    ``down`` closes every connection unanswered. ``counts`` records relayed
-    requests by method and whether they selected an exact version.
+    ``down`` closes every connection unanswered. For a content-addressed
+    store (no versions): ``corrupt-any-get`` flips the last byte of every
+    successful GET body, and ``fail-marked-put`` answers 503 to a PUT whose
+    body contains ``marker``. ``counts`` records relayed requests by method
+    and whether they selected an exact version.
     """
 
     def __init__(self, target):
@@ -243,7 +246,8 @@ class FaultProxy:
             mode = self.mode
             if mode == "down":
                 return
-            if mode == "fail-put" and method == b"PUT":
+            if (mode == "fail-put" or (mode == "fail-marked-put" and self.marker in body)) \
+                    and method == b"PUT":
                 client.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
                                b"Connection: close\r\n\r\n")
                 return
@@ -257,6 +261,8 @@ class FaultProxy:
             ok = lines[0].split(b" ")[1] == b"200"
             if mode == "corrupt-marked" and self.marker not in rbody:
                 mode = "pass"
+            if mode == "corrupt-any-get" and method == b"GET" and ok and rbody:
+                rbody = rbody[:-1] + bytes([rbody[-1] ^ 1])
             if mode in ("corrupt-get", "corrupt-marked") and method == b"GET" and exact and ok \
                     and rbody:
                 rbody = rbody[:-1] + bytes([rbody[-1] ^ 1])

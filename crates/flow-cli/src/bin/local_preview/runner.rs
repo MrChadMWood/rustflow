@@ -830,12 +830,11 @@ pub(crate) fn plan_check(
     let mut request = check_request(args.into_iter())?;
     request.yaml = yaml;
     request.config = config;
-    // Every run/resume of a plan without legacy facets goes to the engine.
-    let routes = matches!(request.command, Command::Run | Command::Resume);
-    let storage = engine::Storage {
-        artifact_root: request.artifact_root,
-        object_store: request.object_store,
-    };
+    // Every run/resume of a plan without legacy facets goes to the engine;
+    // `--expect-incarnation` is read only by an old route (the engine refuses
+    // it as usage), so such a request keeps the old routes' rows.
+    let routes =
+        matches!(request.command, Command::Run | Command::Resume) && !request.expected_incarnation;
     let postgres = request.postgres;
     let mut structure = Vec::new();
     let mut found = Plan::check_request(
@@ -848,7 +847,7 @@ pub(crate) fn plan_check(
                 .map(|sink| sink.is_some())
         },
         |plan| {
-            let engine = routes && engine::legacy_facets(plan, postgres, storage).is_empty();
+            let engine = routes && engine::legacy_facets(plan, postgres).is_empty();
             // Structural columns are checked as the engine will check them
             // at submission, before any store is opened.
             if engine && plan.has_structure() {
@@ -894,7 +893,7 @@ fn check_request(mut args: impl Iterator<Item = OsString>) -> Result<wire::rules
         let flag = flag.into_string().map_err(|_| Error::Usage)?;
         match flag.as_str() {
             "--postgres" => request.postgres = true,
-            "--include-downstream" | "--include-upstream" | "--dry-run" => {}
+            "--include-downstream" | "--include-upstream" | "--dry-run" | "--trust-codecs" => {}
             "--db"
             | "--from-db"
             | "--python"
@@ -1379,7 +1378,7 @@ pub fn main() -> ExitCode {
 }
 
 fn command() -> Result<u8> {
-    let all: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut all: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The dispatcher: engine commands, and run/resume of a plan without
     // legacy facets, go to the execution engine; the rest is unchanged.
     let mut planned = None;
@@ -1389,7 +1388,14 @@ fn command() -> Result<u8> {
     if engine::owns(&all)? {
         match engine::command(all.clone(), io::stdin().lock())? {
             engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),
-            engine::Outcome::Legacy(raw) => planned = Some(raw),
+            engine::Outcome::Legacy(raw) => {
+                // The trust option is the engine's: the frozen old routes keep
+                // their own codec policy (pinned origins), so a run that sets
+                // it for its values still reaches the route its other facets
+                // select.
+                all.retain(|arg| arg != "--trust-codecs");
+                planned = Some(raw);
+            }
         }
     }
     engine::refuse_engine_store(&all)?;

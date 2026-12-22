@@ -726,9 +726,14 @@ def build_parser():
         command.add_argument(
             "--object-store", metavar="FILE",
             help=(
-                "owner-private (0600) JSON configuration of a versioned S3-compatible bucket "
-                "for managed objects (PostgreSQL; instead of --artifact-root)"
+                "owner-private (0600) JSON configuration of an S3-compatible bucket for task "
+                "values above the inline limit (SQLite or PostgreSQL; with or without "
+                "--artifact-root)"
             ),
+        )
+        command.add_argument(
+            "--trust-codecs", action="store_true",
+            help="allow pickle and custom codecs to encode and decode this run's values",
         )
         command.add_argument(
             "--keyed-child", metavar="FUNCTION",
@@ -1669,6 +1674,7 @@ def main(argv=None):
                 slots=options.slots,
                 run_id=options.run_id,
                 assets=options.assets,
+                trust_codecs=options.trust_codecs,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

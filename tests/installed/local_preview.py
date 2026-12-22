@@ -68,8 +68,9 @@ ENGINE_REPORT = {
 }
 ENGINE_ROW = {
     "state", "attempts", "retries_used", "trigger_rule", "failure", "failure_class",
-    "failure_message", "cancel_requested", "value", "eligible_at_ms",
+    "failure_message", "cancel_requested", "value", "eligible_at_ms", "outputs",
 }
+ENGINE_OUTPUT = {"codec_contract", "digest", "representation", "size", "store"}
 
 
 def check_engine_report(report, expected):
@@ -94,6 +95,13 @@ def check_engine_report(report, expected):
         require(
             isinstance(row, dict) and row.get("state") in allowed and row.keys() <= ENGINE_ROW,
             f"{name}: expected {status} (engine {sorted(allowed)}), got {row}",
+        )
+        # Each accepted output slot's stored metadata (never the bytes).
+        require(
+            all(type(slot) is str and type(meta) is dict and {"codec_contract", "digest",
+                "representation", "size"} <= meta.keys() <= ENGINE_OUTPUT
+                for slot, meta in row.get("outputs", {}).items()),
+            f"{name}: invalid output metadata",
         )
         if value is NO_VALUE:
             require("value" not in row, f"{name}: unexpected accepted value")

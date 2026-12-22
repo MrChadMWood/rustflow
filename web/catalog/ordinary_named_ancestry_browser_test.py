@@ -17,7 +17,7 @@ from ordinary_ancestry_browser_test import (
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_fanout import check as check_fanout_recovery, fanout_sources
+from ordinary_named_fanout import fanout_sources, legacy_check as check_fanout_recovery
 from ordinary_named_outputs import authoring_sources, native
 from recovery_support import mutate_copy
 from ordinary_postgres_named_json import (

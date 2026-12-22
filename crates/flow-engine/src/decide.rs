@@ -173,7 +173,12 @@ fn guard_deadline(ctx: &ClaimContext) -> Verdict {
 }
 
 fn guard_dependencies(ctx: &ClaimContext) -> Verdict {
-    let states = ctx.predecessors.iter().map(|predecessor| predecessor.state);
+    // A producer bound to several parameters is one dependency.
+    let states = ctx
+        .predecessors
+        .iter()
+        .filter(|predecessor| predecessor.edge.binding == 0)
+        .map(|predecessor| predecessor.state);
     match evaluate(ctx.invocation.trigger_rule, states) {
         Readiness::Ready => Verdict::Admit,
         Readiness::Pending => Verdict::Wait(Wait::Predecessors),

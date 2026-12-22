@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_worker, local
 from local_plan_check import (
-    admit_checks, assert_cli_refused, assert_refused, refusing_native,
+    admit_checks, assert_admitted, assert_cli_refused, assert_refused, engine, refusing_native,
 )
 
 
@@ -156,11 +156,10 @@ class LocalYamlSDK(unittest.TestCase):
                 self.source, db, ["gate"], dry_run=True, yaml=self.yaml, postgres=postgres,
                 other=self.native,
             )
+        # The tolerant rule runs on the execution engine on PostgreSQL too.
         for execute in (local.run, local.resume):
-            assert_refused(
-                self, ["TRIGGER_RULE_REQUEST_SCOPE"], execute,
-                self.source, yaml=self.yaml, postgres=True, other=self.native,
-            )
+            assert_admitted(self, execute, self.source, yaml=self.yaml, postgres=True,
+                            other=self.native)
         self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 6)
         self.assertFalse(self.db.exists())
 
@@ -276,12 +275,11 @@ class LocalYamlSDK(unittest.TestCase):
             f"retry={{'delay_ms': 100}}, deadline_at_ms={cutoff})\r\ndef join",
             frame["source"],
         )
+        # A deadline with retries runs on the execution engine on PostgreSQL.
         for execute in (local.run, local.resume):
             with self.subTest(execute=execute):
-                assert_refused(
-                    self, ["POSTGRES_DEADLINE_WITH_RETRY"], execute,
-                    self.source, yaml=self.yaml, postgres=True, other=self.native,
-                )
+                assert_admitted(self, execute, self.source, yaml=self.yaml, postgres=True,
+                                other=self.native)
         self.assertFalse(self.db.exists())
 
     def test_deadline_without_retry_refuses_linked_execution(self):
@@ -390,15 +388,21 @@ class LocalYamlSDK(unittest.TestCase):
 
     def test_bounds_and_unsupported_options_refuse_before_execution(self):
         for execute in (local.run, local.resume):
-            for args in (
-                {"artifact_root": "ignored"}, {"workers": 3}, {"postgres": True},
+            # Stage 3: a YAML plan with an artifact root runs on the engine.
+            with self.subTest(execute=execute, args="artifact_root"):
+                assert_admitted(self, execute, self.source, self.db, yaml=self.yaml,
+                                artifact_root="ignored", other=self.native)
+            # So does one with three worker slots.
+            with self.subTest(execute=execute, args="workers"):
+                assert_admitted(self, execute, self.source, self.db, yaml=self.yaml,
+                                other=self.native, workers=3)
+            # A database and PostgreSQL together name no one backend.
+            with (
+                self.subTest(execute=execute, args="postgres"),
+                refusing_native(other=self.native),
+                self.assertRaises(ValueError),
             ):
-                with (
-                    self.subTest(execute=execute, args=args),
-                    refusing_native(other=self.native),
-                    self.assertRaises(ValueError),
-                ):
-                    execute(self.source, self.db, yaml=self.yaml, **args)
+                execute(self.source, self.db, yaml=self.yaml, postgres=True)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             _local_cli.main([
                 "materialize", str(self.source), "--yaml", str(self.yaml),
@@ -431,12 +435,14 @@ class LocalYamlSDK(unittest.TestCase):
                 self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, assets=["sales:daily"],
             )
         for verb in ("run", "resume"):
-            with self.subTest(verb=verb):
-                stderr = assert_cli_refused(self, ["YAML_STORAGE_MISMATCH"], [
-                    verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
-                    "--artifact-root", "private-path-not-in-output",
-                ], other=self.native)
-                self.assertNotIn("private-path-not-in-output", stderr)
+            # Stage 3: a YAML run or resume with an artifact root goes to the engine.
+            # (The CLI reports an unchecked request itself without a built engine.)
+            with self.subTest(verb=verb), redirect_stderr(io.StringIO()):
+                if engine() is not None:
+                    assert_admitted(self, _local_cli.main, [
+                        verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
+                        "--artifact-root", "private-path-not-in-output",
+                    ], other=self.native)
         # A bounded authoring projection may have run to detect whether the
         # manifest declares a codec. Invalid file shapes must stop before it.
         self.native.reset_mock()
@@ -519,3 +525,69 @@ class LocalYamlSDK(unittest.TestCase):
             with self.assertRaises(ValueError) as error:
                 local.plan(self.source, yaml=self.yaml)
             self.assertEqual(str(error.exception), message)
+
+
+@unittest.skipUnless(engine(), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
+class YamlNamedCodecParity(unittest.TestCase):
+    """A YAML manifest's named outputs and codecs lower to exactly the plan
+    tasks of the decorated Python form, for every codec spelling, beside
+    other producers with their own codecs, ordering and retry (the engine's
+    profile; the old two-slot, three-producer YAML profile is gone)."""
+
+    IMPLEMENTATION = (
+        "def producer():\n    return {\"left\": 1, \"middle\": 0, \"right\": 2}\n\n"
+        "def consumer(value):\n    return value\n\n"
+        "def single():\n    return 3\n"
+    )
+    CODECS = (
+        # (YAML codec, Python codec) for the right slot and the single output.
+        ("json", '"json"'),
+        ("{id: json, version: 1, max_bytes: 4096}", '{"id": "json", "version": 1, "max_bytes": 4096}'),
+        ("{id: pickle}", '{"id": "pickle"}'),
+        ("pickle", '"pickle"'),
+        ("{id: custom, module: codecs_pkg.codec}", '{"id": "custom", "module": "codecs_pkg.codec"}'),
+    )
+
+    def setUp(self):
+        self.enterContext(patch.object(local, "_NATIVE", engine()))
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.directory / "tasks.py"
+        self.source.write_text(self.IMPLEMENTATION, encoding="utf-8")
+
+    def plans(self, yaml_codec, python_codec):
+        manifest = self.directory / "dag.yaml"
+        manifest.write_text(
+            "schema_version: 1\ndag_id: codecs\nproducers:\n"
+            "  producer:\n    callable: tasks.producer\n    outputs:\n"
+            f"      left: {{codec: json}}\n      middle: {{codec: pickle}}\n"
+            f"      right: {{codec: {yaml_codec}}}\n"
+            "  consumer:\n    callable: tasks.consumer\n"
+            "    inputs: {value: {task: producer, output: right}}\n"
+            f"  single: {{callable: tasks.single, output_codec: {yaml_codec},"
+            " after: [consumer], retry: {delay_ms: 10}}\n",
+            encoding="utf-8",
+        )
+        decorated = self.directory / "decorated.py"
+        decorated.write_text(
+            "from flow_sdk.local import task\n" + self.IMPLEMENTATION.replace(
+                "def producer(",
+                f'@task(outputs={{"left": "json", "middle": "pickle", "right": {python_codec}}})'
+                "\ndef producer(",
+            ).replace(
+                "def consumer(",
+                '@task(inputs={"value": {"task": "producer", "output": "right"}})\ndef consumer(',
+            ).replace("def single(", f'@task(output_codec={python_codec}, after=["consumer"],'
+                      ' retry={"delay_ms": 10})\ndef single('),
+            encoding="utf-8",
+        )
+        yaml_plan = local._execution_plan(str(self.source), yaml=str(manifest))
+        python_plan = local._execution_plan(str(decorated))
+        return yaml_plan["tasks"], python_plan["tasks"]
+
+    def test_named_outputs_and_codecs_match_the_python_form(self):
+        for yaml_codec, python_codec in self.CODECS:
+            with self.subTest(codec=yaml_codec):
+                from_yaml, from_python = self.plans(yaml_codec, python_codec)
+                self.assertEqual(from_yaml, from_python)
+                producer = next(task for task in from_yaml if task["name"] == "producer")
+                self.assertEqual(sorted(producer["named_outputs"]), ["left", "middle", "right"])

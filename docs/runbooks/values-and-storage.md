@@ -1,0 +1,159 @@
+# Pass values and store them
+
+A task's return value goes to the tasks that take it as an input. You do not
+serialize anything yourself. RustFlow encodes each value once, when the task
+returns. A small value is stored with the task's result. A large value goes to
+an artifact store that you configure. A consumer receives the decoded value.
+
+## Return a Python value
+
+Without a codec, a task can return any of these, nested as deeply as you
+like:
+
+- `None`, booleans, integers of any size, floats (including infinities, NaN
+  and `-0.0`), complex numbers, strings and `bytes`;
+- lists, tuples, dictionaries with any supported keys, sets and frozensets;
+- `datetime`, `date`, `time` and `timedelta`, with fixed offsets, UTC or an
+  IANA zone and its `fold`;
+- `Decimal`, `UUID`, enum and flag members;
+- dataclasses whose fields are supported values;
+- NumPy arrays, except arrays with `dtype=object`;
+- PyArrow tables and record batches, pandas `DataFrame` and `Series`, and
+  polars `DataFrame`, when those packages are installed.
+
+```python
+import dataclasses
+import datetime
+
+from flow_sdk.local import task
+
+
+@dataclasses.dataclass(frozen=True)
+class Reading:
+    sensor: str
+    at: datetime.datetime
+    values: tuple
+
+
+@task
+def read():
+    at = datetime.datetime(2026, 12, 21, 9, 30, tzinfo=datetime.timezone.utc)
+    return [Reading("north", at, (1.5, 2.25))]
+
+
+@task(inputs={"readings": "read"})
+def summarize(readings):
+    assert type(readings[0]) is Reading
+    return {r.sensor: max(r.values) for r in readings}
+```
+
+The consumer gets back the same types. A set stays a set, a tuple stays a
+tuple and a dataclass is an instance of its class. An enum or a dataclass must
+be defined at the top level of a module that the worker can import. A class
+defined inside a function, or in a script run as `__main__`, is refused when
+the task returns. A dataclass is rebuilt field by field without calling
+`__init__`, so rebuilding one never runs your code.
+
+A subclass of a built-in type, a `bytearray` and other objects are refused:
+the attempt fails with `output_codec`. Use a `pickle` or custom codec for
+those.
+
+Module-level constants, helper functions and classes are allowed in the task
+file. The worker imports the module to run a task.
+
+The fidelity table in `tools/tests/test_value_codecs.py` lists every case:
+each row is a value and what the consumer receives. The test fails if a row
+stops holding.
+
+## Choose a codec for a slot
+
+Set `output_codec` to choose another codec for a task's return value:
+
+| Codec | Use it for |
+| --- | --- |
+| `"json"` | Standard JSON. Tuples come back as lists and only string keys are allowed. |
+| `"pickle"` | Any picklable value from code you trust. Decoding a pickle can run code. |
+| `{"id": "custom", "module": "project.codec", "version": 1}` | Your installed codec module with `encode(value, file, version)` and `decode(file, version)`. |
+
+A declared codec's value can be up to 16 MiB unless you set `max_bytes`, for
+example `{"id": "json", "version": 1, "max_bytes": 65536}`. A value can never
+be larger than 64 MiB.
+
+`pickle` and custom codecs run only when you trust them for the run. Pass
+`--trust-codecs` to `flow run`, `flow resume` and `flow rerun`, or
+`trust_codecs=True` to `run` and `resume`. Without it, the command is refused
+with `TRUST_POLICY_FORBIDS_CODEC` before anything is written.
+
+## Return several outputs
+
+Name the outputs and their codecs in `outputs`, and return a dictionary with
+exactly those keys. Each output is encoded and stored on its own, and the
+outputs are accepted together:
+
+```python
+@task(outputs={"rows": "json", "model": "pickle"})
+def train():
+    return {"rows": [1, 2, 3], "model": fit()}
+
+
+@task(inputs={"rows": {"task": "train", "output": "rows"},
+              "model": {"task": "train", "output": "model"}})
+def score(rows, model):
+    return model.score(rows)
+```
+
+A task can have up to 64 outputs. One task can take several parameters from
+the same producer, from the same output or from different outputs. The
+producer still counts as one upstream task for the trigger rule.
+
+## Store large values
+
+A value of up to 16 KiB is stored with the task's result in the database. A
+larger value needs an artifact store. Without one, the attempt fails with
+`output_too_large`.
+
+Name a local directory with `--artifact-root`, an S3-compatible bucket with
+`--object-store`, or both. Both take absolute paths:
+
+```sh
+mkdir -m 700 values
+flow run dag.py --db run.sqlite --artifact-root "$PWD/values"
+flow run dag.py --postgres --object-store "$PWD/s3.json"
+```
+
+The object store file is JSON, readable only by you:
+
+```json
+{"endpoint": "http://127.0.0.1:9000", "bucket": "flow-values",
+ "access_key_id": "...", "secret_access_key": "...", "region": "us-east-1"}
+```
+
+Either store works with SQLite and with PostgreSQL. If you name both, values
+are written to the bucket, which other hosts can read, and the directory stays
+readable. A directory or configuration file that cannot be opened is refused
+with `ARTIFACTS_UNREACHABLE` before the run starts. If the bucket refuses a
+write, the attempt fails with `artifact_store`. Give the same store options to
+every later `resume` and `rerun` of the run.
+
+Values are addressed by content and verified when they are read. If a stored
+value is missing or damaged, the consumer waits and `flow inspect` reports the
+missing input. It does not run on bad bytes. The rest of the run goes on;
+when nothing else can run, the run's `state` is `blocked` and `flow run` or
+`flow resume` exits with status 1. The waiting task stays `ready` and lists
+each value it waits for in `input_unavailable`: the producer's `commit`, the
+output `slot` and the `fault` found, `missing` or `corrupt`.
+
+To continue, put an exact copy of the bytes back at the same address: under
+the artifact root, `sha256/` followed by the first two hex digits of the
+output's digest, a slash and the remaining 62; in a bucket, the same key
+under the bucket's prefix. Then run `flow resume` with the same store
+options. It verifies the bytes again and runs the consumer. A copy with
+other contents stays refused. If no copy exists and running the producer
+again is safe, rerun the producer with `flow rerun --parent`.
+
+## Read what was stored
+
+`flow inspect` lists each task's `outputs`. For each output it shows the codec
+contract, `inline` or `external`, the size, the digest and, for an external
+value, the store. A small plain-JSON return value is also shown as `value`.
+Other values are not decoded by `inspect`.

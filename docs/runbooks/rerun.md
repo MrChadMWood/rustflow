@@ -122,35 +122,37 @@ flow resume dag.py --db run.sqlite --run-id second
 
 Tasks that already finished, were cancelled or are held do not run again.
 
-## Runs that keep values in an artifact directory
+## Runs that keep values in an artifact store
 
-A run started with `--artifact-root` uses another form of the command: name
-the original database with `--from-db`, the tasks with `--task`, and a new
-database with `--db`. Give the same directory to every command:
+A run started with `--artifact-root` or `--object-store` keeps its larger
+values there. Give the rerun the same store, so reused values are read back
+and new ones are stored beside them:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --task C --db rerun.sqlite \
+flow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite \
   --artifact-root "$PWD/cas"
 ```
 
-This form also takes `--include-downstream`, `--include-upstream` and
-`--dry-run`, and can apply a body-only fix to selected tasks with
-`--repair-task` and `--repair-source`. Continue such a rerun with
-`flow resume-linked`. The [`flow rerun` reference](../reference/cli/rerun.md)
-lists every option, and `flow_sdk.local.rerun` is the Python form.
+Add `--trust-codecs` when the workflow declares a pickle or custom codec, as
+for the original run. See [Task values and storage](values-and-storage.md).
 
-A reused value whose bytes are missing or corrupt is refused; RustFlow never
-recomputes it silently. If you have an exact copy of the bytes, put it back
-with `flow artifact-restore`:
+A run that the execution engine does not run yet (for example one with
+budgets, checkpoint deferral, once-only tasks, body repair, keyed children,
+partition mappings, assets or resources) uses an older form of the command:
+name the original database with `--from-db`, the tasks with `--task`, and a
+new database with `--db`, and continue it with `flow resume-linked`. The
+[`flow rerun` reference](../reference/cli/rerun.md) lists every option, and
+`flow_sdk.local.rerun` is the Python form; pass it the same `artifact_root`,
+`object_store` and `trust_codecs` as the command line.
 
-```sh
-flow artifact-restore A /private/backup/a.bin --db original.sqlite \
-  --artifact-root /absolute/private/cas
-```
-
-The command checks the copy's length and SHA-256 against the stored result
-and refuses a mismatch. If you have no copy and running the producer again is
-safe, select it as well: `--task A --task B`.
+A task is reused only when every output of its parent result is intact. A
+reused value whose bytes are missing, corrupt or not in the stores you named
+is refused with `RERUN_MISSING_PREREQUISITE` before anything is written;
+RustFlow never recomputes it silently. If you have an exact copy of the
+bytes, put it back at its content address in the store, as
+[Task values and storage](values-and-storage.md) describes, and rerun again.
+If you have no copy and running the producer again is safe, select it as
+well: `--from A --from B`.
 
 ## What rerun does not do
 

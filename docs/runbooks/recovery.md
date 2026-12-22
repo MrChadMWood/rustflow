@@ -441,7 +441,7 @@ original CAS separately; the copy contains only SQLite metadata.
 ### Passive copy of a settled SQLite named pair
 
 An [named-output graph](local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite),
-authored in Python or [YAML](yaml-dag-details.md#pass-one-slot-from-two-required-outputs),
+authored in Python or [YAML](yaml-dag-details.md#pass-named-outputs),
 can be retained after the producer has succeeded and each of its one or two
 scalar consumers has succeeded or is still queued and never dispatched.
 Stop the runner, then use the same `recovery-status`, `recovery-deactivate`,

@@ -452,6 +452,7 @@ def run(
     slots=None,
     run_id=None,
     assets=None,
+    trust_codecs=False,
 )
 ```
 
@@ -564,6 +565,7 @@ def resume(
     slots=None,
     run_id=None,
     assets=None,
+    trust_codecs=False,
 )
 ```
 
@@ -667,12 +669,18 @@ def rerun(
     max_attempts=None,
     parent=None,
     run_id=None,
+    object_store=None,
+    trust_codecs=False,
 )
 ```
 
 Select tasks by name or asset key using a run's exact original source.
 
-With parent, rerun the execution-engine run named parent instead. The
+With parent, rerun the execution-engine run named parent instead. Pass
+the parent run's artifact_root and object_store so its values above the
+inline limit are verified and bound and new ones stored, assets for its
+asset roles, and trust_codecs=True when the plan declares a pickle or
+custom codec. The
 new run (named run_id, or only planned with dry_run=True) is in the same
 deployment (db, or postgres=True) and re-executes tasks, their
 dependants with include_downstream=True and their missing prerequisites

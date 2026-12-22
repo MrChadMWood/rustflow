@@ -83,6 +83,10 @@ class Proxy:
             if mode == "refuse":
                 client.close()
                 continue
+            # Replies are forwarded one protocol message per write: without
+            # TCP_NODELAY, Nagle and delayed ACKs add ~40 ms to every round
+            # trip (a reconnect's statement preparation then takes seconds).
+            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.connect(self.target)
             threading.Thread(target=self._upstream, args=(client, server, mode), daemon=True).start()

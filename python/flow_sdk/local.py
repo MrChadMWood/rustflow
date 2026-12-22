@@ -1054,21 +1054,15 @@ def _named_outputs(mapping):
     for key, value in zip(mapping.keys, mapping.values):
         if (not isinstance(key, ast.Constant) or not _identifier(key.value)
                 or key.value == "result" or key.value in outputs):
-            raise _declaration_error(mapping, "outputs needs two distinct named slots")
+            raise _declaration_error(mapping, "outputs needs distinct identifier slot names")
         outputs[key.value] = _task_codec(value)
-    if not _supported_named_codecs(outputs.values()):
-        raise _declaration_error(
-            mapping, "outputs needs two required slots sharing a 64 MiB budget, at most one custom"
-        )
+    if not 1 <= len(outputs) <= _NAMED_SLOTS:
+        raise _declaration_error(mapping, f"outputs needs one to {_NAMED_SLOTS} named slots")
     return outputs
 
 
-def _supported_named_codecs(codecs):
-    return (
-        len(codecs) == 2
-        and sum(codec["id"] == "custom" for codec in codecs) <= 1
-        and sum(codec["max_bytes"] for codec in codecs) <= _OBJECT_BYTES
-    )
+# The engine's `max_output_slots`.
+_NAMED_SLOTS = 64
 
 
 def _task_retry(mapping):
@@ -1999,8 +1993,6 @@ def _plan(
             if optional:
                 options["optional_inputs"] = optional
         dependencies[name] = data | control
-    if _has_named(tasks.values()):
-        _validate_named_graph(tasks)
     # Kahn's algorithm: linear in tasks plus edges at the configured limit.
     waiting = {name: len(upstream) for name, upstream in dependencies.items()}
     successors = {}
@@ -2165,15 +2157,13 @@ def _yaml_projection(report, raw, digest):
             tasks[name]["input_slots"] = slots
         if "named_outputs" in entry:
             slots = entry["named_outputs"]
-            if (type(slots) is not dict or len(slots) != 2
+            if (type(slots) is not dict or not 1 <= len(slots) <= _NAMED_SLOTS
                     or any(not _yaml_name(slot) or slot == "result" for slot in slots)):
                 raise invalid
             try:
                 codecs = {slot: _codec_descriptor(codec, normalized=True) for slot, codec in slots.items()}
             except ValueError:
                 raise invalid from None
-            if not _supported_named_codecs(codecs.values()):
-                raise invalid
             tasks[name]["named_outputs"] = codecs
         if after:
             tasks[name]["after"] = sorted(after)
@@ -3374,7 +3364,11 @@ def _check_engine_run(report):
 def _engine_failure(result, what):
     """The execution engine's coded refusal (``ENGINE_*``) or a generic error."""
     line = (result.stderr or b"").decode("ascii", errors="replace").strip()
-    match = re.fullmatch(r"flow-local: (ENGINE_[A-Z_]{1,40}: [ -~]{1,480})", line)
+    match = re.fullmatch(
+        r"flow-local: ((?:ENGINE_[A-Z_]{1,40}|TRUST_POLICY_FORBIDS_CODEC|ARTIFACTS_UNREACHABLE)"
+        r": [ -~]{1,480})",
+        line,
+    )
     if match:
         return LocalCommandError(match.group(1))
     return LocalCommandError(f"local engine exited with status {result.returncode}; no usable {what}")
@@ -3384,7 +3378,10 @@ def _engine_reply(result):
     """Whether a run, resume, inspect or cancel command answered from the
     execution engine: its JSON reply names ``"route": "engine"``, or it
     refused with an ``ENGINE_*`` code."""
-    if (getattr(result, "stderr", None) or b"").startswith(b"flow-local: ENGINE_"):
+    if (getattr(result, "stderr", None) or b"").startswith((
+        b"flow-local: ENGINE_", b"flow-local: TRUST_POLICY_FORBIDS_CODEC",
+        b"flow-local: ARTIFACTS_UNREACHABLE",
+    )):
         return True
     try:
         reply = _decode(result.stdout or b"")
@@ -3421,6 +3418,31 @@ def _engine_structure(assets):
     return True
 
 
+def _engine_outputs(outputs):
+    """Each output slot's stored metadata: codec contract, representation,
+    size and digest, and the artifact store of an external value."""
+    return type(outputs) is dict and all(
+        _identifier(slot) and type(row) is dict
+        and {"codec_contract", "representation", "size", "digest"} <= row.keys()
+        <= {"codec_contract", "representation", "size", "digest", "store"}
+        and row["representation"] in ("inline", "external")
+        and ("store" in row) is (row["representation"] == "external")
+        and type(row["size"]) is int and type(row["digest"]) is str
+        for slot, row in outputs.items()
+    )
+
+
+def _engine_unavailable(records):
+    """Committed inputs a ready task waits for: their bytes were found
+    missing or corrupt (put them back and resume)."""
+    return type(records) is list and bool(records) and all(
+        type(row) is dict and row.keys() == {"commit", "slot", "fault"}
+        and type(row["commit"]) is str and _identifier(row["slot"])
+        and row["fault"] in ("missing", "corrupt")
+        for row in records
+    )
+
+
 def _engine_report(result, *, running):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise _engine_failure(result, "report")
@@ -3447,15 +3469,17 @@ def _engine_report(result, *, running):
                 or not {"state", "attempts", "retries_used", "trigger_rule"} <= task.keys() <= {
                     "state", "attempts", "retries_used", "trigger_rule", "failure",
                     "failure_class", "failure_message", "cancel_requested", "value",
-                    "eligible_at_ms",
+                    "eligible_at_ms", "outputs", "input_unavailable",
                 }
-                or ("value" in task) is not (task["state"] == "succeeded")
+                or ("outputs" in task) is not (task["state"] == "succeeded")
+                or ("input_unavailable" in task and not (
+                    task["state"] == "ready" and _engine_unavailable(task["input_unavailable"])
+                ))
+                or ("value" in task and "outputs" not in task)
+                or ("outputs" in task and not _engine_outputs(task["outputs"]))
                 or ("eligible_at_ms" in task) is not (task["state"] == "retry_wait")
                 or ("eligible_at_ms" in task and type(task["eligible_at_ms"]) is not int)
                 or ("failure_message" in task and type(task["failure_message"]) is not str)
-                or ("value" in task and not (
-                    task["value"] is None or type(task["value"]) in (bool, int)
-                ))
             ):
                 raise ValueError
     except (ValueError, RecursionError, TypeError):
@@ -3619,7 +3643,10 @@ def _run_request(
     slots=None,
     run_id=None,
     assets=None,
+    trust_codecs=False,
 ):
+    if type(trust_codecs) is not bool:
+        raise ValueError("trust_codecs must be True or False")
     if expected_incarnation is not None and not _native_key(expected_incarnation):
         raise ValueError("expected_incarnation must be a native deployment incarnation ID")
     args, frame = request = _execution_request(
@@ -3640,6 +3667,8 @@ def _run_request(
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
+    if trust_codecs:
+        args.append("--trust-codecs")
     return request
 
 
@@ -4279,7 +4308,7 @@ def _report(
                     _check_object_reference(obj, json_only=json_objects_only)
                     for obj in outputs.values()
                 ]
-                if not _supported_named_codecs(codecs):
+                if len(codecs) != 2:
                     raise ValueError
                 if any(other.keys() & {"artifact", "object", "named_outputs"}
                        for task, other in tasks.items() if task != name and type(other) is dict):
@@ -4342,7 +4371,7 @@ def _check_recorded_assets(assets):
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
-    object_store=None, slots=None, run_id=None, assets=None,
+    object_store=None, slots=None, run_id=None, assets=None, trust_codecs=False,
 ):
     """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
@@ -4432,6 +4461,7 @@ def run(
         slots=slots,
         run_id=run_id,
         assets=assets,
+        trust_codecs=trust_codecs,
     )
     result = _native(request, capture=True, diagnostic=True)
     if _engine_requested(slots, run_id) or _engine_reply(result):
@@ -5580,7 +5610,7 @@ def recovery_activate(
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None,
     yaml=None, max_attempts=None, config=None, keyed_child=None, object_store=None,
-    slots=None, run_id=None, assets=None,
+    slots=None, run_id=None, assets=None, trust_codecs=False,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -5620,7 +5650,7 @@ def resume(
         source, db, workers, postgres=postgres, command="resume", yaml=yaml,
         artifact_root=artifact_root, max_attempts=max_attempts,
         config=config, keyed_child=keyed_child, object_store=object_store,
-        slots=slots, run_id=run_id, assets=assets,
+        slots=slots, run_id=run_id, assets=assets, trust_codecs=trust_codecs,
     ), capture=True, diagnostic=True)
     if _engine_requested(slots, run_id) or _engine_reply(result):
         return _engine_report(result, running=True)
@@ -5707,10 +5737,16 @@ def rerun(
     max_attempts=None,
     parent=None,
     run_id=None,
+    object_store=None,
+    trust_codecs=False,
 ):
     """Select tasks by name or asset key using a run's exact original source.
 
-    With parent, rerun the execution-engine run named parent instead. The
+    With parent, rerun the execution-engine run named parent instead. Pass
+    the parent run's artifact_root and object_store so its values above the
+    inline limit are verified and bound and new ones stored, assets for its
+    asset roles, and trust_codecs=True when the plan declares a pickle or
+    custom codec. The
     new run (named run_id, or only planned with dry_run=True) is in the same
     deployment (db, or postgres=True) and re-executes tasks, their
     dependants with include_downstream=True and their missing prerequisites
@@ -5795,12 +5831,11 @@ def rerun(
     that nothing ran.
     """
     if parent is not None:
-        if (from_db is not None or assets is not None or target_database is not None
+        if (from_db is not None or target_database is not None
                 or repair_source is not None or repair_task is not None
-                or repair_tasks is not None or artifact_root is not None
-                or max_attempts is not None):
-            raise ValueError("a rerun with parent takes source, tasks, run_id or dry_run, "
-                             "db or postgres, yaml, workers and the include flags")
+                or repair_tasks is not None or max_attempts is not None):
+            raise ValueError("a rerun with parent takes no from_db, target_database, "
+                             "repair_source, repair_task, repair_tasks or max_attempts")
         if type(include_downstream) is not bool or type(include_upstream) is not bool:
             raise TypeError("include_downstream and include_upstream must be bools")
         from . import _local_engine_rerun
@@ -5808,10 +5843,14 @@ def rerun(
         return _local_engine_rerun.rerun(
             source, parent, list(tasks or ()), run_id=run_id, db=db, postgres=postgres,
             downstream=include_downstream, upstream=include_upstream, dry_run=dry_run,
-            slots=workers, yaml=yaml,
+            slots=workers, yaml=yaml, assets=assets, artifact_root=artifact_root,
+            object_store=object_store, trust_codecs=trust_codecs,
         )
     if run_id is not None:
         raise ValueError("run_id needs parent: pass the run to rerun as parent=")
+    if object_store is not None or trust_codecs is not False:
+        raise ValueError("the store and trust_codecs keywords need parent: they apply "
+                         "to execution-engine reruns")
     request = _rerun_request(
         source,
         from_db,

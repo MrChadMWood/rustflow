@@ -353,7 +353,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 205"),
+                error.to_string().contains("execution format 206"),
                 "{error}"
             );
         }

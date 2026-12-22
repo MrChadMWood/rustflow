@@ -520,15 +520,28 @@ class EngineWorkerDelivery(Folder):
         bundle = self.directory / "bundle"
         bundle.mkdir(exist_ok=True)
         (bundle / "structure_bundle.py").write_text(source, encoding="utf-8")
+        from flow_sdk import _values
+
+        # Values travel as files of a private attempt directory (default codec).
+        values = Path(tempfile.mkdtemp(dir=self.directory))
+        files = {}
+        for number, (parameter, value) in enumerate(inputs.items()):
+            (values / f"in-{number}").write_bytes(_values.encode(value, _values.DEFAULT))
+            files[parameter] = {"file": f"in-{number}", "codec": _values.DEFAULT}
         request = {
-            "version": 1, "task": task, "inputs": inputs, "retry": False,
+            "version": 1, "task": task, "inputs": files, "retry": False, "trusted": False,
+            "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+            "dir": str(values),
             "code": {"kind": "bundle", "path": str(bundle), "module": "structure_bundle"}, **extra,
         }
         if bound is not None:
             request["bound"] = bound
         self.addCleanup(sys.modules.pop, "structure_bundle", None)
         self.addCleanup(lambda: str(bundle) in sys.path and sys.path.remove(str(bundle)))
-        return _engine_worker._decode_request(local._encode(request))()
+        reply = _engine_worker._decode_request(local._encode(request))()
+        if reply.get("status") == "succeeded":
+            reply["value"] = _values.decode((values / "out-0").read_bytes(), _values.DEFAULT)
+        return reply
 
     def test_bodies_receive_views_from_the_request(self):
         bound = {"target": {"key": "dw:dim_customer", "roles": _ROLES}}

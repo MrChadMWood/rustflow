@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 205;
+pub const FORMAT: i64 = 206;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -216,8 +216,9 @@ pub const TABLES: &[Table] = &[
             col("slot", Text).null(),
             col("parameter", Text).null(),
             col("optional", Bool),
+            col("binding", Int),
         ],
-        primary_key: &["run", "task", "predecessor"],
+        primary_key: &["run", "task", "predecessor", "binding"],
         indexes: &[index("edge_successor", &["run", "predecessor", "task"])],
         checks: &[],
         deletable: false,

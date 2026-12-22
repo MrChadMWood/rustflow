@@ -7,9 +7,10 @@ Continue a submitted DAG, with or without a retry policy.
 ```text
 usage: flow resume [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                    --postgres) [--check] [--artifact-root PATH]
-                   [--object-store FILE] [--keyed-child FUNCTION]
-                   [--config FILE] [--max-attempts MAX_ATTEMPTS] [--slots N]
-                   [--run-id RUN] [--workers N]
+                   [--object-store FILE] [--trust-codecs]
+                   [--keyed-child FUNCTION] [--config FILE]
+                   [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
+                   [--workers N]
                    SOURCE
 
 positional arguments:
@@ -27,9 +28,12 @@ options:
                         without running
   --artifact-root PATH  existing private local artifact store for bytes or
                         declared task objects
-  --object-store FILE   owner-private (0600) JSON configuration of a versioned
-                        S3-compatible bucket for managed objects (PostgreSQL;
-                        instead of --artifact-root)
+  --object-store FILE   owner-private (0600) JSON configuration of an
+                        S3-compatible bucket for task values above the inline
+                        limit (SQLite or PostgreSQL; with or without
+                        --artifact-root)
+  --trust-codecs        allow pickle and custom codecs to encode and decode
+                        this run's values
   --keyed-child FUNCTION
                         pin a leaf function for one JSON producer (Python
                         SQLite)

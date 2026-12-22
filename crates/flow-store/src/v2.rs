@@ -489,7 +489,7 @@ impl SqliteTx<'_> {
             .prepare(
                 "SELECT e.predecessor, p.state FROM edge e
                  JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
-                 WHERE (e.run, e.task) = (?1, ?2) ORDER BY e.predecessor",
+                 WHERE (e.run, e.task) = (?1, ?2) AND e.binding = 0 ORDER BY e.predecessor",
             )
             .map_err(db)?;
         let predecessors = query
@@ -536,7 +536,7 @@ impl SqliteTx<'_> {
     ) -> StoreResult<Vec<String>> {
         self.tx
             .prepare(
-                "SELECT task FROM edge WHERE (run, predecessor) = (?1, ?2)
+                "SELECT task FROM edge WHERE (run, predecessor) = (?1, ?2) AND binding = 0
                  AND (?3 IS NULL OR task > ?3) ORDER BY task LIMIT ?4",
             )
             .and_then(|mut query| {
@@ -623,13 +623,14 @@ impl Tx for SqliteTx<'_> {
             .tx
             .prepare(
                 "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional, p.state,
-                        a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms
+                        a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms,
+                        e.binding
                  FROM edge e JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
                  LEFT JOIN binding b ON (b.run, b.task) = (e.run, e.predecessor)
                  LEFT JOIN acceptance a ON a.commit_id = coalesce(b.commit_id,
                      (SELECT own.commit_id FROM acceptance own
                       WHERE (own.run, own.task) = (e.run, e.predecessor)))
-                 WHERE (e.run, e.task) = (?1, ?2) ORDER BY e.predecessor",
+                 WHERE (e.run, e.task) = (?1, ?2) ORDER BY e.predecessor, e.binding",
             )
             .and_then(|mut query| {
                 query
@@ -660,6 +661,7 @@ impl Tx for SqliteTx<'_> {
                                 slot: r.get(2)?,
                                 parameter: r.get(3)?,
                                 optional: r.get(4)?,
+                                binding: r.get(12)?,
                             },
                             state: word(r, 5, InvocationState::parse)?,
                             acceptance,
@@ -1458,8 +1460,8 @@ impl SqliteTx<'_> {
             ),
             Mutation::InsertEdge(row) => self.one(
                 "edge",
-                "INSERT INTO edge (run, task, predecessor, kind, slot, parameter, optional)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO edge (run, task, predecessor, kind, slot, parameter, optional, binding)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     row.run,
                     row.task,
@@ -1467,7 +1469,8 @@ impl SqliteTx<'_> {
                     row.kind.as_str(),
                     row.slot,
                     row.parameter,
-                    row.optional
+                    row.optional,
+                    row.binding
                 ],
             ),
             Mutation::InsertWorker(row) => self.one(

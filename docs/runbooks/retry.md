@@ -48,10 +48,12 @@ flow inspect --db run.sqlite
 ```
 
 ```json
-{"attempts":2,"failure":"retryable","retries_used":1,"state":"succeeded","trigger_rule":"all_success","value":42}
+{"attempts":2,"failure":"retryable","outputs":{"return":{"codec_contract":"sha256:acf9c513bac95320dc0f68903484b4795af6c8a727b8325e07a6e4960d28b98d","digest":"sha256:73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049","representation":"inline","size":2}},"retries_used":1,"state":"succeeded","trigger_rule":"all_success","value":42}
 ```
 
-`failure` names how the earlier attempt failed; `state` is the outcome. If
+`failure` names how the earlier attempt failed; `state` is the outcome;
+`outputs` describes the stored return value (see
+[Task values and storage](values-and-storage.md)). If
 the retry raises `RetryTask` again, nothing more is scheduled: `finish` is
 `failed` with `"failure":"retryable"`, and the run exits `1`.
 

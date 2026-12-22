@@ -48,13 +48,7 @@ pub const SCHEMA: &str = "flow_native_v2";
 pub const NAMESPACE: &str = flow_store::native_task::local_preview::NAMESPACE;
 /// The one output slot of a scalar task.
 pub const RETURN_SLOT: &str = "return";
-/// Codec of an inline scalar: compact JSON of null, a boolean or an integer.
-pub const INLINE_SCALAR: &str = "rustflow/codec/inline-scalar-json/v1";
-
-/// The codec contract digest of [`INLINE_SCALAR`] that output slots declare.
-pub fn inline_scalar_contract() -> String {
-    blob_digest(INLINE_SCALAR.as_bytes())
-}
+pub use flow_runtime::exec::python::{codec_contract, default_codec_contract};
 /// Failure class of `RetryTask`; an authored retry retries only this class.
 pub const RETRY_CLASS: &str = "retryable";
 /// Most concurrent task bodies one `flow-local` process runs.
@@ -72,37 +66,86 @@ const fn facet(name: &'static str, stage: u8) -> Facet {
     Facet { name, stage }
 }
 
-/// Run-level storage options of the command line.
-#[derive(Clone, Copy, Debug, Default)]
+/// Run-level storage and trust options of the command line: where values
+/// above the inline limit go, and whether pickle and custom codecs may run.
+/// Both stores may be configured together: a value is published to the
+/// bucket and either can be read (`flow_artifacts::Stores::configured`).
+#[derive(Clone, Debug, Default)]
 pub struct Storage {
-    pub artifact_root: bool,
-    pub object_store: bool,
+    pub artifact_root: Option<PathBuf>,
+    pub object_store: Option<PathBuf>,
+    pub trusted: bool,
+}
+
+impl Storage {
+    /// The artifact stores this command's worker reads and publishes to.
+    pub(super) fn stores(&self) -> Result<flow_runtime::flow_artifacts::Stores> {
+        flow_runtime::flow_artifacts::Stores::configured(
+            self.artifact_root.as_deref(),
+            self.object_store.as_deref(),
+        )
+        .map_err(|error| {
+            Error::Engine(format!(
+                "ARTIFACTS_UNREACHABLE: the configured artifact store cannot be used: {error}"
+            ))
+        })
+    }
+}
+
+/// The canonical descriptor text of a declared codec, as the SDK's
+/// `flow_sdk._values.descriptor_text` writes it.
+pub fn descriptor_text(codec: &flow_model::ordinary_object::ObjectCodec) -> String {
+    use flow_model::ordinary_object::CodecId;
+    let id = match codec.id {
+        CodecId::Json => "json",
+        CodecId::Pickle => "pickle",
+        CodecId::Custom => "custom",
+    };
+    let mut text = json!({"id": id, "max_bytes": codec.max_bytes, "version": codec.version});
+    if let Some(module) = &codec.module {
+        text["module"] = module.clone().into();
+    }
+    text.to_string()
+}
+
+/// Whether a declared codec runs only under the trust policy.
+fn needs_trust(codec: &flow_model::ordinary_object::ObjectCodec) -> bool {
+    use flow_model::ordinary_object::CodecId;
+    matches!(codec.id, CodecId::Pickle | CodecId::Custom)
+}
+
+/// The engine's refusal of a plan whose codecs the trust policy forbids.
+pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
+    let untrusted: Vec<&str> = plan
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.output_codec
+                .iter()
+                .chain(task.named_outputs.values())
+                .any(needs_trust)
+        })
+        .map(|task| task.name.as_str())
+        .collect();
+    if trusted || untrusted.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Engine(format!(
+        "TRUST_POLICY_FORBIDS_CODEC: task(s) {} declare a pickle or custom codec, which runs \
+         arbitrary code when a value is read; pass --trust-codecs (SDK: trust_codecs=True) \
+         to run them, or return a value of the default registry; nothing was written",
+        untrusted.join(", ")
+    )))
 }
 
 /// The inverse of `Plan::specialized_route` and of every other old-route
 /// facet: what keeps this plan off the execution engine. Empty means the
 /// engine takes it. Both backends are engine backends, so the backend adds
 /// no facet; it is a parameter because later stages add backend facets.
-pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Facet> {
+pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 21] = [
-        (storage.artifact_root, facet("artifact_root", 3)),
-        (storage.object_store, facet("object_store", 3)),
-        (plan.artifacts, facet("artifacts", 3)),
-        (
-            plan.has_objects() || !plan.codec_origins.is_empty(),
-            facet("managed_objects", 3),
-        ),
-        (plan.has_named(), facet("named_outputs", 3)),
-        (plan.budgets.is_some(), facet("budgets", 3)),
-        (
-            any(|task| {
-                let mut upstream: Vec<&String> = task.inputs.values().collect();
-                upstream.sort_unstable();
-                upstream.windows(2).any(|pair| pair[0] == pair[1])
-            }),
-            facet("repeated_input_binding", 3),
-        ),
+    let checks: [(bool, Facet); 15] = [
+        (plan.budgets.is_some(), facet("budgets", 5)),
         (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
         (
@@ -169,27 +212,48 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     let identity = code.identity();
     let mut tasks = Vec::with_capacity(plan.tasks.len());
     let mut functions = BTreeMap::new();
+    let mut codecs = BTreeMap::new();
+    let mut slot = |codec: Option<&flow_model::ordinary_object::ObjectCodec>| match codec {
+        None => default_codec_contract(),
+        Some(codec) => {
+            let text = descriptor_text(codec);
+            let contract = codec_contract(&text);
+            codecs.insert(contract.clone(), text);
+            contract
+        }
+    };
     for task in &plan.tasks {
         let trigger_rule = match task.trigger_rule {
             None => flow_store_api::TriggerRule::AllSuccess,
             Some(rule) => rule.engine().ok_or(Error::Contract)?,
         };
-        let mut edges: BTreeMap<&str, EdgeSpec> = task
+        let mut edges: BTreeMap<(&str, i64), EdgeSpec> = task
             .after
             .iter()
-            .map(|predecessor| (predecessor.as_str(), EdgeSpec::control(predecessor)))
+            .map(|predecessor| ((predecessor.as_str(), 0), EdgeSpec::control(predecessor)))
             .collect();
+        let mut bound: BTreeMap<&str, i64> = BTreeMap::new();
         for (parameter, predecessor) in &task.inputs {
-            // `repeated_input_binding` keeps a second parameter of one
-            // predecessor on the old route; a data edge replaces `after`.
+            // The first parameter of a predecessor replaces its `after` edge;
+            // each further one is the next binding of the same producer.
+            // A parameter bound to a named output reads that slot.
+            let binding = bound.entry(predecessor.as_str()).or_insert(0);
+            let ordinal = *binding;
+            *binding += 1;
+            let slot = task
+                .input_slots
+                .get(parameter)
+                .cloned()
+                .unwrap_or_else(|| RETURN_SLOT.to_owned());
             edges.insert(
-                predecessor,
+                (predecessor.as_str(), ordinal),
                 EdgeSpec {
                     predecessor: predecessor.clone(),
                     kind: EdgeKind::Data,
-                    slot: Some(RETURN_SLOT.to_owned()),
+                    slot: Some(slot),
                     parameter: Some(parameter.clone()),
                     optional: task.optional_inputs.binary_search(parameter).is_ok(),
+                    binding: ordinal,
                 },
             );
         }
@@ -205,11 +269,24 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             task: task.name.clone(),
             definition: digest("rustflow/python-task/v2", &definition),
             inputs: digest("rustflow/python-inputs/v1", &task_inputs(plan, task)),
-            outputs: vec![SlotContract {
-                slot: RETURN_SLOT.to_owned(),
-                codec_contract: inline_scalar_contract(),
-                required: true,
-            }],
+            // Named outputs replace the one `return` slot; every slot is
+            // required, and each is encoded once by its own codec.
+            outputs: if task.named_outputs.is_empty() {
+                vec![SlotContract {
+                    slot: RETURN_SLOT.to_owned(),
+                    codec_contract: slot(task.output_codec.as_ref()),
+                    required: true,
+                }]
+            } else {
+                task.named_outputs
+                    .iter()
+                    .map(|(name, codec)| SlotContract {
+                        slot: name.clone(),
+                        codec_contract: slot(Some(codec)),
+                        required: true,
+                    })
+                    .collect()
+            },
             loss_policy: flow_model::native_task::LossPolicy::Hold,
             queue: flow_engine::plan::DEFAULT_QUEUE.to_owned(),
             trigger_rule,
@@ -245,6 +322,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             code: Some(code.clone()),
             placement: Default::default(),
             structure: structure(plan),
+            codecs,
         },
         request: RunRequest {
             run: run.map(str::to_owned),
@@ -701,6 +779,10 @@ pub struct Job<'a> {
     /// the run stays resumable.
     pub stop_after_attempts: Option<u32>,
     pub mode: JobMode,
+    /// The artifact stores the worker reads and publishes to.
+    pub artifacts: flow_runtime::flow_artifacts::Stores,
+    /// The trust policy: whether pickle and custom codecs may run.
+    pub trusted: bool,
 }
 
 /// The boundary to the stage-2 worker loop. An implementation opens its own
@@ -719,8 +801,9 @@ impl Executor for WorkerLoop {
     fn run(&self, job: &Job<'_>) -> std::result::Result<(), String> {
         use flow_runtime::exec::{ExecOptions, StallHook, python::PythonPrograms};
         use std::sync::Arc;
-        let programs = PythonPrograms::new(job.python);
+        let programs = PythonPrograms::new(job.python).trusting(job.trusted);
         let options = ExecOptions {
+            artifacts: job.artifacts.clone(),
             slots: job.slots,
             max_attempts: job.stop_after_attempts.map(u64::from),
             // A store that stops answering (a frozen backend) blocks the
@@ -1013,16 +1096,13 @@ fn select_run<S: Store>(engine: &mut Engine<S>, revision: Option<&str>) -> Resul
 /// verb first) and its plan frame go to the execution engine.
 #[cfg(test)]
 pub fn routes_to_engine<'a>(args: impl Iterator<Item = &'a str>, frame: &[u8]) -> bool {
-    let args: Vec<&str> = args.collect();
+    // `plan check` flags (`--yaml`, `--config`) precede the verb.
+    let args: Vec<&str> = args.skip_while(|arg| arg.starts_with("--")).collect();
     if !matches!(args.first(), Some(&("run" | "resume"))) {
         return false;
     }
-    let storage = Storage {
-        artifact_root: args.contains(&"--artifact-root"),
-        object_store: args.contains(&"--object-store"),
-    };
     Plan::parse(frame)
-        .map(|plan| legacy_facets(&plan, args.contains(&"--postgres"), storage).is_empty())
+        .map(|plan| legacy_facets(&plan, args.contains(&"--postgres")).is_empty())
         .unwrap_or(false)
 }
 
@@ -1108,6 +1188,10 @@ fn parse_options(
             options.postgres = true;
             continue;
         }
+        if name == "--trust-codecs" {
+            options.storage.trusted = true;
+            continue;
+        }
         let value = args
             .next()
             .filter(|value| !value.is_empty())
@@ -1157,8 +1241,17 @@ fn parse_options(
                         .ok_or(Error::Usage)?,
                 );
             }
-            "--artifact-root" => options.storage.artifact_root = true,
-            "--object-store" => options.storage.object_store = true,
+            "--artifact-root" | "--object-store" => {
+                let path = PathBuf::from(value);
+                if !path.is_absolute() {
+                    return Err(Error::Usage);
+                }
+                if name == "--artifact-root" {
+                    options.storage.artifact_root = Some(path);
+                } else {
+                    options.storage.object_store = Some(path);
+                }
+            }
             // The environment report is old-route diagnostic metadata.
             "--environment-json" => {}
             _ => return Err(Error::Usage),
@@ -1180,6 +1273,7 @@ const EXECUTE_FLAGS: &[&str] = &[
     "--run",
     "--artifact-root",
     "--object-store",
+    "--trust-codecs",
     "--environment-json",
 ];
 
@@ -1352,7 +1446,7 @@ fn execute(
                 &raw[..],
                 args.iter().any(|a| a == "--postgres"),
                 |plan| {
-                    facets = legacy_facets(plan, false, Storage::default());
+                    facets = legacy_facets(plan, false);
                     facets.is_empty()
                 },
             );
@@ -1372,7 +1466,7 @@ fn execute(
         .map_err(|_| Error::Contract)?;
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
-        facets = legacy_facets(plan, postgres, options.storage);
+        facets = legacy_facets(plan, postgres);
         facets.is_empty()
     });
     if !facets.is_empty() {
@@ -1398,8 +1492,13 @@ fn execute(
     if old_route_only {
         return Err(Error::Usage);
     }
+    // Refused before anything is written or any endpoint is configured: a
+    // codec the trust policy forbids, and a configured store this command
+    // cannot use.
+    refuse_untrusted(&plan, options.storage.trusted)?;
     let target = Target::from_backend(options.sqlite, postgres)?;
     let python = options.python.as_deref().ok_or(Error::Usage)?;
+    let artifacts = options.storage.stores()?;
     // The wire declarations must be exactly the source's, as on every route.
     // Unit tests send synthetic frames with no importable SDK; the installed
     // ordinary_repair lane checks this refusal on the wheel.
@@ -1476,8 +1575,12 @@ fn execute(
                 }
             }
             settled = !with_reader!(&target, |engine| {
-                let state = report_with(engine, &run)?.json["state"].clone();
-                state == "active" || state == "cancelling"
+                let json = report_with(engine, &run)?.json;
+                // Ready work blocked only by input bytes recorded unavailable
+                // is resumed: the worker verifies them again first.
+                json["state"] == "active"
+                    || json["state"] == "cancelling"
+                    || json["counts"].get("ready").is_some()
             })?;
             run
         }
@@ -1491,6 +1594,8 @@ fn execute(
                 slots,
                 stop_after_attempts: options.stop_after_attempts,
                 mode,
+                artifacts,
+                trusted: options.storage.trusted,
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }
@@ -1526,6 +1631,8 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut after: Option<String> = None;
     let mut all_succeeded = true;
+    let unavailable = unavailable_inputs(engine, run)?;
+    let mut ready_blocked = 0;
     loop {
         let page = engine
             .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
@@ -1540,10 +1647,14 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         for (invocation, attempt) in &page.tasks {
             *counts.entry(invocation.state.as_str()).or_default() += 1;
             all_succeeded &= invocation.state == InvocationState::Succeeded;
-            tasks.insert(
-                invocation.id.task.clone(),
-                task_json(engine, invocation, attempt.as_ref())?,
-            );
+            let mut task = task_json(engine, invocation, attempt.as_ref())?;
+            if invocation.state == InvocationState::Ready
+                && let Some(inputs) = unavailable.get(&invocation.id.task)
+            {
+                task["input_unavailable"] = inputs.clone().into();
+                ready_blocked += 1;
+            }
+            tasks.insert(invocation.id.task.clone(), task);
         }
         match page.tasks.last() {
             Some((last, _)) if full => after = Some(last.id.task.clone()),
@@ -1554,7 +1665,17 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     let mut json = run_json(&row);
     json["version"] = 1.into();
     json["route"] = "engine".into();
-    json["state"] = run_state(&counts, row.cancel_requested_at_ms.is_some()).into();
+    // Ready work that only waits for input bytes to be put back is
+    // blocked like work behind a hold: no worker moves it on.
+    let mut movable = counts.clone();
+    match movable.get_mut("ready") {
+        Some(ready) if *ready == ready_blocked => {
+            movable.remove("ready");
+            movable.insert("held", ready_blocked);
+        }
+        _ => {}
+    }
+    json["state"] = run_state(&movable, row.cancel_requested_at_ms.is_some()).into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
     // Structural columns of the stored revision: what `inspect` shows of each
@@ -1571,6 +1692,36 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         json,
         all_succeeded: all_succeeded && row.sealed,
     })
+}
+
+/// The open input-unavailability records (guard 8) that consumers of `run`
+/// reported, by consumer task: which committed output's bytes were found
+/// missing or corrupt. Such a consumer stays `ready` and is not dispatched
+/// until the bytes are back and a resume verified them.
+fn unavailable_inputs<S: Store>(
+    engine: &mut Engine<S>,
+    run: &str,
+) -> Result<BTreeMap<String, Vec<Value>>> {
+    let mut by_task: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let page = engine
+            .unavailable_inputs(after.as_ref(), MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        for record in page.iter().filter(|record| record.run == run) {
+            by_task.entry(record.task.clone()).or_default().push(json!({
+                "commit": record.commit,
+                "slot": record.slot,
+                "fault": record.fault.as_str(),
+            }));
+        }
+        match page.last() {
+            Some(last) if page.len() == MAX_DISCOVERY_PAGE as usize => {
+                after = Some((last.commit.clone(), last.slot.clone()));
+            }
+            _ => return Ok(by_task),
+        }
+    }
 }
 
 fn run_state(counts: &BTreeMap<&'static str, u64>, cancel_requested: bool) -> &'static str {
@@ -1646,16 +1797,49 @@ fn task_json<S: Store>(
             .or(bound.as_ref())
     {
         let outputs = engine.outputs(commit).map_err(engine_error)?;
-        if let Some(output) = outputs.iter().find(|output| output.slot == RETURN_SLOT) {
-            task["value"] = serde_json::from_slice(&output.bytes).map_err(|_| {
-                Error::Engine(format!(
-                    "ENGINE_VALUE: the stored value of {} is not inline scalar JSON",
-                    invocation.id.task
-                ))
-            })?;
+        // A plain value of the default registry, inline, is shown as itself;
+        // every slot's metadata is shown as stored (passive: no codec runs).
+        let default = default_codec_contract();
+        if let Some(output) = outputs.iter().find(|output| {
+            output.slot == RETURN_SLOT
+                && output.codec_contract == default
+                && output.representation == flow_store_api::Representation::Inline
+                && output.bytes.first() != Some(&0)
+        }) && let Ok(value) = serde_json::from_slice::<Value>(&output.bytes)
+            && !tagged(&value)
+        {
+            task["value"] = value;
         }
+        task["outputs"] = outputs
+            .iter()
+            .map(|output| {
+                let mut row = json!({
+                    "codec_contract": output.codec_contract,
+                    "representation": match output.representation {
+                        flow_store_api::Representation::Inline => "inline",
+                        flow_store_api::Representation::External => "external",
+                    },
+                    "size": output.size,
+                    "digest": output.digest,
+                });
+                if let Some(store) = &output.store {
+                    row["store"] = store.clone().into();
+                }
+                (output.slot.clone(), row)
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
     }
     Ok(task)
+}
+
+/// Whether a default-registry JSON value holds a tagged (non-JSON) value.
+fn tagged(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(tagged),
+        Value::Object(map) => map.contains_key("$") || map.values().any(tagged),
+        _ => false,
+    }
 }
 
 fn invocation<S: Store>(engine: &mut Engine<S>, run: &str, task: &str) -> Result<InvocationId> {
@@ -1800,7 +1984,7 @@ pub fn route_command(args: impl Iterator<Item = OsString>, stdin: impl Read) -> 
         None,
     )?;
     let plan = Plan::parse(stdin)?;
-    let facets = legacy_facets(&plan, options.postgres, options.storage);
+    let facets = legacy_facets(&plan, options.postgres);
     write_response(&json!({
         "version": 1,
         "route": if facets.is_empty() { "engine" } else { "legacy" },

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from flow_sdk import local
 from flow_sdk.local_config import ConfigSnapshot
-from local_plan_check import admit_checks, assert_refused
+from local_plan_check import admit_checks, assert_admitted, assert_refused
 
 SOURCE = """\
 from flow_sdk.local import task
@@ -117,17 +117,15 @@ class TypedConfig(unittest.TestCase):
             self.source, self.db, 1, command="resume", config=None,
         ))
 
-    def test_public_refusals_before_native(self):
-        # Every route refusal is a native admission-table row, checked before launch.
-        cases = (
-            ({"artifact_root": None}, "CONFIG_REQUEST_SCOPE"),
-            ({"db": None, "postgres": True}, "CONFIG_REQUEST_SCOPE"),
-        )
+    def test_public_storage_fields_reach_native(self):
+        # No storage field of a configured run is a route refusal any more.
         for method in (local.run, local.resume):
-            for fields, code in cases:
+            # Stage 3: the execution engine takes a configuration without an
+            # artifact root and on PostgreSQL.
+            for fields in ({"artifact_root": None}, {"db": None, "postgres": True}):
                 with self.subTest(method=method.__name__, fields=fields):
                     kwargs = {"db": self.db, "artifact_root": self.cas, **fields}
-                    assert_refused(self, [code], method, self.source, config=self.snapshot, **kwargs)
+                    assert_admitted(self, method, self.source, config=self.snapshot, **kwargs)
         self.assertEqual(set(self.cwd.iterdir()), {self.source, self.cas})
 
     def test_lowered_source_refusals_before_native(self):

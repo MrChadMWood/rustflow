@@ -1,4 +1,4 @@
-"""Exercise installed PostgreSQL/local-CAS JSON: fresh runs and runner-loss resume."""
+"""Exercise installed PostgreSQL/local-CAS JSON on the engine: fresh runs and runner-loss resume."""
 
 import argparse
 import os

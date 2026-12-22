@@ -87,6 +87,7 @@ fn task(name: &str, input: Option<&str>) -> TaskSpec {
                 slot: Some("return".into()),
                 parameter: Some("x".into()),
                 optional: false,
+                binding: 0,
             })
             .into_iter()
             .collect(),

@@ -100,7 +100,7 @@ pub fn task(name: &str) -> TaskSpec {
         inputs: blob_digest(b"pinned-input"),
         outputs: vec![SlotContract {
             slot: RETURN_SLOT.into(),
-            codec_contract: blob_digest(b"codec"),
+            codec_contract: flow_runtime::exec::python::default_codec_contract(),
             required: true,
         }],
         loss_policy: LossPolicy::Hold,
@@ -131,6 +131,7 @@ fn data(predecessor: &str, parameter: &str, optional: bool) -> EdgeSpec {
         slot: Some(RETURN_SLOT.into()),
         parameter: Some(parameter.into()),
         optional,
+        binding: 0,
     }
 }
 
@@ -994,7 +995,8 @@ fn artifacts<D: Deployment>(h: &Harness<D>) {
 
     // The bytes vanish after the commit. A worker without the store is
     // dispatched nothing; one with it returns the attempt before any task
-    // code runs, and then nobody is dispatched the consumer.
+    // code runs, and then nobody is dispatched the consumer: with nothing
+    // else to run, the run settles as blocked instead of being followed.
     assert!(store.remove(&blob_digest(&big)));
     let brief = || ExecOptions {
         deadline: Some(Duration::from_millis(700)),
@@ -1003,7 +1005,7 @@ fn artifacts<D: Deployment>(h: &Harness<D>) {
     let blind = execute(&mut engine, &programs, &run.run, &brief()).unwrap();
     assert_eq!((blind.exit, blind.worker.claimed), (Exit::Deadline, 0));
     let returned = execute(&mut engine, &programs, &run.run, &with_store(brief())).unwrap();
-    assert_eq!(returned.exit, Exit::Deadline);
+    assert_eq!(returned.exit, Exit::Settled);
     assert_eq!(
         (
             returned.worker.claimed,
@@ -1012,7 +1014,7 @@ fn artifacts<D: Deployment>(h: &Harness<D>) {
         ),
         (1, 1, 0)
     );
-    assert_eq!(returned.status.state, RunState::Active);
+    assert_eq!(returned.status.state, RunState::Blocked);
     assert_eq!(
         ledger.count("artifacts/reader"),
         0,
@@ -1034,15 +1036,21 @@ fn artifacts<D: Deployment>(h: &Harness<D>) {
         (InvocationState::Ready, 0)
     );
 
-    // Restored and verified, the run finishes; small values stay inline.
+    // Resumed while the bytes are still missing: the record stays open, the
+    // consumer is not dispatched again and the run is blocked again.
+    let again = execute(&mut engine, &programs, &run.run, &with_store(options(2))).unwrap();
+    assert_eq!(
+        (again.exit, again.status.state, again.worker.claimed),
+        (Exit::Settled, RunState::Blocked, 0)
+    );
+    assert_eq!(engine.unavailable_inputs(None, 10).unwrap(), records);
+
+    // Put back, the bytes are verified again when the run is resumed: the
+    // record closes and the run finishes; small values stay inline.
     let artifact = store.put_bytes(&big).unwrap();
     store.verify(&artifact).unwrap();
-    assert!(
-        engine
-            .restore_input(&records[0].commit, &records[0].slot)
-            .unwrap()
-    );
     let done = execute(&mut engine, &programs, &run.run, &with_store(options(2))).unwrap();
+    assert!(engine.unavailable_inputs(None, 10).unwrap().is_empty());
     assert_eq!(done.status.state, RunState::Succeeded);
     assert_eq!(done.worker.succeeded, 2);
     assert_eq!(

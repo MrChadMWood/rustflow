@@ -280,16 +280,17 @@ def check_preflight(journey, postgres):
     case.manifest.write_text(YAML, encoding="utf-8")
     artifacts = case.cwd / "artifacts"
     artifacts.mkdir(mode=0o700)
-    case.cli(
-        "YAML does not allow artifacts", "run", case.source, "--yaml", case.manifest,
-        *case.storage, "--artifact-root", artifacts, code=2,
-    )
-    require(case.snapshot() == untouched, "artifact refusal changed store")
-    require(not list(artifacts.iterdir()), "artifact refusal initialized artifact store")
-    require(
-        set(case.cwd.iterdir()) == {case.source, case.manifest, artifacts},
-        "artifact refusal executed a body or left local state",
-    )
+    # Stage 3: a YAML plan with an artifact root runs on the execution
+    # engine; these small values stay inline (the store holds values above
+    # 16 KiB).
+    report = json.loads(case.cli(
+        "YAML with an artifact root", "run", case.source, "--yaml", case.manifest,
+        *case.storage, "--artifact-root", artifacts,
+    ))
+    require(report["route"] == "engine" and report["state"] == "succeeded",
+            f"YAML with an artifact root: {report}")
+    require(all(row["outputs"]["return"]["representation"] == "inline"
+                for row in report["tasks"].values()), "small YAML values were stored")
 
     for action in ("resume-linked", "rerun"):
         help_text = case.cli(f"{action} help", action, "--help")

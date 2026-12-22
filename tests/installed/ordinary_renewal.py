@@ -15,7 +15,9 @@ from pathlib import Path
 from time import monotonic, sleep, time_ns
 
 from local_preview import NO_VALUE, ROOT, check_report, command, require
-from ordinary_objects import CODEC, CUSTOM, check_consumer, check_object, install
+from ordinary_objects import CODEC, CUSTOM, install
+from ordinary_objects import legacy_check_consumer as check_consumer
+from ordinary_objects import legacy_check_object as check_object
 from ordinary_resume import lose_runner
 
 WAIT = '''\

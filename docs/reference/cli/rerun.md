@@ -66,19 +66,25 @@ retained, intact success are bound by receipt instead of rerun. Print the
 decision and, for a real rerun, the new run's report as JSON.
 
 positional arguments:
-  SOURCE           trusted UTF-8 Python file of the new run
+  SOURCE                trusted UTF-8 Python file of the new run
 
 options:
-  -h, --help       show this help message and exit
-  --parent RUN     the run to rerun from
-  --run-id NEW     name of the new linked run
-  --from TASK      a task to re-execute (repeat for more)
-  --downstream     also re-execute the selected tasks' dependants
-  --upstream       also re-execute the selected tasks' predecessors
-  --dry-run        print the decision without writing anything
-  --db PATH        execution-engine SQLite database
-  --postgres       PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --slots N        concurrent task bodies (default 1)
-  --yaml DAG.yaml  YAML DAG used with SOURCE
-  --assets FILE    asset roles (an assets: mapping) used with SOURCE
+  -h, --help            show this help message and exit
+  --parent RUN          the run to rerun from
+  --run-id NEW          name of the new linked run
+  --from TASK           a task to re-execute (repeat for more)
+  --downstream          also re-execute the selected tasks' dependants
+  --upstream            also re-execute the selected tasks' predecessors
+  --dry-run             print the decision without writing anything
+  --db PATH             execution-engine SQLite database
+  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --slots N             concurrent task bodies (default 1)
+  --yaml DAG.yaml       YAML DAG used with SOURCE
+  --assets FILE         asset roles (an assets: mapping) used with SOURCE
+  --artifact-root PATH  the parent run's private local artifact store, for
+                        values above the inline limit
+  --object-store FILE   the parent run's owner-private (0600) S3-compatible
+                        bucket configuration
+  --trust-codecs        allow pickle and custom codecs to encode and decode
+                        this run's values
 ```

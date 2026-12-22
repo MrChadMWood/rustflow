@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -97,6 +98,37 @@ class EngineRequests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires nonempty after and no inputs"):
             local.plan(self.source)
 
+    def test_parent_reruns_carry_stores_and_the_trust_policy(self):
+        cas = self.directory / "cas"
+        reply = {"version": 1, "route": "engine", "dry_run": True, "decision": {}}
+        with patch.object(local, "_native") as native:
+            native.return_value.returncode = 0
+            native.return_value.stdout = json.dumps(reply).encode()
+            for trust in (False, True):
+                with self.subTest(trust=trust):
+                    self.assertEqual(local.rerun(
+                        self.source, tasks=["c"], db=self.db, parent="nightly", dry_run=True,
+                        artifact_root=cas, trust_codecs=trust,
+                    ), reply)
+                    ((args, _),), _ = native.call_args
+                    self.assertEqual(args[:3], ["rerun", "--parent", "nightly"])
+                    self.assertEqual(args[args.index("--artifact-root") + 1], str(cas))
+                    self.assertEqual("--trust-codecs" in args, trust)
+            # The command line passes the same request.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(_local_cli.main([
+                    "rerun", str(self.source), "--db", str(self.db), "--parent", "nightly",
+                    "--from", "c", "--dry-run", "--artifact-root", str(cas), "--trust-codecs",
+                ]), 0)
+            ((cli_args, _),), _ = native.call_args
+            self.assertEqual(cli_args, args)
+            native.reset_mock()
+            for bad in ({"trust_codecs": True}, {"object_store": self.directory / "s3.json"},
+                        {"parent": "nightly", "dry_run": True, "trust_codecs": 1}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    local.rerun(self.source, tasks=["c"], db=self.db, **bad)
+        native.assert_not_called()
+
     def test_cli_parses_engine_options(self):
         with patch.object(local, "_native") as native:
             native.return_value.returncode = 0
@@ -172,6 +204,78 @@ class EngineVerbs(unittest.TestCase):
             self.fail(f"engine run did not complete: {incomplete}")
         else:
             self.assertEqual(report["state"], "succeeded")
+
+
+class EngineWorkerDeclarations(unittest.TestCase):
+    """The worker imports the task module with its declarations as planned:
+    a bare task name in ``inputs`` or ``after`` may name a task defined
+    further down (docs: bind tasks by reference)."""
+
+    SOURCE = """\
+from flow_sdk.local import task
+
+@task(inputs={"value": produce, "named": {"task": produce, "output": "result"}}, after=[prepare])
+def consume(value, named):
+    return value + named
+
+@task
+def produce():
+    return 41
+
+@task
+def prepare():
+    return None
+"""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def run_task(self, kind):
+        from flow_sdk import _engine_worker, _values
+
+        module = f"forward_{kind}"
+        bundle = self.directory / kind
+        bundle.mkdir()
+        (bundle / f"{module}.py").write_text(self.SOURCE, encoding="utf-8")
+        values = self.directory / f"values-{kind}"
+        values.mkdir()
+        files = {}
+        for number, parameter in enumerate(("value", "named")):
+            (values / f"in-{number}").write_bytes(_values.encode(1, _values.DEFAULT))
+            files[parameter] = {"file": f"in-{number}", "codec": _values.DEFAULT}
+        code = {"kind": "bundle", "path": str(bundle), "module": module}
+        if kind == "installed":
+            import hashlib
+
+            sys.path.insert(0, str(bundle))
+            code = {"kind": "installed", "module": module,
+                    "sha256": hashlib.sha256((bundle / f"{module}.py").read_bytes()).hexdigest()}
+        self.addCleanup(sys.modules.pop, module, None)
+        self.addCleanup(lambda: str(bundle) in sys.path and sys.path.remove(str(bundle)))
+        request = {
+            "version": 1, "task": "consume", "inputs": files, "retry": False, "trusted": False,
+            "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+            "dir": str(values), "code": code,
+        }
+        reply = _engine_worker._decode_request(local._encode(request))()
+        self.assertEqual(reply, {"version": 1, "status": "succeeded"})
+        self.assertEqual(_values.decode((values / "out-0").read_bytes(), _values.DEFAULT), 2)
+        return bundle
+
+    def test_forward_references_import(self):
+        # A plain import of this module fails: the names are not yet bound.
+        with self.assertRaises(NameError):
+            exec(compile(self.SOURCE, "forward", "exec"), {})
+        # The worker writes bytecode (it runs without -B); so does this
+        # process for the check, whatever flags the suite runs with.
+        writes = sys.dont_write_bytecode
+        sys.dont_write_bytecode = False
+        self.addCleanup(setattr, sys, "dont_write_bytecode", writes)
+        bundle = self.run_task("bundle")
+        self.assertTrue(list((bundle / "__pycache__").glob("*.pyc")))
+        installed = self.run_task("installed")
+        # An installed module's shared bytecode cache is neither read nor written.
+        self.assertFalse((installed / "__pycache__").exists())
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_object, _local_repair, _local_worker, local
-from local_plan_check import admit_checks, assert_refused, assert_request_refused, refusing_native
+from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_request_refused, check, refusing_native
 
 
 _IMPORT = "from flow_sdk.local import task\n"
@@ -152,26 +152,32 @@ class ObjectTests(unittest.TestCase):
                 local._plan(prefix + source)
 
     def test_scope_rejections_and_max_attempts_happen_before_native(self):
+        # Stage 3: object values run on the execution engine on either backend,
+        # with or without a store (inline up to 16 KiB, otherwise
+        # output_too_large), with any attempt bound and slot count.
+        for call in (
+            lambda: local.run(self.source, self.db),
+            lambda: local.run(self.source, postgres=True),
+            lambda: local.resume(self.source, postgres=True),
+            lambda: local.resume(self.source, postgres=True, artifact_root=self.root, max_attempts=1, workers=2),
+            lambda: local.resume(self.source, self.db),
+            lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=2),
+            lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, workers=2),
+        ):
+            assert_admitted(self, call)
         with (
             refusing_native(),
             patch.object(local, "environment", side_effect=AssertionError),
         ):
             for call in (
-                lambda: local.run(self.source, self.db),
-                lambda: local.run(self.source, postgres=True),
-                lambda: local.resume(self.source, postgres=True),
-                lambda: local.resume(self.source, postgres=True, artifact_root=self.root, max_attempts=1, workers=2),
                 lambda: local.resume_linked(self.source, postgres=True),
                 lambda: local.rerun(
                     self.source, tasks=["root", "echo"], postgres=True, dry_run=True,
                     artifact_root=self.root, repair_source=self.source, repair_tasks=["root", "echo"],
                 ),
-                lambda: local.resume(self.source, self.db),
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=True),
-                lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=2),
-                lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, workers=2),
             ):
                 with self.assertRaises(ValueError):
                     call()
@@ -294,10 +300,10 @@ class ObjectTests(unittest.TestCase):
                 "--artifact-root", str(self.root), "--max-attempts", "1",
             ]), 0)
             self.assertIn("--max-attempts", native.call_args.args[0][0])
+        # A scalar plan's attempt bound is the execution engine's `--max-attempts`.
         self.source.write_text(_IMPORT + "@task\ndef root(): return False\n")
-        assert_request_refused(
-            self, ["MAX_ATTEMPTS_REQUEST_SCOPE"],
-            local._run_request(self.source, self.db, 1, max_attempts=1, **opts),
+        self.assertIn(
+            check(local._run_request(self.source, self.db, 1, max_attempts=1, **opts)), ([], None),
         )
 
     def test_object_store_passes_only_a_path_and_accepts_only_pinned_s3_references(self):
@@ -310,14 +316,19 @@ class ObjectTests(unittest.TestCase):
                 self.assertEqual(args[:4], [command, "--postgres", "--object-store", str(config)])
                 self.assertNotIn("--artifact-root", args)
                 self.assertIs(json.loads(frame)["artifacts"], True)
-                for extra in ({"artifact_root": self.root}, {"expected_incarnation": "x"},
-                              {"postgres": False, "db": self.db}):
+                # Stage 3: the engine publishes to S3 with an artifact root
+                # readable beside it, and on SQLite; only the old routes read
+                # an expected incarnation.
+                for extra in ({"artifact_root": self.root}, {"postgres": False, "db": self.db}):
                     request = {"postgres": True, "object_store": config, "command": command, **extra}
                     db = request.pop("db", None)
-                    assert_request_refused(
-                        self, ["OBJECT_STORE_REQUEST_SCOPE"],
-                        local._run_request(self.source, db, 1, **request),
-                    )
+                    built = local._run_request(self.source, db, 1, **request)
+                    self.assertIn(check(built), (None, []))
+                assert_request_refused(
+                    self, ["OBJECT_STORE_REQUEST_SCOPE"],
+                    local._run_request(self.source, None, 1, postgres=True, object_store=config,
+                                       command=command, expected_incarnation="x"),
+                )
                 # The store route takes the artifact root's bounded
                 # attempts, classified retries, joins and cutoffs.
                 args, _ = local._run_request(
