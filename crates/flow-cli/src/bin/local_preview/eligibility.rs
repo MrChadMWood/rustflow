@@ -55,7 +55,7 @@ pub(super) fn split_declarations(
 
 /// An engine error with the diagnostics of an invalid policy or domain
 /// assignment spelled out (stable codes).
-fn placement_error(error: flow_engine::Error) -> Error {
+fn policy_error(error: flow_engine::Error) -> Error {
     match error {
         flow_engine::Error::Invalid(found) => refused(
             found.first().map_or("POLICY_INVALID", |d| d.code),
@@ -160,6 +160,11 @@ fn explanation_json(found: &TaskExplanation) -> Value {
                 "eligible": verdict.eligible(),
                 "admitting": verdict.admitting(),
                 "reasons": verdict.eligibility.reasons.iter().map(|r| r.json()).collect::<Vec<_>>(),
+                // A soft preference of the task's route, if it has one.
+                "preference": verdict.eligibility.preference.map(|p| json!({
+                    "preferred": p.preferred,
+                    "fallback_after_ms": p.fallback_after_ms,
+                })),
                 "verdict": verdict_json(verdict.verdict()),
                 "guards": verdict
                     .guards
@@ -326,7 +331,7 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
             let profile = options.profile()?;
             let published = with_profile!(profile, |engine| engine
                 .publish_policy(&spec, expect)
-                .map_err(placement_error))?;
+                .map_err(policy_error))?;
             write_response(&json!({
                 "version": 1,
                 "deployment": profile.describe(),
@@ -373,7 +378,7 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
             let profile = options.profile()?;
             let row = with_profile!(profile, |engine| engine
                 .assign_domain(&name, owner.as_deref())
-                .map_err(placement_error))?;
+                .map_err(policy_error))?;
             let mut value = domain_json(&row);
             value["version"] = json!(1);
             value["deployment"] = profile.describe();

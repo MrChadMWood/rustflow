@@ -251,6 +251,19 @@ def started_in(marks, cwd, event="slow-started"):
     ]
 
 
+def admin_sql(sql):
+    """Rows of `sql` run as the fixture's superuser over its private socket
+    (inspection only: the lanes never write the deployment this way)."""
+    container = Path(env_var("RUSTFLOW_SHARED_FIXTURE")).name
+    result = subprocess.run(
+        ["docker", "exec", "-i", container, "gosu", "postgres", "psql", "-h", "/fixture/socket",
+         "-d", "rf_shared", "-XqAt", "-F", "\t", "-v", "ON_ERROR_STOP=1"],
+        input=sql.encode(), capture_output=True, timeout=TIMEOUT, check=False,
+    )
+    require(result.returncode == 0, f"admin query failed: {result.stderr.decode()[-500:]}")
+    return [line.split("\t") for line in result.stdout.decode().splitlines() if line]
+
+
 def write_profile(path, **fields):
     path.write_text(json.dumps({"version": 1, **fields}))
     path.chmod(0o600)
