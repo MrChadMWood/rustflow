@@ -304,9 +304,9 @@ def check_stored_fanout(journey):
     restore = ["artifact-restore", "producer", backup, "--slot", "left", "--postgres",
                "--artifact-root", case.cas]
     put = case.report(*restore)
-    assert put["route"] == "engine" and put["slot"] == "left" and not put["found"], put
+    assert put["route"] == "engine" and put["slot"] == "left" and put["found"] == "missing", put
     assert paths["left"].read_bytes() == backup.read_bytes()
-    assert case.report(*restore)["found"], "a repeated put-back rewrote the object"
+    assert case.report(*restore)["found"] == "intact", "a repeated put-back rewrote the object"
     final = case.report("resume", *case.execution)
     assert final["tasks"]["a_left"]["value"] == 17
     assert final["tasks"]["consumer"] == blocked["tasks"]["consumer"]

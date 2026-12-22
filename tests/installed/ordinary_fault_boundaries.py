@@ -319,6 +319,7 @@ class Postgres:
         )
         store.quiescent = quiescent
         store.database = db
+        store.sql = lambda statement: pg.sql(db, statement)
         return store
 
 
@@ -656,7 +657,65 @@ def run_race_once(backend, index, offset):
     return tasks["target"], ack["outcome"]
 
 
+# A session that holds the run row for longer than the server-side lock wait
+# limit of an engine command (lock_timeout = 5 s) makes that wait fail.
+LOCK_HOLD_S = 8
+
+
+def run_cancel_outlasts_lock(backend):
+    """A run cancellation that meets a busy store is repeated until it decides.
+
+    Another session holds the run row past the command's lock wait limit, so
+    the first attempt fails with a busy store whatever the machine's load;
+    the command must still return its acknowledgement once the row is free.
+    """
+    store = backend.store("run-lock")
+    flow, cwd = backend.flow, store.cwd
+    source = cwd / "dag.py"
+    source.write_text(RUN_RACE, encoding="utf-8")
+    run = store.popen([flow, "run", source, *store.storage, "--workers", "1"])
+    holder = None
+    try:
+        wait_until((cwd / "target.entered").exists, "target body entry", 20, run)
+        holder = subprocess.Popen(
+            [*backend.journey.docker, "exec", backend.journey.name, "psql", "-h", "/run/rustflow",
+             "-U", "postgres", "-d", store.database, "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
+             "SET application_name = 'run-lock-holder'; BEGIN; "
+             "SELECT run FROM flow_native_v2.run FOR SHARE; "
+             f"SELECT pg_sleep({LOCK_HOLD_S}); COMMIT"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        wait_until(lambda: store.sql(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'run-lock-holder' "
+            "AND query LIKE '%pg_sleep%' AND state = 'active'").strip() == "1",
+            "lock holder", 20, holder)
+        cancel = store.popen([flow, "cancel", "--run", *store.storage])
+        out, err = cancel.communicate(timeout=150)
+        leak_free("run cancel behind a lock", out.decode(), err.decode(), sentinels=store.sentinels)
+        require(cancel.returncode == 0, f"run cancel behind a lock failed: {err!r}")
+        # The holder kept the row for its whole sleep (it was not cancelled),
+        # so the exclusive lock the cancellation needs was granted only after
+        # its first wait had failed at the server's lock limit.
+        require(holder.wait(timeout=60) == 0, f"lock holder failed: {holder.stderr.read()!r}")
+        ack = check_run_ack(out.decode())
+        require(ack["tasks"]["target"] == "held", f"dispatched target not held: {ack}")
+        (cwd / "release").touch()
+        run.communicate(timeout=60)
+    finally:
+        (cwd / "release").touch()
+        for proc in (run, holder):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.communicate(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+    print(f"run-cancel-lock {backend.name} outcome={ack['outcome']}", flush=True)
+
+
 def run_cancel_race(backend):
+    if isinstance(backend, Postgres):
+        run_cancel_outlasts_lock(backend)
     winners = {}
     for index, offset in enumerate(RACE_OFFSETS):
         winners[str(offset)] = run_race_once(backend, index, offset)

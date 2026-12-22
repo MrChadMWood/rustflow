@@ -492,9 +492,16 @@ print('{"version":1,"status":"succeeded","value":false}')
     assert_eq!(state(&during, "queued"), "cancelled");
     assert_eq!(state(&during, "active"), "held");
     assert_eq!(during["tasks"]["active"]["cancel_requested"], true);
-    for name in ["control_child", "data_child", "held_child"] {
-        assert_eq!(state(&during, name), "waiting");
+    // The runner propagates the cancelled predecessor on its own schedule,
+    // so its children may already be blocked; neither has started.
+    for name in ["control_child", "data_child"] {
+        assert!(
+            ["waiting", "upstream_failed"].contains(&state(&during, name)),
+            "{name}: {}",
+            state(&during, name)
+        );
     }
+    assert_eq!(state(&during, "held_child"), "waiting");
     fs::write(fixture.0.join("active.release"), b"").unwrap();
     // The late reply of the cancelled body is fenced: the task stays held.
     let after = report(&runner.wait_with_output().unwrap(), 1);

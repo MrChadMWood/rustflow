@@ -258,6 +258,12 @@ which admits a fresh attempt of the same invocation after expiry. A selected
 
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
+`flow cancel --run` and `flow cancel TASK` wait for rows that the run's own
+workers or another session hold: a lock wait that exceeds the server-side
+limit, a deadlock victim or a lost session repeats the command instead of
+failing it, and a repeated run cancellation reports the same per-task
+results. A run of the execution engine also replaces a session lost while it
+executes, and decides a commit whose answer was lost by the commit's identity.
 
 If the PostgreSQL server crashes or stops responding while a task body runs,
 the worker cannot confirm its next renewal. It stops the body it owns, starts
@@ -1261,10 +1267,14 @@ the credential check covers data handling, not password authentication.
 The renewal case waits beyond the first lease, withholds committed renewal
 and acceptance replies through the actual Unix-socket transport, and verifies
 that connection exhaustion prevents dispatch before any task body runs.
-The configured named acknowledgment witness runs a producer past its initial
-lease, withholds the final acknowledgment, and checks replacement consumption
-of the exact named bundle. It also checks that an unconfirmed final write
-leaves the original prepared attempt held after expiry.
+The named acknowledgment witness runs a named producer and its consumer with
+`flow run` through a TCP proxy that loses the producer's acceptance commit:
+once by withholding the server's answer after the commit took effect, and
+once by dropping the COMMIT before the server sees it. Either way the session
+is lost; the command opens a replacement session and decides the commit by
+its identity, finding the stored acceptance or completing the identical
+outcome again. The run settles with one producer attempt and one acceptance,
+the consumer reads the exact named bundle, and no body runs twice.
 The backend-loss case uses a disposable server with container storage. It
 kills the server, freezes it with `docker pause` while the body is held, and
 freezes it just as the body returns. In each case the worker publishes nothing
