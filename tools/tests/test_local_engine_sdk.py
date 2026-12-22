@@ -266,6 +266,11 @@ def prepare():
         # A plain import of this module fails: the names are not yet bound.
         with self.assertRaises(NameError):
             exec(compile(self.SOURCE, "forward", "exec"), {})
+        # The worker writes bytecode (it runs without -B); so does this
+        # process for the check, whatever flags the suite runs with.
+        writes = sys.dont_write_bytecode
+        sys.dont_write_bytecode = False
+        self.addCleanup(setattr, sys, "dont_write_bytecode", writes)
         bundle = self.run_task("bundle")
         self.assertTrue(list((bundle / "__pycache__").glob("*.pyc")))
         installed = self.run_task("installed")

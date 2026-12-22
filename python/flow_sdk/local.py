@@ -5834,9 +5834,8 @@ def rerun(
         if (from_db is not None or target_database is not None
                 or repair_source is not None or repair_task is not None
                 or repair_tasks is not None or max_attempts is not None):
-            raise ValueError("a rerun with parent takes source, tasks, run_id or dry_run, "
-                             "db or postgres, yaml, assets, artifact_root, object_store, "
-                             "trust_codecs, workers and the include flags")
+            raise ValueError("a rerun with parent takes no from_db, target_database, "
+                             "repair_source, repair_task, repair_tasks or max_attempts")
         if type(include_downstream) is not bool or type(include_upstream) is not bool:
             raise TypeError("include_downstream and include_upstream must be bools")
         from . import _local_engine_rerun
@@ -5850,8 +5849,8 @@ def rerun(
     if run_id is not None:
         raise ValueError("run_id needs parent: pass the run to rerun as parent=")
     if object_store is not None or trust_codecs is not False:
-        raise ValueError("object_store and trust_codecs need parent: they apply to "
-                         "execution-engine reruns")
+        raise ValueError("the store and trust_codecs keywords need parent: they apply "
+                         "to execution-engine reruns")
     request = _rerun_request(
         source,
         from_db,
