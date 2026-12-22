@@ -322,11 +322,13 @@ def check_python_substitute_refusal(case, retained):
     substitute.unlink()
 
 
-def check_rerun_changes(case, retained):
+def check_rerun_changes(case, retained, report):
     """A linked rerun preview of an edited manifest or tasks.py: only the
     tasks an edit reaches, and their dependants, re-execute; the others bind
     the parent's receipts."""
-    _, run, _, receipts = case.facts()
+    run = report["run"]
+    succeeded = [task for task, row in report["tasks"].items() if row["state"] == "succeeded"]
+    require(sorted(succeeded) == ["empty", "flag", "number"], f"rerun preview parent: {succeeded}")
 
     def decision(label, path, text):
         original = path.read_text(encoding="utf-8")
@@ -340,7 +342,7 @@ def check_rerun_changes(case, retained):
             path.write_text(original, encoding="utf-8")
         return {row["task"]: row["action"] for row in report["decision"]["tasks"]}
 
-    reused = {task: "bind" for task in receipts} | {"gate": "run", "join": "skip"}
+    reused = {task: "bind" for task in succeeded} | {"gate": "run", "join": "skip"}
     for label, path, text, changed in (
         ("comment and dag_id", case.manifest,
          "# edited\n" + YAML.replace("dag_id: ordinary_scalars", "dag_id: renamed"), ()),
@@ -430,7 +432,7 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     if yaml and fail:
         check_python_substitute_refusal(case, retained)
         require(effects() == wanted, f"{name}: refused Python substitute executed a body")
-        check_rerun_changes(case, retained)
+        check_rerun_changes(case, retained, json.loads(output))
         require(effects() == wanted, f"{name}: a rerun preview executed a body")
     case.source.unlink()
     if yaml:
