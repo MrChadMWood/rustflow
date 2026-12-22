@@ -195,6 +195,9 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
     }
     let (plan, _) = routed?;
     super::refuse_untrusted(&plan, options.storage.trusted)?;
+    // A parent's external output binds only when its bytes verify in the
+    // configured stores; without a check every one counts as damaged.
+    let check = options.storage.stores()?.check();
     let target = Target::from_backend(options.sqlite, postgres)?;
     let rerun = Rerun {
         parent: selection.parent.unwrap_or_default(),
@@ -222,9 +225,12 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
     if selection.dry_run {
         let mut lowered = lower(&plan, None)?;
         reuse(&mut lowered)?;
-        let decision = with_engine!(&target, false, |engine| engine
-            .preview_rerun(&lowered.plan, &rerun)
-            .map_err(|error| refused("RERUN", error))?)?;
+        let decision = with_engine!(&target, false, |engine| {
+            engine.verify_artifacts_with(check.clone());
+            engine
+                .preview_rerun(&lowered.plan, &rerun)
+                .map_err(|error| refused("RERUN", error))?
+        })?;
         return Ok(Outcome::Reply(
             json!({
                 "version": 1,
@@ -246,9 +252,12 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
     }
     let mut lowered = lower(&plan, Some(&run))?;
     reuse(&mut lowered)?;
-    let (submitted, decision) = with_engine!(&target, false, |engine| engine
-        .rerun(&lowered.plan, &lowered.request, &rerun)
-        .map_err(|error| refused("RERUN", error))?)?;
+    let (submitted, decision) = with_engine!(&target, false, |engine| {
+        engine.verify_artifacts_with(check.clone());
+        engine
+            .rerun(&lowered.plan, &lowered.request, &rerun)
+            .map_err(|error| refused("RERUN", error))?
+    })?;
     // A replay of a settled linked run has no work: it registers no worker.
     let settled = submitted.replayed
         && !with_engine!(&target, false, |engine| {
@@ -294,6 +303,9 @@ struct RestoreOptions {
     postgres: bool,
     expect: Option<String>,
     target: Option<PathBuf>,
+    /// The stores whose bytes validate and activate verify external values
+    /// in; without them every external value counts as damaged.
+    storage: super::Storage,
 }
 
 fn restore_options(args: Vec<OsString>, allowed: &[&str]) -> Result<RestoreOptions> {
@@ -318,6 +330,8 @@ fn restore_options(args: Vec<OsString>, allowed: &[&str]) -> Result<RestoreOptio
         match name.as_str() {
             "--db" => options.sqlite = Some(PathBuf::from(value)),
             "--target-db" => options.target = Some(PathBuf::from(value)),
+            "--artifact-root" => options.storage.artifact_root = Some(PathBuf::from(value)),
+            "--object-store" => options.storage.object_store = Some(PathBuf::from(value)),
             "--expect-incarnation" => {
                 options.expect = Some(
                     value
@@ -397,9 +411,17 @@ fn restore(args: Vec<OsString>) -> Result<Outcome> {
     let options = match verb.as_str() {
         "status" => restore_options(args, &backend)?,
         "copy" => restore_options(args, &["--db", "--target-db", "--expect-incarnation"])?,
-        "deactivate" | "validate" | "activate" => {
-            restore_options(args, &["--db", "--postgres", "--expect-incarnation"])?
-        }
+        "deactivate" => restore_options(args, &["--db", "--postgres", "--expect-incarnation"])?,
+        "validate" | "activate" => restore_options(
+            args,
+            &[
+                "--db",
+                "--postgres",
+                "--expect-incarnation",
+                "--artifact-root",
+                "--object-store",
+            ],
+        )?,
         _ => return Err(Error::Usage),
     };
     if verb == "copy" {
@@ -433,6 +455,7 @@ fn restore_verb<S: Store>(
         return Ok((status_json(engine)?, 0));
     }
     expected(engine, options.expect.as_ref())?;
+    engine.verify_artifacts_with(options.storage.stores()?.check());
     match verb {
         "deactivate" => {
             engine.deactivate().map_err(engine_error)?;
