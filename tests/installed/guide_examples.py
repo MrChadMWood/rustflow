@@ -843,16 +843,16 @@ def rerun(root, env):
                    "--upstream", "--db", "run.sqlite", "--dry-run", code=2)
     require("RERUN_UNCERTAIN" in refused.stderr, refused.stderr)
 
-    # A run with an artifact directory uses --from-db.
+    # A run with an artifact store reruns with the same store.
     work = new_dir(root, "rerun-artifacts")
     copy("rerun", work, "dag.py")
     (work / "cas").mkdir(mode=0o700)
-    flow(work, env, "run", "dag.py", "--db", "original.sqlite", "--artifact-root",
-         str(work / "cas"), code=1)
+    flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--run-id", "first",
+         "--artifact-root", str(work / "cas"), code=1)
     (work / "fixed").touch()
-    value = report(page.run(work, 'flow rerun dag.py --from-db original.sqlite --task B --task C '
-                                  '--db rerun.sqlite --artifact-root "$PWD/cas"'))
-    require(value["tasks"]["C"]["value"] == 3, f"{value}")
+    value = json.loads(page.run(work, 'flow rerun dag.py --parent first --from B --from C '
+                                      '--run-id second --db run.sqlite --artifact-root "$PWD/cas"'))
+    require(value["report"]["tasks"]["C"]["value"] == 3, f"{value}")
     page.finish()
 
 
