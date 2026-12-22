@@ -4,8 +4,8 @@ A named pair with an artifact root is an execution-engine plan: its
 deployment is checked, deactivated, copied and validated with `flow restore
 status|deactivate|copy|validate`, and validation verifies every accepted
 slot's stored bytes (the selected one and its unselected sibling) in the
-given store. The older `recovery-*` verbs refuse an engine deployment and
-name the `flow restore` command instead. ordinary_restore_activation.py
+given store. The older `recovery-*` verbs run the matching `flow restore`
+verb on an engine deployment. ordinary_restore_activation.py
 covers deliberate activation under a fresh incarnation.
 """
 
@@ -127,14 +127,14 @@ def check(root, flow, env, *, yaml):
     require(active.keys() == STATUS and active["active"], f"wrong source status: {active}")
     expect = ["--expect-incarnation", active["incarnation"]]
     inactive = {**active, "active": False}
-    # The older recovery verbs do not open an engine deployment; each names
-    # its `flow restore` command and writes nothing.
+    # The older recovery verbs run the matching `flow restore` verb on an
+    # engine deployment: the same report, and the same refusals.
     before = db_snapshot(original, ignore_empty_wal=True)
-    for verb, extra in (("status", []), ("deactivate", expect),
-                        ("copy", ["--target-db", target, *expect]),
-                        ("validate", [*expect, *artifact_args])):
-        invoke(f"recovery-{verb}", *original_args, *extra, code=2,
-               error=f"ENGINE_RECOVERY_FORM: {original} is an execution-engine deployment")
+    require(invoke("recovery-status", *original_args) == active, "older status differs")
+    invoke("recovery-copy", *original_args, "--target-db", target, *expect, code=2,
+           error="ENGINE_RESTORE_COPY")
+    invoke("recovery-validate", *original_args, *expect, *artifact_args, code=2,
+           error="RESTORE_ACTIVE")
     require(db_snapshot(original, ignore_empty_wal=True) == before
             and not list(root.glob(target.name + "*")), "an older recovery verb wrote")
 
@@ -146,8 +146,8 @@ def check(root, flow, env, *, yaml):
         require(db_snapshot(db, ignore_empty_wal=True) == before, "copy refusal changed source history")
 
     refuse_copy(original)  # An active deployment is never copied.
-    require(restore("deactivate", *original_args, *expect) == inactive,
-            "closed named pair was not deactivated")
+    require(invoke("recovery-deactivate", *original_args, *expect) == inactive,
+            "closed named pair was not deactivated by the older verb")
     retained = history(original)
     # Without a store every external value counts as damaged.
     validate(original, problems=("producer",))

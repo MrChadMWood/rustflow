@@ -568,8 +568,9 @@ def journey(lane, flow, python, *, yaml=False, failed_parent=False, codec="json"
     check_effects(root, effects)
     parent_unchanged("continuation changed the parent run")
     settled = lane.snapshot()
-    invoke("older recovery form names flow restore",
-           [flow, "recovery-status", *lane.storage], code=2, error="ENGINE_RECOVERY_FORM")
+    require(invoke("older recovery status", [flow, "recovery-status", *lane.storage])
+            == invoke("restore status", [flow, "restore", "status", *lane.storage]),
+            "the older recovery verb did not run the engine restore status")
     invoke("an active deployment is not a restore cut",
            [flow, "restore", "validate", *lane.storage, "--expect-incarnation",
             identity["incarnation"], *artifact_args], code=2, error="RESTORE_ACTIVE")
