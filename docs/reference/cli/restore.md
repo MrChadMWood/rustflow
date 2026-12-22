@@ -10,13 +10,17 @@ usage:
   flow restore deactivate (--db PATH | --postgres) --expect-incarnation ID
   flow restore copy --db SOURCE --target-db NEW --expect-incarnation ID
   flow restore validate (--db PATH | --postgres) --expect-incarnation ID
+                        [--artifact-root DIR] [--object-store CONFIG]
   flow restore activate (--db PATH | --postgres) --expect-incarnation ID
+                        [--artifact-root DIR] [--object-store CONFIG]
 
 Check, copy and reactivate an execution-engine deployment:
   status      read the deployment namespace, incarnation and active state
   deactivate  deactivate the expected deployment
   copy        copy the inactive SQLite deployment to a new database
-  validate    validate the expected inactive deployment
+  validate    validate the expected inactive deployment; external values
+              are verified in the given stores (without one, every
+              external value counts as damaged)
   activate    activate the expected inactive deployment under a fresh
               incarnation
 ```

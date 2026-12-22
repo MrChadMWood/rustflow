@@ -137,7 +137,19 @@ every later `resume` and `rerun` of the run.
 
 Values are addressed by content and verified when they are read. If a stored
 value is missing or damaged, the consumer waits and `flow inspect` reports the
-missing input. It does not run on bad bytes.
+missing input. It does not run on bad bytes. The rest of the run goes on;
+when nothing else can run, the run's `state` is `blocked` and `flow run` or
+`flow resume` exits with status 1. The waiting task stays `ready` and lists
+each value it waits for in `input_unavailable`: the producer's `commit`, the
+output `slot` and the `fault` found, `missing` or `corrupt`.
+
+To continue, put an exact copy of the bytes back at the same address: under
+the artifact root, `sha256/` followed by the first two hex digits of the
+output's digest, a slash and the remaining 62; in a bucket, the same key
+under the bucket's prefix. Then run `flow resume` with the same store
+options. It verifies the bytes again and runs the consumer. A copy with
+other contents stays refused. If no copy exists and running the producer
+again is safe, rerun the producer with `flow rerun --parent`.
 
 ## Read what was stored
 

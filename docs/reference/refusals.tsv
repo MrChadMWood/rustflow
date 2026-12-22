@@ -18,6 +18,7 @@ PLAN_LIMIT_INVALID	wire	semantic: An invalid task limit setting cannot be applie
 PLAN_TOO_LARGE	wire	semantic: Every plan stays within the configured task limit.	the plan has more tasks than the configured limit	set RUSTFLOW_MAX_PLAN_TASKS or split the plan
 PLAN_TOO_LARGE_FOR_ROUTE	wire	stage 6	named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks	split the plan
 BUDGETS_INVALID	wire	semantic: Budgets outside their bounds cannot be enforced.	budgets are outside their validated bounds	see `flow limits`
+BUDGETS_UNSUPPORTED	wire	stage 5	configured budgets apply to unconfigured run and resume without deferral, named returns or materialization	remove budgets
 MAPPING_REQUIRES_SQLITE_RUN	wire	stage 6	monthly windows and all-partition mappings require SQLite run or resume	run the mapped plan on SQLite
 MONTHLY_WINDOW_WITH_ALL_MAPPING	wire	stage 6	a plan binds at most one of a monthly window and an all-partition mapping	bind one mapping
 DEFERRAL_ROUTE	wire	stage 5	checkpoint deferral requires run or resume (on PostgreSQL without classified retry)	run or resume the plan; on PostgreSQL remove retry
