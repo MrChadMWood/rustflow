@@ -30,21 +30,24 @@ and install commands, and the checks.
 ## Try it: summarize a CSV and resume without rereading it
 
 The [quickstart](docs/tutorials/first-workflow.md) walks through a small orders
-report. One Python task reads a CSV and returns the rows. A second task takes
-those rows as a Python argument and totals the paid orders. Stop after the first
-task, move the CSV aside, and resume using the result already saved by RustFlow.
+report in one Python file. One task reads a CSV and returns the rows. A second
+task takes those rows as a Python argument and totals the paid orders. Run the
+file with Python, then stop a run after the first task, move the CSV aside, and
+resume using the result already saved by RustFlow.
 
 Once the preview wheel is installed and the quickstart files are in place:
 
 ```sh
-flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts" --max-attempts 1
-flow inspect --db orders.sqlite
+python orders.py
+flow run orders.py --db stopped.sqlite --max-attempts 1
+flow inspect --db stopped.sqlite
 mv orders.csv orders.csv.saved
-flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
+flow resume orders.py --db stopped.sqlite
 ```
 
-The first command deliberately stops with the report task still pending. The
-resumed report totals **4,000 cents**. No PostgreSQL, containers, or cloud
+The first command prints the total, **4,000 cents**. The second deliberately
+stops with the report task still pending, and the resumed report has the same
+total. No PostgreSQL, containers, or cloud
 credentials are needed for this example.
 
 For a real public data source, [build a small World Bank ETL workflow](docs/tutorials/world-bank-etl.md):
