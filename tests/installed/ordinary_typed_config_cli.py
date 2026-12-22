@@ -11,8 +11,7 @@ import subprocess
 import tempfile
 
 from local_preview import ROOT, check_report, command, db_snapshot, require
-from ordinary_rerun import facts
-from ordinary_typed_config import CHECKPOINT_TASK, CONSUMER, VALUES, attempts, blob_for, install
+from ordinary_typed_config import CHECKPOINT_TASK, CONSUMER, VALUES, install
 
 SCHEMA = {"enabled": "bool", "count": "int", "label": "str"}
 SENTINEL = b"OFFERED_CONFIG_MUST_NOT_LEAK"
@@ -105,6 +104,8 @@ def preflight(cwd, flow, env):
 
 
 def journey(cwd, flow, env):
+    """A configured run takes the execution engine: the snapshot is the
+    configuration task's accepted inline value and part of the plan revision."""
     cwd.mkdir()
     source, config, db, cas, effect = (
         cwd / name for name in ("dag.py", "config.json", "run.sqlite", "cas", "consume.effect")
@@ -116,21 +117,23 @@ def journey(cwd, flow, env):
     run = [flow, "run", source, *storage, "--config", config, "--max-attempts", "1"]
     cut = json.loads(command("CLI one-attempt cut", run, cwd, env, code=1))
     producer = cut["tasks"]["configuration"]
-    blob = blob_for(producer, cas)
-    data = blob.read_bytes()
-    artifact = producer["object"]["artifact"]
+    output = producer.get("outputs", {}).get("return", {})
+    data = configuration_bytes(db)
     expected = json.dumps(VALUES, sort_keys=True)
-    deployment, run_id, revision, receipts = facts(db)
+    deployment, runs, accepted, tried = engine_facts(db)
     require(
-        cut["version"] == 1 and cut["tasks"].keys() == {"configuration", "consume"}
-        and cut["tasks"]["consume"] == {"status": "pending"} and not effect.exists()
-        and producer["status"] == "succeeded"
-        and producer["object"]["codec"] == {"id": "json", "version": 1, "max_bytes": 16777216}
-        and artifact["blob_digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}"
-        and artifact["byte_count"] == str(len(data))
+        cut["version"] == 1 and cut["route"] == "engine" and cut["state"] == "active"
+        and cut["tasks"].keys() == {"configuration", "consume"}
+        and cut["tasks"]["consume"]["state"] == "ready"
+        and cut["tasks"]["consume"]["attempts"] == 0 and not effect.exists()
+        and producer["state"] == "succeeded" and producer["attempts"] == 1
+        and output.get("representation") == "inline"
+        and output["digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}"
+        and output["size"] == len(data)
         and json.dumps(json.loads(data), sort_keys=True) == expected
-        and receipts.keys() == {"configuration"} and attempts(db) == [("configuration", 1)],
-        "did not retain the exact typed producer and pending consumer",
+        and [task for task, _, _ in accepted] == ["configuration"]
+        and tried == [("configuration", 1)],
+        "did not retain the exact typed producer and ready consumer",
     )
     resume = ["resume", source, *storage]
     before = db_snapshot(db, ignore_empty_wal=True)
@@ -138,18 +141,19 @@ def journey(cwd, flow, env):
     refuse(flow, cwd, env, resume, b"input refers to an unknown upstream task")
     require(db_snapshot(db, ignore_empty_wal=True) == before and not effect.exists(),
             "omitting the required snapshot wrote state or ran the consumer")
+    # Another snapshot is another plan revision, which this run does not retain.
     for raw, reason in (
-        (encoded(dict(VALUES, count=VALUES["count"] + 1)), b"local engine exited with status 2"),
+        (encoded(dict(VALUES, count=VALUES["count"] + 1)), b"ENGINE_RESUME_MISMATCH"),
         (encoded(dict(VALUES, count=str(VALUES["count"])), dict(SCHEMA, count="str")),
-         b"local engine exited with status 2"),
+         b"ENGINE_RESUME_MISMATCH"),
         (br'{"schema":{"x":"str"},"values":{"x":"a","\u0078":"b"}}', b"without duplicate members"),
     ):
         config.write_bytes(raw)
         refuse(flow, cwd, env, [*resume, "--config", config], reason)
         require(
             db_snapshot(db, ignore_empty_wal=True) == before
-            and set(cas.rglob("*")) == cas_paths and blob.read_bytes() == data
-            and not effect.exists() and source.read_bytes() == CONSUMER.encode(),
+            and set(cas.rglob("*")) == cas_paths and not effect.exists()
+            and source.read_bytes() == CONSUMER.encode(),
             "refused resume changed durable state or ran the consumer",
         )
 
@@ -164,18 +168,19 @@ def journey(cwd, flow, env):
         "CLI exact resume", [flow, *resume, "--config", alternate], cwd, env,
     ))
     consumer = final["tasks"]["consume"]
-    end_deployment, end_run, end_revision, end_receipts = facts(db)
+    end_deployment, end_runs, end_accepted, end_tried = engine_facts(db)
     effect_bytes = (expected + "\n").encode()
     require(
-        final["tasks"]["configuration"] == producer and consumer["status"] == "succeeded"
+        final["tasks"]["configuration"] == producer and final["state"] == "succeeded"
+        and consumer["state"] == "succeeded"
         and type(consumer["value"]) is int and consumer["value"] == VALUES["count"]
         and effect.read_bytes() == effect_bytes
-        and (end_deployment, end_run, end_revision) == (deployment, run_id, revision)
-        and end_receipts.keys() == {"configuration", "consume"}
-        and end_receipts["configuration"] == receipts["configuration"]
-        and attempts(db) == [("configuration", 1), ("consume", 1)]
-        and blob.read_bytes() == data and source.read_bytes() == CONSUMER.encode(),
-        "continuation changed the original identity or did not consume the pinned object once",
+        and (end_deployment, end_runs) == (deployment, runs)
+        and [task for task, _, _ in end_accepted] == ["configuration", "consume"]
+        and end_accepted[0] == accepted[0]
+        and end_tried == [("configuration", 1), ("consume", 1)]
+        and configuration_bytes(db) == data and source.read_bytes() == CONSUMER.encode(),
+        "continuation changed the original identity or did not consume the pinned value once",
     )
     source.unlink()
     alternate.unlink()
@@ -186,9 +191,20 @@ def journey(cwd, flow, env):
         and db_snapshot(db, ignore_empty_wal=True) == before and effect.read_bytes() == effect_bytes,
         "passive reopen changed state or required authored files/CAS",
     )
-    print(f"Pinned {deployment} / {run_id} / {revision}, "
-          f"receipt {receipts['configuration']}, blob {artifact['blob_digest']}; "
-          "one attempt per task and source/config/CAS-free inspect.", flush=True)
+    print(f"Pinned {deployment} / {runs}, configuration commit {accepted[0][1]}, "
+          f"value {output['digest']}; one attempt per task and source/config/CAS-free inspect.",
+          flush=True)
+
+
+def configuration_bytes(db):
+    """The configuration task's accepted inline value."""
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        [(data,)] = con.execute(
+            "SELECT o.bytes FROM output o JOIN acceptance a ON a.commit_id = o.commit_id "
+            "WHERE a.task = 'configuration' AND a.status = 'succeeded' AND o.slot = 'return' "
+            "AND o.representation = 'inline'"
+        ).fetchall()
+    return data
 
 
 def engine_facts(db):
