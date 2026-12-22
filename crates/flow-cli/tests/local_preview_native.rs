@@ -95,22 +95,52 @@ if sys.argv[1:] == ["-I", "-m", "flow_sdk._local_repair"]:
     sys.stdout.write("OK")
     sys.exit(0)
 if sys.argv[1:] == ["-I", "-m", "flow_sdk._engine_worker"]:
-    # The engine names the plan's code instead of sending its source: a
-    # one-file bundle the worker wrote into its private cache. Present the
-    # bundled source to the protocol fixtures below as the scalar request.
-    import io, os.path
+    # The engine names the plan's code instead of sending its source (a
+    # one-file bundle the worker wrote into its private cache) and passes
+    # values as files in the attempt directory. Present the bundled source
+    # and the decoded inputs to the protocol fixtures below as the scalar
+    # request, and move a succeeded reply's value into the output file.
+    import atexit, io, os.path
     engine = json.load(sys.stdin)
-    assert set(engine) == {"version", "code", "task", "inputs", "retry"}, engine
-    assert type(engine["retry"]) is bool
+    assert set(engine) == {"version", "code", "task", "inputs", "outputs", "dir",
+                           "trusted", "retry"}, engine
+    assert type(engine["retry"]) is bool and engine["trusted"] is False
     code = engine["code"]
     assert set(code) == {"kind", "path", "module"} and code["kind"] == "bundle"
     assert code["module"] == "flow_plan" and os.path.isabs(code["path"])
     with open(os.path.join(code["path"], "flow_plan.py"), encoding="utf-8") as file:
         source = file.read()
+    directory, outputs = engine["dir"], engine["outputs"]
+    # Scalar fixtures: the default codec writes these values as plain JSON.
+    assert set(outputs) == {"return"} and outputs["return"]["codec"]["id"] == "default"
+    inputs = {}
+    for parameter, entry in engine["inputs"].items():
+        assert entry["codec"]["id"] == "default", entry
+        with open(os.path.join(directory, entry["file"]), "rb") as file:
+            inputs[parameter] = json.loads(file.read())
     request = {"version": engine["version"], "source": source,
-               "task": engine["task"], "inputs": engine["inputs"]}
+               "task": engine["task"], "inputs": inputs}
     sys.stdin = io.StringIO(json.dumps(request))
     sys.argv[1:] = ["-I", "-m", "flow_sdk._local_worker"]
+    reply_stream, sys.stdout = sys.stdout, io.StringIO()
+
+    def engine_reply():
+        text, out = sys.stdout.getvalue(), reply_stream
+        sys.stdout = out
+        try:
+            (line,) = text.splitlines()
+            reply = json.loads(line)
+        except ValueError:
+            reply = None
+        if type(reply) is dict and reply.get("status") == "succeeded" and "value" in reply:
+            path = os.path.join(directory, outputs["return"]["file"])
+            with open(path, "x", encoding="utf-8") as file:
+                file.write(json.dumps(reply.pop("value"), separators=(",", ":")))
+            text = json.dumps(reply)
+        out.write(text)
+        out.flush()
+
+    atexit.register(engine_reply)
 "#;
         fs::write(&file, format!("#!/usr/bin/python3 -I\n{preflight}{body}")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
@@ -633,25 +663,72 @@ fn workers_overlap_and_feed_exact_accepted_values_then_reopen() {
     assert_eq!(tasks["side"]["value"], 42);
     assert_eq!(tasks["join"]["value"], i64::MIN);
     assert_eq!(tasks["good"]["value"], true);
-    assert_ne!(tasks["root_false"]["worker"], tasks["root_none"]["worker"]);
-    let store = SqliteTaskStore::open_read_only(&fixture.db()).unwrap();
-    for task in store.local_preview_snapshot().unwrap() {
-        if task.name == "join" {
-            assert_eq!(task.predecessors, ["root_false", "root_none", "side"]);
+    // Every value is inline in the store; the engine's attempt history shows
+    // the two roots' attempts overlapping (each body also waits for the
+    // other's to start).
+    let history = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+        .args(["inspect-attempts", "--db"])
+        .arg(fixture.db())
+        .output()
+        .unwrap();
+    let history = report(&history, 0);
+    let mut attempts = std::collections::BTreeMap::new();
+    for invocation in history["invocations"].as_array().unwrap() {
+        let task = invocation["task"].as_str().unwrap();
+        assert_eq!(invocation["state"], "succeeded");
+        assert_eq!(tasks[task]["outputs"]["return"]["representation"], "inline");
+        if task == "join" {
+            // Both edge kinds; the data edge also satisfies `after: [root_false]`.
+            let edges: std::collections::BTreeSet<_> = invocation["after"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|edge| {
+                    (
+                        edge["task"].as_str().unwrap(),
+                        edge["kind"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                edges.into_iter().collect::<Vec<_>>(),
+                [
+                    ("root_false", "data"),
+                    ("root_none", "data"),
+                    ("side", "control")
+                ]
+            );
         }
-        let TaskState::Succeeded { worker, bundle } = task.state else {
-            panic!()
+        let [attempt] = invocation["attempts"].as_array().unwrap().as_slice() else {
+            panic!("{invocation}")
         };
-        assert_eq!(tasks[&task.name]["worker"], worker);
-        assert!(bundle.is_inline_ordinary());
+        let span = |key: &str| attempt[key].as_i64().unwrap();
+        attempts.insert(
+            task.to_owned(),
+            (span("started_at_ms"), span("ended_at_ms")),
+        );
     }
-    drop(store);
-    let existing = run(&fixture, "2", json!([{"name": "fail", "inputs": {}}]));
-    assert_eq!(existing.status.code(), Some(2));
-    assert!(existing.stdout.is_empty());
-    assert!(!fixture.0.join("fail.executed").exists());
+    assert_eq!(attempts.len(), 5);
+    let (false_start, false_end) = attempts["root_false"];
+    let (none_start, none_end) = attempts["root_none"];
+    assert!(
+        false_start < none_end && none_start < false_end,
+        "{attempts:?}"
+    );
+    // The database holds runs: another plan is a second run beside the first.
+    let second = report(
+        &run(&fixture, "2", json!([{"name": "fail", "inputs": {}}])),
+        1,
+    );
+    assert_ne!(second["run"], first["run"]);
+    assert!(fixture.0.join("fail.executed").exists());
     fs::remove_file(fixture.0.join("fixture-python")).unwrap();
-    assert_eq!(report(&fixture.inspect(), 0), first);
+    let reopened = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+        .args(["inspect", "--run", first["run"].as_str().unwrap(), "--db"])
+        .arg(fixture.db())
+        .output()
+        .unwrap();
+    assert_eq!(report(&reopened, 0), first);
 }
 
 #[test]
@@ -960,7 +1037,7 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         status: Status::Succeeded,
         outputs: vec![Output::inline(
             "return",
-            &blob_digest(b"rustflow/codec/inline-scalar-json/v1"),
+            &flow_runtime::exec::python::default_codec_contract(),
             b"false".to_vec(),
         )],
         report: Vec::new(),
