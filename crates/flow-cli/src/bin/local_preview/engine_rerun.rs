@@ -19,7 +19,7 @@
 //! The route-based `rerun --from-db` and `recovery-*` commands are untouched.
 
 use super::{
-    EXECUTE_FLAGS, Executor, Job, JobMode, MAX_SLOTS, Outcome, Storage, Target, engine_error,
+    EXECUTE_FLAGS, Executor, Job, JobMode, MAX_SLOTS, Outcome, Target, engine_error,
     keep_definitions, legacy_facets, lower, open_postgres, open_sqlite, report_with, run_plan,
 };
 use super::{Error, Plan, Result, wire};
@@ -183,10 +183,10 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
         .map_err(|_| Error::Contract)?;
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
-        facets = legacy_facets(plan, postgres, Storage::default());
+        facets = legacy_facets(plan, postgres);
         facets.is_empty()
     });
-    if !facets.is_empty() || options.storage.artifact_root || options.storage.object_store {
+    if !facets.is_empty() {
         return Err(Error::Engine(
             "ENGINE_ROUTE_UNAVAILABLE: a linked engine run takes only execution-engine plans; \
              use the route-based rerun (--from-db) for this plan"
@@ -194,6 +194,7 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
         ));
     }
     let (plan, _) = routed?;
+    super::refuse_untrusted(&plan, options.storage.trusted)?;
     let target = Target::from_backend(options.sqlite, postgres)?;
     let rerun = Rerun {
         parent: selection.parent.unwrap_or_default(),
@@ -263,6 +264,8 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
                 slots,
                 stop_after_attempts: options.stop_after_attempts,
                 mode: JobMode::Execute,
+                artifacts: options.storage.stores()?,
+                trusted: options.storage.trusted,
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }

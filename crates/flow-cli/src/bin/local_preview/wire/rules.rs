@@ -75,7 +75,7 @@ pub enum Removal {
 }
 
 /// The last migration stage whose refusals are lifted on the execution engine.
-pub const COMPLETED_STAGE: u8 = 2;
+pub const COMPLETED_STAGE: u8 = 3;
 
 impl Removal {
     /// Whether a completed stage removed this refusal for engine plans.

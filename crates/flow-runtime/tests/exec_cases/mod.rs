@@ -100,7 +100,7 @@ pub fn task(name: &str) -> TaskSpec {
         inputs: blob_digest(b"pinned-input"),
         outputs: vec![SlotContract {
             slot: RETURN_SLOT.into(),
-            codec_contract: blob_digest(b"codec"),
+            codec_contract: flow_runtime::exec::python::default_codec_contract(),
             required: true,
         }],
         loss_policy: LossPolicy::Hold,

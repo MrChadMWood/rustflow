@@ -14,27 +14,41 @@ The worker names the task's code instead of shipping its source:
 
 Each attempt is a fresh interpreter: the module's top level runs once per
 attempt, before the body. A failure while importing the module is a task
-failure, as an exception in the body is. The rest of the request is the
-version 1 scalar request: ``"task"``, ``"inputs"``, ``"retry"`` (whether
-``RetryTask`` asks for a retry) and, for a task that declares a checkpoint,
+failure, as an exception in the body is. Values travel as files of the
+attempt's private directory ``"dir"``, encoded by their codec
+(``flow_sdk._values``): ``"inputs"`` maps each data parameter to
+``{"file": "in-N", "codec": DESCRIPTOR}`` (or ``null``, an optional input
+whose producer did not succeed) and ``"outputs"`` each output slot to
+``{"file": "out-N", "codec": DESCRIPTOR}``, which the child creates. A task
+with the one slot ``return`` returns its value; a task with named slots
+returns a dict with exactly those keys. ``"trusted"`` is the run's trust
+policy: without it a pickle or custom codec is refused (``"untrusted"``).
+``"retry"`` says whether ``RetryTask`` asks for a retry; for a task that
+declares a checkpoint,
 ``"checkpoint": true`` with the committed ``"checkpoint_hex"`` of a re-entry.
 A task with bound parameters (structural columns) also receives
 ``"bound": {parameter: {"key": ASSET, "roles": {role: [column, ...]}}}``
 from the stored plan revision; each parameter receives a frozen
 ``AssetView``.
-The reply is the scalar reply, or ``"deferred"`` with the checkpoint as hex,
-followed by the optional report line.
+The reply's status is ``"succeeded"`` (every output file written),
+``"failed"``, ``"retryable"``, ``"unavailable"``, ``"input_codec"`` (an input
+could not be decoded; the body did not start), ``"output_codec"`` (the
+returned value has no encoding under its codec), ``"untrusted"`` or
+``"deferred"`` with the checkpoint as hex, followed by the optional report
+line.
 """
 
 import hashlib
 import importlib
 import importlib.util
+import os
+import re
 import sys
 import types
 
-from . import _structure
+from . import _structure, _values
 from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
-from .local import RetryTask, _Defer, _decode, _identifier, _scalar, _version_one
+from .local import RetryTask, _Defer, _decode, _identifier, _version_one
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
 # stores a small checkpoint inline and a larger one in the artifact store.
@@ -120,42 +134,92 @@ def _task(module, name):
     return function
 
 
+_FILE = re.compile(r"(in|out)-[0-9]{1,5}")
+
+
+def _value_file(directory, entry, prefix):
+    """The path and codec of one value file of the attempt directory."""
+    if (
+        type(entry) is not dict or entry.keys() != {"file", "codec"}
+        or type(entry["file"]) is not str or not _FILE.fullmatch(entry["file"])
+        or not entry["file"].startswith(prefix + "-")
+    ):
+        raise ValueError("invalid value file")
+    return os.path.join(directory, entry["file"]), _values.descriptor(entry["codec"], normalized=True)
+
+
 def _decode_request(raw):
     message = _decode(raw)
-    keys = {"version", "code", "task", "inputs", "retry"}
+    keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {"checkpoint", "checkpoint_hex", "bound"}
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
     code = _code(message["code"])
     name = message["task"]
-    inputs = message["inputs"]
+    directory = message["dir"]
+    trusted = message["trusted"]
     retry = message["retry"]
     resumable = message.get("checkpoint", False)
     if (
         not _identifier(name)
-        or type(inputs) is not dict
-        or not all(map(_identifier, inputs))
-        or not all(map(_scalar, inputs.values()))
+        or type(directory) is not str or not directory.startswith("/")
+        or type(message["inputs"]) is not dict
+        or not all(map(_identifier, message["inputs"]))
+        or type(message["outputs"]) is not dict or not message["outputs"]
+        or not all(map(_identifier, message["outputs"]))
+        or type(trusted) is not bool
         or type(retry) is not bool
         or type(resumable) is not bool
         or ("checkpoint_hex" in message and not resumable)
     ):
         raise ValueError("invalid engine worker task or inputs")
+    files = {
+        parameter: None if entry is None else _value_file(directory, entry, "in")
+        for parameter, entry in message["inputs"].items()
+    }
+    outputs = {
+        slot: _value_file(directory, entry, "out") for slot, entry in message["outputs"].items()
+    }
+    whole = outputs.keys() == {"return"}
+    views = {}
     if "bound" in message:
         views = _bound(message["bound"])
-        if not views.keys().isdisjoint(inputs) or (resumable and "checkpoint" in views):
+        if not views.keys().isdisjoint(files) or (resumable and "checkpoint" in views):
             raise ValueError("a bound parameter is also an input")
-        inputs |= views
-    if resumable:
-        if "checkpoint" in inputs:
-            raise ValueError("checkpoint is not an input")
-        inputs["checkpoint"] = (
-            _checkpoint(message["checkpoint_hex"]) if "checkpoint_hex" in message else None
-        )
+    if resumable and "checkpoint" in files:
+        raise ValueError("checkpoint is not an input")
+    checkpoint = _checkpoint(message["checkpoint_hex"]) if "checkpoint_hex" in message else None
 
     def run():
         if not _available(code):
             return {"version": 1, "status": "unavailable"}
+        codecs = [codec for _, codec in outputs.values()]
+        codecs += [entry[1] for entry in files.values() if entry is not None]
+        if not trusted and any(codec["id"] in _values.TRUSTED_IDS for codec in codecs):
+            _REPORTED_FAILURE[0] = _values.UntrustedCodec(
+                "TRUST_POLICY_FORBIDS_CODEC: a pickle or custom codec needs the trust policy"
+            )
+            return {"version": 1, "status": "untrusted"}
+        # Inputs are decoded before the module runs: a value that cannot be
+        # read is not the task's failure, and its body never starts.
+        inputs = {}
+        try:
+            for parameter, entry in files.items():
+                if entry is None:
+                    inputs[parameter] = None
+                    continue
+                path, codec = entry
+                with open(path, "rb") as source:
+                    inputs[parameter] = _values.decode(source.read(), codec, trusted=trusted)
+        except _values.UntrustedCodec as exc:
+            _REPORTED_FAILURE[0] = exc
+            return {"version": 1, "status": "untrusted"}
+        except Exception as exc:
+            _REPORTED_FAILURE[0] = exc
+            return {"version": 1, "status": "input_codec"}
+        inputs |= views
+        if resumable:
+            inputs["checkpoint"] = checkpoint
         # Module initialization and import errors are task failures.
         function = _task(importlib.import_module(code["module"]), name)
         try:
@@ -179,9 +243,25 @@ def _decode_request(raw):
                 "version": 1, "status": "deferred", "delay_ms": value.delay_ms,
                 "checkpoint_hex": value.checkpoint.hex(),
             }
-        if _scalar(value):
-            return {"version": 1, "status": "succeeded", "value": value}
-        return {"version": 1, "status": "failed"}
+        if whole:
+            values = {"return": value}
+        elif type(value) is dict and value.keys() == outputs.keys():
+            values = value
+        else:
+            _REPORTED_FAILURE[0] = ValueError(
+                f"the task returns the named outputs {sorted(outputs)} as a dict with exactly "
+                "those keys"
+            )
+            return {"version": 1, "status": "output_codec"}
+        for slot, (path, codec) in sorted(outputs.items()):
+            try:
+                data = _values.encode(values[slot], codec, trusted=trusted)
+            except Exception as exc:
+                _REPORTED_FAILURE[0] = exc
+                return {"version": 1, "status": "output_codec"}
+            with open(path, "xb") as sink:
+                sink.write(data)
+        return {"version": 1, "status": "succeeded"}
 
     return run
 

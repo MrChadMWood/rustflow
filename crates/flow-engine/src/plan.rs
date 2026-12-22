@@ -102,6 +102,9 @@ fn hold() -> LossPolicy {
 }
 
 pub const DEFAULT_QUEUE: &str = "default";
+/// Most codec descriptors one plan names, and the longest descriptor text.
+pub const MAX_PLAN_CODECS: usize = 1024;
+pub const MAX_CODEC_TEXT: usize = 1024;
 
 /// One declared output slot. `codec_contract` is an opaque digest here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +206,12 @@ pub struct PlanSpec {
     /// parameters receive them. Absent when the plan declares none.
     #[serde(default, skip_serializing_if = "Structure::is_empty")]
     pub structure: Structure,
+    /// Codec descriptors by codec contract digest: what a worker and a
+    /// passive reader need to know of each slot's codec without importing
+    /// project code. Opaque to the kernel beyond its keys being digests; the
+    /// program loader checks that each key is its descriptor's contract.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codecs: BTreeMap<String, String>,
 }
 
 impl PlanSpec {
@@ -212,6 +221,7 @@ impl PlanSpec {
             code: None,
             placement: BTreeMap::new(),
             structure: Structure::default(),
+            codecs: BTreeMap::new(),
         }
     }
 
@@ -372,6 +382,21 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             "LIMIT_EXCEEDED",
             None,
             format!("plan code exceeds code_bytes = {}", limits.code_bytes),
+        ));
+    }
+    if plan.codecs.len() > MAX_PLAN_CODECS
+        || plan
+            .codecs
+            .iter()
+            .any(|(contract, text)| !valid_digest(contract) || text.len() > MAX_CODEC_TEXT)
+    {
+        found.push(diagnostic(
+            "INVALID_CODECS",
+            None,
+            format!(
+                "at most {MAX_PLAN_CODECS} codec descriptors of at most {MAX_CODEC_TEXT} bytes, \
+                 each keyed by its contract digest"
+            ),
         ));
     }
     if plan

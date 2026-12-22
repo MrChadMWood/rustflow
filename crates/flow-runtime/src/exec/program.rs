@@ -41,6 +41,15 @@ pub mod class {
     pub const PROGRAM_UNAVAILABLE: &str = "program_unavailable";
     /// The child process could not be started. The body did not start.
     pub const LAUNCH: &str = "launch";
+    /// A returned value has no encoding under its slot's codec, or a task
+    /// with named outputs did not return exactly those slots.
+    pub const OUTPUT_CODEC: &str = "output_codec";
+    /// An accepted input could not be decoded by its codec. The body did
+    /// not start.
+    pub const INPUT_CODEC: &str = "input_codec";
+    /// A pickle or custom codec without the worker's trust policy. The body
+    /// did not start.
+    pub const CODEC_UNTRUSTED: &str = "codec_untrusted";
 }
 
 /// One edge of the attempt as pinned at admission.
@@ -52,6 +61,9 @@ pub struct InputValue {
     pub parameter: Option<String>,
     pub slot: Option<String>,
     pub optional: bool,
+    /// The codec contract of the accepted output `value` holds, as its
+    /// `output` row records it.
+    pub codec: Option<String>,
     /// The predecessor's state when the attempt was admitted.
     pub state: InvocationState,
     /// The predecessor's accepted output bytes for `slot`, read and verified

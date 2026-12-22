@@ -794,3 +794,150 @@ fn two_workers_with_separate_code_caches_share_one_run() {
     drop(workers);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const VALUES_SOURCE: &str = r#"
+import dataclasses
+import datetime
+
+from flow_sdk.local import task
+
+LIMIT = 3  # Module scope is ordinary Python.
+
+
+@dataclasses.dataclass(frozen=True)
+class Row:
+    key: tuple
+    when: datetime.date
+
+
+def helper(n):
+    return bytes(range(256)) * n
+
+
+@task
+def big():
+    return {"rows": [Row((1, "a"), datetime.date(2026, 1, LIMIT))], "blob": helper(512)}
+
+
+@task(outputs={"left": "json", "right": "pickle"})
+def split():
+    return {"left": [1, 2], "right": {3, 4}}
+
+
+@task(inputs={"value": "big", "left": "split"})
+def use(value, left):
+    row = value["rows"][0]
+    assert type(row) is Row and row.key == (1, "a") and row.when.day == LIMIT, row
+    assert value["blob"] == helper(512), "external bytes"
+    return (len(value["blob"]), left)
+"#;
+
+#[test]
+fn python_values_travel_through_codecs_and_the_artifact_store() {
+    use flow_artifacts::{MemoryArtifacts, Stores};
+    use flow_engine::SlotContract;
+    use flow_runtime::exec::python::codec_contract;
+    let dir = std::env::temp_dir().join(format!("flow-exec-values-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let interpreter = python(&dir);
+    let json_codec = r#"{"id":"json","max_bytes":16777216,"version":1}"#;
+    let pickle_codec = r#"{"id":"pickle","max_bytes":16777216,"version":1}"#;
+    let mut split = task("split");
+    split.outputs = vec![
+        SlotContract {
+            slot: "left".into(),
+            codec_contract: codec_contract(json_codec),
+            required: true,
+        },
+        SlotContract {
+            slot: "right".into(),
+            codec_contract: codec_contract(pickle_codec),
+            required: true,
+        },
+    ];
+    let mut using = task("use");
+    using.after = vec![
+        EdgeSpec {
+            predecessor: "big".into(),
+            kind: EdgeKind::Data,
+            slot: Some(RETURN_SLOT.into()),
+            parameter: Some("value".into()),
+            optional: false,
+        },
+        EdgeSpec {
+            predecessor: "split".into(),
+            kind: EdgeKind::Data,
+            slot: Some("left".into()),
+            parameter: Some("left".into()),
+            optional: false,
+        },
+    ];
+    let mut plan = PlanSpec {
+        code: Some(bundle_code("values_plan", VALUES_SOURCE)),
+        ..plan(vec![task("big"), split, using])
+    };
+    for text in [json_codec, pickle_codec] {
+        plan.codecs.insert(codec_contract(text), text.to_owned());
+    }
+    for trusted in [false, true] {
+        let memory = TickingMemory::initialize();
+        let mut engine = Engine::open(memory.store.clone()).unwrap();
+        let run = submit(&mut engine, &plan, "python-values");
+        let python = PythonPrograms::new(&interpreter).trusting(trusted);
+        let outcomes: Arc<Mutex<Vec<(String, Outcome)>>> = Arc::default();
+        let seen = outcomes.clone();
+        let programs = move |plan: &PlanSpec| -> Result<Arc<dyn Program>, String> {
+            let (inner, seen) = (python.load(plan)?, seen.clone());
+            Ok(Arc::new(move |attempt: &Attempt, stop: &Stop| {
+                let outcome = inner.run(attempt, stop);
+                seen.lock()
+                    .unwrap()
+                    .push((attempt.task().to_owned(), outcome.clone()));
+                outcome
+            }))
+        };
+        let store = MemoryArtifacts::new("store-a");
+        let options = ExecOptions {
+            artifacts: Stores::one(Arc::new(store.clone())),
+            slots: 2,
+            ..ExecOptions::default()
+        };
+        let report = execute(&mut engine, &programs, &run.run, &options).unwrap();
+        let outcomes = outcomes.lock().unwrap();
+        let of = |name: &str| {
+            outcomes
+                .iter()
+                .find(|(task, _)| task == name)
+                .map(|(_, outcome)| outcome.clone())
+                .unwrap_or_else(|| panic!("{name}: {outcomes:?}"))
+        };
+        if !trusted {
+            // Without the trust policy the pickle slot's task never starts.
+            assert_eq!(report.status.state, RunState::Failed, "{outcomes:?}");
+            assert!(matches!(
+                of("split"),
+                Outcome::Failed { class: found, body_started: flow_engine::BodyStarted::No, .. }
+                    if found == class::CODEC_UNTRUSTED
+            ));
+            continue;
+        }
+        assert_eq!(report.status.state, RunState::Succeeded, "{outcomes:?}");
+        // 128 KiB of bytes is above the inline limit: stored once, read back.
+        assert_eq!(store.puts(), 1);
+        match of("split") {
+            Outcome::Succeeded { outputs, .. } => {
+                assert_eq!(outputs[0], ("left".to_owned(), b"[1,2]".to_vec()));
+                assert_eq!(outputs[1].0, "right");
+            }
+            other => panic!("{other:?}"),
+        }
+        match of("use") {
+            Outcome::Succeeded { outputs, .. } => assert_eq!(
+                String::from_utf8(outputs[0].1.clone()).unwrap(),
+                r#"{"$":"tuple","v":[131072,[1,2]]}"#
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

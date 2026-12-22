@@ -12,6 +12,8 @@ pub mod destination_inbox;
 pub mod driver_authority;
 #[cfg(unix)]
 pub mod exec;
+/// The artifact stores of [`exec`], for embedders that configure a worker.
+pub use flow_artifacts;
 pub mod gated_once_worker;
 #[cfg(unix)]
 pub mod ipc;

@@ -16,11 +16,18 @@
 //! Each attempt is still one fresh interpreter (one child process). The
 //! child imports the module the ordinary way and calls the task's function,
 //! so module-level constants, helpers, classes and imports are ordinary
-//! Python. The exchange is the SDK's version 1 scalar request and reply:
-//! `{"version":1,"code":...,"task":...,"inputs":{parameter: value},
-//! "retry":bool}` in, `{"version":1,"status":"succeeded","value":...}`,
-//! `"failed"`, `"retryable"` or `"unavailable"` out, followed by an optional
-//! report line. The task key is the function name.
+//! Python. Values travel as files of a private per-attempt directory
+//! (`0700`, removed afterwards): the worker writes each accepted input's
+//! bytes, the child decodes them with the codec their `output` row records
+//! and encodes each returned slot once into the file the request names. The
+//! request is `{"version":1,"code":...,"task":...,"inputs":{parameter:
+//! {"file","codec"} | null},"outputs":{slot: {"file","codec"}},"dir":...,
+//! "trusted":bool,"retry":bool}`; the reply's status is `"succeeded"`,
+//! `"failed"`, `"retryable"`, `"unavailable"`, `"input_codec"`,
+//! `"output_codec"` or `"untrusted"`, followed by an optional report line.
+//! Codec descriptors come from the stored plan (`PlanSpec::codecs`, and
+//! [`DEFAULT_CODEC`]), so a reader never imports project code to know a
+//! value's codec. The task key is the function name.
 //!
 //! A task that declares a checkpoint adds `"checkpoint":true` and, on a
 //! re-entry, `"checkpoint_hex"`, the committed checkpoint, which the body
@@ -66,6 +73,97 @@ const REPORT_ENV: &str = "FLOW_LOCAL_WORKER_REPORT";
 const REPLY_LIMIT: usize = 6144;
 /// Most files of one source bundle.
 pub const MAX_BUNDLE_FILES: usize = 4096;
+/// Largest value file the worker reads back from the child; the engine
+/// refuses a larger output (`Limits::object_bytes`).
+pub const MAX_VALUE_BYTES: u64 = 64 << 20;
+
+/// The canonical descriptor text of the default value registry
+/// (`flow_sdk._values`): every value a task returns without a declared
+/// codec. Its encoded bytes describe themselves, so one contract decodes
+/// every default value.
+pub const DEFAULT_CODEC: &str = r#"{"id":"default","version":1}"#;
+
+/// The codec contract digest of a canonical descriptor text.
+pub fn codec_contract(descriptor: &str) -> String {
+    blob_digest(format!("rustflow/codec/v1\0{descriptor}").as_bytes())
+}
+
+/// The contract of [`DEFAULT_CODEC`], which a plan need not list.
+pub fn default_codec_contract() -> String {
+    codec_contract(DEFAULT_CODEC)
+}
+
+/// The descriptors a plan's slots name, by contract: `PlanSpec::codecs`
+/// checked against their digests, and the default registry.
+fn plan_codecs(plan: &PlanSpec) -> Result<HashMap<String, Value>, String> {
+    let mut codecs = HashMap::from([(
+        default_codec_contract(),
+        serde_json::from_str(DEFAULT_CODEC).expect("the default descriptor is JSON"),
+    )]);
+    for (contract, text) in &plan.codecs {
+        let descriptor: Value = serde_json::from_str(text)
+            .ok()
+            .filter(|value: &Value| value.is_object() && value.to_string() == *text)
+            .ok_or("a codec descriptor of the plan is not canonical JSON")?;
+        if codec_contract(text) != *contract {
+            return Err("a codec descriptor of the plan does not match its contract".to_owned());
+        }
+        codecs.insert(contract.clone(), descriptor);
+    }
+    Ok(codecs)
+}
+
+/// One attempt's private value directory, removed when dropped.
+struct ValueDir(PathBuf);
+
+impl ValueDir {
+    fn create() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = std::env::temp_dir();
+        for attempt in 0..16u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.subsec_nanos());
+            let dir = base.join(format!(
+                "rustflow-values-{}-{nanos:08x}{attempt}",
+                std::process::id()
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!(
+                        "the attempt's value directory could not be created: {}",
+                        error.kind()
+                    ));
+                }
+            }
+        }
+        Err("the attempt's value directory could not be created".to_owned())
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        std::fs::write(self.0.join(name), bytes)
+            .map_err(|error| format!("an input value could not be written: {}", error.kind()))
+    }
+
+    /// The bytes the child wrote, bounded; `None` when absent or too large.
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let file = std::fs::File::open(self.0.join(name)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(MAX_VALUE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 <= MAX_VALUE_BYTES).then_some(bytes)
+    }
+}
+
+impl Drop for ValueDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// The distribution that provides an installed module, when known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +499,10 @@ impl Drop for BundleCache {
 pub struct PythonPrograms {
     /// Absolute path of an interpreter that can import `flow_sdk`.
     pub python: PathBuf,
+    /// The trust policy: whether pickle and custom codecs may run. Without
+    /// it an attempt whose slots or inputs name one fails before its body
+    /// (`codec_untrusted`).
+    pub trusted: bool,
     cache: Arc<Mutex<BundleCache>>,
 }
 
@@ -408,8 +510,15 @@ impl PythonPrograms {
     pub fn new(python: impl Into<PathBuf>) -> Self {
         Self {
             python: python.into(),
+            trusted: false,
             cache: Arc::default(),
         }
+    }
+
+    /// The same programs under the trust policy.
+    pub fn trusting(mut self, trusted: bool) -> Self {
+        self.trusted = trusted;
+        self
     }
 
     /// This worker process's private directory of source bundles, once a
@@ -496,7 +605,10 @@ impl Programs for PythonPrograms {
                 )
             })
             .collect();
+        let codecs = plan_codecs(plan)?;
         Ok(Arc::new(PythonTasks {
+            trusted: self.trusted,
+            codecs,
             command: ChildCommand {
                 program: self.python.clone(),
                 // Isolated mode: no user site, no PYTHON* variables, no cwd on the path.
@@ -513,6 +625,9 @@ impl Programs for PythonPrograms {
 
 /// The tasks of one plan revision; each is a function of the referenced code.
 pub struct PythonTasks {
+    trusted: bool,
+    /// Codec descriptors by contract ([`plan_codecs`]).
+    codecs: HashMap<String, Value>,
     command: ChildCommand,
     /// The child's view of the plan's code reference.
     reference: Value,
@@ -530,8 +645,6 @@ pub struct PythonTasks {
 struct Reply {
     version: u8,
     status: String,
-    #[serde(default, deserialize_with = "present")]
-    value: Option<Value>,
     #[serde(default)]
     delay_ms: Option<u32>,
     #[serde(default)]
@@ -546,11 +659,6 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
         .chunks(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect()
-}
-
-/// Distinguishes an absent `value` from a present `null`.
-fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(from).map(Some)
 }
 
 /// The optional report line: the child's own clock and usage, and the
@@ -599,10 +707,6 @@ fn report(line: Option<&[u8]>, failed: bool) -> AttemptReport {
     }
 }
 
-fn scalar(value: &Value) -> bool {
-    matches!(value, Value::Null | Value::Bool(_)) || value.as_i64().is_some()
-}
-
 impl Program for PythonTasks {
     fn run(&self, attempt: &Attempt, stop: &Stop) -> Outcome {
         let Some(facts) = self.tasks.get(attempt.task()).copied() else {
@@ -611,30 +715,61 @@ impl Program for PythonTasks {
                 "the plan's code does not name this task",
             );
         };
+        let dir = match ValueDir::create() {
+            Ok(dir) => dir,
+            Err(why) => return Outcome::not_started(class::LAUNCH, &why),
+        };
+        let dir_text = match dir.0.to_str() {
+            Some(text) => text.to_owned(),
+            None => return Outcome::not_started(class::LAUNCH, "the value directory is not UTF-8"),
+        };
         let mut inputs = Map::new();
-        for input in &attempt.inputs {
+        for (index, input) in attempt.inputs.iter().enumerate() {
             let (EdgeKind::Data, Some(parameter)) = (input.kind, &input.parameter) else {
                 continue;
             };
-            let value = match &input.value {
+            let entry = match (&input.value, &input.codec) {
                 // An optional input whose producer did not succeed is None.
-                None => Value::Null,
-                Some(bytes) => match serde_json::from_slice::<Value>(bytes) {
-                    Ok(value) if scalar(&value) => value,
-                    _ => {
+                (None, _) => Value::Null,
+                (Some(bytes), Some(contract)) => {
+                    let Some(codec) = self.codecs.get(contract) else {
                         return Outcome::not_started(
-                            class::INPUT_UNAVAILABLE,
-                            "an input is not a value this program reads",
+                            class::INPUT_CODEC,
+                            "an input's codec is not one this plan describes",
                         );
+                    };
+                    let file = format!("in-{index}");
+                    if let Err(why) = dir.write(&file, bytes) {
+                        return Outcome::not_started(class::LAUNCH, &why);
                     }
-                },
+                    json!({"file": file, "codec": codec})
+                }
+                (Some(_), None) => {
+                    return Outcome::not_started(
+                        class::INPUT_CODEC,
+                        "an input has no recorded codec",
+                    );
+                }
             };
-            inputs.insert(parameter.clone(), value);
+            inputs.insert(parameter.clone(), entry);
+        }
+        let mut outputs = Map::new();
+        let mut files = Vec::with_capacity(attempt.outputs.len());
+        for (index, slot) in attempt.outputs.iter().enumerate() {
+            let Some(codec) = self.codecs.get(&slot.codec_contract) else {
+                return Outcome::not_started(
+                    class::PROGRAM_UNAVAILABLE,
+                    "an output slot's codec is not one this plan describes",
+                );
+            };
+            let file = format!("out-{index}");
+            outputs.insert(slot.slot.clone(), json!({"file": file, "codec": codec}));
+            files.push((slot.slot.clone(), file));
         }
         let mut request = json!({
             "version": 1, "code": self.kept.get(attempt.task()).unwrap_or(&self.reference),
-            "task": attempt.task(), "inputs": inputs,
-            "retry": facts.retry,
+            "task": attempt.task(), "inputs": inputs, "outputs": outputs,
+            "dir": dir_text, "trusted": self.trusted, "retry": facts.retry,
         });
         if let Some(bound) = self.bound.get(attempt.task()) {
             request["bound"] = bound.clone();
@@ -678,7 +813,6 @@ impl Program for PythonTasks {
             Ok(Reply {
                 version: 1,
                 status,
-                value: None,
                 delay_ms: Some(delay_ms),
                 checkpoint_hex: Some(checkpoint),
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
@@ -692,24 +826,42 @@ impl Program for PythonTasks {
             Ok(Reply {
                 version: 1,
                 status,
-                value,
                 delay_ms: None,
                 checkpoint_hex: None,
-            }) => match (status.as_str(), value) {
-                ("succeeded", Some(value)) if scalar(&value) => Outcome::Succeeded {
-                    outputs: vec![(
-                        super::RETURN_SLOT.to_owned(),
-                        value.to_string().into_bytes(),
-                    )],
-                    report: report(line, false),
+            }) => match status.as_str() {
+                "succeeded" => {
+                    let mut values = Vec::with_capacity(files.len());
+                    for (slot, file) in files {
+                        match dir.read(&file) {
+                            Some(bytes) => values.push((slot, bytes)),
+                            None => {
+                                return broken("the child did not write an output it reported");
+                            }
+                        }
+                    }
+                    Outcome::Succeeded {
+                        outputs: values,
+                        report: report(line, false),
+                    }
+                }
+                "failed" => failed(class::TASK),
+                "output_codec" => failed(class::OUTPUT_CODEC),
+                "input_codec" => Outcome::Failed {
+                    class: class::INPUT_CODEC.to_owned(),
+                    body_started: BodyStarted::No,
+                    report: report(line, true),
                 },
-                ("failed", None) => failed(class::TASK),
-                ("unavailable", None) => Outcome::not_started(
+                "untrusted" => Outcome::Failed {
+                    class: class::CODEC_UNTRUSTED.to_owned(),
+                    body_started: BodyStarted::No,
+                    report: report(line, true),
+                },
+                "unavailable" => Outcome::not_started(
                     class::PROGRAM_UNAVAILABLE,
                     "the installed module is missing or is not the code the plan was submitted with",
                 ),
-                ("retryable", None) => failed(class::RETRYABLE),
-                _ => broken("the child replied outside the scalar protocol"),
+                "retryable" => failed(class::RETRYABLE),
+                _ => broken("the child replied outside the value protocol"),
             },
             _ => broken("the child reply is not a version 1 reply"),
         }
