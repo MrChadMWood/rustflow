@@ -451,7 +451,10 @@ The installed boundary probe checks a three-hop ordinary DAG and a separate
 accepted asset with the same artifact reference. With source and CAS paths
 offline, it checks the exact asset version in the stock catalog and that the
 ordinary result and a missing asset both fail selection without changing the
-catalog head. This probe does not qualify transitive lineage.
+catalog head. With `--transitive` it instead checks an engine run's receipt
+lineage and impact in the workspace export (`inputs` and `consumers`
+relations, read model 2.1) against the engine's accepted receipts and DATA
+edges; the stopped browser test follows the same export in the web app.
 
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"

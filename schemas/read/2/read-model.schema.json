@@ -3,7 +3,7 @@
   "$id": "urn:rustflow:read:2",
   "title": "rustflow.read/2 read model (static export and future read API)",
   "description": "Every body of a static export, and every body a future GET /v1/... returns, is one of the envelopes below; a static export stores bodies in gzip packs (pack_file). Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v2.md.",
-  "x-format-version": "2.0",
+  "x-format-version": "2.1",
   "oneOf": [
     {"$ref": "#/$defs/root_file"},
     {"$ref": "#/$defs/resource_file"},
@@ -444,7 +444,7 @@
         "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "links": {"$ref": "#/$defs/links"}
+        "links": {"description": "attempts, inputs (lineage edges into this invocation), consumers (since 2.1: lineage edges out of it, the receipts that read its outcome) and materializations, the first page each; an empty relation is omitted and counted zero.", "$ref": "#/$defs/links"}
       }
     },
     "run": {

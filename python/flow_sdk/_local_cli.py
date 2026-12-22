@@ -286,7 +286,7 @@ def build_parser():
     ordinary_upstream.add_argument("task", metavar="TASK", help="exact task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
     export_sqlite = catalog_commands.add_parser(
-        "export-sqlite", help="publish a retained SQLite run with optional selected evidence",
+        "export-sqlite", help="publish a retained old-route SQLite run with optional selected evidence",
         usage="%(prog)s [options] DB DIRECTORY RUN [ASSET ...]", allow_abbrev=False,
     )
     export_sqlite.add_argument("db", metavar="DB", help="owner-private native SQLite database")
@@ -315,7 +315,7 @@ def build_parser():
     )
     export_sqlite.add_argument(
         "--receipt-lineage", action="append", nargs=2, metavar=("INCARNATION", "REVISION"),
-        help="select supplied DATA lineage and impact for one settled SQLite revision",
+        help="select supplied DATA lineage and impact for one settled old-route SQLite revision",
     )
     inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
     inactive_ancestry.add_argument(

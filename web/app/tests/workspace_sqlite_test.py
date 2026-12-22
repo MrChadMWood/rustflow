@@ -122,7 +122,7 @@ def export(call, catalog, dbs, *, error=None):
 def check_export(catalog, sources, runs, reply):
     ex = Export(catalog)
     root, data = ex.root, ex.data
-    assert data["format"]["version"] == "2.0" and data["captured_at"].endswith("Z")
+    assert data["format"]["version"] == "2.1" and data["captured_at"].endswith("Z")
     assert root["generation"] == reply["generation"] and data["cut"]["digest"] == reply["cut"]
     assert (catalog / "generations" / root["generation"] / "root.json").read_bytes() == ex.raw
     # The web app is the whole frontend; the legacy reader is not shipped.

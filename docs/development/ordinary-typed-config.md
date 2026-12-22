@@ -98,10 +98,8 @@ task (64) and graph constraints apply including the generated task. No second
 plan file or native config field is written. Omitting `config` leaves the
 ordinary source and request unchanged. Native exact resume refuses different
 checked values before claims; equivalent snapshots recreate the exact lowered
-plan. The pending consumer reads the original accepted receipt's object, not
-new caller values. Under SQLite, if the pinned bytes are substituted, the
-existing staging check records a durable `input_read` failure without
-invoking the consumer or accepting a consumer receipt.
+plan. The ready consumer reads the original accepted configuration value,
+held inline in the engine database, not new caller values.
 
 This cut is for unconfigured Python SQLite `run` and exact `resume` only.
 YAML, PostgreSQL, deferral, retained launch and linked execution
@@ -109,43 +107,16 @@ do not accept the option. Ordinary object-plan restrictions still apply,
 including no assets, deadlines or `all_done`. First-class graph literal dispatch
 and environment/secret references remain separate work.
 
-## Checked Definition/factory example (development only)
+## Definition handoff (development only)
 
-[`ordinary_typed_config_definition.py`](../../tests/installed/ordinary_typed_config_definition.py)
-is a source-side example of a trusted factory, not a new config API. It builds
-a `DAG.definition` proposal for one `configuration.result → consume.config`
-edge. The factory takes the same checked `ConfigSnapshot` as the SDK. It uses
-the SDK's existing literal producer lowering against one fixed fixture module,
-validates the whole resulting source, and declares the two functions without
-running either body. It checks the Definition's tagged snapshot identity,
-producer/consumer bindings and lowered-source hash against the ordinary plan.
-Reordering the input fields yields the same proposal and plan. A proposal
-paired with different checked values is refused at the factory handoff.
-
-The installed process uses only the original, unmodified `dag.py` and the
-checked snapshot via `local.run`. The first invocation stops after accepting
-the JSON v1 producer. The CLI refuses a changed valid snapshot without changing
-the database or CAS or running the consumer. A fresh installed SDK process
-reconstructs the equivalent snapshot and exact lowered plan and resumes without
-the factory or Definition. The original run revision, JSON bytes and producer
-receipt are preserved. A second resume performs no additional attempt and
-passive `inspect` works after removing the source and disconnecting the CAS.
-
-The interface gap is at submission, not config validation: `DAG.definition`
-names Python implementations by module and qualified name and declares tagged
-bindings, ports and output contracts. Stock `local.run` accepts a path to a
-statically checked source module, not that Definition or a factory. The wheel
-does not ship `flow_sdk.authoring`. The example checks one matching edge and
-source pin; it does not translate the whole Definition (even the consumer's
-output is declared JSON in the proposal but returned inline in the local run).
-The proposal's source hash is not a retained native Definition identity. A
-supported bridge needs a checked lowering of implementations, bindings and
-output contracts with retained generated Definition/source provenance; resume
-must select original retained evidence, not run a current factory. General
+`DAG.definition` names Python implementations by module and qualified name
+and declares tagged bindings, ports and output contracts. Stock `local.run`
+accepts a path to a statically checked source module, not that Definition or
+a factory, and the wheel does not ship `flow_sdk.authoring`. General
 Definition execution, merge conflicts/source locations (R32-S19), resources,
 YAML, PostgreSQL and secret/environment lookups are not covered here.
 
-### Exact ordinary-source handoff (development only)
+### Exact ordinary-source handoff
 
 [`_ordinary_definition.py`](../../python/flow_sdk/_ordinary_definition.py)
 checks a passive `DAG.definition` proposal against one complete ordinary plan:
@@ -156,9 +127,9 @@ proposal with the same `DAG` emitter and never imports or evaluates the supplied
 source. It checks the whole proposal, not just the edge: alternate
 implementations, outputs, resources, policies and extra sections refuse. The
 synthetic module and policy/environment labels are proposal vocabulary, not
-proof that the worker imported that module or satisfied a runtime policy. The
-older example's inline scalar consumer is intentionally **not** admitted by
-this projection. Omitted config continues to use the unchanged ordinary path.
+proof that the worker imported that module or satisfied a runtime policy. A
+consumer without the JSON v1 output declaration is intentionally **not**
+admitted by this projection. Omitted config continues to use the unchanged ordinary path.
 
 Keep the canonical proposal for authoring provenance. Keep the returned worker
 source as-is for the ordinary SQLite `run` and exact `resume`, supplying a
@@ -169,8 +140,8 @@ comment with `sha256:` plus SHA-256 over the canonical proposal prefixed by
 JSON object keys, compact separators, and ASCII escapes; arrays keep their
 order. The ordinary worker verifies the complete annotated source and task
 entries. The native plan revision pins those bytes, including the proposal
-digest, and rejects changed source, changed config, or an omitted annotation
-before dispatch. Neither the factory nor the proposal is needed for recovery.
+digest; `resume` refuses changed source, changed config, or an omitted
+annotation with `ENGINE_RESUME_MISMATCH` before dispatch. Neither the factory nor the proposal is needed for recovery.
 This is a checked source handoff, not a native retained Definition or a
 signature authenticating the author.
 
@@ -237,106 +208,39 @@ default test target or installed command:
 TMPDIR=/absolute/path/to/private/scratch bash tests/installed/ordinary_definition_native_provenance.sh
 ```
 
-## Earlier standalone CLI fixture
+## Execution path and pins
 
-The fixture-only lowerer is retained for the installed CLI example. It uses
-the same ordinary task/result path but is not a CLI configuration option or
-input to `ConfigSnapshot`. The author explicitly supplies literals in a Python
-text file:
+The SDK appends one `@task(output_codec="json")` function named
+`configuration` that returns the checked values as a dict, with the snapshot
+identity in a comment. A configured run takes the execution engine like any
+plain run: the configuration task's accepted output is the engine's inline
+JSON value, and the consumer receives it through the ordinary
+`inputs={"config": "configuration"}` binding. The task does not parse JSON or
+open an artifact.
 
-```python
-CONFIG = {"enabled": False, "count": -9007199254740993, "label": "Café"}
-```
-
-The lowerer parses but never evaluates or imports this file. It accepts one
-dictionary assignment (up to 4 KiB of UTF-8 input), with exactly the three
-fields above: a Python `bool`, a signed 64-bit Python `int`, and a Python
-`str` of at most 256 strict UTF-8 bytes. `False` is not an integer; `"1"` is
-not coerced to `1`. Missing, duplicate, unknown or ill-typed fields, calls,
-references, and unpacking refuse before writing a plan or invoking the engine.
-Diagnostics identify known fields and locations without quoting offered
-values. There is no environment lookup, variable interpolation, default
-resolution, or secret provisioning. **Values are retained in generated
-source and in the accepted JSON object. Only put intentionally nonsecret
-values here.** A string validator cannot tell whether an otherwise valid
-literal was copied from a secret. The
-[worker-provisioned reference probe](typed-config-reference.md) is a separate
-development route, not an input to this one.
-
-Validation returns a frozen snapshot of the three immutable values. Its
-example ID is `sha256:` plus SHA-256 over
-`rustflow/ordinary-typed-config/example/v1\0` (with a NUL terminator) followed
-by compact sorted-key UTF-8 JSON without ASCII escaping. Order, comments
-and equivalent literal spelling do not change the ID; a value change does,
-and text is not Unicode-normalized. This ID is distinct from both the native
-plan revision and the accepted object byte digest.
-
-## Existing native path and pins
-
-The helper appends one `@task(output_codec="json")` function named
-`configuration` to trusted local Python consumer source. The generated
-function returns the three values as a normal dict; its source includes the
-example ID. The consumer receives those values using the existing ordinary
-binding:
-
-```python
-from flow_sdk.local import task
-
-@task(inputs={"config": "configuration"})
-def consume(config):
-    if config["enabled"] is False and config["label"]:
-        return config["count"]
-    return 0
-```
-
-Do not define or import another `configuration` binding in that module.
-Stock source validation checks the full generated module before execution.
-The actual path is `flow_sdk.local._task_inputs` → `wire::Task.inputs`
-(consumer keyword → producer task name) → native `runner::execute` (verify
-predecessor receipt, read the pinned object reference) → `stage_and_exchange`
-(verified JSON v1 file staged by consumer keyword) →
-`flow_sdk._local_worker._execute` (decode and pass `**inputs`). The task
-does not parse JSON or open an artifact. The stock inline `wire::Scalar`
-transport supports null, bool and i64, **not strings**. Separately,
-`flow_sdk.authoring` can record tagged literal bool/int/text inputs in a
-`DAG` Definition, but this installed command does not execute those
-Definitions. The example needs neither a new literal wire variant nor a
-parallel scheduler.
-
-Retain the exact lowered Python source or reproduce it from the same snapshot
-and consumer source for `flow resume`. The native plan digest covers those
-source bytes and the graph; the consumer resolves the original producer
-receipt and its pinned artifact/codec. A different valid count yields a
-different plan source and cannot resume the existing run. Equivalent authoring
-reproduces the original source byte for byte. Exact resume completes only the
-pending consumer and preserves the original run, revision, attempt and
-producer receipt. Passive `flow inspect` then reads the identical report
-without either source file or the CAS. In a separate corruption control,
-same-size changed JSON at the pinned CAS locator fails at `input_read` before
-the consumer body; that is a durable failed stage, **not** a source preflight
-refusal or a retry grant.
+The plan revision covers the lowered source, so a different valid snapshot is
+another plan revision and `resume` refuses it with `ENGINE_RESUME_MISMATCH`
+before any claim; an equivalent snapshot reproduces the source byte for byte.
+Exact resume completes only the ready consumer and keeps the original run,
+revision, attempt and configuration receipt. Passive `flow inspect` reads the
+identical report without the source, the snapshot or the artifact root. The
+value is stored inline in the engine database, not in the artifact root.
 
 ## Focused checks
 
 ```sh
 python3 -B tools/project.py test-tools --module test_local_typed_config.py
-python3 -B -m unittest discover -v -s tests/installed -p test_ordinary_typed_config.py
 
 # Verify the matching wheel/source manifest first. Use its stock CPython ABI.
 TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_typed_config_cli.py /absolute/path/to/preview.whl
 TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_typed_config_sdk.py /absolute/path/to/preview.whl
-TMPDIR=/tmp/opencode /path/to/python -E -s -B \
-  tests/installed/ordinary_typed_config.py /absolute/path/to/preview.whl
-# The Definition example intentionally uses this checkout for authoring only.
+# The handoff uses this checkout's SDK for the source-side authoring step only.
 # Its fresh installed subprocesses use -I and never import that SDK.
-TMPDIR=/tmp/opencode PYTHONPATH="$PWD/python" /path/to/python -s -B \
-  tests/installed/ordinary_typed_config_definition.py /absolute/path/to/preview.whl
-TMPDIR=/tmp/opencode PYTHONPATH="$PWD/python" /path/to/python -s -B \
+TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_definition_handoff.py /absolute/path/to/preview.whl
 ```
 
-The installed checks use clean venvs with no network or source SDK imports.
-They exercise only ordinary unconfigured SQLite with the existing local CAS
-and fixed JSON v1 codec. They do not add a maintained qualification target.
+The installed checks use clean venvs with no network or source SDK imports
+and run on SQLite. All three are maintained qualification journeys.

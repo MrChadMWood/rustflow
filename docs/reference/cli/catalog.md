@@ -11,8 +11,8 @@ positional arguments:
   COMMAND
     upstream            read supplied DATA ancestry for one accepted task
                         attempt
-    export-sqlite       publish a retained SQLite run with optional selected
-                        evidence
+    export-sqlite       publish a retained old-route SQLite run with optional
+                        selected evidence
     export-postgres     publish a retained run from a dedicated PostgreSQL
                         reader
     export-capture      publish an exact retained SQLite delivery cut
@@ -58,7 +58,7 @@ options:
 
 ## flow catalog export-sqlite
 
-Publish a retained SQLite run with optional selected evidence.
+Publish a retained old-route SQLite run with optional selected evidence.
 
 ```text
 usage: flow catalog export-sqlite [options] DB DIRECTORY RUN [ASSET ...]
@@ -88,7 +88,7 @@ options:
                         SQLite named-output consumer
   --receipt-lineage INCARNATION REVISION
                         select supplied DATA lineage and impact for one
-                        settled SQLite revision
+                        settled old-route SQLite revision
   --retained-upstream INPUT ROOT_PIN
                         with --ancestry, pin a retained publication for this
                         exact supplied input

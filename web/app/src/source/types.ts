@@ -121,6 +121,8 @@ export interface Invocation extends Resource {
   type: "invocation"; deployment: Ref; run: Ref; revision: string; task: string;
   partition_key?: string | null; status: string; epoch?: number | null;
   accepted_attempt?: Ref | null; commit?: string | null; outcome_digest?: string | null; input_route?: string | null;
+  counts?: Record<string, number> | null;
+  predecessors?: InvocationRef[] | null;
 }
 
 export interface Run extends Resource {

@@ -31,7 +31,7 @@ has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
 for a failure, its `failure` class and redacted `failure_message`. An accepted
 scalar appears in `value`, including JSON `null` when a task returned `None`.
 The exact shape is in the repository's `docs/formats/local-preview-native.md`.
-Plans that use a feature the execution engine does not run yet (artifact roots, assets, once and others) keep the earlier report, whose tasks have a
+Plans that use a feature the execution engine does not run yet (assets, once and others) keep the earlier report, whose tasks have a
 `status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`).
 
 `flow run` and `flow resume` exit `0` when every task succeeded, `1` when the

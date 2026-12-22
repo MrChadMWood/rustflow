@@ -428,6 +428,8 @@ _JOURNEY_GROUPS = (
             journey("ordinary_dynamic_membership"),
             journey("ordinary_all_mapping"),
             journey("ordinary_typed_config_cli"),
+            journey("ordinary_typed_config_sdk"),
+            journey("ordinary_definition_handoff"),
             journey("daily_backfill_campaign", "--restore"),
             journey("daily_backfill_campaign", "--stage-repair", name="daily_backfill_stage_repair"),
             journey("daily_backfill_campaign", "--prior-day-policy", name="daily_backfill_prior_day_policy"),

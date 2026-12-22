@@ -168,6 +168,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    if verb == "export-sqlite" {
+        refuse_engine_source(Path::new(db))?;
+    }
     if verb == "export-sqlite"
         && (has_ordinary_ancestry(rest) || rest.iter().any(|arg| arg == "--receipt-lineage"))
     {
@@ -304,7 +307,26 @@ pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error>
         rustix::process::geteuid().as_raw(),
     )
     .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    refuse_engine_source(db)?;
     export_sqlite(db, Path::new(destination), run, rest, true)
+}
+
+/// `export-sqlite` reads old-route stores only. An execution-engine database
+/// holds every run in one deployment: its runs, receipts, supplied DATA
+/// inputs and their impact are published by `export-workspace`, and one
+/// consumer's exact ancestry is `flow catalog upstream`. Nothing is written.
+pub(crate) const ENGINE_SOURCE: Error = Error(
+    "CATALOG_ENGINE_SOURCE: an execution-engine database is published with \
+     `flow catalog export-workspace DIRECTORY DB...`; its run view shows each \
+     receipt's lineage and impact, and `flow catalog upstream DB TASK ATTEMPT` \
+     returns one consumer's exact ancestry",
+);
+
+fn refuse_engine_source(db: &Path) -> Result<(), Error> {
+    match flow_store::v2::SqliteStore::open_read_only(db) {
+        Ok(_) => Err(ENGINE_SOURCE),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Installed entry point for already-read PostgreSQL workspace sources.

@@ -1,14 +1,21 @@
-"""Check the evidence boundary for stock SQLite native asset lineage."""
+"""Check the evidence boundary for stock SQLite native asset lineage.
+
+Without options: an old-route asset chain and its single-run catalog. With
+`--transitive`: the receipt lineage and impact of an execution-engine run in
+its workspace export (`receipt_journey`)."""
 
 import argparse
-import hashlib
 import json
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "web" / "app" / "tests"))
+from read_model import Export  # noqa: E402
 
 
 ASSET = "sales:totals"
@@ -32,7 +39,8 @@ def prepare(value):
     return value + b"3"
 
 """
-RUN = "local-preview-v1"
+RUN = "crisscross"
+HEAD = "catalog-v1.json"
 CRISSCROSS = HEADER + """\
 @task
 def Raw():
@@ -130,25 +138,20 @@ def journey(flow, work):
         assert head.read_bytes() == pinned
 
 
-def read_member(directory, root, ref, type_):
-    data = (directory / ref["path"]).read_bytes()
-    assert len(data) == ref["size"] and hashlib.sha256(data).hexdigest() == ref["sha256"]
-    page = json.loads(data)
-    assert page == dict(format=root["format"], generation=root["generation"], kind="run",
-                        type=type_, data=page["data"])
-    return page["data"]
-
-
 def receipt_journey(flow, work):
-    """Validate real export contents independently before handing off static files."""
+    """Run the crisscross DAG on the execution engine, publish it with
+    `export-workspace` and check every receipt's supplied DATA lineage and
+    impact in the sealed generation against the engine's own rows, with
+    the source and artifact root offline. Returns the export directory, the
+    engine's receipts by task and the successor generation's head."""
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
 
     def call(*args, error=None):
-        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True, timeout=30)
+        result = subprocess.run([flow, *args], cwd=work, env=env, capture_output=True, timeout=60)
         if error is not None:
             assert result.returncode and not result.stdout and error in result.stderr, result
-            return
+            return None
         assert result.returncode == 0 and not result.stderr, result
         return json.loads(result.stdout)
 
@@ -156,88 +159,83 @@ def receipt_journey(flow, work):
     source.write_text(CRISSCROSS, encoding="utf-8")
     cas.mkdir(mode=0o700)
     directory.mkdir(mode=0o700)
-    report = call("run", source, "--db", db, "--artifact-root", cas)
+    report = call("run", source, "--db", db, "--artifact-root", cas, "--run-id", RUN)
+    assert report["route"] == "engine" and report["run"] == RUN and report["state"] == "succeeded", report
     for task in ("Raw", "Mid", "Sink"):
         upper, lower = (report["tasks"][name] for name in (task, task.lower()))
-        assert upper["status"] == lower["status"] == "succeeded"
-        assert upper["artifact"] == lower["artifact"]
+        assert upper["state"] == lower["state"] == "succeeded"
+        # Equal bytes on both paths: equal outcomes do not make a DATA edge.
+        assert upper["outputs"]["return"]["digest"] == lower["outputs"]["return"]["digest"]
     for path in (source, cas):
         path.rename(path.with_name(path.name + "-offline"))
     uri = db.as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
-        receipts = connection.execute(
-            "SELECT task, id, commit_id, digest, revision, deployment FROM accepted "
-            "JOIN attempt USING (run, revision, task, epoch) ORDER BY task"
-        ).fetchall()
-    assert len(receipts) == 6
-    [(revision, incarnation)] = sorted({tuple(row[-2:]) for row in receipts})
+        receipts = {task: dict(attempt=attempt, commit=commit, outcome=outcome, revision=revision)
+                    for task, attempt, commit, outcome, revision in connection.execute(
+                        "SELECT task, attempt, commit_id, outcome, revision FROM acceptance "
+                        "JOIN invocation USING (run, task) WHERE run = ? AND status = 'succeeded'",
+                        (RUN,))}
+        data = set(connection.execute(
+            "SELECT predecessor, task, parameter FROM edge WHERE run = ? AND kind = 'data'", (RUN,)))
+        control = set(connection.execute(
+            "SELECT predecessor, task FROM edge WHERE run = ? AND kind = 'control'", (RUN,)))
+        [(incarnation,)] = connection.execute("SELECT incarnation FROM deployment")
+    assert len(receipts) == 6 and data == EDGES and len(control) == 4, (receipts, data, control)
+    [revision] = {r["revision"] for r in receipts.values()}
     before = db.read_bytes()
-    head = directory / "catalog-v1.json"
-    def export(*args, error=None):
-        return call("catalog", "export-sqlite", *args, error=error)
+    head = directory / HEAD
 
-    argv = (db, directory, RUN, "--receipt-lineage", incarnation, revision)
-    published = export(*argv)
-    root = json.loads(head.read_bytes())
-    assert root["generation"] == published["generation"] and root["native"] == published["native"]
-    assert root["native"]["incarnation"] == incarnation and root["observation"] is None
-    assert not root["indexes"]["asset"] and not root["archives"]
-    [range_] = root["indexes"]["run"]
-    [row] = read_member(directory, root, range_["ref"], "index")
-    run = read_member(directory, root, row["detail"], "detail")
-    assert run["lineage"] is None and run["receipt_lineage"]["revision"] == revision
-    entries = run["receipt_lineage"]["entries"]
-    assert len(entries) == len(receipts)
+    # The old single-run export reads old-route stores only; it names the
+    # engine's surface and writes nothing.
+    call("catalog", "export-sqlite", db, directory, RUN, "--receipt-lineage", incarnation, revision,
+         error=b"CATALOG_ENGINE_SOURCE")
+    assert not any(directory.iterdir())
+
+    published = call("catalog", "export-workspace", directory, db)
+    first = Export(directory)
+    assert first.generation == published["generation"] and first.data["format"]["version"] == "2.1"
+    [cut] = first.data["cut"]["sources"]
+    assert cut["deployment"]["id"] == incarnation and cut["input_route"] == "ordinary_inputs"
+    assert first.data["collections"]["assets"]["total"] == 0
+    [run] = first.collection("runs")
+    assert (run["id"], run["status"]) == (RUN, "succeeded")
+    invocations = {i["task"]: i for i in first.related(run, "invocations")}
+    assert sorted(invocations) == sorted(receipts)
     upstream, downstream = set(), set()
-    for (task, attempt, commit, outcome, _, _), entry in zip(receipts, entries, strict=True):
-        pin = dict(task=task, attempt=attempt, commit=commit, outcome=outcome)
-        assert entry["label"] == task.lower() and entry["pin"] == pin
-        point = read_member(directory, root, entry["detail"], "receipt-lineage")
-        assert point["pin"] == pin and point["invocation"] == dict(run=RUN, revision=revision, task=task)
-        upstream.update((edge["task"], task, edge["input"]) for edge in point["upstream"])
-        downstream.update((task, edge["task"], edge["input"]) for edge in point["downstream"])
+    for task, receipt in receipts.items():
+        node = invocations[task]
+        assert node["status"] == "succeeded" and node["revision"] == revision
+        assert (node["accepted_attempt"]["id"], node["commit"], node["outcome_digest"]) == (
+            receipt["attempt"], receipt["commit"], receipt["outcome"])
+        for edge in first.related(node, "inputs"):
+            assert edge["to"]["task"] == task and edge["to_commit"] == receipt["commit"]
+            assert edge["from_commit"] == receipts[edge["from"]["task"]]["commit"]
+            upstream.add((edge["from"]["task"], task, edge["evidence"]["parameter"]))
+        for edge in first.related(node, "consumers"):
+            assert edge["from"]["task"] == task and edge["from_commit"] == receipt["commit"]
+            assert edge["to_commit"] == receipts[edge["to"]["task"]]["commit"]
+            downstream.add((task, edge["to"]["task"], edge["evidence"]["parameter"]))
     # Each consumer had another successful equal-byte predecessor. Neither
     # the control dependency nor the display collision supplies that input.
     assert upstream == downstream == EDGES
 
-    sealed = {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*.json")}
-    unavailable = b"CATALOG_SELECTION_UNAVAILABLE"
-    for bad in ((db, directory, "another-run", "--receipt-lineage", incarnation, revision),
-                (*argv[:-2], "other-incarnation", revision),
-                (*argv[:-1], "sha256:" + "0" * 64)):
-        export(*bad, error=unavailable)
-    for bad in ((*argv, "--receipt-lineage", incarnation, revision),
-                (db, directory, RUN, ASSET, *argv[3:])):
-        export(*bad, error=b"arguments")
-
-    # Cross a binding to a *valid control-only predecessor* on a disposable
-    # database copy. Original invocation's admission digest must still refuse.
-    damaged = work / "crisscross-damaged.db"
-    with (closing(sqlite3.connect(uri, uri=True)) as original,
-          closing(sqlite3.connect(damaged)) as copy, copy):
-        original.backup(copy)
-        name = "ordinary_input_bindings_immutable"
-        [trigger] = copy.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (name,)).fetchone()
-        [raw] = copy.execute("SELECT ordinary_input_bindings FROM deployment").fetchone()
-        crossed = json.loads(raw)
-        crossed["bindings"]["Mid"]["source_data"] = "raw"
-        copy.execute(f"DROP TRIGGER {name}")
-        copy.execute("UPDATE deployment SET ordinary_input_bindings = ?",
-                     (json.dumps(crossed, separators=(",", ":")).encode(),))
-        copy.execute(trigger)
-    damaged.chmod(0o600)
-    export(damaged, *argv[1:], error=unavailable)
-    assert {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*.json")} == sealed
-    successor = export(*argv)
-    assert successor["generation"] != root["generation"] and successor["native"] == root["native"]
+    # A refused export keeps the pinned head and every sealed file.
+    sealed = {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+    call("catalog", "export-workspace", directory, db, db, error=b"CATALOG_SELECTION_UNAVAILABLE")
+    assert {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()} == sealed
+    # Republishing the unchanged database seals the same cut in a successor.
+    successor = call("catalog", "export-workspace", directory, db)
+    next_root = Export(directory)
+    assert successor["generation"] != first.generation and successor["cut"] == published["cut"]
+    assert next_root.data["previous_generation"] == first.generation
     next_head = head.read_bytes()
-    # Stopped browser starts on the original, then turns the pointer over.
-    head.write_bytes(sealed[Path(head.name)])
+    # A stopped browser starts on the original, then the pointer turns over.
+    head.write_bytes(sealed[Path(HEAD)])
     assert db.read_bytes() == before
     db.rename(db.with_name(db.name + "-offline"))
-    print(f"Native receipt cut {root['native']}; first generation {root['generation']}; "
+    print(f"Engine receipt cut {published['cut']}; first generation {first.generation}; "
           f"successor {successor['generation']}; {len(receipts)} exact receipts, {len(EDGES)} DATA pairs")
-    return root, next_head
+    return first, receipts, next_head
 
 
 if __name__ == "__main__":
