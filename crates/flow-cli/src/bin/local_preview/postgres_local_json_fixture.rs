@@ -64,7 +64,7 @@ def consumer(value):
         run(
             endpoint.initialize().unwrap(),
             Mode::Run,
-            Launch::new(2, None, None),
+            Launch::new(2, None),
             &graph,
             Some((&cas).into()),
             |store, workers| run_postgres_bound(

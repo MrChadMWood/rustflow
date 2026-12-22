@@ -53,13 +53,11 @@ mod ordinary_deferral_worker;
 mod trusted_launch;
 pub(super) use trusted_launch::TrustedLaunch;
 
-#[cfg(any(test, feature = "operator-shared-worker"))]
+#[cfg(test)]
 #[path = "deployment_exchange_fixture.rs"]
 mod deployment_exchange_fixture;
-#[cfg(any(test, feature = "operator-shared-worker"))]
+#[cfg(test)]
 pub(super) use deployment_exchange_fixture::DeploymentExchange;
-#[cfg(feature = "operator-shared-worker")]
-pub(super) use deployment_exchange_fixture::TaskLaunchBinding;
 
 #[derive(Clone, Copy)]
 pub(super) enum Launch<'a> {
@@ -84,7 +82,7 @@ pub(super) enum Launch<'a> {
         provisioned: &'a TrustedLaunch<'a>,
         task_python: &'a Path,
     },
-    #[cfg(any(test, feature = "operator-shared-worker"))]
+    #[cfg(test)]
     DeploymentFixture(&'a DeploymentExchange),
 }
 
@@ -845,7 +843,7 @@ fn exchange_inner(
             let (command, owner) = provisioned.command(task_python, module, socket_mode)?;
             (command, Ownership::Trusted(owner))
         }
-        #[cfg(any(test, feature = "operator-shared-worker"))]
+        #[cfg(test)]
         Launch::DeploymentFixture(endpoints) => {
             if !socket_mode || module != "flow_sdk._local_worker" {
                 return Err(Error::Child);

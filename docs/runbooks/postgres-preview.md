@@ -19,9 +19,18 @@ where configured.
 with one explicit absolute Unix-socket **directory**, a database name, and a
 role. Do not pass it as a command-line argument or put it in the DAG, shell
 history, or logs. Do not enable shell tracing when setting a credential.
-Connection URLs, TCP endpoints (including loopback), and remote hosts are not
-supported. The setting is not inherited by Python task workers; nevertheless,
+The setting is not inherited by Python task workers; nevertheless,
 run only trusted Python and imports. The worker is not a sandbox.
+
+Runs of the execution engine (scalar, JSON and checkpoint DAGs without the
+older per-route features) also accept a `postgresql://` URL in
+`RUSTFLOW_POSTGRES_DSN`, with the same [URL and TLS rules](shared-deployments.md#connection-url-and-tls)
+as a deployment profile: a TCP host uses verified TLS with `sslrootcert`, and a
+socket-directory host stays local. The URL never holds a password; put it in
+an owner-private file named by `RUSTFLOW_POSTGRES_PASSWORD_FILE`. A route that
+keeps its own PostgreSQL store refuses a URL with `POSTGRES_URL_ENGINE_ONLY`
+before writing anything; use the keyword socket form for it. To run tasks on
+workers of several nodes, use a [shared deployment](shared-deployments.md).
 
 Set `wheel` and `repo` to absolute paths to the wheel and its matching source
 checkout. The checkout supplies the example, not any runtime imports. Replace
@@ -188,8 +197,8 @@ off the launch path, with no total throughput gain demonstrated.
 
 ## Renewal and lost replies
 
-Unconfigured and placed scalar returns, raw byte returns, unconfigured and placed built-in JSON,
-linked execution, stock named returns, configured checkpoints and one-shot
+Scalar returns, raw byte returns, built-in JSON,
+linked execution, stock named returns, checkpoints and one-shot
 materialization use a renewable 35-second lease, refreshed about every 10
 seconds while the same attempt prepares and executes. The child exchange,
 artifact staging and supervision have independent limits described
@@ -325,185 +334,28 @@ and `work_approved_runs`.
 
 ## Own fixed scheduling domains
 
-On dedicated socket-only PostgreSQL, add `domains` to a placement file for
-a scalar graph, or for a managed-object graph run with
-`--artifact-root` (see [placed objects](#place-managed-objects-on-the-same-host)),
-to opt in. Assign each task to exactly one domain using tasks or existing
-group selectors. Every domain must have a configured profile compatible with
-all its tasks, and `owner_slot` must name one of those profiles. Owned mode
-has no shared tasks: to keep a group such as `ingestion` beside an owned
-`loading` domain, give it its own domain. `flow explain` and `flow run`
-refuse a task in no domain or in two, naming each such task and its
-domains, before a database is opened.
+Owned task domains are a [shared deployment](shared-deployments.md#owned-domains)
+feature: publish the domain in the deployment policy and assign its owner with
+`flow domains assign`. A `flow run --postgres` database has no domains.
 
-```json
-{
-  "groups": {"pipeline": {"tasks": ["extract", "load"]}},
-  "profiles": {"original": {}, "replacement": {}},
-  "domains": {
-    "pipeline": {
-      "members": {"groups": [{"name": "pipeline", "scope": "recursive"}]},
-      "owner_slot": "original"
-    }
-  }
-}
-```
+## Keep managed objects on the same host
 
-Start with `flow run dag.py --postgres --placement owned.json` (add
-`--artifact-root /absolute/private/cas` for objects). On reopen, use the same
-source, domain declarations and profiles, with the inspected
-`placement_revision` added to the file as `expected_revision`, and the same
-artifact root. `flow resume`
-uses the applied ownership it reads at startup. Editing the file cannot change
-the owner, the domain membership, or the eligibility of retained work.
-
-Inspect the domain in a separate process, even with the source and placement
-file offline:
-
-```sh
-flow placement-domain inspect pipeline --postgres
-flow placement-domain drain pipeline --postgres --token "$token"
-flow placement-domain handoff pipeline --postgres --token "$token" \
-  --worker-incarnation "$replacement"
-```
-
-`$token` is the exact `token` from inspection; `$replacement` is an
-incarnation ID from `eligible_registered_workers`. Drain keeps the token
-valid for handoff, stops fresh admission, and lets admitted attempts renew
-and complete on their original fences. After those attempts complete or
-recovery settles them, handoff advances the generation once. If the
-operator reply is uncertain, inspect again. A task held for recovery stays
-held. Run `flow resume` again to use the replacement grant.
-
-To transfer a drained domain without waiting for its active tasks, add
-`--retain-active` to either handoff form (SDK: `retain_active=True`):
-
-```sh
-flow placement-domain handoff pipeline --postgres --token "$token" \
-  --worker-incarnation "$replacement" --retain-active
-```
-
-Each active task keeps its own claim. Its runner can still renew it and
-publish its result, and that result is accepted as usual. For an object task,
-the original runner verifies its encoded bytes in the artifact root before the
-one acceptance on that fence. The original
-runner admits nothing further, because its grant is now stale. The
-replacement cannot claim a task while it is active. If such a task's lease
-expires, recovery settles it; a hold stays held. Drain is still
-required first. The option does not stop user code or external requests.
-
-A compatible initial profile declared offline queues its domain without
-dispatch. You can hand the domain to an already accepted worker as above, or
-register a fresh incarnation for a compatible retained offline slot:
-
-```sh
-flow placement-domain handoff pipeline --postgres --token "$token" \
-  --worker-slot "$slot"
-```
-
-Use the same command with the incumbent's slot to replace a lost worker
-after drain and settlement. If that incarnation also owns another domain,
-hand off the other domain first. An expired attempt must settle through
-recovery before handoff; `flow resume` can sweep expired attempts
-while the domain is draining. Recovery retains any original receipt or hold.
-
-`--worker-slot` commits the new registration and handoff together. It advances
-the placement revision as well as the selected domain's generation. Reinspect
-before operating on any other domain and use the new `placement_revision` as
-`expected_revision` on resume. Keep the original source and profile declarations,
-including the original `online` values. Existing cohorts retain their task fences;
-refresh their execution authority by reopening. A registered candidate is a
-policy fact, not proof that a process is running. Without `domains`, placement
-is shared as before.
-
-Object graphs in owned domains use the same object plan, derived decoder,
-project and artifact-access requirements, input checks and acceptance as
-shared placement. A resumed cohort verifies the required accepted object bytes
-before any claim. `prefer`, `retain_offline` on resume and explicit
-`supported` declarations stay outside owned domains.
-
-The SDK uses the same placement mapping with `run` and `resume`. The
-source-free equivalents are `inspect_placement_domain`,
-`drain_placement_domain`, and `handoff_placement_domain`. Pass `worker_slot=`
-to the last function to request a fresh registration instead of an existing
-incarnation.
-
-### Inspect an inactive owned-domain copy
-
-The passive copy route supports a settled, closed owned **scalar** graph with
-one-attempt prepared and accepted results, epoch-zero cancellations, or
-original holds without a prepared outcome. It refuses live or queued work,
-retry history, held prepared outcomes and owned managed-object graphs
-(`recovery-status` reports them as unsupported). A hold remains unresolved; the
-copy does not confirm a result or show that a worker or external effect stopped.
-
-Use `flow recovery-status --postgres` to obtain the source incarnation and
-`flow recovery-deactivate --postgres --expect-incarnation "$source"` to fence
-the settled source. Take the complete offline PostgreSQL dump and load it
-into a quarantined dedicated database. Point the existing socket configuration
-at the loaded copy, then run:
-
-```sh
-flow recovery-validate --postgres --expect-incarnation "$source"
-flow recovery-copy --postgres --expect-incarnation "$source"
-flow recovery-validate --postgres --expect-incarnation "$fresh"
-flow inspect --postgres
-flow placement-domain inspect pipeline --postgres
-```
-
-`$fresh` is the new inactive incarnation returned by `recovery-copy`. The
-validator checks the pinned graph, domain members and eligibility, recorded
-generation and roster changes, and original task fences, predecessor
-receipts and results. Both inspection commands work without source or
-placement files. Domain inspection labels the copy inactive and returns no
-operator token. The copied owner and generation are historical evidence.
-Resume, claims, domain mutations and activation are refused.
-
-## Place managed objects on the same host
-
-A required-success Python or YAML DAG can combine `--postgres`,
-`--artifact-root /absolute/private/cas` and `--placement FILE` for built-in
-JSON v1, explicitly trusted pickle v1, or a packaged custom codec with
+A required-success Python or YAML DAG can combine `--postgres` and
+`--artifact-root /absolute/private/cas` for built-in JSON v1, explicitly
+trusted pickle v1, or a packaged custom codec with
 `output_codec={"id": "custom", "module": "project.codec", "version": 1}`.
-The SDK pins the installed custom codec's wheel origin, and the runner derives
-the same `decoder:…`, `project:…` and `artifact:managed` requirements as on
-SQLite ([placement rules](task-placement.md)). Pickle and custom decoding
-execute trusted code; use them only with trusted producers, packages and
-artifact storage. Unconfigured PostgreSQL objects accept the same codecs
-without placement; linked PostgreSQL objects remain built-in JSON. Use a dedicated database and the same private CAS for run and
-exact resume. See [placed JSON](local-placement.md#place-a-python-json-object-graph)
-for the command and replacement contract. The replacement verifies required
-accepted input bytes outside SQL and rechecks the exact task cut in the
-policy transaction before registering workers. A previously admitted worker
-can still accept its result with its original fence after policy replacement.
-With configured JSON placement, `@task(retry={"delay_ms": 1000})` opts a task
-into one fixed-delay retry on an explicit `RetryTask` failure. A
-[placed YAML declaration](yaml-dag-details.md#replace-the-cohort-of-a-placed-json-dag)
-uses `retry: {delay_ms: 1000}`. The original
-fence can record the failure after replacement; early resume preserves the
-original eligibility time and accepted inputs. The next attempt uses current
-placement. Unknown loss stays held. Placed objects keep this one fixed retry;
-unconfigured PostgreSQL objects take the [bounded budget](retry-details.md#use-a-bounded-retry-budget-on-sqlite),
+The SDK pins the installed custom codec's wheel origin. Pickle and custom
+decoding execute trusted code; use them only with trusted producers, packages
+and artifact storage. Linked PostgreSQL objects remain built-in JSON. Use a
+dedicated database and the same private CAS for run and exact resume.
+PostgreSQL objects take the [bounded retry budget](retry-details.md#use-a-bounded-retry-budget-on-sqlite),
 including [inside a linked JSON rerun](rerun-details.md#retry-tasks-inside-a-linked-object-rerun).
-Configured JSON uses the bounded renewal, acceptance, and readback owners
-described above. Replacement controls future claims; an admitted attempt keeps
-its original fence and can renew through replacement. The worker verifies
-staged object bytes outside SQL before fenced acceptance. Readback compares
-the original receipt and canonical bundle, so a lost reply can be confirmed
-without reading the CAS. An absent receipt still does not authorize repeat.
+The worker verifies staged object bytes outside SQL before fenced acceptance.
 If a required object is missing, use
 [`artifact-restore`](rerun-details.md#restore-missing-bytes-from-an-exact-backup)
 with `--postgres`, the original CAS root, and an independent exact backup.
-Restore reads the accepted JSON reference and codec without the source or
-placement file. It does not change SQL history or overwrite occupied corrupt
-bytes. Byte restore supports configured built-in JSON only; it refuses pickle
-and custom objects. Settled configured JSON, trusted pickle and custom codec
-cuts also support
-[passive validation of an offline database load](recovery.md#passive-validation-of-configured-postgresql-json).
-A validated load can be
-[activated under a fresh incarnation](recovery.md#activate-a-restored-cut)
-to run its never-dispatched tasks. This configured route excludes linked
-execution and shared storage other than the versioned S3 store below.
+Restore reads the accepted JSON reference and codec without the source. It
+does not change SQL history or overwrite occupied corrupt bytes.
 
 ## Share managed objects through a versioned S3 bucket
 
@@ -523,10 +375,8 @@ user, mode `0600`, at most 16 KiB, no unknown fields):
 system trust roots for an `https` endpoint. Then pass the file's path:
 
 ```sh
-flow run dag.py --postgres --object-store /etc/flow/object-store.json \
-  --placement placement.json
-flow resume dag.py --postgres --object-store /other/host/object-store.json \
-  --placement replacement.json
+flow run dag.py --postgres --object-store /etc/flow/object-store.json
+flow resume dag.py --postgres --object-store /other/host/object-store.json
 ```
 
 From Python use `run(..., postgres=True, object_store=PATH)` or
@@ -553,15 +403,13 @@ the source or codec packages.
 
 Supported scope: fresh `run` and exact `resume` of a Python or YAML
 required-success graph with built-in JSON, trusted pickle v1 and a packaged
-custom codec. Without `--placement` the graph takes the same bounded
+custom codec. The graph takes the same bounded
 [classified retries](retry-details.md), `all_done` control joins,
 `deadline_at_ms` cutoffs and `--max-attempts 1` commands as a local artifact
 root: each attempt uploads its own version, and only the attempt that is
 accepted under its current fence (and cutoff) has its exact version pinned. An
 upload from an attempt that retried, lost its fence or failed its acceptance
-read stays an unreferenced version in the bucket and is never read. With
-`--placement` it supports per-slot interpreters, `retain_offline`, exact
-placement replacement and the fixed one-retry policy. The runner refuses,
+read stays an unreferenced version in the bucket and is never read. The runner refuses,
 before writing state and with a diagnostic that starts
 `--object-store supports`, named outputs, raw byte artifacts, keyed, mapped,
 monthly or deferred graphs, owned domains, `--config`,
@@ -601,13 +449,6 @@ missing or corrupt selected bytes before dispatch. With two consumers the
 affected branch settles as `input_read` before its body runs, and the other
 branch can finish with its own verified slot. An exact resume keeps all settled
 receipts, including an `input_read` failure.
-
-On a fresh dedicated Unix-socket database, the same JSON shape also supports
-[configured placement](task-placement.md#retain-work-for-offline-profiles).
-An offline consumer can stay pending while the producer and online sibling
-finish. Resume with the original source and artifact root and the exact
-accepted placement revision. The admitted consumer verifies just its selected
-slot. Placed named runs support stopped `inspect` and `discover-placement`.
 Once all tasks succeed, or one fanout consumer is cancelled before dispatch
 and the producer and independent sibling succeed, use
 [passive validation of the configured offline load](recovery.md#passive-recovery-of-configured-named-json).
@@ -1061,12 +902,6 @@ its own application identity for this consumer, so an admitted landing is
 refused when regrouped, delivered alone, or offered through another target
 incarnation.
 
-Under an active placement revision (see *Place the ordered destinations*), add
-`--worker-incarnation` to a grouped `ordered-deliver`. The whole group is one
-placed invocation of the fixed `orders-inbox` task: its claim checks the
-current revision once, and a denied or unplaced group reports `not_admitted`
-with its `placement_denial` and admits no member.
-
 #### Normalize two historical orders schemas
 
 Provision a fresh inbox with `ordered-init --normalize-orders`. For each
@@ -1252,83 +1087,6 @@ preceding nonempty capture as `--prior-plan` when the request has a
 request or outcome; it does not grant a second dispatch. Audit retains its
 own scope and can progress while the merge is held.
 
-#### Place the ordered destinations
-
-Placement for this workspace selects which worker may deliver to each stock
-ordered destination. Take every capture first: a stock poll is unplaced
-work and, as for all unplaced work on PostgreSQL, is refused once a
-placement revision is active. Then activate one complete revision from a
-private file with any issued plan of the workspace:
-
-```json
-{
-  "groups": {"merging": {"tasks": ["orders-merge"]}, "auditing": {"tasks": ["orders-inbox"]}},
-  "group_routes": {"merging": {"pools": ["merge"]}, "auditing": {"pools": ["audit"]}},
-  "profiles": {
-    "merge-a": {"pools": ["merge"], "capabilities": ["destination:orders-merge"],
-                "allow": {"groups": ["merging"]}},
-    "audit-a": {"pools": ["audit"], "capabilities": ["destination:orders-inbox"],
-                "allow": {"groups": ["auditing"]}}
-  }
-}
-```
-
-```sh
-flow capture ordered-placement ./orders-capture --plan first.json --placement placement.json
-flow capture ordered-deliver ./orders-capture --plan first.json --cut 2 \
-  --target-incarnation "$target_incarnation" --merge-orders --reader orders-v1 \
-  --worker-incarnation "$merge_a" --destination ./destination/merge.sqlite
-```
-
-The catalog has two fixed tasks: `orders-merge` (the merge, requiring
-`destination:orders-merge`) and `orders-inbox` (the append and audit inboxes,
-requiring `destination:orders-inbox`). Each profile is a logical slot with
-optional `pools`, `queues` and `capabilities`; `allow` and `exclude` take
-`tasks` and recursive `groups` (omit `allow` to allow every task).
-`group_routes` and `task_routes` take `slots`, `pools` and `queues`. The
-response reports `placement_revision` and the worker incarnation registered
-for each profile. Every slot supports the exact stock definitions; capability
-labels are trusted declarations. To change policy, supply a complete
-replacement with `"expected_revision"` set to the current revision. Keep a
-worker by giving its profile `"worker_incarnation"`; other profiles get fresh
-incarnations, and a worker missing from the revision is no longer accepted.
-A stale revision refuses without activating (workers it registered stay
-unapproved).
-
-`--worker-incarnation` makes the delivery's native declaration carry the fixed
-placement of its kind. Its reservation checks the current revision in the claim
-transaction, as for placed tasks. An incompatible or unapproved worker
-gets `not_admitted` with `placement_denial` (`incompatible` with every hard
-reason, or `worker_not_accepted`, which includes a delivery without
-`--worker-incarnation` because its fresh worker is in no revision) and
-consumes no attempt, operation key or reservation. Status, recovery and reconciliation use the same pins as before.
-
-Placement never authorizes a repeat. A held delivery returns its original
-hold to every worker, before any route is evaluated; neither a route or pool
-change, regrouping, a replacement worker nor a new revision admits it or its
-ordered successor. Independent eligible work, such as the audit consumer on
-its own resource, continues under the current revision. Sensor handoffs are
-not placed and are refused under an active revision. The installed regression
-is `tests/installed/ordinary_postgres_placed_orders_merge.py WHEEL`
-(`postgres-ordered-placed-hold`).
-
-Moving the merge group to another pool or worker set is a complete
-revision (regroup the task, change its route, replace the roster). It keeps
-the ordered scope. `ordered-init` bound the scope's initial boundary to the
-first accepted landing, and no revision changes it. A delivery admitted
-before the move completes on its original fence and revision. Requests for an
-accepted delivery return its original receipt to any worker, without another
-attempt or destination write. On the new pool the next delivery is admitted
-once, and its retained recipe pins its exact accepted predecessor. A request
-that restarts the scope as initial, skips the accepted predecessor or
-redeclares an accepted delivery after a later batch is refused with exit `2`
-and no attempt. The diagnostic is generic (`inbox delivery not confirmed` or
-`native store failed`); inspect with `ordered-status` rather than retrying a
-different predecessor. A worker missing from the current revision gets
-`worker_not_accepted`. The installed regression is
-`tests/installed/ordinary_postgres_ordered_reassignment.py WHEEL`
-(`postgres-ordered-reassignment`).
-
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-materialize.md#record-completed-empty-coverage)
@@ -1483,13 +1241,10 @@ wheel=$(python3 -B tools/build_local_preview.py --offline --out-dir "$out")
 python3 -B tests/installed/local_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel" --renewal
-python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel" --lifetime
-python3 -B tests/installed/ordinary_placement.py "$wheel" --postgres --prepared
 python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance-ack
-python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --configured-acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
 python3 -B tests/installed/ordinary_fault_boundaries.py "$wheel" --backend-loss --postgres
@@ -1609,12 +1364,9 @@ Investigate differences in index definition output rather than bypassing
 schema integrity checks.
 
 For [one opt-in retry and exact resume](retry-details.md), reuse the
-original task source. This preview does not support TCP or TLS database
-addresses, general continuation, or protected operations. Nodes on other hosts
-can join a run only through a host-local Unix-socket relay to the shared
-server. That route is verified in isolated-host emulation,
-not on separate machines. For bounded scalar/control
-profiles see [local placement](task-placement.md). This does not qualify
+original task source. This route does not support general continuation or
+protected operations. To run tasks on several nodes over TCP and verified TLS,
+use a [shared deployment](shared-deployments.md) and `flow worker`. This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems.
 

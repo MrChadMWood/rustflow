@@ -108,7 +108,7 @@ class TermMatching(unittest.TestCase):
             "flow capture task-poll --plan FILE",
             "  --ancestry REVISION TASK ATTEMPT",
             "[notes](internal/ordinary-notes.md)",
-            "python3 tools/ordinary_placement_measurement.py",
+            "python3 tools/ordinary_postgres_json_fixture.py",
             "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
             "extraordinary results",
         ):

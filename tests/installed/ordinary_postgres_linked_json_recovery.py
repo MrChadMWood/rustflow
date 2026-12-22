@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ordinary_cancel import check_ack
 from ordinary_linked_json import blob, corrupt, stage_source
-from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retained_rows
+from recovery_support import SDK_VALIDATE, identity, retained_rows
 from ordinary_recovery import copy_postgres
 from postgres_preview import DSN, ROOT, Journey, require
 from preview_matrix import POSTGRES_IMAGE

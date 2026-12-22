@@ -263,7 +263,7 @@ runner reports the retained frontier without claiming another task. It does not
 change the retained plan, receipt protocol, or recovery rules. See the
 [operator commands](../../runbooks/postgres-preview.md#stop-and-resume-a-json-graph).
 
-[Configured placement](../../runbooks/local-placement.md#place-a-python-json-object-graph)
+Configured placement
 uses the same tagged JSON plan and CAS with a complete placement file in place
 of `--workers`. SQLite also accepts the ordinary bounded fixed or exponential
 retry policy on this route. Replacement checks queued and retry-waiting input
@@ -397,7 +397,7 @@ pip_offline freeze
 ```
 
 For a development binding on the running interpreter's ABI,
-`python3 -B tests/installed/ordinary_scientific_objects.py --provision "$wheel" "$wheelhouse" --case numpy --case pandas --case polars [--placed]`
+`python3 -B tests/installed/ordinary_scientific_objects.py --provision "$wheel" "$wheelhouse" --case numpy --case pandas --case polars`
 performs the same offline venv creation, `--no-deps` wheel install, hash-locked
 install from the matching lock and `pip check` in a fresh venv per case, then
 runs that case there. It does not replace the reviewed-interpreter, clean

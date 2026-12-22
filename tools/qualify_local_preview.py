@@ -27,6 +27,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
+SHARED_FIXTURE = ROOT / "tests/postgres_shared_deployment_fixture.sh"
 sys.path.insert(0, str(INSTALLED))
 try:
     from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, PYTHON_LANES, check_postgres_version
@@ -37,10 +38,7 @@ MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 # ordinary desktop and worker load.
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
 # Cheap source checks that end the run in minutes before any long phase starts.
-LINT = frozenset((
-    "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
-    "shared-worker-feature",
-))
+LINT = frozenset(("format", "clippy", "store-postgres-clippy"))
 DEFAULT_TEST_THREADS = 4
 MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
@@ -232,26 +230,12 @@ NATIVE = (
                     "cargo clippy --workspace --all-targets --offline --locked -- -D warnings"
                 ),
             ),
-            Check(
-                "retained-registrar-feature",
-                words(
-                    "cargo check --offline --locked -p flow-cli --no-default-features "
-                    "--features operator-db-host-registration --bin flow-db-host-registration"
-                ),
-            ),
-            # Workspace clippy unifies flow-cli's unix-control selection, so
-            # check the store's own feature-free targets and the shared worker.
+            # Workspace clippy unifies the test-seam features of dev
+            # dependencies, so check the store's own targets without them.
             Check(
                 "store-postgres-clippy",
                 words(
                     "cargo clippy -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
-                ),
-            ),
-            Check(
-                "shared-worker-feature",
-                words(
-                    "cargo check --offline --locked -p flow-cli "
-                    "--features operator-shared-worker --bin flow-shared-worker"
                 ),
             ),
             cargo_test(
@@ -316,12 +300,12 @@ NATIVE = (
             ),
             cargo_test(
                 "preview-configured-checkpoint",
-                "-p flow-store-postgres --features unix-control --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
+                "-p flow-store-postgres --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
                 databases=(("PREVIEW_CHECKPOINT_PLACEMENT", "preview_checkpoint_placement"),),
             ),
             cargo_test(
                 "preview-retained-loss-policy",
-                "-p flow-store-postgres --features unix-control --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
+                "-p flow-store-postgres --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
                 databases=(("LOSS_POLICY", "preview_loss_policy"),),
             ),
             pg_test(
@@ -451,7 +435,6 @@ _JOURNEY_GROUPS = (
             journey("ordinary_deadline"),
             journey("ordinary_yaml"),
             postgres("ordinary_yaml"),
-            journey("ordinary_explain"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
@@ -488,15 +471,7 @@ _JOURNEY_GROUPS = (
             postgres("ordinary_provisional_yields"),
             journey("ordinary_environment"),
             journey("ordinary_objects"),
-            journey("ordinary_objects", "--placed-custom", name="sqlite-placed-custom-codec"),
-            journey("ordinary_objects", "--placed-custom-checkpoint",
-                    name="sqlite-placed-custom-codec-checkpoint"),
-            journey("ordinary_objects", "--placed-custom-checkpoint-lost-report",
-                    name="sqlite-placed-custom-codec-checkpoint-lost-report"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
-            journey("ordinary_placed_json_retry"),
-            journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),
-            journey("ordinary_placed_json_retry", "--yaml", name="yaml-sqlite-placed-json-retry"),
             journey("ordinary_renewal"),
             journey("ordinary_renewal", "--yaml-retry-safe-loss", name="yaml-sqlite-retry-safe-loss"),
             *(
@@ -539,9 +514,7 @@ _JOURNEY_GROUPS = (
                     "ordinary_asset_selection",
                     "ordinary_multi_repair",
                     "ordinary_recovery",
-                    "ordinary_placed_json_recovery",
                     "ordinary_restore_activation",
-                    "ordinary_placed_upstream",
                     "ordinary_artifact_recompute",
                     "ordinary_artifact_restore",
                     "ordinary_artifact",
@@ -579,11 +552,8 @@ _JOURNEY_GROUPS = (
                 (
                     "ordinary_scalar_batch_materialization",
                     "ordinary_scalar_materialization",
-                    "ordinary_placement",
-                    "ordinary_worker_registration",
                     "ordinary_retry",
                     "ordinary_cancel",
-                    "ordinary_placed_json_cancel",
                     "ordinary_resume",
                 ),
             ),
@@ -600,8 +570,6 @@ _JOURNEY_GROUPS = (
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_restore_activation",
-                    "ordinary_placement",
-                    "ordinary_worker_registration",
                     "ordinary_yaml_json",
                     "ordinary_familiar_tasks",
                     "ordinary_failure_reexecution",
@@ -620,16 +588,12 @@ _JOURNEY_GROUPS = (
                     "ordinary_postgres_json",
                     "ordinary_postgres_named_json",
                     "ordinary_postgres_named_recovery",
-                    "ordinary_postgres_placed_json_retry",
                     "ordinary_postgres_s3_objects",
-                    "ordinary_postgres_placed_json_renewal",
-                    "ordinary_postgres_placed_json_recovery",
                     "ordinary_postgres_linked_json_recovery",
                     "ordinary_postgres_deferral",
                     "ordinary_postgres_retry_safe_loss",
                     "ordinary_postgres_deadline",
                     "ordinary_postgres_lifecycle",
-                    "ordinary_postgres_owned_domains",
                     "ordinary_postgres_rerun",
                     "postgres_preview",
                 ),
@@ -669,23 +633,20 @@ _JOURNEY_GROUPS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
             ),
-            journey("ordinary_postgres_placed_orders_merge", name="postgres-ordered-placed-hold"),
-            journey("ordinary_postgres_ordered_reassignment", name="postgres-ordered-reassignment"),
-            journey("ordinary_ordered_reassignment"),
-            postgres("ordinary_ordered_reassignment"),
             journey("ordered_pending_postgres", "--case", "empty-predicate", name="postgres-ordered-empty-predicate"),
             journey("ordered_pending_postgres", "--case", "load-failure", name="postgres-ordered-load-failure"),
             journey("ordered_pending_postgres", "--case", "correction", name="postgres-ordered-correction"),
             journey("load_failure_pending"),
             journey("ordinary_postgres_remote_destination", name="postgres-remote-destination"),
             journey("ordinary_shared_join"),
-            journey("ordinary_route_claim_race"),
-            postgres("ordinary_route_claim_race"),
-            journey("ordinary_configurable_workers"),
-            postgres("ordinary_configurable_workers"),
             # Stock S3 OpenLineage route against a disposable versioned MinIO.
             journey("s3_observation", name="s3-observation-route"),
             postgres("ordinary_shared_join"),
+            # Shared deployments: flow deploy and flow worker over verified TLS
+            # to the disposable 16.4 of tests/postgres_shared_deployment_fixture.sh.
+            journey("shared_deployment_workers"),
+            journey("shared_deployment_eligibility"),
+            journey("shared_deployment_isolated_nodes"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
@@ -709,29 +670,12 @@ _JOURNEY_GROUPS = (
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),
             journey("ordinary_postgres_named_json", "--acceptance-ack", name="postgres-named-acceptance-ack"),
-            journey(
-                "ordinary_postgres_named_json", "--configured-acceptance-ack",
-                name="postgres-configured-named-acceptance-ack",
-            ),
-            journey(
-                "ordinary_placement", "--postgres", "--prepared", name="postgres-placed-scalar-prepared",
-            ),
-            journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
             journey("ordinary_postgres_deferral", "--yaml", name="yaml-postgres-checkpoint"),
-            journey(
-                "ordinary_postgres_deferral", "--yaml", "--placed",
-                name="yaml-postgres-placed-checkpoint",
-            ),
             postgres("ordinary_linked_json"),
-            postgres("ordinary_placed_upstream"),
-            journey(
-                "ordinary_placed_upstream", "--postgres", "--retry", name="postgres-placed-retry-ancestry",
-            ),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
             journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", name="postgres-ready-sweep"),
             journey("ordinary_postgres_retry_safe_loss", "--ready-sweep", "--yaml",
                     name="yaml-postgres-ready-sweep"),
-            journey("ordinary_postgres_placed_json_retry", "--yaml", name="yaml-postgres-placed-json-retry"),
             *map(
                 postgres,
                 (
@@ -740,7 +684,6 @@ _JOURNEY_GROUPS = (
                     "control_dag",
                     "structural_columns",
                     "ordinary_cancel",
-                    "ordinary_placed_json_cancel",
                     "ordinary_resume",
                 ),
             ),
@@ -1197,9 +1140,11 @@ class Gate:
             args.extend(("--wheel-sha256", wheel_digest))
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
             args.extend(("--image", self.args.pg_image))
+        # A shared deployment lane runs inside its own TLS PostgreSQL fixture.
+        fixture = (SHARED_FIXTURE,) if script.startswith("shared_deployment_") else ()
         log = lane / f"{spec.name}.log"
         with timed(f"{lane.name}/{spec.name} ({log})"):
-            self.command((interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
+            self.command((*fixture, interpreter, "-E", "-s", "-B", INSTALLED / script, wheel, *args), log)
 
     def installed(self, interpreter, lane, wheel, wheel_digest):
         """Run every journey of a lane across --installed-jobs workers, longest first.
@@ -1657,21 +1602,14 @@ class Gate:
                     (),
                     ("--linked",),
                     ("--inactive-linked",),
-                    ("--placed",),
-                    ("--inactive-placed",),
                     ("--postgres",),
                     ("--postgres", "--linked"),
                     ("--postgres", "--inactive-linked"),
-                    ("--postgres", "--placed"),
-                    ("--postgres", "--inactive-placed"),
                     ("--postgres", "--passive-copy"),
                 ):
                     chain(("named-ancestry-browser" + "".join(flags),
                            run(browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py",
                                wheel, *flags)))
-                for flags in ((), ("--retry",)):
-                    chain(("ancestry-browser" + "".join(flags),
-                           run(browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel, *flags)))
             self.step(f"{prefix}/hash-after", verify_lane_hashes, wheel, archive, hashes)
 
     def observation_store_test(self):

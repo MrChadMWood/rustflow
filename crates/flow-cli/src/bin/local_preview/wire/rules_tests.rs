@@ -51,7 +51,6 @@ mod legacy {
                 || template.inputs().len() > MAX_PREDECESSORS
                 || !template.inputs().windows(2).all(|pair| pair[0] < pair[1])
                 || !plan.artifacts
-                || plan.placement.is_some()
                 || plan.monthly_window.is_some()
                 || plan.all_mapping.is_some()
                 || plan.repair_source.is_some()
@@ -90,19 +89,8 @@ mod legacy {
                 return Err(Error::Contract);
             }
             let (producer, consumers) = plan.named_graph()?;
-            let placed = plan.placement.is_some();
-            if placed
-                && (ordinary_execution.is_none()
-                    || allow_linked_named
-                    || (consumers.len() == 2
-                        && consumers[0].input_slots.values().next()
-                            == consumers[1].input_slots.values().next()))
-            {
-                return Err(Error::PlacementUnsupported);
-            }
             if (allow_linked_named && consumers.len() != 2)
-                || (placed
-                    || allow_linked_named
+                || (allow_linked_named
                     || !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite)))
                     && producer
                         .named_outputs
@@ -129,8 +117,6 @@ mod legacy {
                 && !plan.checkpoint_reentry(ordinary_execution)
                 && (ordinary_execution.is_none()
                     || plan.artifacts
-                    || (plan.placement.is_some()
-                        && !matches!(ordinary_execution, Some(OrdinaryExecution::Postgres)))
                     || plan.repair_source.is_some()
                     || plan.has_all_done()
                     || plan.has_objects()
@@ -142,12 +128,6 @@ mod legacy {
             || (plan.has_objects()
                 && (!plan.artifacts
                     || materialization
-                    || (plan.placement.is_some()
-                        && !(if ordinary_execution.is_some() {
-                            plan.is_placed_object_plan()
-                        } else {
-                            plan.is_json_object_plan()
-                        }))
                     || ((plan.has_all_done() || plan.has_deadlines())
                         && !plan.is_scheduled_object_plan(ordinary_execution))
                     || (plan.repair_source.is_some() && !allow_object_repair)
@@ -158,7 +138,6 @@ mod legacy {
             || (plan.has_deadlines()
                 && (materialization
                     || (plan.artifacts && !plan.has_objects())
-                    || plan.placement.is_some()
                     || (plan.has_all_done() && !plan.is_scheduled_object_plan(ordinary_execution))
                     || (matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
                         && plan
@@ -235,7 +214,6 @@ mod legacy {
         if ordinary.is_none()
             || materialization
             || !plan.artifacts
-            || plan.placement.is_some()
             || plan.repair_source.is_some()
             || plan.keyed_child.is_some()
             || plan.monthly_window.is_some()
@@ -288,25 +266,10 @@ mod legacy {
             Some(OrdinaryExecution::Postgres) => plan.tasks.iter().all(|task| task.retry.is_none()),
             None => false,
         };
-        // A placed consumer of a custom-codec object, on SQLite or PostgreSQL
-        // (local CAS only: configured S3 graphs exclude object checkpoints).
-        let managed = ordinary.is_some()
-            && plan.placement.is_some()
-            && plan.artifacts
-            && root.output_codec.is_none()
-            && root.retry.is_none()
-            && !root.inputs.contains_key("checkpoint")
-            && root.inputs.values().any(|upstream| {
-                plan.tasks.iter().any(|producer| {
-                    &producer.name == upstream
-                        && producer
-                            .output_codec
-                            .as_ref()
-                            .is_some_and(|codec| codec.id == CodecId::Custom)
-                })
-            });
         if !supported
-            || (!managed && (!root.inputs.is_empty() || plan.has_objects() || plan.artifacts))
+            || !root.inputs.is_empty()
+            || plan.has_objects()
+            || plan.artifacts
             || !root.after.is_empty()
             || opted_in.next().is_some()
             || plan.has_all_done()
@@ -385,7 +348,6 @@ mod legacy {
         }
         if !route
             || plan.artifacts
-            || plan.placement.is_some()
             || plan.repair_source.is_some()
             || plan.keyed_child.is_some()
             || plan.monthly_window.is_some()
@@ -422,11 +384,7 @@ mod legacy {
                 || plan.keyed_child.is_some()
                 || plan.monthly_window.is_some()
                 || plan.all_mapping.is_some()
-                || r.expected_incarnation
-                || plan
-                    .placement
-                    .as_ref()
-                    .is_some_and(super::super::super::placement::Config::has_owned_domains))
+                || r.expected_incarnation)
         {
             return Err(Error::ObjectStoreUnsupported);
         }
@@ -434,8 +392,7 @@ mod legacy {
         // the managed objects of this graph.
         let has_storage = r.artifact_root || r.object_store;
         let pg_local_json = r.postgres && plan.has_objects();
-        if r.expected_incarnation && (!pg_local_json || !plan.artifacts || plan.placement.is_some())
-        {
+        if r.expected_incarnation && (!pg_local_json || !plan.artifacts) {
             return Err(Error::Contract);
         }
         if ((plan.has_objects() || plan.has_named()) && !has_storage)
@@ -444,18 +401,12 @@ mod legacy {
                     || plan.has_named()
                     || plan.monthly_window.is_some()
                     || plan.all_mapping.is_some())
-                    || r.workers != 1
-                    || (pg_local_json && plan.placement.is_some())))
+                    || r.workers != 1))
             || (pg_local_json
                 && (!matches!(r.command, Command::Run | Command::Resume)
                 // Built-in JSON, trusted pickle or a pinned custom
                 // codec, configured or unconfigured.
-                || !(plan.is_json_object_plan() || plan.is_placed_object_plan())
-                // Placed graphs pin one fixed retry. The unconfigured
-                // route (local CAS, configured object store or a
-                // pre-provisioned first launch) pins the bounded
-                // retry budget.
-                || (plan.has_extended_retry() && plan.placement.is_some())
+                || !(plan.is_json_object_plan() || plan.is_local_object_plan())
                 // The pre-provisioned launch installs no terminal
                 // rules or cutoffs: refuse rather than drop them.
                 || (r.expected_incarnation
@@ -467,48 +418,27 @@ mod legacy {
         // CAS or a configured versioned bucket) with joins and cutoffs,
         // on run, bounded run and exact resume; wire validation pinned
         // that route.
-        let scheduled_objects = plan.has_objects() && plan.placement.is_none() && has_storage;
+        let scheduled_objects = plan.has_objects() && has_storage;
         if (plan.has_all_done()
-        && (plan.placement.is_some()
-            || ((plan.artifacts || r.artifact_root) && !scheduled_objects)
+        && (((plan.artifacts || r.artifact_root) && !scheduled_objects)
             || (r.postgres
                 && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
         // An extended scalar budget runs on the unconfigured route of
         // either local store; objects keep their own retry checks.
         || (plan.has_extended_retry()
             && !plan.has_objects()
-            && (plan.placement.is_some() || plan.artifacts || r.artifact_root))
+            && (plan.artifacts || r.artifact_root))
         {
             return Err(Error::Contract);
         }
         if plan.has_deadlines() && has_storage && !scheduled_objects {
             return Err(Error::Contract);
         }
-        if r.environment
-            && (plan.placement.is_some() || plan.has_named() || plan.keyed_child.is_some())
-        {
+        if r.environment && (plan.has_named() || plan.keyed_child.is_some()) {
             return Err(Error::Usage);
         }
         if plan.repair_source.is_some() {
             return Err(Error::RepairMismatch);
-        }
-        if plan
-            .placement
-            .as_ref()
-            .is_some_and(super::super::super::placement::Config::has_owned_domains)
-            && (!r.postgres
-            || plan.has_named()
-            || plan.has_deferral()
-            || r.max_attempts
-            // Owned scalar graphs have no artifact root. Owned object
-            // graphs use the placed local managed-object route.
-            || if plan.has_objects() {
-                !plan.is_placed_object_plan() || !r.artifact_root
-            } else {
-                plan.artifacts || r.artifact_root
-            })
-        {
-            return Err(Error::PlacementUnsupported);
         }
         Ok(())
     }
@@ -636,14 +566,6 @@ fn random_plan(rng: &mut Rng) -> Value {
     }
     if rng.one_in(2) {
         plan["artifacts"] = json!(true);
-    }
-    if rng.one_in(4) {
-        plan["placement"] = rng.pick(&[
-            json!({"profiles": {"local": {}}}),
-            json!({"groups": {"g": {"tasks": ["a"]}}, "profiles": {"local": {}},
-                   "domains": {"d": {"members": {"groups": [{"name": "g", "scope": "direct"}]},
-                                     "owner_slot": "local"}}}),
-        ]);
     }
     if rng.one_in(10) {
         plan["repair_source"] = json!(rng.pick(&["...", ""]));
@@ -850,14 +772,14 @@ fn large_plans_keep_their_size_refusals() {
             })
             .collect();
         let mut plan = json!({"version": 1, "source": "...", "tasks": tasks});
-        if extra.get("placement").is_some() {
-            plan["placement"] = json!({"profiles": {"local": {}}});
+        if extra.get("repair").is_some() {
+            plan["repair_source"] = json!("...");
         }
         Plan::parse(plan.to_string().as_bytes()).unwrap()
     };
     let cases = [
         (
-            chain(65, json!({"placement": true})),
+            chain(65, json!({"repair": true})),
             Some("PLAN_TOO_LARGE_FOR_ROUTE"),
         ),
         (chain(65, json!({})), None),
@@ -1124,10 +1046,6 @@ const OLD_SITES: &[(&str, &[&str])] = &[
         &["NAMED_ROUTE", "NAMED_WITH_FACET"],
     ),
     ("wire.rs read_inner named_graph", &["NAMED_GRAPH_SHAPE"]),
-    (
-        "wire.rs read_inner named PlacementUnsupported",
-        &["NAMED_PLACEMENT_SCOPE"],
-    ),
     ("wire.rs read_inner named codecs", &["NAMED_CODEC_ROUTE"]),
     (
         "wire.rs read_inner semantic_yield",
@@ -1149,7 +1067,6 @@ const OLD_SITES: &[(&str, &[&str])] = &[
         &[
             "OBJECTS_WITHOUT_ARTIFACTS",
             "OBJECTS_IN_MATERIALIZATION",
-            "OBJECTS_PLACEMENT_SCOPE",
             "OBJECTS_WITH_TRIGGER_RULE_OR_DEADLINE",
             "OBJECTS_WITH_REPAIR",
             "OBJECTS_WITH_UNRECORDED_ASSETS",
@@ -1160,7 +1077,6 @@ const OLD_SITES: &[(&str, &[&str])] = &[
         &[
             "DEADLINE_IN_MATERIALIZATION",
             "DEADLINE_WITH_BYTE_ARTIFACTS",
-            "DEADLINE_WITH_PLACEMENT",
             "DEADLINE_WITH_TRIGGER_RULE",
             "POSTGRES_DEADLINE_RETRY_TASK",
             "DEADLINE_WITH_ASSETS",
@@ -1224,10 +1140,6 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ("runner.rs environment Usage", &["ENVIRONMENT_SCOPE"]),
     ("runner.rs RepairMismatch", &["REPAIR_ON_RUN"]),
     (
-        "runner.rs owned domains PlacementUnsupported",
-        &["OWNED_DOMAIN_SCOPE"],
-    ),
-    (
         "local.py _run_request _OBJECT_STORE_SCOPE_ERROR",
         &["OBJECT_STORE_REQUEST_SCOPE"],
     ),
@@ -1238,22 +1150,6 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     (
         "local.py _run_request expected_incarnation",
         &["EXPECTED_INCARNATION_REQUEST_SCOPE"],
-    ),
-    (
-        "local.py _run_request config with placement",
-        &["CONFIG_WITH_PLACEMENT"],
-    ),
-    (
-        "local.py _run_request placed objects max_attempts",
-        &["PLACEMENT_WITH_MAX_ATTEMPTS"],
-    ),
-    (
-        "local.py _run_request placement workers",
-        &["PLACEMENT_WITH_WORKERS"],
-    ),
-    (
-        "local.py _run_request placement domains",
-        &["PLACEMENT_DOMAINS_REQUIRE_POSTGRES"],
     ),
     (
         "local.py _execution_request _CONFIG_SCOPE_ERROR",
@@ -1277,11 +1173,7 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ),
     (
         "local.py _execution_request named outputs",
-        &[
-            "NAMED_PLACEMENT_REQUEST_SCOPE",
-            "NAMED_REQUEST_JSON_SLOTS",
-            "NAMED_REQUEST_SCOPE",
-        ],
+        &["NAMED_REQUEST_JSON_SLOTS", "NAMED_REQUEST_SCOPE"],
     ),
     (
         "local.py _execution_request YAML artifact root",
@@ -1292,16 +1184,8 @@ const OLD_SITES: &[(&str, &[&str])] = &[
         &["RECORD_ASSETS_REQUEST_SCOPE"],
     ),
     (
-        "local.py _execution_request _PLACED_OBJECT_SCOPE_ERROR/_PG_OBJECT_SCOPE_ERROR",
-        &["PLACED_STORAGE_WITHOUT_OBJECTS"],
-    ),
-    (
         "local.py _execution_request _LINKED_OBJECT_SCOPE_ERROR",
         &["LINKED_OBJECTS_REQUEST_SCOPE"],
-    ),
-    (
-        "local.py _execution_request placed PostgreSQL retry",
-        &["PLACED_POSTGRES_OBJECT_RETRY"],
     ),
     (
         "local.py _execution_request _OBJECT_SCOPE_ERROR",
@@ -1491,7 +1375,10 @@ fn sdk_request_corpus_keeps_every_admission_decision() {
         legacy_refused += usize::from(refused);
         by_request_rows += usize::from(request_rows > 0);
     }
-    assert!(checked > 1000 && legacy_refused > 500 && by_request_rows > 500);
+    assert!(
+        checked > 900 && legacy_refused > 300 && by_request_rows > 300,
+        "{checked} checked, {legacy_refused} legacy refusals, {by_request_rows} by request rows"
+    );
     assert!(
         withdrawn > 0 && withdrawn < legacy_refused,
         "{withdrawn} withdrawn"

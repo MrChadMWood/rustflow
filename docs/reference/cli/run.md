@@ -10,7 +10,7 @@ usage: flow run [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                 [--expect-incarnation ID] [--artifact-root PATH]
                 [--object-store FILE] [--keyed-child FUNCTION] [--config FILE]
                 [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
-                [--workers N | --placement FILE]
+                [--workers N]
                 [SOURCE]
 
 positional arguments:
@@ -59,8 +59,7 @@ options:
   --workers N           concurrent task bodies (1 to 64; 1 or 2 for a plan
                         that uses a feature the execution engine does not run
                         yet)
-  --placement FILE      UTF-8 JSON task group routes and local worker profiles
 
 Runs with --postgres and --artifact-root support built-in JSON v1 task
-objects. With --placement, a task may opt in to one fixed-delay retry.
+objects.
 ```

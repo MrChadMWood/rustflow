@@ -189,5 +189,5 @@ a copy in any of these cases:
 
 - `cargo test -p flow-model native_lifecycle`
 - `cargo test -p flow-store --lib native_task::lifecycle`
-- `RUSTFLOW_TEST_POSTGRES_LIFECYCLE=... cargo test -p flow-store-postgres --features unix-control --test lifecycle_postgres -- --ignored`
+- `RUSTFLOW_TEST_POSTGRES_LIFECYCLE=... cargo test -p flow-store-postgres --test lifecycle_postgres -- --ignored`
 - `python3 -B tests/installed/attempt_lifecycle.py WHEEL [--postgres]`

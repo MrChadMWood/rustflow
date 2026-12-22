@@ -205,7 +205,7 @@ Run the same installed fixture with `--placed` to check exact reply
 readback, replacement before due time, original attempt placement and
 competing continuation claims. The native
 `configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation`
-case uses its own fresh PostgreSQL database and requires `unix-control`.
+case uses its own fresh PostgreSQL database.
 
 ## Focused source verification
 

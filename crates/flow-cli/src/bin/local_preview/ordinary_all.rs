@@ -110,7 +110,6 @@ fn prepare(path: &Path, uid: u32, plan: &Plan) -> Result<Prepared, Error> {
         || plan.has_objects()
         || plan.has_named()
         || plan.has_deferral()
-        || plan.placement.is_some()
         || plan.repair_source.is_some()
         || plan.requested_asset.is_some()
         || plan.requested_assets.is_some()

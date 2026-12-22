@@ -13,11 +13,6 @@ command (or `flow_sdk.local.resume`) on the same store while the original
 - Built-in JSON objects and named JSON outputs: a joiner claims ready object
   work beside the original worker and decodes accepted object inputs it did
   not produce.
-- Configured shared mode with a named task-group profile: profiles allow a
-  whole group and the policy has no routes. A replacement revision adds a new
-  profile by group selection only; its worker claims queued group work under
-  the new revision while the original worker's admitted task completes on its
-  original fence.
 
 Every participant registers a fresh incarnation (automatic workers share the
 default logical name). Every body runs once at epoch 1, and every runner
@@ -160,14 +155,9 @@ class Lane:
         if objects:
             self.artifacts = self.cwd / "objects"
             self.artifacts.mkdir(mode=0o700)
-        self.placement = self.cwd / "placement.json"
-        self.configured = False
 
     def args(self, operation):
         extra = ["--artifact-root", self.artifacts] if self.artifacts else []
-        if self.configured:
-            return [self.journey.flow, operation, self.source, *self.storage, *extra,
-                    "--placement", self.placement]
         return [self.journey.flow, operation, self.source, *self.storage, *extra,
                 "--workers", "1"]
 
@@ -240,16 +230,6 @@ class Lane:
             require(task not in result, f"{task} has more than one attempt: {rows}")
             result[task] = (worker, int(epoch), state, int(revision))
         return result
-
-    def wait_revision(self, revision, procs):
-        """Wait until a placement revision is committed."""
-        deadline = monotonic() + 20
-        statement = f"SELECT max(revision) FROM {self.schema}placement_policy"
-        while self.rows(statement) != [(str(revision),)]:
-            for proc in procs:
-                require(proc.poll() is None, f"a participant exited early: {proc.args}")
-            require(monotonic() < deadline, f"revision {revision} was not installed")
-            sleep(0.02)
 
     def workers(self):
         return dict(self.rows(f"SELECT incarnation, logical_id FROM {self.schema}worker"))
@@ -397,67 +377,7 @@ def check_named(journey, postgres):
     print(f"Named JSON: the joiner decoded {joined}'s slot produced by the original worker")
 
 
-def check_group_profile(journey, postgres):
-    """Configured shared mode: a new group-selecting profile needs no route."""
-    lane = Lane(journey, "shared_group", SCALAR_DAG, postgres)
-    lane.configured = True
-    group = [{"name": "batch", "scope": "recursive"}]
-    lane.placement.write_text(json.dumps({
-        "groups": {"batch": {"tasks": ["a", "b", "c", "total"]}},
-        "profiles": {"first": {"allow": {"groups": group}}},
-    }), encoding="utf-8")
-    procs = []
-    try:
-        original = lane.start(lane.args("run"))
-        procs.append(original)
-        [held] = lane.wait_entered(1, procs)
-        before = lane.attempts()
-        # Add a profile only by group selection. No route, pool or task list.
-        lane.placement.write_text(json.dumps({
-            "expected_revision": 1,
-            "groups": {"batch": {"tasks": ["a", "b", "c", "total"]}},
-            "profiles": {"first": {"allow": {"groups": group}},
-                         "second": {"allow": {"groups": group}}},
-        }), encoding="utf-8")
-        replacement = lane.start(lane.args("resume"))
-        procs.append(replacement)
-        lane.wait_entered(3, procs)
-        live = lane.attempts()
-        slots = {}
-        for task, (worker, _, _, revision) in live.items():
-            slots[task] = (lane.workers()[worker], revision)
-        require(live[held] == before[held] and slots[held] == ("first", 1),
-                f"the admitted task changed when the profile was added: {live}")
-        new = {slot for task, slot in slots.items() if task != held}
-        require(new == {("first", 2), ("second", 2)},
-                f"the new group profile did not claim queued work under revision 2: {slots}")
-        lane.release("a", "b", "c")
-        # The original runner completes its admitted task, then has no
-        # accepted worker left and exits incomplete.
-        lane.wait_entered(4, [replacement])
-        lane.release("total")
-        first = lane.finish("original configured run", original, codes=(1,))
-        final = lane.finish("replacement", replacement)
-    finally:
-        lane.cleanup(procs)
-    require(final.pop("placement_revision", 2) == 2
-            and statuses(final) == dict.fromkeys(("a", "b", "c", "total"), "succeeded")
-            and final["tasks"]["total"]["value"] == 42,
-            f"wrong configured outcome: {final}")
-    require(first.get("placement_revision") == 2 and statuses(first)[held] == "succeeded"
-            and statuses(first)["total"] == "pending",
-            f"the original runner did not stop after its admitted task: {first}")
-    settled = lane.attempts()
-    require(settled[held][:2] == before[held][:2] and settled[held][3] == 1
-            and all(epoch == 1 for _, epoch, _, _ in settled.values()),
-            f"a body was repeated or the original fence changed: {settled}")
-    require(lane.entered() == {"a", "b", "c", "total"}, "a body did not run exactly once")
-    print(f"Configured shared group profile: {held} completed on its revision-1 fence; the "
-          "added profile 'second' claimed queued group work under revision 2 without a route")
-
-
-LANES = {"scalar": check_scalar, "json": check_json, "named": check_named,
-         "group-profile": check_group_profile}
+LANES = {"scalar": check_scalar, "json": check_json, "named": check_named}
 
 
 def main():

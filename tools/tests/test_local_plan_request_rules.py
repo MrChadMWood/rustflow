@@ -70,19 +70,13 @@ def _cases():
         for command in ("run", "resume"):
             for postgres in (False, True):
                 for storage in ({}, {"artifact_root": ROOT}, {"object_store": STORE}):
-                    for placed in (False, True):
-                        for attempts in (None, 1):
-                            kwargs = {"command": command, "postgres": postgres, **storage}
-                            if placed:
-                                kwargs["placement"] = {
-                                    "profiles": {"local": {}},
-                                    **({"expected_revision": 1} if command == "resume" else {}),
-                                }
-                            if attempts is not None:
-                                kwargs["max_attempts"] = attempts
-                            if config:
-                                kwargs["config"] = SNAPSHOT
-                            yield name, "_run_request", kwargs
+                    for attempts in (None, 1):
+                        kwargs = {"command": command, "postgres": postgres, **storage}
+                        if attempts is not None:
+                            kwargs["max_attempts"] = attempts
+                        if config:
+                            kwargs["config"] = SNAPSHOT
+                        yield name, "_run_request", kwargs
             for extra in ({"workers": 2}, {"expected_incarnation": INCARNATION}):
                 for storage in ({}, {"artifact_root": ROOT}):
                     for postgres in (False, True):
@@ -172,7 +166,7 @@ class PlanRequestRules(unittest.TestCase):
 
     def test_sdk_argument_refusals_were_legacy_refusals(self):
         entries = self.corpus["entries"]
-        self.assertGreater(len(entries), 1000)
+        self.assertGreater(len(entries), 900)
         for entry in entries:
             if entry["sdk"] == "refused":
                 self.assertEqual(entry["legacy"], "refused", entry)

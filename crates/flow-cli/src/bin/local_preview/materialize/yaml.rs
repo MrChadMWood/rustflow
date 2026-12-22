@@ -36,9 +36,7 @@ pub(super) fn publication(raw: &[u8], plan: &Plan) -> Result<PreviewMaterializat
     let expected = json!({"version":1,"source":plan.source,"artifacts":true,"tasks":[
         {"name":authored.task,"inputs":{},"assets":[authored.asset]}
     ]});
-    if plan.placement.is_some()
-        || serde_json::to_value(plan).map_err(|_| Error::Contract)? != expected
-    {
+    if serde_json::to_value(plan).map_err(|_| Error::Contract)? != expected {
         return Err(Error::Contract);
     }
 

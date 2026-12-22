@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installe
 from local_preview import command
 from ordinary_capture_declaration import SCHEMA, STREAM
 from ordinary_capture_link import journey
-from ordinary_placed_json_recovery import mutate_copy
+from recovery_support import mutate_copy
 
 EDGES = [
     dict(consumer="consume", input="rows", upstream="captured", upstream_scope="retained-parent"),

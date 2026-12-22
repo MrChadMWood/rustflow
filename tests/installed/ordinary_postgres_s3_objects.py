@@ -3,20 +3,16 @@
 Two separately provisioned runner directories (each with its own virtual
 environment, interpreter, store configuration copy and working directory)
 share one disposable PostgreSQL 16 database and one disposable MinIO bucket
-with versioning enabled. Runner A's worker produces built-in JSON, trusted
-pickle and pinned custom codec objects; runner B's separately installed worker
-consumes them after an exact placement replacement; runner A's slot, which
-withholds the pickle decoder, is explained and excluded from the consumer
-while the producers proceed on it. No local artifact root
-exists anywhere: each accepted reference names an exact provider version, and
-every read verifies that version, length and digest.
+with versioning enabled. No local artifact root exists anywhere: each accepted
+reference names an exact provider version, and every read verifies that
+version, length and digest.
 
 Faults fail closed with precise codes and no acceptance: an unversioned bucket,
-an unreadable, denied or unreachable store, a lost version, a substituted
-version and corrupt bytes (read back by acceptance or by a later runner's
+an unreadable, denied or unreachable store, a substituted version and corrupt
+bytes (read back by acceptance or by a later runner's
 resume preflight), and a refused upload.
 
-An unplaced object graph on the same store pins all_done joins, past and
+An object graph on the same store pins all_done joins, past and
 future cutoffs and a classified retry: bounded runs on runner A and a resume on
 runner B finish it; the retried producer's accepted reference pins the version
 its third attempt uploaded, an upload whose acceptance read fails is never
@@ -36,62 +32,15 @@ from pathlib import Path
 from time import time_ns
 
 from local_preview import ROOT, require
-from ordinary_object_capabilities import codec_origin
 from minio_fixture import MINIO_IMAGE, FaultProxy, Minio, store_config
 from ordinary_objects import (
-    CUSTOM, CUSTOM_CONSUME, CUSTOM_PRODUCE, JSON_CONSUME, JSON_PRODUCE, PAYLOAD, PICKLE_CONSUME,
-    PICKLE_PRODUCE, PIP, PROJECT, CODEC, MODEL, fixture_wheel,
+    PAYLOAD, PIP, CODEC, MODEL, fixture_wheel,
 )
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE, expected_postgres_major
 
 BUCKET = "rf-objects"
 PLAIN = "rf-unversioned"
-ACCESS = "artifact:managed"
-CUSTOM_DECODER = f"decoder:custom.{CUSTOM['module']}-v{CUSTOM['version']}"
-
-DAG = f"""\
-from pathlib import Path
-
-from flow_sdk.local import task
-
-
-def record(name):
-    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
-        effect.write(name + "\\n")
-
-
-@task(output_codec="json")
-def make_json():
-    record("make_json")
-    payload = Path("input.txt").read_text(encoding="utf-8")
-{JSON_PRODUCE}
-
-
-@task(output_codec="pickle")
-def make_pickle():
-    record("make_pickle")
-    payload = "original"
-{PICKLE_PRODUCE}
-
-
-@task(output_codec={CUSTOM!r})
-def make_custom():
-    record("make_custom")
-    payload = "original"
-{CUSTOM_PRODUCE}
-
-
-@task(inputs={{"value": "make_json", "pickled": "make_pickle", "custom": "make_custom"}})
-def consume(value, pickled, custom):
-    record("consume")
-{JSON_CONSUME}
-    value = pickled
-{PICKLE_CONSUME}
-    value = custom
-{CUSTOM_CONSUME}
-    return 42
-"""
 
 SIMPLE = """\
 from pathlib import Path
@@ -143,13 +92,13 @@ class Host:
         env["PATH"] = os.pathsep.join((str(self.flow.parent), os.defpath))
         return env
 
-    def args(self, action, case, policy=None, extra=()):
-        args = [self.flow, action, case.source, "--postgres", "--object-store", self.config]
-        return args + (["--placement", policy] if policy is not None else []) + list(extra)
+    def args(self, action, case, extra=()):
+        return [self.flow, action, case.source, "--postgres", "--object-store", self.config,
+                *extra]
 
-    def invoke(self, label, action, case, policy=None, *, code=0, error=None, extra=()):
+    def invoke(self, label, action, case, *, code=0, error=None, extra=()):
         out = self.journey.command(
-            f"{self.name}: {label}", self.args(action, case, policy, extra), cwd=case.cwd(self),
+            f"{self.name}: {label}", self.args(action, case, extra), cwd=case.cwd(self),
             env=self.env(case.db), code=code, error=error, timeout=180,
         )
         if code == 2:
@@ -224,204 +173,6 @@ def check_s3_object(row, codec, minio):
     return key, ref["version_id"]
 
 
-def no_local_blobs(*roots):
-    for root in roots:
-        for path in Path(root).rglob("blob-*"):
-            raise AssertionError(f"managed object bytes were written locally: {path}")
-
-
-def check_configuration_refusals(journey, a, minio, proxy, case, policy):
-    """Every configuration fault refuses before any state is written."""
-    good = (proxy.endpoint, BUCKET, minio.user, minio.password)
-    faults = [
-        ("unversioned bucket", (proxy.endpoint, PLAIN, minio.user, minio.password), {},
-         "ARTIFACT_STORE_UNVERSIONED"),
-        ("wrong secret", (proxy.endpoint, BUCKET, minio.user, "RF_WRONG_" + "0" * 24), {},
-         "ARTIFACT_STORE_DENIED"),
-        ("missing bucket", (proxy.endpoint, "rf-absent", minio.user, minio.password), {},
-         "ARTIFACT_STORE_"),
-        ("unknown field", good, {"session_token": "x"}, "ARTIFACT_STORE_CONFIG"),
-        ("readable by others", good, {"mode": 0o644}, "ARTIFACT_STORE_CONFIG"),
-    ]
-    for label, values, extra, code in faults:
-        a.configure(*values, **extra)
-        a.invoke(label, "run", case, policy, code=2, error=code)
-        require(case.fresh(), f"{label}: refusal wrote native state")
-    a.configure(*good)
-    proxy.mode = "down"
-    a.invoke("unreachable store", "run", case, policy, code=2, error="ARTIFACT_STORE_UNAVAILABLE")
-    proxy.mode = "pass"
-    require(case.fresh(), "unreachable store wrote native state")
-    # The configuration is a file path, never a value on argv; artifact_root
-    # and SQLite cannot be combined with it.
-    journey.command("object store with artifact root",
-                    [*a.args("run", case, policy), "--artifact-root", a.root],
-                    cwd=case.cwd(a), env=a.env(case.db), code=2)
-    journey.command("object store without PostgreSQL",
-                    [a.flow, "run", case.source, "--db", a.root / "x.db", "--object-store", a.config,
-                     "--placement", policy],
-                    cwd=case.cwd(a), env=a.env(case.db), code=2)
-    require(case.fresh() and not (a.root / "x.db").exists(), "usage refusal wrote state")
-
-
-def check_exchange(journey, a, b, minio, proxy, origin):
-    """Runner A produces, separately provisioned runner B consumes via S3."""
-    case = Case(journey, "s3_exchange", DAG)
-    policy_a = a.root / "placement.json"
-    # Slot a withholds the pickle decoder: the consumer is explained and
-    # excluded there while the unrelated producers proceed on it.
-    policy_a.write_text(json.dumps({
-        "retain_offline": True,
-        "profiles": {
-            "a": {"python": str(a.python),
-                  "object_access": [ACCESS, "decoder:json-v1", CUSTOM_DECODER,
-                                    f"project:{origin}"]},
-            "b": {"online": False},
-        },
-    }), encoding="utf-8")
-    check_configuration_refusals(journey, a, minio, proxy, case, policy_a)
-    first = a.invoke("producers on runner A", "run", case, policy_a, code=1)
-    require(first["tasks"]["consume"] == {"status": "pending"}, f"consumer ran on A: {first}")
-    objects = {
-        "make_json": check_s3_object(first["tasks"]["make_json"],
-                                     {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024},
-                                     minio),
-        "make_pickle": check_s3_object(first["tasks"]["make_pickle"],
-                                       {"id": "pickle", "version": 1, "max_bytes": 16 * 1024 * 1024},
-                                       minio),
-        "make_custom": check_s3_object(first["tasks"]["make_custom"], CUSTOM, minio),
-    }
-    require(sorted(minio.versions(BUCKET, "rustflow/")) ==
-            sorted((key, version, True) for key, version in objects.values()),
-            f"bucket holds versions other than the three accepted objects: "
-            f"{minio.versions(BUCKET, 'rustflow/')} {objects}")
-    require(case.accepted() == ["make_custom", "make_json", "make_pickle"], "unexpected acceptance")
-    no_local_blobs(a.root, b.root)
-    discovery = json.loads(journey.command(
-        "discover consumer placement", [a.flow, "discover-placement", "consume", "--postgres"],
-        cwd=case.cwd(a), env=a.env(case.db)))
-    require(discovery["attempts"] == [] and discovery["offline_profiles"]
-            == [{"worker_slot": "b", "compatible": True, "reasons": []}],
-            f"consumer discovery did not separate denial from offline capacity: {discovery}")
-    [worker] = [w["worker_incarnation"] for w in discovery["current_workers"]
-                if w["worker_slot"] == "a"]
-    invocation = discovery["invocation"]
-    explained = json.loads(journey.command(
-        "explain consumer denial on slot a",
-        [a.flow, "inspect-placement", invocation["run"], invocation["revision"], "consume", worker,
-         "--postgres"], cwd=case.cwd(a), env=a.env(case.db)))["policy"]
-    require(explained == {"status": "denied", "code": "incompatible", "reasons": [
-        {"code": "missing_capability", "capability": "decoder:pickle-v1"}]},
-        f"slot a did not explain its missing decoder: {explained}")
-    before = case.state()
-
-    # Runner B has its own venv, interpreter, cwd and configuration copy; A's
-    # working directory is removed so no local file can satisfy an input.
-    shutil.rmtree(a.cwd / case.db)
-    b.configure(proxy.endpoint, BUCKET, minio.user, minio.password)
-    policy_b = b.root / "placement.json"
-    replacement = {
-        "expected_revision": 1,
-        "profiles": {
-            "a": {"online": False},
-            "b": {"python": str(b.python)},
-        },
-    }
-    policy_b.write_text(json.dumps(replacement), encoding="utf-8")
-    for mode, code in (("corrupt-get", "ARTIFACT_DIGEST_MISMATCH"),
-                       ("version-get", "ARTIFACT_OBJECT_MISMATCH")):
-        proxy.mode = mode
-        b.invoke(f"resume preflight refuses {mode}", "resume", case, policy_b, code=2, error=code)
-        require(case.state() == before, f"{mode}: refusal changed native state")
-    proxy.mode = "pass"
-    minio.stop()
-    b.invoke("resume refuses an unreachable store", "resume", case, policy_b, code=2,
-             error="ARTIFACT_STORE_UNAVAILABLE")
-    minio.start()
-    proxy.retarget(minio.endpoint)
-    require(case.state() == before, "unreachable store changed native state")
-
-    # The run's object plan records S3 storage: a local root cannot adopt it.
-    local = b.root / "cas"
-    local.mkdir(mode=0o700)
-    journey.command("resume with a local root refuses", [
-        b.flow, "resume", case.source, "--postgres", "--artifact-root", local,
-        "--placement", policy_b,
-    ], cwd=case.cwd(b), env=b.env(case.db), code=2)
-    require(case.state() == before and not list(local.iterdir()),
-            "local root adopted an S3 object plan")
-
-    reads = dict(proxy.counts)
-    finished = b.invoke("separately provisioned runner B consumes", "resume", case, policy_b)
-    require(finished["tasks"]["consume"]["status"] == "succeeded"
-            and finished["tasks"]["consume"]["value"] == 42, f"consumer failed: {finished}")
-    for task in objects:
-        require(finished["tasks"][task] == first["tasks"][task], "resume changed an accepted object")
-    require(proxy.counts.get(("GET", True), 0) > reads.get(("GET", True), 0),
-            "consumer inputs were not read from exact bucket versions")
-    workers = journey.sql(case.db, """
-        SELECT string_agg(a.task || '=' || w.logical_id, ',' ORDER BY a.task)
-        FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
-    """).strip()
-    require(workers == "consume=b,make_custom=a,make_json=a,make_pickle=a",
-            f"unexpected worker assignment: {workers}")
-    effects = b.cwd / case.db
-    require((effects / "consume.effect").read_text() == "consume\n"
-            and not (effects / "make_json.effect").exists(),
-            "runner B reran a producer or consumed more than once")
-    no_local_blobs(a.root, b.root)
-    check_passive_without_packages(journey, b, proxy, case, finished)
-    return origin
-
-
-SDK_INSPECT = ("import json; from flow_sdk.local import inspect; "
-               "print(json.dumps(inspect(postgres=True)))")
-
-
-def check_passive_without_packages(journey, host, proxy, case, expected):
-    """Source-free PostgreSQL inspection never imports, decodes or reads the store.
-
-    The codec/model package is removed from the inspecting venv, the DAG
-    source is withheld and the object store relay refuses every request.
-    """
-    cwd = case.cwd(host)
-    probes = {path.name: path.read_bytes() for path in cwd.glob("*.probe")}
-    require(probes.get("decode.probe") == b"hit\n",
-            "the consumer did not decode the custom object exactly once")
-    before, counts = case.state(), dict(proxy.counts)
-    purelib = Path(journey.command("locate the fixture package", [
-        host.python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
-    ], env=host.env(case.db)).strip())
-    package = purelib / PROJECT
-    offline = package.with_name(PROJECT + ".offline")
-    hidden = case.source.with_name(case.source.name + ".offline")
-    journey.command("the fixture package is importable before removal", [
-        host.python, "-I", "-c", f"import {PROJECT}",
-    ], cwd=host.root, env=host.env(case.db))
-    package.rename(offline)
-    case.source.rename(hidden)
-    proxy.mode = "down"
-    try:
-        journey.command("the fixture package is no longer importable", [
-            host.python, "-I", "-c", f"import {PROJECT}",
-        ], cwd=host.root, env=host.env(case.db), code=1)
-        for label, argv in (
-            ("CLI inspect without package, source or store", [host.flow, "inspect", "--postgres"]),
-            ("SDK inspect without package, source or store", [host.python, "-I", "-c", SDK_INSPECT]),
-        ):
-            report = json.loads(journey.command(f"{host.name}: {label}", argv, cwd=cwd,
-                                                env=host.env(case.db)))
-            require(report == expected, f"{label} changed the report: {report} != {expected}")
-    finally:
-        proxy.mode = "pass"
-        hidden.rename(case.source)
-        offline.rename(package)
-    require(case.state() == before, "passive PostgreSQL inspection changed native state")
-    require(dict(proxy.counts) == counts, "passive inspection contacted the object store")
-    require({path.name: path.read_bytes() for path in cwd.glob("*.probe")} == probes,
-            "passive inspection imported the model/codec or decoded an object")
-
-
 def check_faults(journey, a, minio, proxy):
     """Acceptance never trusts an unverified upload; lost versions refuse resume."""
     simple = Case(journey, "s3_faults", SIMPLE)
@@ -444,32 +195,6 @@ def check_faults(journey, a, minio, proxy):
         journey.sql("postgres", "CREATE DATABASE s3_faults")
     proxy.mode = "pass"
 
-    # A lost exact version is never replaced by the latest object with the
-    # same key: resume refuses before any attempt.
-    lost = Case(journey, "s3_lost", SIMPLE)
-    policy = a.root / "lost.json"
-    policy.write_text(json.dumps({
-        "retain_offline": True,
-        "requires": {"consume": ["reader"]},
-        "profiles": {"a": {}, "r": {"online": False, "capabilities": ["reader"]}},
-    }), encoding="utf-8")
-    first = a.invoke("producer before loss", "run", lost, policy, code=1)
-    key, version = check_s3_object(
-        first["tasks"]["make_json"], {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024},
-        minio)
-    minio.delete_version(BUCKET, key, version)
-    # Same key, different version, identical bytes: still refused.
-    _, _, _ = minio.request("PUT", f"/{BUCKET}/{key}",
-                            json.dumps({"seed": "seed" * 1024}, separators=(",", ":")).encode())
-    before = lost.state()
-    policy.write_text(json.dumps({
-        "expected_revision": 1,
-        "requires": {"consume": ["reader"]},
-        "profiles": {"a": {"online": False}, "r": {"capabilities": ["reader"]}},
-    }), encoding="utf-8")
-    a.invoke("lost version refuses resume", "resume", lost, policy, code=2,
-             error="ARTIFACT_UNAVAILABLE")
-    require(lost.state() == before, "lost version changed native state")
     return results
 
 
@@ -664,10 +389,6 @@ def main():
             minio.make_bucket(PLAIN, versioned=False)
             proxy = FaultProxy(minio.endpoint)
             try:
-                origin = codec_origin(a.python, a.root, a.env("postgres"))
-                require(origin == codec_origin(b.python, b.root, b.env("postgres")),
-                        "separately installed custom codec projects differ")
-                check_exchange(journey, a, b, minio, proxy, origin)
                 check_faults(journey, a, minio, proxy)
                 check_schedule(journey, a, b, minio, proxy)
             finally:

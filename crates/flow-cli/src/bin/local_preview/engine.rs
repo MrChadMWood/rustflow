@@ -85,7 +85,7 @@ pub struct Storage {
 /// no facet; it is a parameter because later stages add backend facets.
 pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Facet> {
     let any = |f: fn(&wire::Task) -> bool| plan.tasks.iter().any(f);
-    let checks: [(bool, Facet); 22] = [
+    let checks: [(bool, Facet); 21] = [
         (storage.artifact_root, facet("artifact_root", 3)),
         (storage.object_store, facet("object_store", 3)),
         (plan.artifacts, facet("artifacts", 3)),
@@ -103,7 +103,6 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool, storage: Storage) -> Vec<Face
             }),
             facet("repeated_input_binding", 3),
         ),
-        (plan.placement.is_some(), facet("placement", 4)),
         (plan.has_deferral(), facet("deferral", 5)),
         (plan.has_once(), facet("once", 5)),
         (
@@ -662,15 +661,16 @@ pub fn open_postgres(
     create: bool,
 ) -> Result<flow_store_postgres::v2::PostgresStore> {
     use flow_store_postgres::v2::PostgresStore;
-    match PostgresStore::open(endpoint.connect(false)?, SCHEMA) {
+    match PostgresStore::open(endpoint.connect_engine(false)?, SCHEMA) {
         Err(StoreError::Format { found })
             if create && found.starts_with("no execution deployment") =>
         {
-            match PostgresStore::initialize(endpoint.connect(false)?, SCHEMA, NAMESPACE) {
+            match PostgresStore::initialize(endpoint.connect_engine(false)?, SCHEMA, NAMESPACE) {
                 Ok(store) => Ok(store),
                 // A concurrent first run created it: open what it created.
                 Err(StoreError::Conflict(_)) => {
-                    PostgresStore::open(endpoint.connect(false)?, SCHEMA).map_err(store_error)
+                    PostgresStore::open(endpoint.connect_engine(false)?, SCHEMA)
+                        .map_err(store_error)
                 }
                 Err(error) => Err(store_error(error)),
             }
@@ -804,7 +804,7 @@ fn holds_runs(args: &[OsString]) -> Result<bool> {
                     .is_some_and(|runs| !runs.is_empty()))
         }
         [flag] if flag == "--postgres" => {
-            let client = SocketEndpoint::from_env()?.connect(false)?;
+            let client = SocketEndpoint::from_env()?.connect_engine(false)?;
             Ok(flow_store_postgres::v2::PostgresStore::open(client, SCHEMA)
                 .ok()
                 .and_then(|store| Engine::open(store).ok())
@@ -883,7 +883,7 @@ pub fn refuse_engine_store(args: &[OsString]) -> Result<()> {
         let Ok(endpoint) = SocketEndpoint::from_env() else {
             return Ok(());
         };
-        let Ok(mut client) = endpoint.connect(false) else {
+        let Ok(mut client) = endpoint.connect_engine(false) else {
             return Ok(());
         };
         let schemas = client

@@ -269,7 +269,7 @@ pub(super) fn records_in(
     rows.iter().map(record).collect()
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 fn selected(runs: &[(&str, &str)]) -> Result<(Vec<String>, Vec<String>), Error> {
     validate(
         !runs.is_empty()
@@ -284,7 +284,7 @@ fn selected(runs: &[(&str, &str)]) -> Result<(Vec<String>, Vec<String>), Error> 
         .unzip())
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 /// Whether the selected runs still need supervision: an active dispatch, or
 /// a queued invocation in an admissible run whose predecessors succeeded.
 pub(super) fn has_work_in(
@@ -319,7 +319,7 @@ pub(super) fn has_work_in(
         .try_get(0)?)
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 /// Read every task of the selected runs (each at most 64 tasks).
 pub(super) fn snapshot_in(
     tx: &mut impl TransactionSql,

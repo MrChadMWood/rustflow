@@ -40,7 +40,6 @@ fn build_pin(plan: &Plan, origin: &RegisteredPortOrigin) -> Result<ExecutableOri
     let entry = entry_for(&graph, origin.port().owner().task_path())?;
     if graph.entries.len() != 1
         || plan.artifacts
-        || plan.placement.is_some()
         || plan.repair_source.is_some()
         || entry.task.retry.is_some()
         || entry.task.deadline_at_ms.is_some()
@@ -157,7 +156,6 @@ pub(super) fn build_named_origin<'a>(
     if plan.tasks.len() != 2
         || edge.producer == edge.consumer
         || plan.artifacts
-        || plan.placement.is_some()
         || plan.repair_source.is_some()
         || plan.requested_asset.is_some()
         || plan.requested_assets.is_some()

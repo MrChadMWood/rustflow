@@ -618,7 +618,6 @@ def check_journey(root, flow, python, env, pg=None):
         [*empty_cli(source, db), "--asset", ASSET],
         [*empty_cli(source, db), "--asset", ASSET, "--asset", "namespace:other"],
         [*empty_cli(source, db), "--dry-run", "--asset", ASSET],
-        [*empty_cli(source, db), "--placement", cwd / "placement.json"],
         [*empty_cli(source, db), "--workers", "2"],
         [*sdk, "materialize", source, mixed_db, '{"postgres":true}'],
         [

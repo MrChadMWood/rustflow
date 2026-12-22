@@ -169,9 +169,6 @@ class ObjectTests(unittest.TestCase):
                 lambda: local.resume(self.source, self.db),
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
-                lambda: local.run(self.source, self.db, placement={}),
-                lambda: local.run(self.source, postgres=True, artifact_root=self.root, max_attempts=1, placement={"profiles": {"local": {}}}),
-                lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, placement={"profiles": {"local": {}}}),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=True),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=2),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, workers=2),
@@ -206,8 +203,6 @@ class ObjectTests(unittest.TestCase):
                     with self.subTest(option=option), self.assertRaises(AssertionError):
                         launch()
                 for refused in (
-                    lambda: local.run(self.source, self.db, artifact_root=self.root,
-                                      placement={"profiles": {"local": {}}}),
                     lambda: local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root),
                 ):
                     with self.subTest(option=option), self.assertRaises(ValueError):
@@ -217,12 +212,6 @@ class ObjectTests(unittest.TestCase):
                 # Unconfigured PostgreSQL passes the SDK scope gate for pickle, as SQLite does.
                 with self.assertRaises(AssertionError):
                     launch(self.source, postgres=True, artifact_root=self.root)
-                # Configured PostgreSQL placement passes the SDK scope gate for pickle.
-                with self.assertRaises(AssertionError):
-                    launch(self.source, postgres=True, artifact_root=self.root, placement={
-                        "profiles": {"local": {}},
-                        **({"expected_revision": 1} if launch is local.resume else {}),
-                    })
             assert_refused(
                 self, ["LINKED_OBJECTS_REQUEST_SCOPE"], local.resume_linked, self.source, postgres=True, artifact_root=self.root,
             )
@@ -282,19 +271,14 @@ class ObjectTests(unittest.TestCase):
                 self.assertEqual(args[budget + 1], "1")
                 self.assertEqual(args[:budget] + args[budget + 2:], unbounded_args)
                 self.assertEqual(frame, unbounded_plan)
-                configured = {"profiles": {"local": {}}}
-                if command == "resume":
-                    configured["expected_revision"] = 1
-                for placement, workers in ((None, 2), (configured, 1)):
-                    args, frame = local._run_request(
-                        self.source, None, workers, postgres=True, artifact_root=self.root,
-                        command=command, placement=placement,
-                    )
-                    self.assertEqual(args[:4], [command, "--postgres", "--artifact-root", str(self.root)])
-                    plan = json.loads(frame)
-                    self.assertEqual(plan["tasks"][0]["output_codec"], _JSON)
-                    self.assertIs(plan["artifacts"], True)
-                    self.assertEqual(plan.get("placement"), placement)
+                args, frame = local._run_request(
+                    self.source, None, 2, postgres=True, artifact_root=self.root, command=command,
+                )
+                self.assertEqual(args[:4], [command, "--postgres", "--artifact-root", str(self.root)])
+                plan = json.loads(frame)
+                self.assertEqual(plan["tasks"][0]["output_codec"], _JSON)
+                self.assertIs(plan["artifacts"], True)
+                self.assertNotIn("placement", plan)
         opts = {"command": "resume", "artifact_root": self.root}
         for maximum in (None, 1):
             args, frame = local._run_request(self.source, self.db, 1, max_attempts=maximum, **opts)
@@ -385,14 +369,14 @@ def join():
         # report: all-S3 or all-local objects; never mixed, never on SQLite.
         def row(ref):
             return {"status": "succeeded", "worker": "local:1",
-                    "object": {"artifact": ref, "codec": {**_JSON, "id": "pickle"}}}
+                    "object": {"artifact": ref, "codec": _JSON}}
         for refs, postgres, accepted in (
             ((s3_ref, s3_ref), True, True), ((local_ref, local_ref), True, True),
             ((s3_ref, local_ref), True, False), ((s3_ref,), False, False),
         ):
             tasks = {f"t{index}": row(ref) for index, ref in enumerate(refs)}
             native = SimpleNamespace(returncode=0, stdout=local._encode(
-                {"version": 1, "tasks": tasks, "placement_revision": 2}))
+                {"version": 1, "tasks": tasks}))
             with self.subTest(refs=refs, postgres=postgres), \
                     patch.object(local, "_native", return_value=native):
                 if accepted:
@@ -753,8 +737,7 @@ def echo(obj):
         def report(item, **fields):
             data = {"version": 1, "tasks": {"root": item}, **fields}
             return local._report(SimpleNamespace(returncode=0, stdout=local._encode(data)),
-                                 running=False, allow_objects=True, allow_artifacts=True,
-                                 allow_placement=True)
+                                 running=False, allow_objects=True, allow_artifacts=True)
 
         self.assertEqual(report(row)["tasks"]["root"], row)
         for stage in ("input_read", "decode", "encode", "size_limit", "output_write"):
@@ -770,33 +753,23 @@ def echo(obj):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(local.LocalCommandError):
                 report(invalid)
-        self.assertEqual(report(row, placement_revision=1)["tasks"]["root"], row)
-        pickle_row = {**row, "object": {**obj, "codec": {**_JSON, "id": "pickle"}}}
-        self.assertEqual(report(pickle_row, placement_revision=1)["tasks"]["root"], pickle_row)
-        custom_row = {**row, "object": {**obj, "codec": {**_JSON, "id": "custom", "module": "example.codec"}}}
-        self.assertEqual(report(custom_row, placement_revision=1)["tasks"]["root"], custom_row)
-        for unsupported in (
-            {**row, "object": {**obj, "codec": {**_JSON, "id": "custom"}}},
-            {"status": "succeeded", "worker": "local:1", "artifact": {**artifact, "byte_count": "8"}},
-        ):
-            with self.assertRaises(local.LocalCommandError):
-                report(unsupported, placement_revision=1)
+        # The deleted placement route's report field is now refused.
+        with self.assertRaises(local.LocalCommandError):
+            report(row, placement_revision=1)
+        with self.assertRaises(local.LocalCommandError):
+            report({**row, "object": {**obj, "codec": {**_JSON, "id": "custom"}}})
         for codec in (_JSON, {**_JSON, "id": "pickle"},
                       {**_JSON, "id": "custom", "module": "example.codec"}):
             item = {**row, "object": {**obj, "codec": codec}}
-            for fields in ({}, {"placement_revision": 1}):
-                native = SimpleNamespace(
-                    returncode=0, stdout=local._encode({"version": 1, "tasks": {"root": item}, **fields}),
-                )
-                with patch.object(local, "_native", return_value=native):
-                    if codec == _JSON:
-                        self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], row)
-                    elif fields:
-                        # Configured PostgreSQL placement accepts trusted pickle and custom objects.
-                        self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], item)
-                    else:
-                        with self.assertRaises(local.LocalCommandError):
-                            local.inspect(postgres=True)
+            native = SimpleNamespace(
+                returncode=0, stdout=local._encode({"version": 1, "tasks": {"root": item}}),
+            )
+            with patch.object(local, "_native", return_value=native):
+                if codec == _JSON:
+                    self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], row)
+                else:
+                    with self.assertRaises(local.LocalCommandError):
+                        local.inspect(postgres=True)
 
     def test_restore_report_accepts_only_supported_builtin_codecs_for_backend(self):
         artifact = {

@@ -4,9 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-from select import select
 import shutil
-import subprocess
 from time import monotonic, sleep, time_ns
 import tempfile
 
@@ -22,10 +20,6 @@ CHECKPOINT_HEX = b'{"cursor":7}'.hex()
 # budget: lease/7, 5 s for the 35 s lease (lease.rs `exchange_budget`). The
 # writer then reads its exact deferral back and the run ends shortly after.
 EXCHANGE_BUDGET_S = 5
-# The placed journey's early replacement must resume before the checkpoint is
-# due. Its original 6 s delay assumed lost-ACK detection within the former
-# 0.9 s budget; keep that margin on top of the lease-derived budget.
-PLACED_DELAY_MS = 6000 + EXCHANGE_BUDGET_S * 1000
 SOURCE = """
 from pathlib import Path
 from time import monotonic, sleep
@@ -77,12 +71,11 @@ def wait_for(timestamp):
 
 class Case:
     def __init__(self, pg, db, *, delay=3000, budget=14000, continuation="pass",
-                 placed=False, yaml=False, option=""):
+                 yaml=False, option=""):
         self.pg, self.db = pg, db
         self.cwd = pg.root / db
         self.cwd.mkdir()
         self.source = self.cwd / "dag.py"
-        self.placement = self.cwd / "placement.json" if placed else None
         self.manifest = self.cwd / "dag.yaml" if yaml else None
         self.cutoff = None if budget is None else now_ms() + budget
         source = (
@@ -117,9 +110,8 @@ producers:
         self.env = pg.flow_env(db)
 
     def args(self, verb):
-        workers = ["--workers", "1"] if self.placement is None else ["--placement", self.placement]
         yaml = [] if self.manifest is None else ["--yaml", self.manifest]
-        return [self.pg.flow, verb, self.source, "--postgres", *workers, *yaml]
+        return [self.pg.flow, verb, self.source, "--postgres", "--workers", "1", *yaml]
 
     def refuse_retry(self):
         if self.manifest is None:
@@ -357,144 +349,6 @@ def check_reentry(pg):
     check_passive_copy(case, resumed)
 
 
-def race_placed_resume(case):
-    # Hold the first continuation inside the claim transaction until both
-    # independently attached workers are waiting on real PostgreSQL locks.
-    case.sql("""
-        CREATE FUNCTION flow_native_v1.wait_for_contender() RETURNS trigger
-        LANGUAGE plpgsql AS $$
-        BEGIN
-          PERFORM pg_advisory_xact_lock(69701);
-          RETURN NEW;
-        END $$;
-        CREATE TRIGGER wait_for_contender BEFORE INSERT ON flow_native_v1.attempt
-        FOR EACH ROW WHEN (NEW.task = 'poll' AND NEW.epoch = 2)
-        EXECUTE FUNCTION flow_native_v1.wait_for_contender()
-    """)
-    psql = [*case.pg.docker, "exec", "-i", case.pg.name, "psql", "-XAt", "-h",
-            "/run/rustflow", "-U", "postgres", "-d", case.db]
-    with subprocess.Popen(psql, env=case.pg.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lock:
-        try:
-            lock.stdin.write(b"SELECT 'locked' FROM pg_advisory_lock(69701);\n")
-            lock.stdin.flush()
-            assert select([lock.stdout], [], [], 5)[0] and lock.stdout.readline() == b"locked\n"
-            with subprocess.Popen(case.args("resume"), cwd=case.cwd, env=case.env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runner:
-                try:
-                    deadline = monotonic() + 4
-                    while int(case.sql("""
-                        SELECT count(*) FROM pg_stat_activity
-                        WHERE datname = current_database()
-                          AND application_name = 'rustflow-scalar-commands'
-                          AND wait_event_type = 'Lock'
-                          AND cardinality(pg_blocking_pids(pid)) > 0
-                    """)) != 2:
-                        assert runner.poll() is None and monotonic() < deadline, "no competing claim"
-                        sleep(0.01)
-                    lock.stdin.write(b"\\q\n")
-                    lock.stdin.flush()
-                    assert lock.wait(timeout=5) == 0
-                    stdout, stderr = runner.communicate(timeout=15)
-                    assert runner.returncode == 0 and not stderr, (stdout, stderr)
-                    return json.loads(stdout)
-                finally:
-                    if runner.poll() is None:
-                        runner.kill()
-        finally:
-            if lock.poll() is None:
-                lock.stdin.close()
-                lock.wait(timeout=5)
-
-
-def check_placed(pg, *, yaml=False):
-    case = Case(pg, "checkpoint_placed", delay=PLACED_DELAY_MS, budget=None, placed=True, yaml=yaml)
-
-    def place(*slots, expected=None):
-        policy = {"profiles": {name: {"capabilities": ["checkpoint"]} for name in slots},
-                  "requires": {"poll": ["checkpoint"]}}
-        if expected is not None:
-            policy["expected_revision"] = expected
-        case.placement.write_text(json.dumps(policy), encoding="utf-8")
-
-    def admissions():
-        return json.loads(case.sql("""
-            SELECT json_agg(json_build_array(a.epoch, a.placement_revision, w.logical_id)
-                            ORDER BY a.epoch)
-            FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
-            WHERE a.task='poll'
-        """))
-
-    place("original")
-    initial = lost_ack_run(case, 1)
-    evidence, writer = case.deferred()
-    assert initial["poll"] == {"status": "deferred", "eligible_at_ms": evidence[3]}
-    assert admissions() == [[1, 1, "original"]]
-    assert not case.sql("SELECT 1 FROM flow_native_v1.acceptance WHERE task='poll'")
-    require(evidence[3] - now_ms() >= 2000,
-            f"only {evidence[3] - now_ms()} ms remain before the checkpoint is due")
-
-    place("early", expected=1)
-    early = case.call("resume", 1)
-    assert early["poll"] == initial["poll"] and early["z_independent"]["value"] is False
-    assert case.checkpoint() == evidence and case.attempts() == [writer]
-    assert case.sql("SELECT revision FROM flow_native_v1.placement_head") == "2"
-    before = pg.snapshot(case.db)
-    case.call("resume", 2)  # policy acknowledgement crossed by the replacement
-    authored = case.source.read_text()
-    place("first", "second", expected=2)
-    case.refuse_retry()
-    if case.manifest is None:
-        case.source.write_text(authored.replace("@task(deferral=",
-                              f"@task(deadline_at_ms={now_ms() + 60_000}, deferral="))
-        case.call("resume", 2)
-    else:
-        manifest = case.manifest.read_text()
-        case.manifest.write_text(manifest.replace("    deferral:", "    deadline_at_ms: 1\n    deferral:"))
-        case.call("resume", 2)
-        case.manifest.write_text(manifest + "# crossed manifest\n")
-        case.call("resume", 2)
-        case.manifest.unlink()
-    case.source.write_text(authored + "\n# crossed source\n")
-    case.call("resume", 2)
-    case.source.unlink()
-    case.placement.unlink()
-    assert case.call("inspect") == early
-    revision = case.sql("SELECT revision FROM flow_native_v1.invocation WHERE task='poll'")
-    inspect = [pg.flow, "inspect-placement", "local-preview-v1", revision, "poll", writer[2], "--postgres"]
-    current = json.loads(pg.command("retired checkpoint worker", inspect, cwd=case.cwd, env=case.env))
-    admitted = json.loads(pg.command("original checkpoint policy", [*inspect, "--attempt-epoch", "1"],
-                                     cwd=case.cwd, env=case.env))
-    assert current["placement_revision"] == 2
-    assert current["policy"] == {"status": "denied", "code": "worker_not_accepted"}
-    assert admitted["placement_revision"] == 1 and admitted["policy"] == {"status": "compatible"}
-    assert pg.snapshot(case.db) == before, "refusal or passive read changed native authority"
-
-    case.source.write_text(authored)
-    if case.manifest is not None:
-        case.manifest.write_text(manifest)
-    place("first", "second", expected=2)
-    wait_for(evidence[3])
-    finished = race_placed_resume(case)
-    assert finished["placement_revision"] == 3
-    assert finished["tasks"]["poll"]["value"] == 42 and finished["tasks"]["dependent"]["value"] is None
-    assert finished["tasks"]["z_independent"]["value"] is False
-    first, successor = case.attempts()
-    assert first == writer and successor[1] == 2 and successor[2] != writer[2]
-    recorded = admissions()
-    assert recorded[0] == [1, 1, "original"]
-    assert recorded[1][:2] == [2, 3] and recorded[1][2] in ("first", "second")
-    assert case.checkpoint() == evidence
-    for task in ("first", "poll"):
-        assert (case.cwd / f"{task}.effect").read_bytes() == b"once\n"
-    assert case.sql("SELECT count(*) FROM flow_native_v1.acceptance WHERE task='poll'") == "1"
-    assert not case.sql("SELECT 1 FROM flow_native_v1.attempt WHERE retry_recorded_ms IS NOT NULL")
-    place("last", expected=3)
-    assert case.call("resume") == finished["tasks"]
-    assert case.attempts() == [first, successor] and case.checkpoint() == evidence
-    check_passive_copy(case, finished["tasks"])
-    print("placed checkpoint: exact lost ACK readback, early replacement, two competing claims, one continuation")
-
-
 def check_passive_copy(case, report):
     pg = case.pg
     target = f"{case.db}_copy"
@@ -519,7 +373,7 @@ def check_passive_copy(case, report):
     assert retained(case.db) == retained(target) == native
     assert sorted(pg.sql(target, "SELECT id FROM flow_native_v1.deployment_incarnation").split()) == sorted((old, fresh))
     case.call("resume", 2, env=pg.flow_env(target))
-    for path in (case.source, case.manifest, case.placement):
+    for path in (case.source, case.manifest):
         if path is not None:
             path.unlink()
     pg.sql("postgres", f"ALTER DATABASE {target} SET default_transaction_read_only = on")
@@ -562,7 +416,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default=POSTGRES_IMAGE)
-    parser.add_argument("--placed", action="store_true", help="run only the configured checkpoint journey")
     parser.add_argument("--yaml", action="store_true", help="use ordinary YAML authoring")
     parser.add_argument("--reentry", action="store_true",
                         help="run only the retry-safe checkpoint re-entry after worker loss")
@@ -577,8 +430,6 @@ def main():
         with pg.server(args.image) as version:
             if args.reentry:
                 check_reentry(pg)
-            elif args.placed:
-                check_placed(pg, yaml=args.yaml)
             else:
                 check_reopen(pg, yaml=args.yaml)
                 if not args.yaml:

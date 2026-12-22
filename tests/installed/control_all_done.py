@@ -636,15 +636,6 @@ def check_preflight(journey, site_packages):
             cfg["expected_revision"] = 1
         placement.write_text(json.dumps(cfg), encoding="utf-8")
         refuse(
-            f"configured placement {verb}",
-            DAG,
-            verb,
-            source,
-            *storage,
-            "--placement",
-            placement,
-        )
-        refuse(
             f"artifact-backed {verb}",
             DAG,
             verb,
@@ -653,9 +644,8 @@ def check_preflight(journey, site_packages):
             "--artifact-root",
             artifact_root,
         )
-        for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
-            refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
-                   "--postgres", option, value, env=pg)
+        refuse(f"PostgreSQL --artifact-root {verb}", DAG, verb, source,
+               "--postgres", "--artifact-root", artifact_root, env=pg)
     # Plain runs take the execution engine (stage 2): a join with retry is
     # admitted there, and a required data input from a predecessor the
     # tolerant rule lets fail is refused by decision D6 before any state.
@@ -724,7 +714,6 @@ def check_yaml_preflight(journey):
         if verb == "resume":
             cfg["expected_revision"] = 1
         placement.write_text(json.dumps(cfg), encoding="utf-8")
-        refuse(f"placement {verb}", verb, *storage, "--placement", placement, error=UNSUPPORTED)
         refuse(
             f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root,
             error="YAML_STORAGE_MISMATCH",

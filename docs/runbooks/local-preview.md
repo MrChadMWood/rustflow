@@ -55,7 +55,7 @@ of the same plan without rerunning the tasks that succeeded.
 | Page | What it covers |
 | --- | --- |
 | [Write and inspect Python tasks](local-python-tasks-details.md) | Declare tasks with `@task`, pass values and Python objects between them, and read attempt history. |
-| [Place tasks on local workers](local-placement.md) | Route tasks to local worker profiles with a placement file. |
+| [Run workers on a shared deployment](shared-deployments.md) | Submit runs to one PostgreSQL deployment and run them with `flow worker` on several nodes. |
 | [Materialize assets](local-materialize.md) | Store bounded bytes and materialize declared assets with `flow materialize`. |
 | [Record, restore and select assets](local-asset-records.md) | Record declared assets during a run, restore missing bytes and select declared keys. |
 | [Limits, environment and verification](local-limits.md) | What the local preview supports, which versions were tested, process and resource controls, and how to verify an installed wheel. |

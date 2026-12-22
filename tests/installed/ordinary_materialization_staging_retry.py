@@ -7,8 +7,6 @@ are read only as oracles.
 * transient: the first attempt's second CAS install fails; after the delay a
   new attempt and fence runs the producer again, renews beyond one 35-second
   lease and publishes the whole batch under the original reservation.
-* placed-transient: the same retry under a configured placement is claimed
-  again by the one admitted slot under placement revision 1.
 * persistent: both attempts fail to stage; the spent budget leaves the second
   attempt in flight with the staging diagnostic and no publication.
 * invalid: a definitive invalid bundle fails once without retry.
@@ -38,14 +36,13 @@ from ordinary_multi_materialization import (
     check_artifacts,
     check_report,
 )
-from ordinary_placed_materialization import POLICY, check_placement
 from ordinary_rerun import check_effects, install
 from postgres_preview import Journey
 
 DELAY_MS = 300
 LEASE_S = 35
 FIRST = min(PAYLOADS)
-MODES = ("transient", "placed-transient", "persistent", "invalid", "lease-loss")
+MODES = ("transient", "persistent", "invalid", "lease-loss")
 
 
 def native(db, pg):
@@ -136,26 +133,19 @@ def check_journey(root, flow, env, pg=None):
             db = "staging_retry_" + mode.replace("-", "_")
             pg.sql("postgres", f"CREATE DATABASE {db}")
         args = ["materialize", source, "--artifact-root", cas]
-        if mode == "placed-transient":
-            placement = cwd / "placement.json"
-            placement.write_text(json.dumps(POLICY), encoding="utf-8")
-            args += ["--placement", placement]
         workspace_blobs = lambda: sorted(  # noqa: E731
             path.name for path in cas.glob("*/blob-*") if path.is_file()
         )
 
-        if mode in ("transient", "placed-transient"):
+        if mode == "transient":
             started = time.monotonic()
             report = json.loads(invoke(mode, args, db, cwd))
             elapsed = time.monotonic() - started
-            incarnations = (
-                check_placement(report.pop("placement")) if mode != "transient" else None
-            )
             check_report(report, FIRST, "succeeded")
             check_artifacts(report["materializations"], cas)
             check_effects(cwd, {"producer": 2})
             require(
-                mode != "transient" or elapsed > LEASE_S,
+                elapsed > LEASE_S,
                 "the retried attempt did not outlive one lease",
             )
             attempts, audit, observed, reservations, receipts = native(db, pg)
@@ -164,12 +154,6 @@ def check_journey(root, flow, env, pg=None):
                 and attempts[0][1] != attempts[1][1]
                 and attempts[0][2] == attempts[1][2],
                 f"expected two attempts with new fences on one worker: {attempts}",
-            )
-            require(
-                [row[3] for row in attempts]
-                == ([1, 1] if incarnations else [None, None])
-                and (not incarnations or attempts[1][2] == incarnations["writer"]),
-                f"the retry left the admitted placement: {attempts}",
             )
             require(audit == [(1, DELAY_MS)], f"wrong retained retry audit: {audit}")
             require(pg or observed == [attempts[0][1]], "staging observation not retained")

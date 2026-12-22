@@ -3,7 +3,7 @@
 //! completed result, run one recorded deliberate replacement whose success
 //! the original adopts, reconcile a lost replacement, refuse an accepted
 //! failure, exclude run-wide cancellation, and validate restored history.
-#![cfg(all(target_os = "linux", feature = "unix-control"))]
+#![cfg(target_os = "linux")]
 
 use std::{collections::BTreeMap, path::Path, time::Duration, time::Instant};
 

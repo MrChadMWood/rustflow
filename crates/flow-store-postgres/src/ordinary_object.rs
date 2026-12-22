@@ -149,7 +149,7 @@ impl PostgresTasks {
     /// graph with `all_done` joins must use this bootstrap. A join receives
     /// no result data and settles on each parent's accepted object or scalar
     /// success or definitive scalar or object stage failure.
-    #[cfg(feature = "unix-control")]
+    #[cfg(unix)]
     #[doc(hidden)]
     pub fn initialize_local_object_schedule(
         mut client: Client,
@@ -336,12 +336,12 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             task.retry.is_none() || !deadlines.contains_key(&task.invocation.id.task)
         }))?;
         if !rules.is_empty() {
-            #[cfg(all(unix, feature = "unix-control"))]
+            #[cfg(unix)]
             {
                 local_preview::validate_control_plan(tasks, rules)?;
                 validate(rules.values().all(|rule| !rule.is_hook()))?;
             }
-            #[cfg(not(all(unix, feature = "unix-control")))]
+            #[cfg(not(unix))]
             return Err(Rejection::Invalid.into());
         }
         pins.rules = rules;
@@ -793,7 +793,7 @@ pub(super) fn read_for_namespace(
     }))
 }
 
-#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[cfg(target_os = "linux")]
 pub(super) fn preview_json(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,

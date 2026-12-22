@@ -219,8 +219,7 @@ fn open_existing(read_only: bool) -> Result<PostgresTasks> {
 /// Lower one plan for an approved run: ordinary inline scalar tasks with
 /// Hold or retry-safe loss and data or control predecessors only.
 fn approved_graph<'a>(plan: &'a Plan, run: &str) -> Result<Graph<'a>> {
-    if plan.placement.is_some()
-        || plan.artifacts
+    if plan.artifacts
         || plan.has_objects()
         || plan.has_named()
         || plan.has_all_done()

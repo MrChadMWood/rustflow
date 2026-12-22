@@ -3,8 +3,8 @@
 Use the composed Linux CPython preview wheel with resume support.
 For a database copy rather than a runner restart, follow
 [local database recovery](recovery.md).
-For a run with configured task placement, use the
-[placement-specific resume procedure](task-placement.md).
+To run tasks on workers of several nodes, use a
+[shared deployment](shared-deployments.md) instead.
 This runbook uses SQLite. For a dedicated local PostgreSQL database over a
 Unix socket, follow the [connection setup](postgres-preview.md#install-run-and-inspect)
 and use `--postgres` instead of `--db run.sqlite` on every command. Keep the
@@ -72,11 +72,9 @@ claims. Bodies already admitted elsewhere are not claimed again, so every body
 runs once. A joiner can consume built-in JSON objects and named JSON slots
 produced by another participant. Every participant waits for the whole run
 and returns the same final report. A `resume` after every task has succeeded
-returns the retained report without registering a worker. On PostgreSQL,
-nodes on other hosts join the same way through a host-local socket relay
-(see the [PostgreSQL limits](postgres-preview.md#limits)).
-For a configured run, add a profile in a complete replacement placement
-instead (see [local placement](task-placement.md#activate-placement)).
+returns the retained report without registering a worker. Workers on other
+nodes join a [shared deployment](shared-deployments.md#run-workers) with
+`flow worker`.
 
 ### What a runner crash cannot lose
 
@@ -106,8 +104,6 @@ implementation **and** manifest bytes. Use
 `flow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
 to the SDK call below. A change in either file is refused by the same native
 plan check before task dispatch, even if the displayed graph is unchanged.
-For a YAML DAG using [configured placement](yaml-dag-details.md#explain-and-configure-placement),
-add the complete replacement `--placement FILE` with the current `expected_revision`.
 For [YAML JSON](yaml-dag-details.md#pass-a-json-result-by-name), also
 pass the original `--artifact-root`. YAML resume does not support linked repair.
 
@@ -171,20 +167,10 @@ instead, declare `loss_policy="retry_safe"` on the checkpoint root. SQLite class
 keep the same checkpoint and use their own eligibility times. The dedicated
 PostgreSQL checkpoint route requires a scalar DAG without classified retry
 or RetrySafe, typed configuration, or an artifact store. Cancellation can
-end a waiting continuation. Unconfigured scalar runs support one or
+end a waiting continuation. Scalar runs support one or
 two local workers, and any original absolute cutoff still applies.
-
-For [configured placement](task-placement.md#activate-placement),
-pass `--placement placement.json` on run and a replacement with the current
-`expected_revision` on resume. Keep the exact source, any YAML manifest, and bound task
-requirements. Early replacement leaves the deferred task at its original wake;
-independent eligible tasks can still run. The checkpoint's writer retains its
-original placement revision. A due continuation needs a fresh native attempt
-under the currently accepted placement policy. Uncertain loss holds the
-continuation. On SQLite, deferral does not charge the one fixed retry available
-on the configured route. Absolute `deadline_at_ms` and extended retry remain
-unconfigured-only for scalar tasks. A run whose continuation is accepted or
-still waiting, with all other work settled or queued, can be
+A run whose continuation is accepted or still waiting, with all other work
+settled or queued, can be
 [copied and, without an absolute cutoff, activated](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 Live, held, cancelled and incomplete checkpoint histories do not qualify.
 
@@ -224,13 +210,8 @@ This contract covers only the continuation. A first segment lost before it
 committed a checkpoint stays held. At most two re-entries follow the first
 continuation (epoch 4); a later loss is held. The declaration cannot be
 combined with `retry` or `deadline_at_ms`, and no other task in the plan may
-declare `loss_policy`. It is supported on SQLite for a scalar root, with or
-without [configured placement](task-placement.md#activate-placement), for
-a configured custom-object checkpoint consumer, and on dedicated PostgreSQL
-for a scalar root or a configured custom-object checkpoint consumer with a
-local artifact root. Each configured object re-entry needs a replacement
-placement revision. Unconfigured object checkpoints, and PostgreSQL object
-checkpoints on an S3 object store, refuse the declaration. A first segment is held rather
+declare `loss_policy`. It is supported on SQLite and on dedicated PostgreSQL for a
+scalar root. Object checkpoints refuse the declaration. A first segment is held rather
 than restarted because it has committed nothing to re-enter; put work that
 is safe to restart in a separate `retry_safe` task before the checkpoint
 task. A scalar history with re-entered continuations can be

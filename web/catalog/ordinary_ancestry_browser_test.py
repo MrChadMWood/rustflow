@@ -1,21 +1,15 @@
-"""Publish configured PostgreSQL ancestry and browse it after the engine stops."""
+"""Shared helpers: a GET-only catalog reader role, published catalog members and a stopped browse."""
 
-import argparse
 import hashlib
 import json
 import os
-import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 from browser_test import server
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
-from ordinary_placed_upstream import DATABASE, check_ancestry
-from postgres_preview import Journey
-from preview_matrix import POSTGRES_IMAGE
 
 READER = "stopped_ancestry_reader"
 TABLES = (
@@ -52,73 +46,6 @@ def grant_reader(journey, databases, *, tables):
             GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
             GRANT SELECT ON {relations} TO {READER}
         """)
-
-
-def publish(journey, ancestry, destination, *, retry=False):
-    damaged = ["crossed_policy", "missing_seal"]
-    if retry:
-        damaged.extend(("crossed_retry_policy", "crossed_accepted_policy", "wrong_retry_timing", "wrong_object_pin"))
-    uid = provision_reader(journey, (DATABASE, *damaged))
-    anchor = dict(ancestry["root"], attempt=ancestry["nodes"][0]["attempt"])
-    profile = dict(
-        version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
-        database=DATABASE, reader_role=READER, namespace=ancestry["deployment"]["namespace"],
-        deployment_incarnation=ancestry["deployment"]["incarnation"], run=anchor["run"], assets=[],
-        ordinary_ancestry=anchor,
-    )
-    profile_path = journey.root / "export.json"
-    profile_path.touch(mode=0o600)
-
-    def export(request, error=None):
-        profile_path.write_text(json.dumps(request), encoding="utf-8")
-        stdout = journey.command(
-            "static ordinary ancestry", [journey.flow, "catalog", "export-postgres", profile_path, destination],
-            code=0 if error is None else 2, error=error, timeout=20,
-        )
-        if error is not None:
-            assert not stdout
-            return
-        return json.loads(stdout)
-
-    result = export(profile)
-    root_bytes = (destination / HEAD).read_bytes()
-    root = json.loads(root_bytes)
-    assert root["native"] == result["native"] and root["generation"] == result["generation"]
-    assert root["observation"] is None and root["archives"] == [] and root["indexes"]["asset"] == []
-    assert (destination / "generations" / root["generation"] / "root.json").read_bytes() == root_bytes
-    run_index, = root["indexes"]["run"]
-    row, = member(destination, run_index["ref"])
-    run = member(destination, row["detail"])
-    assert run["ordinary_ancestry"] == ancestry and run["lineage"] is None
-    sealed = {p: p.read_bytes() for p in destination.rglob("*.json")}
-
-    def refuse(request, error=UNAVAILABLE):
-        export(request, error)
-        assert {p: p.read_bytes() for p in destination.rglob("*.json")} == sealed
-
-    for pin in (
-        dict(anchor, run="another-run"),
-        dict(anchor, revision="sha256:" + "0" * 64),
-        dict(anchor, task="missing-task"),
-        dict(anchor, attempt=ancestry["nodes"][1]["attempt"]),
-        dict(anchor, task="raw", attempt=ancestry["nodes"][2]["attempt"]),
-    ):
-        refuse(dict(profile, ordinary_ancestry=pin))
-    refuse(dict(profile, ordinary_ancestry=ancestry["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
-    refuse(dict(profile, ordinary_ancestry=None), "INVALID_CATALOG_POSTGRES_PROFILE")
-    for db in damaged:
-        refuse(dict(profile, database=db))
-    if retry:
-        clean = ancestry["nodes"][1]
-        superseded = journey.sql(DATABASE, """
-            SELECT id FROM flow_native_v1.attempt WHERE task='clean' AND epoch=1
-        """).strip()
-        refuse(dict(profile, ordinary_ancestry=dict(anchor, task="clean", attempt=superseded)))
-        assert clean["attempt"] != superseded
-    journey.sql(DATABASE, f"GRANT UPDATE ON flow_native_v1.invocation TO {READER}")
-    refuse(profile, "CATALOG_SOURCE_FAILED")
-    journey.sql(DATABASE, f"REVOKE UPDATE ON flow_native_v1.invocation FROM {READER}")
-    return root, run_index["ref"]["path"], row["detail"]["path"]
 
 
 def member(destination, ref):
@@ -207,28 +134,3 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
             assert requests.count(("GET", url + HEAD)) == 1
             assert set(target for _, target in requests) == allowed
             assert all(method == "GET" for method, _ in requests)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wheel", type=Path)
-    parser.add_argument("--retry", action="store_true")
-    args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="rf-stopped-ancestry-") as scratch:
-        journey = Journey(Path(scratch), Path(shutil.which("docker") or "docker"))
-        journey.install(args.wheel.resolve(strict=True))
-        destination = journey.root / "published"
-        destination.mkdir(mode=0o700)
-        with journey.server(POSTGRES_IMAGE) as version:
-            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
-            ancestry = check_ancestry(journey, postgres=True, retry=args.retry)
-            root, *pages = publish(journey, ancestry, destination, retry=args.retry)
-        journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
-        detached = journey.root / "detached"
-        shutil.copytree(destination, detached / "catalog", ignore=shutil.ignore_patterns(".*"))
-        browse(detached, ancestry, root, pages)
-        print(f"PostgreSQL {version}: compatible replacement, sealed exact ancestry and stopped GET-only Chromium passed")
-
-
-if __name__ == "__main__":
-    main()

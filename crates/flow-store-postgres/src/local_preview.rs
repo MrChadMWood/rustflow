@@ -31,7 +31,7 @@ pub(super) use recovery::{
 mod rerun_source;
 mod rerun_target;
 pub(super) mod stock_named;
-#[cfg(feature = "unix-control")]
+#[cfg(unix)]
 pub(super) use rerun_target::initialize_preview;
 
 pub struct PreviewInspection {
@@ -601,7 +601,7 @@ fn empty_control_input_pin() -> Result<String, Error> {
 }
 
 // Only the owned unix-control preview schedule validates terminal-rule plans.
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn validate_control_plan(
     tasks: &[PreviewSubmission<'_>],
     rules: &TerminalRules,

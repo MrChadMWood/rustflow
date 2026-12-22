@@ -372,11 +372,10 @@ Python environment. The codec exports `encode(value, file, version)` and
 them only with trusted producers, packages, and artifact storage. The explicit
 codec applies to `result`; there is no codec fallback. Unconfigured SQLite
 supports [linked trusted pickle](rerun-details.md#reuse-trusted-pickle-on-local-sqlite).
-Unconfigured PostgreSQL managed objects remain limited to built-in JSON;
-[configured PostgreSQL placement](postgres-preview.md#place-managed-objects-on-the-same-host)
-also accepts trusted pickle and packaged custom codecs.
+PostgreSQL [managed objects](postgres-preview.md#keep-managed-objects-on-the-same-host)
+also accept trusted pickle and packaged custom codecs.
 
-To stop after accepting just the producer on an unconfigured run, use
+To stop after accepting just the producer, use
 `--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run
 `flow resume` as above with the original YAML, Python source, database, and
 artifact root; the producer's accepted receipt and codec descriptor are reused.
@@ -384,67 +383,6 @@ Manifest edits (including descriptor changes) are refused. A missing decoder
 module, missing class, or decoder exception yields a `decode` failure before
 the consumer body runs. `flow inspect --db run.sqlite` reads retained metadata
 without loading either source file, the codec package, or object bytes.
-
-### Explain and configure placement
-
-The required-success scalar/control DAG supports [configured task
-placement](local-placement.md#configure-task-placement) on SQLite and trusted
-local Unix-socket PostgreSQL. Define groups, recursive selections, exclusions
-and capabilities in the same placement JSON used for Python DAGs. The task
-names are the YAML producer names.
-
-```sh
-flow explain tasks.py --yaml dag.yaml --placement placement.json --task summarize
-flow run tasks.py --yaml dag.yaml --placement placement.json --db run.sqlite
-flow inspect --db run.sqlite
-flow resume tasks.py --yaml dag.yaml --placement replacement.json --db run.sqlite
-```
-
-Explain uses the same lowered plan and native policy evaluator without opening
-a store or importing your tasks. Use a fresh placement object for explain or
-run. For resume, supply both exact original files and a complete replacement
-placement object with `expected_revision` set to the current `placement_revision`
-from inspect. An edit to either authoring file or a stale revision refuses
-before committing the replacement. Existing claims and accepted results keep
-their original authority. Retained inspection needs neither authoring file
-nor the placement JSON.
-
-The SDK accepts `yaml=...` and `placement=...` together on scalar/control
-`explain`, `run`, and `resume`. Use placement with `all_success`
-tasks; it does not combine with `all_done`, deadlines, or linked execution.
-Leave the worker count unset when supplying placement.
-
-### Replace the cohort of a placed JSON DAG
-
-For a YAML DAG with a built-in JSON v1 `output_codec`, pass both
-`--artifact-root` and `--placement` on `run` and `resume`:
-
-```sh
-flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS" \
-  --placement placement.json
-flow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS" \
-  --placement replacement.json
-```
-
-On dedicated Unix-socket PostgreSQL use `--postgres` in place of `--db`.
-On SQLite these commands also work with explicit `output_codec: pickle` in
-the same compatible trusted Python and package environment. For an offline-only
-consumer, set [`retain_offline`](task-placement.md#retain-work-for-offline-profiles)
-on the fresh run and omit it from the replacement.
-Set `expected_revision` in the replacement policy to the active
-`placement_revision`. An admitted attempt keeps its original fence.
-A changed YAML file, Python file, or codec contract, missing or corrupt
-required bytes, or a stale revision prevents the replacement from admitting
-new work. Inspection still works with the authoring files, policy and CAS
-offline.
-
-To retry a classified failure, add `retry: {delay_ms: 1000}` to the
-dependent's YAML declaration and raise `RetryTask` in its Python body.
-The next attempt uses the replacement cohort and the same accepted input
-after the original eligibility time. Unknown outcomes remain held.
-Placed JSON on SQLite supports the existing bounded retry budget and
-backoff options; placed PostgreSQL permits one fixed-delay retry. Placed JSON does
-not support `--max-attempts` or prospective `explain`.
 
 ### Run a control-only join after a definitive failure
 

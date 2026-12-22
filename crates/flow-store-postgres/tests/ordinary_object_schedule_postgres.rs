@@ -1,7 +1,7 @@
 //! Control-only `all_done` joins and absolute task cutoffs in a fresh
 //! unconfigured runner-managed object graph on PostgreSQL, with classified
 //! retries on other tasks.
-#![cfg(all(target_os = "linux", feature = "unix-control"))]
+#![cfg(target_os = "linux")]
 
 use std::{
     collections::BTreeMap,

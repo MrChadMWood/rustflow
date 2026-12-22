@@ -213,7 +213,7 @@ fn reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack() {
         "host={directory} dbname={database} user=postgres sslmode=disable"
     ))
     .unwrap();
-    let (socket, config) = endpoint.owned_unix();
+    let (socket, config) = endpoint.owned_unix().unwrap();
     let mut work = endpoint.initialize().unwrap();
     let deployment = work.deployment().clone();
     let plan = Plan::read(
@@ -665,7 +665,7 @@ fn opted_in_owners_survive_stale_refusal_and_lost_body() {
         "host={directory} dbname={database} user=postgres sslmode=disable"
     ))
     .unwrap();
-    let (socket, config) = endpoint.owned_unix();
+    let (socket, config) = endpoint.owned_unix().unwrap();
     let mut work = endpoint.initialize().unwrap();
     let deployment = work.deployment().clone();
     let plan = Plan::read(

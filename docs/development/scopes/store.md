@@ -528,8 +528,6 @@ rewriting that history outside the native store.
 
 ```sh
 python3 -B tests/installed/ordinary_upstream.py "$INSTALLED_FLOW"
-python3 -B tests/installed/ordinary_placed_upstream.py "$PREVIEW_WHEEL"
-python3 -B tests/installed/ordinary_placed_upstream.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 python3 -B tests/installed/linked_ancestry.py "$INSTALLED_FLOW"
 python3 -B tests/installed/ordinary_linked_json.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 ```
@@ -1353,234 +1351,18 @@ or decoders. Private CAS, placement, retry, restore, and linked rerun are not
 enabled for this route. The installed runner still needs a trusted versioned
 upload transport and configured access before it can use this native path.
 
-### Provisioned PostgreSQL TLS startup (not installed)
+### Shared-deployment transport
 
-The opt-in Unix `flow-store-postgres/remote-pg-startup` feature exposes
-`owned_control::ProvisionedTls` to trusted deployment code. No CLI, task or
-installed route selects it. Supply one resolved numeric address and explicit
-port, an independent ASCII certificate DNS name, one provisioned DER CA
-(at most 16 KiB), exact database and role (1–63 UTF-8 bytes, no NUL), and an
-explicit SCRAM secret (1–1024 bytes, no NUL). The adapter does not parse a DSN,
-resolve DNS, read environment/files, or try alternate targets. Use an appropriate
-private issuing CA and a server certificate with the configured DNS SAN. There
-is no ambient trust, client certificate, TLS downgrade, or plaintext fallback.
-The existing `flow-local` Unix-socket route is unchanged.
-
-**Locked source review.** `tokio-postgres-rustls` 0.14.0 uses `tokio-rustls`
-0.26.6 and Rustls 0.23.47. The adapter constructs Rustls with explicit ring
-0.17.14, only the supplied trust anchor, the ordinary WebPKI chain and DNS
-verifier (`rustls-webpki` 0.103.17), TLS 1.2/1.3 and no session resumption.
-The locked feature graph does not enable native/Mozilla roots, Rustls logging,
-or a second crypto provider. The bridge hashes the DER leaf using its certificate
-signature's mapped digest for `tls-server-end-point` (`x509-cert` 0.2.5 and
-`sha2` 0.11.1); SHA-256/384/512 RSA PKCS#1 or ECDSA signatures are supported
-by that mapping, and an unmapped algorithm cannot supply binding. The fixture
-uses RSA/SHA-256. Locked `tokio-postgres` 0.7.18 `connect_tls` sends only the
-PostgreSQL SSLRequest before TLS; `SslMode::Require` refuses a negative response
-before startup. Its `connect_raw` requires SCRAM-SHA-256-PLUS with actual
-binding, verifies the server proof, and reads through ReadyForQuery. Trust,
-cleartext/MD5 password challenges, and unbound SCRAM cannot satisfy this policy.
-Startup/attach errors use fixed categories; the owned driver uses `poll_message`
-and discards notices instead of invoking the stock notice-logging driver future.
-Keep passwords out of task arguments, environments, SQL and diagnostic output.
-
-**Ownership and bounds.** One caller deadline, capped at five seconds, covers
-validation, TCP, negotiation, TLS, authentication and native attachment through
-the attach commit response. The connector owns the socket and future and uses no
-detached work. While attaching, it also caps incoming wire bytes at 256 KiB;
-Rustls limits handshake framing, WebPKI limits path building, and the locked
-`postgres-protocol` 0.6.12 caps SCRAM iterations at 100,000. Tokio cannot
-preempt an in-progress synchronous poll; late results cannot grant authority.
-The attach check is the existing native identity/format snapshot, with active
-incarnation checked again by mutating commands. Each renewal or acceptance
-owner is a separate physical connection; a one-shot ordinary claim opens and
-retires its own connection. Later exchanges retain their existing deadlines
-and unacknowledged-session retirement semantics. No transport return implies
-backend exit, SQL rollback, remote capacity recovery, or permission to repeat.
-
-The deployment caller must reserve resources before dialing and separately
-account for ordinary, acceptance and renewal owners. A local permit is not a
-PostgreSQL slot. A provisioned non-superuser control role can use PostgreSQL
-16's `pg_use_reserved_connections`, without usable membership for ordinary
-roles. Use `hostssl` with SCRAM and reject plaintext on the server as well.
-Production provisioning, supported capacity recovery, retention/restore,
-and installed cross-host dispatch are outside this transport increment.
-
-**Focused evidence** (cached image, isolated disposable container/network,
-kernel-assigned loopback port, fixture-specific temp and build paths):
-
-```sh
-TMPDIR=/tmp/opencode CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/target/m201-pg-transport" \
-  bash tests/postgres_rust_transport_fixture.sh
-```
-
-This exercises real PostgreSQL 16.4 with explicitly pinned Rust TLS under
-hostile ambient configuration, a native ordinary claim, separate acceptance
-attach, and renewal through a reserved slot under ordinary saturation. It
-checks wrong name/root/password, non-SCRAM HBA, wrong native incarnation, and
-a TLS-disabled server. Loopback wire probes check SSLRequest-only refusal,
-negotiation timeout and TCP EOF. A record relay to the real TLS 1.2 fixture
-withholds authentication and final authentication/startup records, checks
-local EOF, and the fixture separately observes backend departure. A real native
-table lock stalls attach after authentication. This is not a cross-host worker
-journey or a claim that closing a socket reaps a backend.
-
-**Prepared completion inventory.** For the dedicated-cluster profile,
-privileged allocation and exact retirement are operator-owned and use bounded
-Unix peer sessions on the database host. The restricted publisher also uses
-Unix peer there, without a new SCRAM secret or native grants. Claim, acceptance,
-read-only inventory discovery and separate native receipt replay use explicit
-TLS identities. Discovery needs no native attachment; the separate receipt
-oracle uses the established native read and `UPDATE (singleton)` row-lock
-grants. These are distinct routes, not alternatives on connection failure.
-
-**Finite fixture/preview startup accounting.** The one-use allowances and
-operator lifetime server-run debit/fenced stop-start policy are for the finite
-fixture/preview, not prerequisites for general initial-release or microbatch
-work. After reserving a physical start, the trusted
-launcher/caller imports exactly one non-renewable `StartupAllowance` with
-`provisioned_once()`. Pass it by mutable reference to TLS claim or attachment
-(renewal, acceptance, or receipt owner), inside `FixtureEndpoint::Tls` for
-inventory reads, or inside `PeerStartup::guarded` for local allocation,
-publication and retirement. The TCP and Unix owners consume it immediately
-before connect, including starts that fail before authentication. Exhaustion
-returns `StartupExhausted` without dialing. An established owner can execute
-bounded commands without another start, but does not reconnect. A fresh
-owner needs a separately provisioned allowance. Invalid or expired input can
-stop before the dial; even an unspent local allowance is not authority to
-refund a durable charge. This type enforces single use in one owner, not
-launcher authenticity, durable debit, or server-side capacity recovery.
-
-The two Rust fixture cases supply allowances for their SQL owners and also
-explicitly consume one before each harness setup/observation client and TLS
-relay upstream connection. Shell `psql` used to provision/version-check the
-disposable cluster, older standalone Unix fixtures, and the public Unix CLI
-connection path are outside this seam. The publisher subprocess's fixed
-fixture allowance count is not a production launch credential.
-
-`flow-cli/remote-pg-inventory-test` exercises this join against the same
-PostgreSQL 16.4 fixture via TCP/TLS and the real Unix socket, with different
-kernel UIDs for the operator and publisher. It allocates under the original
-live fence, publishes the exact envelope, accepts using a test byte reader,
-retires the exact binding, and reopens the pin and receipt via TLS. A separate
-fault cut withholds the caller ACK after publication commits: independent
-discovery sees the pin but cannot authorize acceptance, and retirement keeps
-the role tombstone and original attempt. This is not an accounting refund,
-an S3 journey or a cross-host assignment test.
-
-**Sizing the retained fixtures.** These are source counts, not measured peak
-concurrency or production settings:
-
-- The TLS fixture sets `max_connections=4`, `reserved_connections=1`, and
-  `superuser_reserved_connections=1`: two ordinary slots, one extra slot
-  accessible to the reserved role, and a final superuser slot. It holds two
-  ordinary sessions, refuses a third ordinary startup, and then renews using
-  `fixture_control` while an admin observes. It has no separately protected
-  discovery/oracle slot, so this is not evidence that recovery stays available
-  at ordinary saturation. The joined inventory test avoids that saturation.
-- In the retained deployment cut `c63432b4`, `run_replacement` in
-  `tools/tests/native_provider_read_subprocess.py` debits one producer slot of
-  13 starts, 256 MiB of staging and 256 FDs. The mapped replacement server is
-  PostgreSQL 16.4, capped at one CPU and 320 MiB; its harness does not set or
-  verify the three TLS fixture connection limits. In the mapped caller's
-  `attempt_fenced_fixture.rs`, ten producer-side starts are: plan/registration,
-  observer, renewal owner, claim, acceptance, and five fixture probes (one
-  SQL ACL/version/cutoff session, two denied logins, post-PUT clock, and final
-  state). The operator side reserves exactly three more for allocation,
-  publication and retirement (`publication_owner/runner.rs` also requires
-  three). A fault relay's upstream is the physical PostgreSQL connection it
-  represents, not another serving operation; its frontend socket/FD still
-  counts locally. Lost publication does not start acceptance.
-- Core producer operations therefore use six starts as implemented: claim,
-  renewal owner, allocation, publication, retirement, acceptance. Add two
-  if retaining the separate plan/registration and observer owners, for eight
-  before diagnostic probes. Preflight, the exact-version verification step,
-  and final acceptance do not require separate SQL sessions. Independent
-  recovery uses two more starts for discovery and exact native replay, plus
-  one if it opens the mapped fixture's extra identity/ACL observer. Exact
-  retirement after issuer loss needs its own separately reserved operation;
-  it must not borrow the original ticket. The mapped successful continuation
-  also budgets five starts for the consumer (including a saturation probe)
-  and spends three for the missing-version refusal (no acceptance); the
-  mapped provisioning subprocess uses two. Do not treat these as a cluster
-  session limit or count unrelated fixture setup/health as free.
-- The mapped producer's launcher cutoff is at most 22 seconds from launch;
-  its first lease is 12 seconds, and its durable task cutoff is server time
-  plus 42 seconds sampled before submission. `lease.rs` schedules the first
-  renewal at claim-start plus 10 seconds and schedules each later wake at
-  least 10 seconds after the preceding wake. With one send per wake, at most
-  two fit strictly before the fixture's local cutoff (at most one if no more
-  than 20 seconds remain from claim start). The 12.2-second task crosses the
-  first lease on the positive path. Each renewal requests 35 seconds, clipped
-  by the native task cutoff. The owned exchange uses at most the exchange
-  budget (lease/7, 5 s for the 35 s lease) or the prior confirmed window if
-  shorter. A late or failed ACK stops authority; there
-  is no renewal redial. Those sends share one startup. In the same supervision
-  loop, a 720-second ceiling at this cadence could permit at most 71 sends
-  strictly before cutoff, not 71 additional startups. Neither ceiling
-  prescribes general task duration or cadence.
-
-**Candidate for repeated finite work (not implemented or qualified).** Bound
-*outstanding* connecting, live and unresolved owners across hosts, including
-authentication, local FDs, pending handshakes and backend work. Separately
-budget durable attempts, pins, role bindings, possible object versions and
-bytes, SQL history/WAL and retention. PostgreSQL's `max_connections` and
-reserved-role admission bands are useful backstops, not host FD budgets,
-per-operation reservations, or proof of recovery: reserved-role users can
-compete for the same reserve and superusers can use ordinary capacity. Set
-disjoint deployment allotments: for `M` total slots, `R` reserved and `S`
-superuser-reserved, leave room for all ordinary-lane occupants within
-`M - R - S`, fit the control and any reserved recovery allotments together
-within `R`, and retain an operator/admin allowance within `S`. Count any
-privileged sessions admitted early against the actual occupancy; there is no
-hard partition by role once connected. Test that ordinary starts, including
-stalled authentication, cannot starve control, recovery or operator/admin
-operations. Take replica/maintenance/background resource needs into account
-separately. Do not widen a serving role's grants to use the admin lane.
-
-A bounded persistent owner can reuse an already charged connection only for
-its same trusted role/binding, after a fully acknowledged command boundary
-and explicit idle protocol state (no in-flight requests, unconsumed responses,
-open/failed transaction or residual session state that crosses owners).
-Existing bounded renewal already reuses its single owned session; that is not
-a general reusable pool. Audit any wider reuse against the locked driver's
-protocol API; merely receiving rows or a command completion is insufficient.
-On ambiguity, retire the local owner and hold the outstanding debit until
-positive evidence for that specific owner and backend/start, or a fenced
-maintenance barrier. No synthetic rollback or replay: activity absence,
-socket closure, receipt miss, and revoked login are not cleanup, rollback,
-or permission to retry. Positive cleanup releases only the resource it
-proves finished, never durable outcome or retention debt.
-
-**Next bounded measurement.** Compose the pre-debited guarded TLS native
-caller and scoped discovery/replay with the existing assigned DB-host mediator
-without changing the finite profile. Then, as a separate evaluation, exercise
-repeated ordinary operations on a fixed number of owned sessions and record
-physical starts, peak concurrent local/pending/backend owners, completed idle
-boundaries and held debits alongside renewal ACK latency and recovery/admin
-progress. Inject a pre-auth stall and a lost transaction ACK while ordinary
-capacity is full; require no reconnect/reuse of either ambiguous owner and
-test progress in the separately reserved lanes. Demonstrate any proposed
-replacement debit release with positive owner/backend evidence (or the
-existing fenced stop/start), not a sample of `pg_stat_activity`. This is a
-measurement target, not a new mechanism or an activation decision.
-
-The remaining host-to-host join needs a launcher-provisioned private,
-authenticated one-shot request/reply channel between the original trusted
-native caller and its preassigned database-host publication owner. Bind both
-ends to the same original cluster/database, deployment, acknowledged attempt
-and preassigned commit, with the role selected only by the operator. The owner
-needs that scope durably before allocation and must validate the exact bounded
-prepared envelope and acknowledged fence window. Bound I/O at both ends with
-local deadlines; a sender's monotonic timestamp is not a receiver's clock.
-Only a fresh, timely authenticated publication response permits one acceptance
-send; repeat, loss or expiry does not. No task inherits the channel or obtains
-SQL role/credential authority. The existing connected Unix port assumes one
-host; the TLS fixture's local subprocess is not a replacement for remote port
-delivery. The retained deployment cut has a separate assigned OpenSSH
-forced-command fixture; production provisioning and its guarded TLS caller
-composition remain distinct from this transport fixture. No new service or
-remote listener is selected here.
+The one PostgreSQL transport is `flow_store_postgres::transport`: a
+`postgresql://` URL reaches a Unix socket or TCP. TCP defaults to Rustls with
+`sslmode=verify-full` against the CA the URL names (`sslrootcert`); plain TCP
+needs an explicit `sslmode=disable`, and modes that can downgrade are refused.
+There is no system trust store. Deployment profiles,
+`flow worker`, roles and permissions are in the
+[shared deployments runbook](../../runbooks/shared-deployments.md). The earlier
+operator-only TLS startup adapter, DB-host registration and the
+`flow-shared-worker` binary were removed with the stage 4 delete list; the
+engine's leases use the database clock only.
 
 ### Linked local preview asset selection
 

@@ -55,57 +55,7 @@ const SQL_BUDGET: Duration = Duration::from_millis(900);
 // starts. `take` is called before a one-start adapter; no API refunds it.
 struct SqlStarts(std::cell::Cell<u8>);
 
-#[cfg(feature = "remote-pg-inventory-test")]
-struct FixtureTls {
-    address: std::net::SocketAddr,
-    deployment: Deployment,
-    ca: Vec<u8>,
-    passwords: std::collections::BTreeMap<String, String>,
-}
-
-#[cfg(feature = "remote-pg-inventory-test")]
-impl FixtureTls {
-    fn load() -> Option<Self> {
-        let private = PathBuf::from(env::var_os("RF_M201_TLS_PRIVATE")?);
-        Some(Self {
-            address: (
-                std::net::Ipv4Addr::LOCALHOST,
-                env::var("RF_M201_TLS_PORT")
-                    .unwrap()
-                    .parse::<u16>()
-                    .unwrap(),
-            )
-                .into(),
-            deployment: serde_json::from_str(&env::var("RF_M201_TLS_DEPLOYMENT").unwrap()).unwrap(),
-            ca: std::fs::read(private.join("ca.der")).unwrap(),
-            passwords: serde_json::from_slice(
-                &std::fs::read(private.join("credentials.json")).unwrap(),
-            )
-            .unwrap(),
-        })
-    }
-
-    fn endpoint<'a>(
-        &'a self,
-        role: &'a str,
-    ) -> flow_store_postgres::owned_control::ProvisionedTls<'a> {
-        flow_store_postgres::owned_control::ProvisionedTls {
-            address: self.address,
-            server_name: "db.fixture.invalid",
-            ca_der: &self.ca,
-            database: "fenced_0",
-            role,
-            password: self.passwords[role].as_bytes(),
-        }
-    }
-}
-
 impl SqlStarts {
-    #[cfg(feature = "remote-pg-inventory-test")]
-    fn allowance(&self) -> flow_store_postgres::owned_control::StartupAllowance {
-        self.take().expect("pre-debited TLS startup");
-        flow_store_postgres::owned_control::StartupAllowance::provisioned_once()
-    }
     fn new(count: u8) -> Self {
         Self(std::cell::Cell::new(count))
     }
@@ -156,26 +106,6 @@ fn installed_publication_owner_postgres() {
     run_fixture("replacement-ssh-lost");
 }
 
-#[cfg(feature = "remote-pg-inventory-test")]
-#[test]
-#[ignore = "requires an isolated installed publication owner, TLS PostgreSQL and offline provider fixture"]
-fn installed_publication_owner_tls_postgres() {
-    let path = env::var_os("RF_M201_INSTALLED_OWNER").expect("set isolated installed owner");
-    assert!(Path::new(&path).is_absolute() && Path::new(&path).is_file());
-    run_fixture("replacement-ssh-tls");
-    run_fixture("replacement-ssh-tls-lost");
-}
-
-#[cfg(feature = "remote-pg-inventory-test")]
-#[test]
-#[ignore = "requires cached PostgreSQL/MinIO, installed owner, OpenSSH and provisioned Botocore"]
-fn installed_publication_owner_tls_https_replacement() {
-    let path = env::var_os("RF_M201_INSTALLED_OWNER").expect("set isolated installed owner");
-    assert!(Path::new(&path).is_absolute() && Path::new(&path).is_file());
-    run_fixture("replacement-ssh-tls-https");
-    run_fixture("replacement-ssh-tls-https-lost");
-}
-
 #[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_publication_lost_postgres() {
@@ -210,38 +140,6 @@ fn replacement_receipt_caller() {
         std::io::ErrorKind::PermissionDenied
     );
     let assigned_commit = env::var("NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT").unwrap();
-    #[cfg(feature = "remote-pg-inventory-test")]
-    if let Some(tls) = FixtureTls::load() {
-        assert!(env::var_os("NATIVE_PROVIDER_FIXTURE_PG_FD").is_none());
-        assert!(File::open("native-tls/credentials.json").is_err());
-        let starts = SqlStarts::new(
-            env::var("RF_M201_TLS_CALLER_STARTS")
-                .unwrap()
-                .parse()
-                .unwrap(),
-        );
-        let until = Instant::now() + Duration::from_secs(3);
-        let prepared = inventory::reopen(
-            flow_store_postgres::owned_control::FixtureEndpoint::Tls(
-                &tls.endpoint("rf_discovery"),
-                &mut starts.allowance(),
-            ),
-            &tls.deployment,
-            &assigned_commit,
-            until,
-        )
-        .unwrap()
-        .expect("committed prepared envelope");
-        let mut owner = Acceptance::attach_tls(
-            &tls.endpoint("rf_oracle"),
-            &mut starts.allowance(),
-            tls.deployment.clone(),
-            until,
-        )
-        .unwrap();
-        check_replacement_replay(&prepared, &mut owner, until);
-        return;
-    }
     let (dir, config) = pg_endpoint();
     let starts = SqlStarts::new(3);
     let config = publisher_owner::with_user(config, "rf_discovery");
@@ -333,20 +231,6 @@ fn run_fixture(mode: &str) {
             .status()
             .unwrap();
     assert!(status.success());
-}
-
-#[cfg(feature = "remote-pg-inventory-test")]
-#[test]
-#[ignore = "requires clean-installed shared worker, owner, and SDK wheel"]
-fn installed_shared_worker_postgres() {
-    for key in [
-        "RF_M201_INSTALLED_WORKER",
-        "RF_M201_INSTALLED_OWNER",
-        "RF_M201_INSTALLED_SDK",
-    ] {
-        assert!(Path::new(&env::var_os(key).unwrap()).is_file());
-    }
-    run_fixture("replacement-ssh-tls-https");
 }
 
 #[test]
@@ -478,25 +362,6 @@ fn accept_replacement(
     withhold: bool,
     starts: &SqlStarts,
 ) -> Result<Receipt, Error> {
-    #[cfg(feature = "remote-pg-inventory-test")]
-    if let Some(tls) = FixtureTls::load() {
-        assert_eq!(observer.deployment(), &tls.deployment);
-        pool.try_control(CONTROL_FDS).unwrap().retain();
-        let mut owner = Acceptance::attach_tls(
-            &tls.endpoint("rf_accept"),
-            &mut starts.allowance(),
-            tls.deployment.clone(),
-            cutoff.min(Instant::now() + SQL_BUDGET),
-        )?;
-        let now = Instant::now();
-        return upload.complete_owned(
-            &mut owner,
-            completion,
-            bundle,
-            cutoff.min(now + SQL_BUDGET),
-            cutoff.min(now + Duration::from_secs(3)),
-        );
-    }
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
     starts.take().expect("assigned acceptance startup");
@@ -1081,26 +946,9 @@ def missing(value):
     let worker = store.register_worker(case).unwrap();
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
-    #[cfg(feature = "remote-pg-inventory-test")]
-    let tls = FixtureTls::load();
-    #[cfg(feature = "remote-pg-inventory-test")]
-    if let Some(tls) = &tls {
-        assert_eq!(store.deployment(), &tls.deployment);
-    }
     let uses_tls = env::var_os("RF_M201_TLS_PRIVATE").is_some();
-    assert!(!uses_tls || cfg!(feature = "remote-pg-inventory-test"));
+    assert!(!uses_tls || false);
     let control = native_cutoff.map(|_| {
-        #[cfg(feature = "remote-pg-inventory-test")]
-        if let Some(tls) = &tls {
-            return ReservedControl::attach_tls(
-                pool,
-                &tls.endpoint("rf_renew"),
-                &mut starts.allowance(),
-                tls.deployment.clone(),
-                provider_cutoff,
-            )
-            .unwrap();
-        }
         starts.take().expect("assigned renewal owner startup");
         ReservedControl::attach(
             pool,
@@ -1118,18 +966,6 @@ def missing(value):
     };
     let try_claim = || {
         provider_attempt::claim_with(pool, entry, &objects, |id| {
-            #[cfg(feature = "remote-pg-inventory-test")]
-            if let Some(tls) = &tls {
-                return flow_store_postgres::owned_control::claim_ordinary_once_tls(
-                    &tls.endpoint("rf_native"),
-                    &mut starts.allowance(),
-                    &tls.deployment,
-                    id,
-                    &worker,
-                    first_lease_ms,
-                    provider_cutoff.min(Instant::now() + SQL_BUDGET),
-                );
-            }
             starts.take().ok_or(Error::ControlUnacknowledged)?;
             claim_ordinary_once(
                 &upstream,
@@ -1198,43 +1034,6 @@ def missing(value):
                 let bundle = predecessor_bundle(&observer, producer).unwrap();
                 object_reference(&bundle).unwrap().clone()
             };
-            #[cfg(feature = "remote-pg-inventory-test")]
-            let reference = if let Some(tls) = &tls {
-                use flow_store_postgres::owned_control::FixtureEndpoint;
-                // Charge each metadata dial. Never treat a pin without a
-                // native receipt as an accepted predecessor or fall back.
-                let until = provider_cutoff.min(Instant::now() + SQL_BUDGET);
-                let prepared = inventory::reopen(
-                    FixtureEndpoint::Tls(&tls.endpoint("rf_discovery"), &mut starts.allowance()),
-                    &tls.deployment,
-                    &producer.commit,
-                    until,
-                )
-                .unwrap()
-                .expect("accepted predecessor pin");
-                let mut replay = Acceptance::attach_tls(
-                    &tls.endpoint("rf_oracle"),
-                    &mut starts.allowance(),
-                    tls.deployment.clone(),
-                    until,
-                )
-                .unwrap();
-                assert_ne!(prepared.envelope().0.fence.worker_incarnation, worker);
-                let reference = crate::runner::recovery::prepared_ordinary::resolve_claimed_input(
-                    &prepared,
-                    &claim,
-                    producer,
-                    &mut replay,
-                    until,
-                )
-                .unwrap()
-                .clone();
-                println!("{case}: claimed predecessor proved by TLS pin and native replay");
-                reference
-            } else {
-                local_input()
-            };
-            #[cfg(not(feature = "remote-pg-inventory-test"))]
             let reference = local_input();
             let version = reference.s3_object().unwrap().version_id;
             if env::var_os("RF_M201_REAL_S3").is_none() {

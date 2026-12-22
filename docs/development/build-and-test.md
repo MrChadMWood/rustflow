@@ -484,14 +484,6 @@ PostgreSQL 16+ major set `RUSTFLOW_QUALIFY_PG_MAJOR` to the expected major (use
 pass is evidence for that artifact and interpreter, not for a newer source cut,
 the other ABI, or the full matrix.
 
-`tools/ordinary_placement_measurement.py` compares the configured one-worker,
-shared, affinity and owned-domain placement modes on the same installed wheel,
-over three skewed DAG shapes and five result workloads, with a mid-run takeover
-and a coordinator crash with retry-safe recovery. Its unit tests run with
-`python3 -m unittest tools.tests.test_ordinary_placement_measurement`. See
-`benchmarks/ordinary-placement-modes.md` for its oracle and measurement
-definitions.
-
 The fresh evidence directory contains:
 
 - native check logs and MinIO fixture diagnostics;
@@ -592,11 +584,7 @@ From the matching checkout, pass the composed wheel from outside the checkout:
 ```sh
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --placed
-python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --yaml --placed
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --reentry
-python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl --placed-custom-checkpoint-worker-loss
-python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl --placed-custom-checkpoint-worker-loss --postgres
 ```
 
 Both invocations install offline in fresh venvs and run outside the checkout.
@@ -819,20 +807,6 @@ accepted outcomes, late-result fencing despite a real effect, and exact resume
 after a cancelled retry's original deadline. It also discards one cancellation
 acknowledgement by making its output unwritable and checks the durable hold
 with source-free inspection rather than repeating the command.
-
-For configured JSON, also run:
-
-```sh
-python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl
-python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl --postgres
-```
-
-This fixture removes access through the original source, placement and CAS
-paths during cancellation. It checks that ready and retry-waiting targets
-cannot dispatch after replacement, that missing or changed required bytes refuse
-replacement, and that the new cohort accepts independent work from the exact
-original predecessor while the cancelled body is still running. The installed
-fixture was verified on stock SQLite format 83 and cached PostgreSQL 16.4.
 
 To race cancellation against the return and acceptance of a running body,
 run:

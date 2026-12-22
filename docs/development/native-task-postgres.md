@@ -251,7 +251,7 @@ fingerprint lets the changed-format completion through, and never reusing a
 verified fact exceeds the resume-verification ceiling.
 
 ```sh
-cargo test --offline --locked -p flow-store-postgres --features unix-control \
+cargo test --offline --locked -p flow-store-postgres \
   --test local_preview_postgres owned_exchange_round_trips_and_format_reverification \
   -- --ignored --exact  # RUSTFLOW_TEST_POSTGRES_EXCHANGE, RUSTFLOW_TEST_POSTGRES_SOCKET
 ```
@@ -261,7 +261,7 @@ with the driver before returning, without an I/O cleanup wait, and never reuses
 the retired client. That is local retirement, not proof of server rollback or
 backend cleanup, nor permission to release admission capacity. The budget is
 for cooperative I/O on a scheduled control lane against a trusted local peer,
-not a hard real-time CPU bound. The `unix-control-test` feature is a cross-crate
+not a hard real-time CPU bound. The `test-seams` feature is a cross-crate
 fixture seam, not a configured or public worker selector.
 
 ```sh
@@ -354,7 +354,7 @@ The evidence route, replay before and after the invocation lock, database-clock
 fence checks, and atomic receipt, outbox and finalization writes are shared.
 Inline and other evidence routes retain their synchronous entry points.
 
-The Unix `unix-control-test` feature adds a distinct owned acceptance connection
+The Unix `test-seams` feature adds a distinct owned acceptance connection
 for one ordinary versioned S3 return. It does not select a runner or share a
 renewal connection. Attach has an absolute monotonic deadline through schema
 verification and its final response. Preflight probes for the commit and, on
@@ -381,7 +381,7 @@ configuration above:
 
 ```sh
 RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
-  cargo test --offline --locked -p flow-store-postgres --lib --features unix-control-test \
+  cargo test --offline --locked -p flow-store-postgres --lib --features test-seams \
   owned_control::tests::acceptance_tests::exact_completion_ack_loss_and_lock_wait -- --ignored --exact
 ```
 

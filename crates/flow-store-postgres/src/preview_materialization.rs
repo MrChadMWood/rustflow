@@ -1326,7 +1326,7 @@ fn accepted_at(
     Ok((completed, bytes))
 }
 
-#[cfg(all(unix, feature = "unix-control"))]
+#[cfg(unix)]
 pub(super) fn verify_local_bytes(
     bundle: &ResultBundle,
     artifacts: Option<&LocalArtifacts>,

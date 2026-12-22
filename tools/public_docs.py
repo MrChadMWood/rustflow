@@ -150,9 +150,6 @@ LIMIT_MEANINGS = {
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
     "placed_codec_source_files": "Source files hashed for one pinned "
     "custom-codec package.",
-    "placement_facts": "Capability facts one task requires or one worker declares.",
-    "placement_groups": "Task groups in one placement policy.",
-    "placement_profiles": "Worker profiles in one placement policy.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
     "imports the plan's module and runs its top level.",
@@ -163,7 +160,7 @@ LIMIT_MEANINGS = {
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
     "route_tasks": "Tasks of one plan on the specialized routes that read "
-    "their whole graph per attempt: worker placement, named returns, "
+    "their whole graph per attempt: named returns, "
     "deferral, once-only scopes, keyed children, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
@@ -171,7 +168,7 @@ LIMIT_MEANINGS = {
     "task_inputs": "Direct inputs (predecessors) of one task.",
     "task_resources": "Resource bindings of one task.",
     "wire_bytes": "Bytes of one message other than a whole plan: repair "
-    "proposals, placement files and worker replies.",
+    "proposals and worker replies.",
 }
 # The step that consults each phase of the table, as a section title.
 REFUSAL_PHASES = {
@@ -308,7 +305,7 @@ SDK_GROUPS = (
         ),
     ),
     ("Declare asset roles", ("asset", "AssetView", "Uses", "UndeclaredRole")),
-    ("Check a plan", ("plan", "list_tasks", "limits", "environment", "explain")),
+    ("Check a plan", ("plan", "list_tasks", "limits", "environment")),
     (
         "Run and inspect",
         (
@@ -343,12 +340,6 @@ SDK_GROUPS = (
             "revoke_run",
             "approved_runs",
             "work_approved_runs",
-            "discover_placement",
-            "discover_worker_placement",
-            "inspect_placement",
-            "inspect_placement_domain",
-            "drain_placement_domain",
-            "handoff_placement_domain",
         ),
     ),
     (
@@ -598,9 +589,6 @@ CLI_GROUPS = (
             "policy",
             "domains",
             "provision-postgres",
-            "discover-placement",
-            "inspect-placement",
-            "placement-domain",
         ),
     ),
     (

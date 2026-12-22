@@ -33,7 +33,7 @@ pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 /// per worker process); the module's top level still runs per attempt.
 pub(super) const MAX_PLAN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// One bounded wire message other than a whole plan (repair proposals,
-/// placement files, worker replies).
+/// worker replies).
 pub(super) const WIRE_BYTES: usize = 512 * 1024;
 pub const MAX_REQUEST_BYTES: usize = MAX_PLAN_SOURCE_BYTES + WIRE_BYTES;
 /// Deployment setting for the configured ordinary plan task limit.
@@ -492,8 +492,6 @@ pub struct Plan {
     pub repair_source: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub artifacts: bool,
-    #[serde(default, skip_serializing, deserialize_with = "present_placement")]
-    pub placement: Option<super::placement::Config>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) codec_origins: Vec<(String, String)>,
     #[serde(
@@ -810,12 +808,6 @@ fn present_asset_pair<'de, D: Deserializer<'de>>(
     Ok(Some(pair))
 }
 
-fn present_placement<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<super::placement::Config>, D::Error> {
-    Object::<super::placement::Config>::deserialize(d).map(|Object(config)| Some(config))
-}
-
 fn present_budgets<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<PreviewBudgets>, D::Error> {
@@ -853,7 +845,6 @@ fn refuse_at(diagnostics: Vec<rules::Diagnostic>, limit: Option<usize>) -> Resul
         return Ok(());
     };
     Err(match first.kind {
-        Kind::PlacementUnsupported => Error::PlacementUnsupported,
         Kind::PlanLimitConfig => Error::PlanLimitConfig,
         Kind::PlanTooLarge => limit.map_or(Error::PlanLimitConfig, Error::PlanTooLarge),
         Kind::RouteTooLarge => Error::RouteTooLarge,
@@ -1081,9 +1072,9 @@ impl Plan {
     }
 
     /// `loss_policy` on the deferral root permits only re-entry from its
-    /// committed checkpoint after a lost continuation: an unconfigured or
-    /// placed scalar root, or a placed custom-object consumer, on SQLite or
-    /// PostgreSQL, with no classified retry or deadline. No other task in
+    /// committed checkpoint after a lost continuation: an unconfigured
+    /// scalar root on SQLite or PostgreSQL, with no classified retry or
+    /// deadline. No other task in
     /// the plan may declare it.
     fn checkpoint_reentry(&self, ordinary: Option<OrdinaryExecution>) -> bool {
         let mut opted_in = self.tasks.iter().filter(|task| task.loss_policy.is_some());
@@ -1095,7 +1086,7 @@ impl Plan {
             && root.deadline_at_ms.is_none()
             && match ordinary {
                 // Unconfigured SQLite records the scalar root with the plan.
-                Some(_) => self.placement.is_some() || !self.artifacts,
+                Some(_) => !self.artifacts,
                 None => false,
             }
     }
@@ -1130,7 +1121,6 @@ impl Plan {
     /// the measured specialized-route bound.
     pub fn specialized_route(&self, materialization: bool) -> bool {
         materialization
-            || self.placement.is_some()
             || self.has_named()
             || self.has_deferral()
             || self.keyed_child.is_some()
@@ -1211,10 +1201,10 @@ impl Plan {
             })
     }
 
-    /// Configured local object handoff accepts built-in JSON and trusted
+    /// Local managed-object handoff accepts built-in JSON and trusted
     /// pickle v1, and packaged custom codecs with verified origins, on both
     /// local backends.
-    pub fn is_placed_object_plan(&self) -> bool {
+    pub fn is_local_object_plan(&self) -> bool {
         self.artifacts && self.object_plan().is_some_and(|objects| objects.is_valid())
     }
 
@@ -1224,12 +1214,11 @@ impl Plan {
                 .iter()
                 .flat_map(|task| {
                     task.named_outputs.values().chain(
-                        // PostgreSQL pins custom codec origins on both its
-                        // configured and unconfigured object routes.
-                        task.output_codec.iter().filter(|_| {
-                            self.placement.is_some()
-                                || matches!(execution, Some(OrdinaryExecution::Postgres))
-                        }),
+                        // PostgreSQL pins custom codec origins on its
+                        // object route.
+                        task.output_codec
+                            .iter()
+                            .filter(|_| matches!(execution, Some(OrdinaryExecution::Postgres))),
                     )
                 })
                 .filter_map(|codec| codec.module.as_deref())
@@ -1269,7 +1258,6 @@ impl Plan {
     fn is_scheduled_object_plan(&self, ordinary: Option<OrdinaryExecution>) -> bool {
         ordinary.is_some()
             && self.has_objects()
-            && self.placement.is_none()
             && self.repair_source.is_none()
             && self.keyed_child.is_none()
             && !self.has_named()
@@ -2814,9 +2802,9 @@ mod tests {
             let read = read(combined.as_bytes()).unwrap();
             assert!(read.has_all_done() && read.has_deadlines());
         }
-        // The scalar route keeps joins and cutoffs apart, configured
-        // placement keeps its own route, and PostgreSQL keeps a cutoff task
-        // without retry.
+        // The scalar route keeps joins and cutoffs apart, a plan naming the
+        // deleted placement route is refused, and PostgreSQL keeps a cutoff
+        // task without retry.
         let scalar = combined.replace(
             r#","output_codec":{"id":"json","version":1,"max_bytes":64}"#,
             "",
@@ -2838,60 +2826,49 @@ mod tests {
     }
 
     #[test]
-    fn placed_pickle_and_pinned_custom_are_ordinary_local_codecs() {
+    fn placement_is_refused_and_postgres_pins_custom_object_origins() {
         let plan = r#"{
             "version":1, "source":"...", "artifacts":true,
             "tasks":[{"name":"a","inputs":{},"output_codec":{
-                "id":"pickle","version":1,"max_bytes":1024
-            }}],
-            "placement":{"profiles":{"local":{}}}
+                "id":"custom","module":"pkg.codec","version":1,"max_bytes":1024
+            }}]
         }"#;
-        assert!(Plan::read_ordinary_sqlite(plan.as_bytes()).is_ok());
-        assert!(Plan::read_ordinary_postgres(plan.as_bytes()).is_ok());
-        assert!(Plan::read_linked(plan.as_bytes()).is_err());
-        let custom = plan.replace(r#""id":"pickle""#, r#""id":"custom","module":"pkg.codec""#);
-        assert!(Plan::read_ordinary_sqlite(custom.as_bytes()).is_err());
-        assert!(Plan::read_ordinary_postgres(custom.as_bytes()).is_err());
         let pin = blob_digest(b"origin");
-        let pinned = custom.replace(
-            r#""placement":"#,
-            &format!(r#""codec_origins":[["pkg.codec","{pin}"]], "placement":"#),
+        let pinned = plan.replace(
+            r#""tasks":"#,
+            &format!(r#""codec_origins":[["pkg.codec","{pin}"]], "tasks":"#),
         );
-        let original = Plan::read_ordinary_sqlite(pinned.as_bytes()).unwrap();
+        let original = Plan::read_ordinary_postgres(pinned.as_bytes()).unwrap();
         let changed = pinned.replace(&pin, &blob_digest(b"another origin"));
-        let changed = Plan::read_ordinary_sqlite(changed.as_bytes()).unwrap();
+        let changed = Plan::read_ordinary_postgres(changed.as_bytes()).unwrap();
         assert_ne!(original.digest().unwrap(), changed.digest().unwrap());
-        assert_eq!(
-            Plan::read_ordinary_postgres(pinned.as_bytes())
-                .unwrap()
-                .codec_origins,
-            original.codec_origins
-        );
         assert!(Plan::read_linked(pinned.as_bytes()).is_err());
         let crossed = pinned.replace(r#"["pkg.codec","sha256:"#, r#"["pkg.wrong","sha256:"#);
-        assert!(Plan::read_ordinary_sqlite(crossed.as_bytes()).is_err());
         assert!(Plan::read_ordinary_postgres(crossed.as_bytes()).is_err());
-        // Without placement, PostgreSQL still pins the custom output codec's
-        // origin; unconfigured SQLite objects derive no such pin.
-        let unconfigured = pinned.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
-        assert!(unconfigured.len() < pinned.len());
-        assert_eq!(
-            Plan::read_ordinary_postgres(unconfigured.as_bytes())
-                .unwrap()
-                .codec_origins,
-            original.codec_origins
+        // PostgreSQL pins the custom output codec's origin; unconfigured
+        // SQLite objects derive no such pin.
+        assert!(Plan::read_ordinary_sqlite(pinned.as_bytes()).is_err());
+        assert!(Plan::read_ordinary_postgres(plan.as_bytes()).is_err());
+        // The placement route is deleted: a plan that names it is refused by
+        // every reader, whatever else it declares.
+        let placed = pinned.replace(
+            r#""tasks":"#,
+            r#""placement":{"profiles":{"local":{}}}, "tasks":"#,
         );
-        assert!(Plan::read_ordinary_sqlite(unconfigured.as_bytes()).is_err());
-        let unpinned = custom.replace(r#", "placement":{"profiles":{"local":{}}}"#, "");
-        assert!(Plan::read_ordinary_postgres(unpinned.as_bytes()).is_err());
+        for read in [
+            Plan::read_ordinary_sqlite,
+            Plan::read_ordinary_postgres,
+            Plan::read_linked,
+        ] {
+            assert!(read(placed.as_bytes()).is_err());
+        }
     }
 
     #[test]
-    fn object_checkpoint_wire_requires_a_placed_custom_input() {
+    fn object_checkpoints_have_no_route_without_placement() {
         let mut plan = serde_json::json!({
             "version": 1, "source": "...", "artifacts": true,
             "codec_origins": [["pkg.codec", blob_digest(b"origin")]],
-            "placement": {"profiles": {"local": {}}},
             "tasks": [
                 {"name": "producer", "inputs": {}, "output_codec": {
                     "id": "custom", "module": "pkg.codec", "version": 1, "max_bytes": 1024
@@ -2901,21 +2878,16 @@ mod tests {
         });
         let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
         let frame = bytes(&plan);
-        assert!(Plan::read_ordinary_sqlite(&frame[..]).is_ok());
-        assert!(Plan::read_ordinary_postgres(&frame[..]).is_ok());
-        assert!(Plan::read_linked(&frame[..]).is_err());
-        // A JSON (not custom) input is not an object checkpoint on either store.
-        let mut json = plan.clone();
-        json["tasks"][0]["output_codec"] =
+        for read in [
+            Plan::read_ordinary_sqlite,
+            Plan::read_ordinary_postgres,
+            Plan::read_linked,
+        ] {
+            assert!(read(&frame[..]).is_err());
+        }
+        // A JSON (not custom) input is not an object checkpoint either.
+        plan["tasks"][0]["output_codec"] =
             serde_json::json!({"id": "json", "version": 1, "max_bytes": 1024});
-        json.as_object_mut().unwrap().remove("codec_origins");
-        assert!(Plan::read_ordinary_sqlite(&bytes(&json)[..]).is_err());
-        assert!(Plan::read_ordinary_postgres(&bytes(&json)[..]).is_err());
-        plan["tasks"][1]["retry"] = serde_json::json!({"delay_ms": 10});
-        assert!(Plan::read_ordinary_sqlite(&bytes(&plan)[..]).is_err());
-        assert!(Plan::read_ordinary_postgres(&bytes(&plan)[..]).is_err());
-        plan["tasks"][1].as_object_mut().unwrap().remove("retry");
-        plan.as_object_mut().unwrap().remove("placement");
         plan.as_object_mut().unwrap().remove("codec_origins");
         assert!(Plan::read_ordinary_sqlite(&bytes(&plan)[..]).is_err());
         assert!(Plan::read_ordinary_postgres(&bytes(&plan)[..]).is_err());
@@ -2938,7 +2910,6 @@ mod tests {
         let object = serde_json::json!({
             "version": 1, "source": "...", "artifacts": true,
             "codec_origins": [["pkg.codec", blob_digest(b"origin")]],
-            "placement": {"profiles": {"local": {}}},
             "tasks": [
                 {"name": "producer", "inputs": {}, "output_codec": {
                     "id": "custom", "module": "pkg.codec", "version": 1, "max_bytes": 1024
@@ -2948,16 +2919,9 @@ mod tests {
             ],
         });
         let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
-        assert!(Plan::read_ordinary_sqlite(&bytes(&object)[..]).is_ok());
-        assert!(Plan::read_ordinary_postgres(&bytes(&object)[..]).is_ok());
-        let mut producer = object.clone();
-        producer["tasks"][0]["loss_policy"] = serde_json::json!("retry_safe");
-        assert!(Plan::read_ordinary_sqlite(&bytes(&producer)[..]).is_err());
-        assert!(Plan::read_ordinary_postgres(&bytes(&producer)[..]).is_err());
-        let mut unplaced = object.clone();
-        unplaced.as_object_mut().unwrap().remove("placement");
-        assert!(Plan::read_ordinary_sqlite(&bytes(&unplaced)[..]).is_err());
-        assert!(Plan::read_ordinary_postgres(&bytes(&unplaced)[..]).is_err());
+        // Object roots no longer re-enter: that route was placement-only.
+        assert!(Plan::read_ordinary_sqlite(&bytes(&object)[..]).is_err());
+        assert!(Plan::read_ordinary_postgres(&bytes(&object)[..]).is_err());
 
         let scalar = serde_json::json!({
             "version": 1, "source": "...",
@@ -2967,17 +2931,14 @@ mod tests {
                 {"name": "child", "inputs": {}, "after": ["root"]}
             ],
         });
-        // Scalar roots re-enter with or without placement on either store;
-        // the unconfigured SQLite root is recorded with the plan.
+        // Scalar roots re-enter on either store; the unconfigured SQLite
+        // root is recorded with the plan.
         assert!(Plan::read_ordinary_postgres(&bytes(&scalar)[..]).is_ok());
         assert!(Plan::read_ordinary_sqlite(&bytes(&scalar)[..]).is_ok());
         assert!(Plan::read(&bytes(&scalar)[..]).is_err());
         let mut artifacts = scalar.clone();
         artifacts["artifacts"] = serde_json::json!(true);
         assert!(Plan::read_ordinary_sqlite(&bytes(&artifacts)[..]).is_err());
-        let mut placed = scalar.clone();
-        placed["placement"] = serde_json::json!({"profiles": {"local": {}}});
-        assert!(Plan::read_ordinary_sqlite(&bytes(&placed)[..]).is_ok());
         for (task, field, value) in [
             (0, "retry", serde_json::json!({"delay_ms": 10})),
             (
@@ -2987,7 +2948,7 @@ mod tests {
             ),
             (1, "loss_policy", serde_json::json!("retry_safe")),
         ] {
-            let mut refused = placed.clone();
+            let mut refused = scalar.clone();
             refused["tasks"][task][field] = value;
             assert!(Plan::read_ordinary_sqlite(&bytes(&refused)[..]).is_err());
             assert!(Plan::read_ordinary_postgres(&bytes(&refused)[..]).is_err());

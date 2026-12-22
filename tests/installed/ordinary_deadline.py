@@ -525,10 +525,6 @@ def check_preflight(journey, site_packages, parent):
             f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas,
             error="DEADLINE_REQUEST_SCOPE",
         )
-        refuse(
-            f"placement {verb}", ROOT_TASK, verb, *storage, "--placement", placement,
-            error="DEADLINE_REQUEST_SCOPE",
-        )
     refuse("linked resume", ROOT_TASK, "resume-linked", *storage, error="DEADLINE_REQUEST_SCOPE")
     for target in (["--dry-run"], storage):
         refuse(

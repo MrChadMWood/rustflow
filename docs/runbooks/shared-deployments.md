@@ -129,6 +129,12 @@ Each process registers a fresh incarnation; a restarted logical worker is a
 new incarnation with the same `--logical-id`. Task bodies run in the worker's
 working directory with the worker's Python.
 
+A node needs only the wheel, its own profile, the CA root and its password
+file. It needs no copy of the DAG: `deploy submit` stores the plan, including
+the task source, in the deployment, and accepted values pass between tasks
+through the database. Nodes share nothing else; no shared filesystem is
+needed.
+
 ### Drain, stop and replace
 
 - **SIGTERM or Ctrl-C** drains: the worker admits nothing new, finishes what
@@ -295,6 +301,11 @@ authority over the whole deployment.
 - **Server TLS:** serve a certificate whose subject alternative names match the
   host name in the profile URL, signed by a CA you distribute as
   `sslrootcert`. Set `ssl_min_protocol_version = 'TLSv1.2'`.
+- **Time:** leases, lease expiry and recovery use only the
+  database server's clock, read inside the transaction that claims, renews
+  or recovers; worker clocks are never compared. Keep the database host's
+  clock monotonic and NTP-disciplined; worker clock skew does not move a
+  lease.
 - **Connections:** each worker holds one session (plus one per `flow`
   command while it runs); size `max_connections` for your workers.
 - **Secrets:** password files are owner-private; profiles never contain
@@ -302,6 +313,10 @@ authority over the whole deployment.
   described as `tls(verify-full) HOST:PORT database DB as ROLE`).
 
 ## What is not here yet
+
+- Values passed between tasks on workers are scalars (`None`, `bool` and
+  64-bit `int`); a task that returns anything else fails with
+  `flow.InvalidResult`. Objects and artifacts do not yet cross workers.
 
 - Worker liveness: a worker that disappears without draining stays listed
   (and eligible in `tasks explain`) until it is drained; its attempts are

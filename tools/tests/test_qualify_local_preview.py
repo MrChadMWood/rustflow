@@ -61,50 +61,14 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_named_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_named_slot_repair"), journeys)
         self.assertIn(qualify.journey("ordinary_named_upstream"), journeys)
-        self.assertIn(qualify.journey("ordinary_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_linked_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_deferral"), journeys)
-        self.assertIn(
-            qualify.journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
-            journeys,
-        )
-        self.assertIn(
-            qualify.journey(
-                "ordinary_postgres_deferral", "--yaml", "--placed",
-                name="yaml-postgres-placed-checkpoint",
-            ),
-            journeys,
-        )
         loss_policy = next(
             spec for spec in dict(qualify.NATIVE)["native-postgres"]
             if spec.name == "preview-retained-loss-policy"
         )
-        self.assertIn("unix-control", loss_policy.args)
-        self.assertIn(qualify.journey("ordinary_placed_json_cancel"), journeys)
-        self.assertIn(qualify.postgres("ordinary_placed_json_cancel"), journeys)
-        self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
-        self.assertIn(qualify.journey("ordinary_postgres_placed_json_retry"), journeys)
+        self.assertNotIn("--features", loss_policy.args)
         self.assertIn(qualify.journey("ordinary_postgres_s3_objects"), journeys)
-        self.assertIn(
-            qualify.journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),
-            journeys,
-        )
-        self.assertIn(
-            qualify.journey(
-                "ordinary_placed_upstream", "--postgres", "--retry", name="postgres-placed-retry-ancestry",
-            ),
-            journeys,
-        )
-        self.assertIn(
-            qualify.journey("ordinary_placed_json_retry", "--yaml", name="yaml-sqlite-placed-json-retry"),
-            journeys,
-        )
-        self.assertIn(
-            qualify.journey("ordinary_postgres_placed_json_retry", "--yaml", name="yaml-postgres-placed-json-retry"),
-            journeys,
-        )
-        self.assertIn(qualify.journey("ordinary_postgres_placed_json_renewal"), journeys)
-        self.assertIn(qualify.journey("ordinary_postgres_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_retry_safe_loss"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_deadline"), journeys)
         self.assertIn(qualify.journey("ordinary_renewal"), journeys)
@@ -119,7 +83,6 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_deferral"), journeys)
         self.assertIn(qualify.journey("ordinary_daily_schedule"), journeys)
         self.assertIn(qualify.journey("worked_case_sqlite"), journeys)
-        self.assertIn(qualify.journey("ordinary_explain"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml_json"), journeys)
@@ -142,7 +105,7 @@ class QualificationTests(unittest.TestCase):
         digest = qualify.sha256(wheel)
         args = [
             self.cut, "--out-dir", str(self.root), "--tmp-dir", str(self.root),
-            "--rehearse", "ordinary_placement", "--wheel", str(wheel),
+            "--rehearse", "ordinary_retry", "--wheel", str(wheel),
             "--wheel-sha256", digest,
         ]
         with (
@@ -152,7 +115,7 @@ class QualificationTests(unittest.TestCase):
         ):
             self.assertEqual(qualify.main(args), 0)
             self.assertEqual(clean.call_count, 2)
-        self.assertEqual(check.call_args.args[-1], qualify.journey("ordinary_placement"))
+        self.assertEqual(check.call_args.args[-1], qualify.journey("ordinary_retry"))
         [path] = self.root.glob("rehearsal-*/rehearsal.json")
         record = json.loads(path.read_text())
         self.assertEqual(record["status"], "passed")
@@ -168,7 +131,7 @@ class QualificationTests(unittest.TestCase):
         digest = qualify.sha256(wheel)
         args = [
             self.cut, "--out-dir", str(self.root), "--tmp-dir", str(self.root),
-            "--soak", "ordinary_placement,ordinary_deadline", "--soak-runs", "4",
+            "--soak", "ordinary_retry,ordinary_deadline", "--soak-runs", "4",
             "--soak-jobs", "3", "--soak-load", "2", "--wheel", str(wheel), "--wheel-sha256", digest,
         ]
         lock = threading.Lock()
@@ -211,7 +174,7 @@ class QualificationTests(unittest.TestCase):
         record = json.loads(path.read_text())
         self.assertEqual((record["scope"], record["qualification_evidence"]), ("soak-diagnostic", False))
         self.assertTrue(record["wheel_unchanged"])
-        self.assertEqual(record["selectors"]["ordinary_placement"]["failure_rate"], 0)
+        self.assertEqual(record["selectors"]["ordinary_retry"]["failure_rate"], 0)
         deadline = record["selectors"]["ordinary_deadline"]
         self.assertEqual((deadline["runs"], deadline["failed"], deadline["failure_rate"]), (4, 1, 0.25))
         self.assertEqual([run["error"] for run in deadline["results"] if run["error"]],
@@ -219,8 +182,8 @@ class QualificationTests(unittest.TestCase):
         output = qualify.sys.stdout.getvalue()
         self.assertIn("soak ordinary_deadline: 1/4 failed (failure rate 25.00%)", output)
         self.assertNotIn("qualification passed", output)
-        for extra in (["--soak", "nope"], ["--soak", "ordinary_placement", "--soak-jobs", "9"],
-                      ["--soak", "ordinary_placement", "--rehearse", "ordinary_placement"]):
+        for extra in (["--soak", "nope"], ["--soak", "ordinary_retry", "--soak-jobs", "9"],
+                      ["--soak", "ordinary_retry", "--rehearse", "ordinary_retry"]):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 qualify.main([self.cut, "--out-dir", str(self.root), "--wheel", str(wheel),
                               "--wheel-sha256", digest, *extra])
@@ -265,7 +228,7 @@ class QualificationTests(unittest.TestCase):
                     self.assertTrue(self.gate.installed(interpreter, lane, wheel, self.cut))
                 self.assertEqual(
                     [call.args for call in command.call_args_list
-                     if call.args[0][4].name == spec.args[0]],
+                     if str(call.args[0][4]).endswith("/" + spec.args[0])],
                     [(
                         (
                             interpreter, "-E", "-s", "-B",
@@ -341,7 +304,7 @@ class QualificationTests(unittest.TestCase):
             self.assertTrue(self.gate.installed("/mock/python3.14", lane, wheel, self.cut))
         self.assertEqual(
             [call.args for call in command.call_args_list
-             if call.args[0][4].name == spec.args[0] and "--renewal" in call.args[0]],
+             if str(call.args[0][4]).endswith("/" + spec.args[0]) and "--renewal" in call.args[0]],
             [(
                 (
                     "/mock/python3.14", "-E", "-s", "-B",
@@ -507,20 +470,19 @@ class QualificationTests(unittest.TestCase):
     def test_lint_reports_every_cheap_failure_before_any_long_phase(self):
         lint = [spec for spec in dict(qualify.NATIVE)["native"] if spec.name in qualify.LINT]
         self.assertEqual([spec.name for spec in lint], [
-            "format", "clippy", "retained-registrar-feature", "store-postgres-clippy",
-            "shared-worker-feature",
+            "format", "clippy", "store-postgres-clippy",
         ])
         ran = []
 
         def check(phase, spec, env=None):
             ran.append(spec.name)
-            if spec.name in ("clippy", "shared-worker-feature"):
+            if spec.name in ("clippy", "store-postgres-clippy"):
                 raise subprocess.CalledProcessError(101, spec.args)
 
         with (
             patch.object(self.gate, "check", side_effect=check),
             patch.object(self.gate, "native_postgres") as postgres,
-            self.assertRaisesRegex(ValueError, "native/clippy, native/shared-worker-feature"),
+            self.assertRaisesRegex(ValueError, "native/clippy, native/store-postgres-clippy"),
         ):
             self.gate.run((("3.14", "/mock/python314"),))
         self.assertEqual(ran, [spec.name for spec in lint])
@@ -1177,7 +1139,7 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(any("--published-ordered-correction" in line and "ordered-fail-correction" in line
                             for line in flat))
         self.assertFalse(any("ordered-pass-correction" in line and "browser_test" in line for line in flat))
-        self.assertEqual(sum("ordinary_named_ancestry_browser_test.py" in line for line in flat), 11)
+        self.assertEqual(sum("ordinary_named_ancestry_browser_test.py" in line for line in flat), 7)
         self.assertRegex(qualify.sys.stdout.getvalue(), r"python3.14/local-hij/hash-after passed")
         self.assertRegex(qualify.sys.stdout.getvalue(), r"python3.14/local-hij \(.*\) FAILED")
 
@@ -1322,7 +1284,7 @@ class PostgresFixtureInventoryTests(unittest.TestCase):
             "preview_once_resolution_postgres::"
             "preview_once_run_cancellation_and_repeat_exclude_each_other"
         ]
-        self.assertEqual(once.features, {"unix-control"})
+        self.assertEqual(once.features, set())
         self.assertEqual(once.env, {
             "RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE_CANCEL_FIRST",
             "RUSTFLOW_TEST_POSTGRES_PREVIEW_ONCE_REPEAT_FIRST",

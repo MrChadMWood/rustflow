@@ -2,9 +2,19 @@
 
 This implements part of the adopted
 [worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md): the pure
-Rust predicate and its use by prebound SQLite and PostgreSQL claims. The bounded
-[ordinary preview configuration](../runbooks/task-placement.md) uses it
-from the installed CLI/SDK.
+Rust predicate and its use by prebound SQLite and PostgreSQL claims.
+
+> **Status.** The installed ordinary placement route (`--placement` on `flow
+> run`/`resume`, `flow placement-domain`, `discover-placement`,
+> `inspect-placement` and the SDK `placement=` arguments) was deleted. The
+> product's task eligibility, groups, routes and owned domains are the
+> [shared deployment](../runbooks/shared-deployments.md#which-worker-runs-which-task)
+> policy. The store-level placement code described below remains in
+> `flow-store` and `flow-store-postgres` but no product command reaches it, and
+> the installed journeys named below (`ordinary_placement.py`,
+> `ordinary_route_claim_race.py`, `ordinary_object_capabilities.py`,
+> `ordinary_postgres_placed_orders_merge.py`) no longer exist. Read the rest of
+> this page as the design record of that removed route.
 
 ## Core API
 
@@ -47,11 +57,11 @@ evaluators and reconciliation tasks when an execution route exposes placement.
 An indivisible MultiAsset function is one task, routed once; there are no
 selectors for its outputs. The installed `flow materialize --placement` route
 binds a standalone all-required producer once and enforces it at native claim
-([runbook](../runbooks/task-placement.md#materialize-several-assets-as-one-placed-executable-unit-wp04)). Consumers take their own route regardless of which
+(runbook). Consumers take their own route regardless of which
 worker produced their inputs. Routing recovery work never authorizes repeating
 the protected business operation. Non-execution control commands and task
 readiness/recovery remain separate from these predicates. See the
-[installed task and control defaults](../runbooks/task-placement.md#run-tasks-and-control-operations-without-asset-ownership)
+installed task and control defaults
 for the supported local commands and their separate authority requirements.
 
 ### Read-only coverage for one proposed owned domain (WP07)
@@ -92,7 +102,7 @@ reasons per member, and an owner slot outside the common profiles is refused
 with the profiles that could own the domain. `flow explain` gives the same
 refusals. A compatible offline owner leaves the domain queued, and in shared
 mode `retain_offline` durably queues eligible offline-only work at epoch zero
-(see the [runbook](../runbooks/task-placement.md#retain-work-for-offline-profiles)).
+(see the runbook).
 
 ### Explicit resolution of overlapping routes (WP18)
 
@@ -191,8 +201,8 @@ a fresh inactive incarnation. It does not rewrite worker or attempt history or
 issue copy-side admission authority.
 
 The installed `ordinary_postgres_owned_domains` fixture can pair the stock
-inactive copy with an exact-cut `local_preview_postgres` test executable
-compiled with `--features unix-control`. Pass that executable with
+inactive copy with an exact-cut `local_preview_postgres` test executable.
+Pass that executable with
 `--stale-fence-probe`. It reads the original owned worker, admission grant and
 attempt fence from the inactive source. Against the copy, the old attachment,
 claim and late completion are refused as inactive; a passive attachment under
@@ -336,7 +346,7 @@ rows are unchanged, including after reopening. Removing the placement check
 for protected and write-once claims (mutation) makes this test fail.
 
 The installed route is
-[`flow capture ordered-placement`](../runbooks/postgres-preview.md#place-the-ordered-destinations)
+`flow capture ordered-placement`
 with `ordered-deliver --worker-incarnation`;
 `tests/installed/ordinary_postgres_placed_orders_merge.py` runs the same
 no-repeat journey on the stock ordered merge with the exact wheel. Neither
@@ -473,7 +483,7 @@ reroute in a later snapshot, are the only failover, and each claim still
 re-evaluates every hard reason. The installed
 `tests/installed/ordinary_placement.py --drain-failover` journey runs both on
 SQLite and the dedicated-socket PostgreSQL fixture. See the
-[runbook](../runbooks/task-placement.md#drain-a-slot-change-capabilities-or-revoke-one-task).
+runbook.
 Failover here is a declared offline profile and a trusted policy edit, not
 observed liveness or automatic detection of an absent worker.
 
