@@ -285,10 +285,10 @@ flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
 
 The YAML and equivalent Python declarations lower to the same plan.
 
-### Pass one slot from two required outputs
+### Pass named outputs
 
-On unconfigured SQLite or dedicated local PostgreSQL, declare two named
-outputs on one producer and select one exact slot from a scalar consumer:
+Declare named outputs on a producer and select one exact slot in each
+consumer, on SQLite or PostgreSQL:
 
 ```yaml
 schema_version: 1
@@ -308,52 +308,35 @@ producers:
 In `tasks.py`, define `producer()` and `consumer(payload)` as undecorated
 synchronous functions. For example, the producer returns
 `{"label": "sample", "values": (19, 23)}` and the consumer returns `sum(payload)`.
-Each slot chooses built-in JSON v1 or explicitly trusted pickle v1 (Python
-protocol 5), with its own byte limit; the limits sum to at most 64 MiB.
-`codec: json` and `codec: pickle` use the default 16 MiB. Use pickle only with
-trusted producers, packages, and artifact storage. Both keys must be present,
-with no extras, before either output is accepted. The selected slot is decoded
-using its retained codec, with no coercion or fallback.
+The producer returns a dict with exactly the declared keys. A producer can
+declare one to 64 outputs. Each slot has its own codec: `json`, `pickle` or a
+custom codec such as
+`values: {codec: {id: custom, module: project.codec, version: 1, max_bytes: 256}}`,
+each with its own byte limit of up to 64 MiB (`codec: json` and
+`codec: pickle` use the default 16 MiB). A producer with named outputs has
+no `output_codec`. The manifest's other producers take every usual field
+(`after`, `retry`, `output_codec`, trigger rules and so on), and one
+consumer can bind several slots of one producer.
 
-On unconfigured SQLite, one slot can instead use a custom codec:
-`values: {codec: {id: custom, module: project.codec, version: 1, max_bytes: 256}}`.
-Install the trusted pure-Python codec wheel in the execution environment.
-Exact resume requires the same pinned wheel-owned Python sources as well as
-the original authoring files. A decoder failure is recorded before the
-affected consumer's task body or resources run.
+Pickle and custom decoding can execute code: add `--trust-codecs` to every
+`run`, `resume` and `rerun`, and use them only with trusted producers,
+packages and stores. Install a custom codec's package in the environment that
+runs the tasks. A value above 16 KiB is stored in the artifact store, as
+[Task values and storage](values-and-storage.md) describes:
 
 ```sh
-flow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
+flow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
 flow inspect --db named.sqlite
-flow resume tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
+flow resume tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
 ```
 
 Use the same arguments in `flow_sdk.local.run` and `resume` via the `yaml`,
-`db`, and `artifact_root` keywords. `resume` requires the exact original
-manifest and Python source. With one pending consumer it reuses the accepted
-producer receipt and refuses missing or corrupt selected bytes before dispatch.
-`inspect` reports both `named_outputs` with
-their codecs even when both authoring files and the CAS are offline.
-
-For PostgreSQL use `--postgres` instead of `--db`, with `json` for both slots
-and a JSON list for `values`. The [dedicated database and local artifact
-root](postgres-preview.md#pass-named-json-outputs-to-a-task) are
-required.
-
-On either backend you can add a second independent scalar consumer with its own exact slot
-binding. For example, add `label_length` with `callable: tasks.label_length`
-and `inputs: {label: {task: producer, output: label}}` and define
-`label_length(label)` as an undecorated function. The consumers share the
-original producer receipt and accept separate results. With two consumers,
-missing or corrupt bytes fail the affected consumer before its body runs;
-the other consumer can still run with its own verified slot.
-
-A custom pair supports only unconfigured SQLite run, exact resume and
-metadata-only inspection. Placement, retries, deferral, deadlines, further
-tasks or edges, assets, linked rerun, and recovery activation are outside this
-route. Once the producer and all consumers succeed with a built-in pair, SQLite supports
-[passive copy and validation](recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
-See also the equivalent
+`db`, `artifact_root` and `trust_codecs` keywords. `resume` requires the
+exact original Python source. `inspect` reports each slot in `outputs` with
+its codec contract, size and digest, even when the authoring files and the
+store are offline. A consumer whose selected slot's bytes are missing or
+corrupt waits (the run is `blocked`) until the bytes are put back; other
+consumers run with their own verified slots. See also the equivalent
 [Python declarations](local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 
 ### Pass a trusted managed result

@@ -606,7 +606,7 @@ requires a different review. An asset output with the same owner and name
 is not the reviewed named port.
 
 The reviewed Definition constructor is separate from installed dispatch. The
-[stock YAML named-pair route](../../runbooks/yaml-dag-details.md#pass-one-slot-from-two-required-outputs)
+[stock YAML named-pair route](../../runbooks/yaml-dag-details.md#pass-named-outputs)
 uses `tasks.NAME` for undecorated functions in one source file. Its passive
 ordinary projection carries normalized codec descriptors and exact slot
 bindings. The SDK lowers them into the same static declarations and stock

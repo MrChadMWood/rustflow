@@ -230,13 +230,15 @@ pub(crate) fn render(
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
     };
+    // Named outputs in an ordinary manifest run on the execution engine,
+    // which takes them with every other ordinary producer field, as the
+    // Python `@task(outputs=...)` form does. Only such a manifest may
+    // select an output other than `result`.
     let stock_named = matches!(projection, Some(Projection::Ordinary(_)))
         && producers.values().any(
             |entry| matches!(&entry.node.kind, Kind::Map(fields) if fields.contains_key("outputs")),
         );
-    let max_producers = if stock_named {
-        3
-    } else if named {
+    let max_producers = if named {
         2
     } else if ordinary {
         MAX_TASKS
@@ -459,18 +461,11 @@ pub(crate) fn render(
             &entry.node,
             if named {
                 &["callable", "inputs", "outputs", "trigger_rule"]
-            } else if stock_named {
-                &[
-                    "callable",
-                    "inputs",
-                    "outputs",
-                    "trigger_rule",
-                    "infer_inputs",
-                ]
             } else if ordinary {
                 &[
                     "callable",
                     "inputs",
+                    "outputs",
                     "after",
                     "trigger_rule",
                     "retry",
@@ -516,10 +511,7 @@ pub(crate) fn render(
             .map(|entry| {
                 let rule = text(&entry.node)?;
                 let hook = matches!(rule, "on_success" | "on_failure");
-                if ordinary
-                    && !(rule == "all_success"
-                        || !(named || stock_named) && (rule == "all_done" || hook))
-                {
+                if ordinary && !(rule == "all_success" || !named && (rule == "all_done" || hook)) {
                     return Err(fail(&entry.node, "UNSUPPORTED_YAML_IMPLEMENTATION"));
                 }
                 if !(ordinary && hook)
@@ -787,6 +779,11 @@ pub(crate) fn render(
             }
             producer["outputs"] = Value::Array(declarations);
         } else if let Some(outputs) = properties.get("outputs") {
+            // One declaration says how the result is encoded: the named
+            // slots' codecs, or the single result's `output_codec`.
+            if let Some(codec) = properties.get("output_codec") {
+                return Err(fail(&codec.node, "YAML_INVALID_OUTPUT_CODEC"));
+            }
             producer["named_outputs"] = crate::ordinary_yaml::named_outputs(&outputs.node)?;
         }
         if let Some(rule) = trigger_rule {

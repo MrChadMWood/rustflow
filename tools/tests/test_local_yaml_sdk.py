@@ -535,3 +535,69 @@ class LocalYamlSDK(unittest.TestCase):
             with self.assertRaises(ValueError) as error:
                 local.plan(self.source, yaml=self.yaml)
             self.assertEqual(str(error.exception), message)
+
+
+@unittest.skipUnless(engine(), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
+class YamlNamedCodecParity(unittest.TestCase):
+    """A YAML manifest's named outputs and codecs lower to exactly the plan
+    tasks of the decorated Python form, for every codec spelling, beside
+    other producers with their own codecs, ordering and retry (the engine's
+    profile; the old two-slot, three-producer YAML profile is gone)."""
+
+    IMPLEMENTATION = (
+        "def producer():\n    return {\"left\": 1, \"middle\": 0, \"right\": 2}\n\n"
+        "def consumer(value):\n    return value\n\n"
+        "def single():\n    return 3\n"
+    )
+    CODECS = (
+        # (YAML codec, Python codec) for the right slot and the single output.
+        ("json", '"json"'),
+        ("{id: json, version: 1, max_bytes: 4096}", '{"id": "json", "version": 1, "max_bytes": 4096}'),
+        ("{id: pickle}", '{"id": "pickle"}'),
+        ("pickle", '"pickle"'),
+        ("{id: custom, module: codecs_pkg.codec}", '{"id": "custom", "module": "codecs_pkg.codec"}'),
+    )
+
+    def setUp(self):
+        self.enterContext(patch.object(local, "_NATIVE", engine()))
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.directory / "tasks.py"
+        self.source.write_text(self.IMPLEMENTATION, encoding="utf-8")
+
+    def plans(self, yaml_codec, python_codec):
+        manifest = self.directory / "dag.yaml"
+        manifest.write_text(
+            "schema_version: 1\ndag_id: codecs\nproducers:\n"
+            "  producer:\n    callable: tasks.producer\n    outputs:\n"
+            f"      left: {{codec: json}}\n      middle: {{codec: pickle}}\n"
+            f"      right: {{codec: {yaml_codec}}}\n"
+            "  consumer:\n    callable: tasks.consumer\n"
+            "    inputs: {value: {task: producer, output: right}}\n"
+            f"  single: {{callable: tasks.single, output_codec: {yaml_codec},"
+            " after: [consumer], retry: {delay_ms: 10}}\n",
+            encoding="utf-8",
+        )
+        decorated = self.directory / "decorated.py"
+        decorated.write_text(
+            "from flow_sdk.local import task\n" + self.IMPLEMENTATION.replace(
+                "def producer(",
+                f'@task(outputs={{"left": "json", "middle": "pickle", "right": {python_codec}}})'
+                "\ndef producer(",
+            ).replace(
+                "def consumer(",
+                '@task(inputs={"value": {"task": "producer", "output": "right"}})\ndef consumer(',
+            ).replace("def single(", f'@task(output_codec={python_codec}, after=["consumer"],'
+                      ' retry={"delay_ms": 10})\ndef single('),
+            encoding="utf-8",
+        )
+        yaml_plan = local._execution_plan(str(self.source), yaml=str(manifest))
+        python_plan = local._execution_plan(str(decorated))
+        return yaml_plan["tasks"], python_plan["tasks"]
+
+    def test_named_outputs_and_codecs_match_the_python_form(self):
+        for yaml_codec, python_codec in self.CODECS:
+            with self.subTest(codec=yaml_codec):
+                from_yaml, from_python = self.plans(yaml_codec, python_codec)
+                self.assertEqual(from_yaml, from_python)
+                producer = next(task for task in from_yaml if task["name"] == "producer")
+                self.assertEqual(sorted(producer["named_outputs"]), ["left", "middle", "right"])

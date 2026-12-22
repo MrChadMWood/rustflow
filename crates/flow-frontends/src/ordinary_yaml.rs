@@ -438,17 +438,21 @@ pub(crate) fn output_codec(node: &Node) -> Result<Value, Error> {
     serde_json::to_value(codec).map_err(|_| asset_authoring::fail(node, "INVALID_FRONTEND_REPORT"))
 }
 
+const MAX_NAMED_SLOTS: usize = 64;
+
 pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
     let Kind::Map(outputs) = &node.kind else {
         return Err(asset_authoring::fail(node, "YAML_EXPECTED_MAPPING"));
     };
-    let unsupported = |node| asset_authoring::fail(node, "UNSUPPORTED_YAML_IMPLEMENTATION");
-    if outputs.len() != 2 {
-        return Err(unsupported(node));
+    // The execution engine's `max_output_slots`: one to 64 named slots,
+    // each with its own codec (the Python `@task(outputs=...)` bound).
+    if !(1..=MAX_NAMED_SLOTS).contains(&outputs.len()) {
+        return Err(asset_authoring::fail(
+            node,
+            "UNSUPPORTED_YAML_IMPLEMENTATION",
+        ));
     }
     let mut slots = Map::new();
-    let mut bytes = 0;
-    let mut custom = 0;
     for (name, output) in outputs {
         if !named_python(name) || name == "result" {
             return Err(asset_authoring::at_key(
@@ -458,15 +462,7 @@ pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
         }
         let fields = asset_authoring::fields(&output.node, &["codec"], &["codec"])?;
         let descriptor = &fields["codec"].node;
-        let codec = output_codec(descriptor)?;
-        custom += usize::from(codec["id"] == "custom");
-        bytes += codec["max_bytes"]
-            .as_u64()
-            .ok_or_else(|| asset_authoring::fail(descriptor, "INVALID_FRONTEND_REPORT"))?;
-        slots.insert(name.clone(), codec);
-    }
-    if bytes > MAX_OBJECT_BYTES || custom > 1 {
-        return Err(unsupported(node));
+        slots.insert(name.clone(), output_codec(descriptor)?);
     }
     Ok(Value::Object(slots))
 }

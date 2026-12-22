@@ -424,7 +424,7 @@ For the original single-consumer shape, missing or corrupt selected bytes
 refuse resume before replacement workers register.
 Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
-explicit continuation. The [YAML form](yaml-dag-details.md#pass-one-slot-from-two-required-outputs)
+explicit continuation. The [YAML form](yaml-dag-details.md#pass-named-outputs)
 uses the same format and requires both exact original authoring files on resume.
 For built-in pairs, after the producer succeeds and each consumer has succeeded
 or was never dispatched, SQLite supports
