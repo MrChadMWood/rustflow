@@ -105,7 +105,8 @@ def tasks(stdout):
 
 
 def status(report, expected):
-    actual = {name: row["status"] for name, row in report.items()}
+    # The engine reports `state`; a frozen old route reports `status`.
+    actual = {name: row.get("state", row.get("status")) for name, row in report.items()}
     require(actual == expected, f"expected task states {expected}, got {actual}")
 
 
