@@ -522,7 +522,10 @@ workflow files those guides include from `examples/guides/`. Like
 a reader to appear verbatim in the guide, and every documented command to run
 unless `EXPECTED_UNRUN` names it with a reason. It compares the JSON the
 guides show with what the wheel prints, apart from run names, revisions and
-times. `--guide NAME` runs one guide; the held task guide takes about 90
+times. The `compare` journey extracts the RustFlow tab's Python and commands
+from [the comparison page](../compare.md), runs them as shown with
+`python run.py`, and resumes from the database they leave, so the page cannot
+drift from what runs. `--guide NAME` runs one guide; the held task guide takes about 90
 seconds because it waits for lost leases to end:
 
 ```sh
