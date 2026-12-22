@@ -509,7 +509,6 @@ def check_journey(root, flow, python, env, pg=None):
         for flags in (
             ["--db", cwd / "unwanted.sqlite"],
             ["--workers", "2"],
-            ["--placement", cwd / "placement.json"],
         ):
             check_refusal(
                 f"unsupported option {flags[0]}",

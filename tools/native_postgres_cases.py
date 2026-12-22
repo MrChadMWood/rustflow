@@ -328,8 +328,7 @@ MINIO = (
 # maintained driver that does; the inventory test refuses unknown omissions.
 _INSTALLED_PROBE = (
     "probe run by an installed journey with --stale-fence-probe after it stages "
-    "the copy (tests/installed/ordinary_recovery.py, ordinary_restore_activation.py, "
-    "ordinary_postgres_owned_domains.py)"
+    "the copy (tests/installed/ordinary_recovery.py, ordinary_restore_activation.py)"
 )
 DEDICATED = {
     f"{LOCAL}::activated_copy_refuses_live_source_authority": _INSTALLED_PROBE,

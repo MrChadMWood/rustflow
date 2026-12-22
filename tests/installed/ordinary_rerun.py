@@ -1120,7 +1120,6 @@ def check_engine_yaml(root, flow, python, env, *, postgres=None):
         ["--asset", "sales:daily"],
         ["--repair-source", source, "--repair-task", "B"],
         ["--artifact-root", artifacts],
-        ["--placement", source],
         ["--deferral"],
     ):
         require(

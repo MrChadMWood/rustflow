@@ -76,7 +76,7 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.source.write_text(mutate(text), encoding="utf-8")
         return cutoff
 
-    def author_yaml(self, *, placed=False, **options):
+    def author_yaml(self, *, deadline=True, **options):
         cutoff = self.author(**options)
         source = self.source.read_text().replace("import RetryTask, task", "import RetryTask")
         source = re.sub(r"^@task(?:\([\s\S]*?\))?\n", "", source, flags=re.MULTILINE)
@@ -95,7 +95,7 @@ producers:
   z_independent:
     callable: tasks.z_independent
 """
-        if not placed:
+        if deadline:
             manifest = manifest.replace("    deferral: checkpoint_v1\n",
                                         f"    deferral: checkpoint_v1\n    deadline_at_ms: {cutoff}\n")
         self.manifest.write_text(manifest)
@@ -112,15 +112,13 @@ producers:
             self.source, yaml=self.manifest, allow_deferral=True,
         ))
 
-    def cli(self, verb, code, *, frame=None, placement=None):
+    def cli(self, verb, code, *, frame=None):
         if frame is None:
             args = [
                 *console(), verb, *([] if verb == "inspect" else [self.source]),
                 "--db", self.db,
             ]
-            if placement is not None:
-                args.extend(("--placement", placement))
-            elif verb != "inspect":
+            if verb != "inspect":
                 args.extend(("--workers", "1"))
             if self.manifest is not None and verb != "inspect":
                 args.extend(("--yaml", self.manifest))
@@ -168,155 +166,6 @@ producers:
         with self.assertRaises(local.LocalRunIncomplete) as caught:
             call(*args)
         return caught.exception.report["tasks"]
-
-    def placed_source(self, *, loss=False):
-        def scalar(code):
-            text = re.sub(r"^    deadline_at_ms=\d+,\n", "", code, flags=re.MULTILINE)
-            text = re.sub(r"^@task\(deadline_at_ms=\d+\)$", "@task", text, flags=re.MULTILINE)
-            text = text.replace(
-                f'{{"delay_ms": {_RETRY_MS}, "max_retries": 1, "backoff": "exponential"}}',
-                f'{{"delay_ms": {_PLACED_RETRY_MS}}}',
-            )
-            if loss:
-                text = text.replace("        raise RetryTask()", "        __import__('os')._exit(11)")
-                text = text.replace(
-                    "@task\ndef z_independent():\n    return False",
-                    f'@task(retry={{"delay_ms": {_INDEPENDENT_RETRY_MS}}})\ndef z_independent():\n'
-                    f"    if not Path({str(self.gate)!r}).exists():\n"
-                    "        raise RetryTask()\n    return False",
-                )
-            return text
-
-        self.author(mutate=scalar)
-        return self.source.read_text(encoding="utf-8")
-
-    def placement(self, slot, expected=None):
-        config = {
-            "profiles": {slot: {"capabilities": ["scalar"]}, "decoy": {}},
-            "requires": {task: ["scalar"] for task in ("poll", "dependent", "z_independent")},
-        }
-        if expected is not None:
-            config["expected_revision"] = expected
-        path = self.db.with_suffix(".placement.json")
-        path.write_text(json.dumps(config), encoding="utf-8")
-        return path, config
-
-    def placed_attempts(self):
-        return self.read(
-            "SELECT a.epoch,a.id,a.state,a.placement_revision,w.logical_id,a.worker "
-            "FROM attempt a JOIN worker w ON w.incarnation=a.worker WHERE a.task='poll' ORDER BY a.epoch"
-        )
-
-    def test_placed_deferral_survives_early_replacement_and_one_fixed_retry(self):
-        self.author()
-        path, _ = self.placement("initial")
-        self.assertIn(b"DEADLINE_REQUEST_SCOPE",
-                      self.cli("run", 2, placement=path))
-        self.assertFalse(self.db.exists())
-        exact = self.placed_source()
-        path, _ = self.placement("initial")
-        first = self.cli("run", 1, placement=path)
-        [(at, wake, checkpoint)] = self.read(
-            "SELECT deferred_at_ms, eligible_at_ms, checkpoint FROM ordinary_deferral"
-        )
-        self.assertEqual((wake - at, checkpoint), (_WAKE_MS, _CHECKPOINT))
-        journal = self.read("SELECT * FROM ordinary_deferral")
-        self.assertEqual(first["poll"], {"status": "deferred", "eligible_at_ms": wake})
-        self.assertIs(first["z_independent"]["value"], False)
-        original = self.placed_attempts()
-        self.assertEqual(original[0][2:5], ("deferred", 1, "initial"))
-        self.assertEqual(self.read("SELECT * FROM preview_retry_failure"), [])
-
-        path, replacement = self.placement("early", 1)
-        self.assertLess(now_ms(), wake)
-        with self.assertRaises(local.LocalRunIncomplete) as early:
-            local.resume(self.source, self.db, placement=replacement)
-        self.assertEqual(early.exception.report["tasks"], first)
-        self.assertEqual(early.exception.report["placement_revision"], 2)
-        self.assertEqual(self.read("SELECT max(revision) FROM placement_policy"), [(2,)])
-        self.assertEqual(self.placed_attempts(), original)
-        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
-        self.assertEqual(self.cli("inspect", 0), first)
-
-        before = self.authority()
-        policies = self.read("SELECT * FROM placement_policy ORDER BY revision")
-        self.cli("resume", 2)  # Missing the placement CAS.
-        self.cli("resume", 2, placement=path)  # Stale CAS.
-        path, changed = self.placement("replacement", 2)
-        changed["requires"]["poll"] = []
-        path.write_text(json.dumps(changed), encoding="utf-8")
-        self.cli("resume", 2, placement=path)  # Drift in the bound requirements.
-        path, _ = self.placement("replacement", 2)
-        self.source.write_text(exact.replace("return 42", "return 91"), encoding="utf-8")
-        self.cli("resume", 2, placement=path)
-        self.source.write_text(exact, encoding="utf-8")
-        self.assertEqual(self.authority(), before)
-        self.assertEqual(self.read("SELECT * FROM placement_policy ORDER BY revision"), policies)
-
-        wait_for(wake)
-        waiting = self.cli("resume", 1, placement=path)
-        [(epoch, failed_at, retry_wake)] = self.read(
-            "SELECT epoch,failed_at_ms,eligible_at_ms FROM preview_retry_failure"
-        )
-        self.assertEqual((epoch, retry_wake - failed_at), (2, _PLACED_RETRY_MS))
-        self.assertEqual(waiting["poll"], {"status": "retry_waiting", "eligible_at_ms": retry_wake})
-        self.assertEqual(waiting["dependent"], {"status": "pending"})
-        path, _ = self.placement("retry", 3)
-        wait_for(retry_wake)
-        self.gate.touch()
-        final = self.cli("resume", 0, placement=path)
-        self.assertEqual((final["poll"]["value"], final["dependent"]["value"]), (42, 43))
-        attempts = self.placed_attempts()
-        self.assertEqual(attempts[:1], original)
-        self.assertEqual([(row[0], *row[2:5]) for row in attempts],
-                         [(1, "deferred", 1, "initial"), (2, "retry_failed", 3, "replacement"),
-                          (3, "accepted", 4, "retry")])
-        self.assertEqual(len({row[1] for row in attempts}), 3)
-        self.assertEqual(len({row[5] for row in attempts}), 3)
-        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
-
-    def test_placed_unknown_continuation_is_held_while_independent_retry_progresses(self):
-        self.placed_source(loss=True)
-        path, _ = self.placement("initial")
-        first = self.cli("run", 1, placement=path)
-        self.assertEqual(first["z_independent"]["status"], "retry_waiting")
-        journal = self.read("SELECT * FROM ordinary_deferral")
-        path, _ = self.placement("lost", 1)
-        wait_for(first["poll"]["eligible_at_ms"])
-        self.cli("resume", 2, placement=path)
-        before = self.placed_attempts()
-        self.assertEqual([(row[0], *row[2:5]) for row in before],
-                         [(1, "deferred", 1, "initial"), (2, "dispatch", 2, "lost")])
-        [(lease,)] = self.read("SELECT deadline FROM attempt WHERE task='poll' AND epoch=2")
-
-        wait_for(first["z_independent"]["eligible_at_ms"])
-        self.gate.touch()
-        path, _ = self.placement("peer", 2)
-        with subprocess.Popen(
-            [*console(), "resume", self.source, "--db", self.db, "--placement", path],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        ) as runner:
-            try:
-                limit = time.monotonic() + 8
-                while not self.read("SELECT 1 FROM accepted WHERE task='z_independent' AND epoch=2"):
-                    self.assertIsNone(runner.poll())
-                    self.assertLess(time.monotonic(), limit)
-                    time.sleep(0.01)
-                self.assertLess(now_ms(), lease)
-                stdout, stderr = runner.communicate(timeout=40)
-                self.assertEqual(runner.returncode, 1, (stdout, stderr))
-            finally:
-                if runner.poll() is None:
-                    runner.kill()
-        tasks = json.loads(stdout)["tasks"]
-        self.assertIs(tasks["z_independent"]["value"], False)
-        self.assertEqual(tasks["poll"], {"status": "held"})
-        self.assertEqual(tasks["dependent"], {"status": "blocked"})
-        self.assertEqual(self.placed_attempts(),
-                         [before[0], (*before[1][:2], "held", *before[1][3:])])
-        self.assertEqual(self.read("SELECT task,epoch FROM preview_retry_failure"),
-                         [("z_independent", 1)])
-        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
 
     def test_cli_sdk_reopen_independence_exact_pin_and_classified_retry(self):
         cutoff = self.author()
@@ -507,64 +356,45 @@ producers:
         with self.assertRaises(local.LocalCommandError):
             local.recovery_deactivate(incarnation, self.db)
 
-    def test_yaml_exact_pins_and_one_continuation_with_and_without_placement(self):
-        for placed in (False, True):
-            with self.subTest(placed=placed):
-                self.db = self.db.with_name(f"yaml-{placed}.sqlite")
-                self.author_yaml(placed=placed)
-                self.gate.touch()
-                path, policy = self.placement("initial") if placed else (None, None)
-                with self.assertRaises(local.LocalRunIncomplete) as initial:
-                    local.run(self.source, self.db, yaml=self.manifest, placement=policy)
-                first = initial.exception.report["tasks"]
-                journal = self.read("SELECT * FROM ordinary_deferral")
-                original = self.placed_attempts() if placed else self.read(
-                    "SELECT epoch,id,state FROM attempt WHERE task='poll' ORDER BY epoch")
-                wake = first["poll"]["eligible_at_ms"]
-                self.assertIs(first["z_independent"]["value"], False)
-                self.assertLess(now_ms(), wake)
-                if placed:
-                    path, _ = self.placement("early", 1)
-                self.assertEqual(self.cli("resume", 1, placement=path), first)
-                if placed:
-                    self.assertEqual(self.placed_attempts(), original)
-                    path, _ = self.placement("replacement", 2)
-                before = self.authority()
-                for pinned in (self.source, self.manifest):
-                    exact = pinned.read_bytes()
-                    pinned.write_bytes(exact + b"\n# crossed bytes\n")
-                    self.cli("resume", 2, placement=path)
-                    pinned.write_bytes(exact)
-                self.assertEqual(self.authority(), before)
-                wait_for(wake)
-                if placed:
-                    final = self.cli("resume", 0, placement=path)
-                    attempts = self.placed_attempts()
-                    self.assertEqual(attempts[:1], original)
-                    self.assertEqual([row[2:5] for row in attempts],
-                                     [("deferred", 1, "initial"), ("accepted", 3, "replacement")])
-                    path, _ = self.placement("last", 3)
-                else:
-                    with ThreadPoolExecutor(2) as peers:
-                        final, other = peers.map(lambda _: self.cli("resume", 0), range(2))
-                    self.assertEqual(final, other)
-                    self.assertEqual(self.read(
-                        "SELECT epoch,id,state FROM attempt WHERE task='poll' AND epoch=1"), original)
-                self.assertEqual(final["dependent"]["value"], 43)
-                self.assertEqual(self.cli("resume", 0, placement=path), final)
-                self.assertEqual(self.read("SELECT epoch,state FROM attempt WHERE task='poll' ORDER BY epoch"),
-                                 [(1, "deferred"), (2, "accepted")])
-                self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
-                self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
-                self.check_passive_copy(final, path)
+    def test_yaml_exact_pins_and_one_continuation(self):
+        self.db = self.db.with_name("yaml.sqlite")
+        self.author_yaml()
+        self.gate.touch()
+        with self.assertRaises(local.LocalRunIncomplete) as initial:
+            local.run(self.source, self.db, yaml=self.manifest)
+        first = initial.exception.report["tasks"]
+        journal = self.read("SELECT * FROM ordinary_deferral")
+        original = self.read("SELECT epoch,id,state FROM attempt WHERE task='poll' ORDER BY epoch")
+        wake = first["poll"]["eligible_at_ms"]
+        self.assertIs(first["z_independent"]["value"], False)
+        self.assertLess(now_ms(), wake)
+        self.assertEqual(self.cli("resume", 1), first)
+        before = self.authority()
+        for pinned in (self.source, self.manifest):
+            exact = pinned.read_bytes()
+            pinned.write_bytes(exact + b"\n# crossed bytes\n")
+            self.cli("resume", 2)
+            pinned.write_bytes(exact)
+        self.assertEqual(self.authority(), before)
+        wait_for(wake)
+        with ThreadPoolExecutor(2) as peers:
+            final, other = peers.map(lambda _: self.cli("resume", 0), range(2))
+        self.assertEqual(final, other)
+        self.assertEqual(self.read(
+            "SELECT epoch,id,state FROM attempt WHERE task='poll' AND epoch=1"), original)
+        self.assertEqual(final["dependent"]["value"], 43)
+        self.assertEqual(self.cli("resume", 0), final)
+        self.assertEqual(self.read("SELECT epoch,state FROM attempt WHERE task='poll' ORDER BY epoch"),
+                         [(1, "deferred"), (2, "accepted")])
+        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
+        self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
+        self.check_passive_copy(final)
 
-    def check_passive_copy(self, report, placement):
+    def check_passive_copy(self, report):
         source_db = self.db
         target = self.db.with_suffix(".restored")
         retained = self.authority()
         environment = self.read("SELECT * FROM preview_environment")
-        if placement is not None:
-            admissions = self.placed_attempts()
         old = local.recovery_status(source_db)["incarnation"]
         with self.assertRaises(local.LocalCommandError):
             local.recovery_copy(source_db, target, old)
@@ -583,13 +413,9 @@ producers:
         self.assertEqual(self.read("SELECT * FROM preview_environment"), environment)
         self.assertEqual(self.read("SELECT incarnation FROM deployment_history ORDER BY sequence"),
                          [(old,), (fresh,)])
-        if placement is not None:
-            self.assertEqual(self.placed_attempts(), admissions)
-        self.cli("resume", 2, placement=placement)
+        self.cli("resume", 2)
         self.source.unlink()
         self.manifest.unlink()
-        if placement is not None:
-            placement.unlink()
         self.assertEqual(self.cli("inspect", 0), report)
         self.assertEqual(local.recovery_validate(fresh, target), local.recovery_status(target))
         with self.assertRaises(local.LocalCommandError):
@@ -631,7 +457,7 @@ producers:
         self.assertFalse(absent.exists())
 
     def test_yaml_checkpoint_authoring_is_passive_and_refuses_unsupported_variants(self):
-        self.author_yaml(placed=True)
+        self.author_yaml(deadline=False)
         manifest = self.manifest.read_text()
         source = self.source.read_text()
         effect = self.db.with_suffix(".effect")
@@ -714,7 +540,7 @@ producers:
             ["resume", self.source, "--postgres"],
             *(
                 ["run", self.source, *sqlite, f"--{opt}", "1"]
-                for opt in ("yaml", "placement", "artifact-root", "max-attempts", "engine", "python")
+                for opt in ("yaml", "artifact-root", "max-attempts", "engine", "python")
             ),
             ["resume", self.source, *sqlite, "--artifact-root", "unused"],
             ["run", self.source, *sqlite, "--deferral"],
@@ -725,7 +551,7 @@ producers:
                 self.assertEqual((result.returncode, result.stdout), (2, b""), result.stderr)
                 self.assertFalse(self.db.exists())
         for options in (
-            {"postgres": True}, {"placement": {}}, {"artifact_root": ""},
+            {"postgres": True}, {"artifact_root": ""},
             {"max_attempts": 1}, {"workers": True},
         ):
             with self.subTest(options=options), self.assertRaises(ValueError):

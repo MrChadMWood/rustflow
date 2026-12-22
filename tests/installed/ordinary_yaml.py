@@ -280,22 +280,16 @@ def check_preflight(journey, postgres):
     case.manifest.write_text(YAML, encoding="utf-8")
     artifacts = case.cwd / "artifacts"
     artifacts.mkdir(mode=0o700)
-    placement = case.cwd / "placement.json"
-    placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
-    for options in (
-        ("--artifact-root", artifacts),
-        ("--artifact-root", artifacts, "--placement", placement),
-    ):
-        case.cli(
-            "YAML does not allow artifacts", "run", case.source, "--yaml", case.manifest,
-            *case.storage, *options, code=2,
-        )
-        require(case.snapshot() == untouched, "artifact refusal changed store")
-        require(not list(artifacts.iterdir()), "artifact refusal initialized artifact store")
-        require(
-            set(case.cwd.iterdir()) == {case.source, case.manifest, artifacts, placement},
-            "artifact refusal executed a body or left local state",
-        )
+    case.cli(
+        "YAML does not allow artifacts", "run", case.source, "--yaml", case.manifest,
+        *case.storage, "--artifact-root", artifacts, code=2,
+    )
+    require(case.snapshot() == untouched, "artifact refusal changed store")
+    require(not list(artifacts.iterdir()), "artifact refusal initialized artifact store")
+    require(
+        set(case.cwd.iterdir()) == {case.source, case.manifest, artifacts},
+        "artifact refusal executed a body or left local state",
+    )
 
     for action in ("resume-linked", "rerun"):
         help_text = case.cli(f"{action} help", action, "--help")

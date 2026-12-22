@@ -195,8 +195,6 @@ def check_scope(case):
     expected = case.report("plan", python)
     assert json.loads(case.sdk("plan")) == expected
     assert case.report("plan", *case.authoring, "--json") == expected
-    placement = case.cwd / "placement.json"
-    placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
     before = case.snapshot()
     rerun = [
         *case.authoring, *(["--postgres"] if case.pg else ["--from-db", case.db]),
@@ -205,8 +203,6 @@ def check_scope(case):
     refused = [
         ("run", [*case.authoring, *case.storage],
          "YAML_STORAGE_MISMATCH"),
-        ("run", [*case.execution, "--placement", placement, "--max-attempts", "1"],
-         "PLACEMENT_WITH_MAX_ATTEMPTS"),
         ("rerun", [*rerun, "--repair-source", python, "--repair-task", "z_consumer"],
          "YAML_WITH_REPAIR"),
     ]
@@ -225,7 +221,7 @@ def check_scope(case):
         assert case.snapshot() == before and not list(case.cas.iterdir())
         case.effects()
     if case.pg:
-        # Unconfigured PostgreSQL pins custom codec origins as placement does:
+        # Unconfigured PostgreSQL pins custom codec origins:
         # a module outside an installed package is refused before any state.
         case.manifest.write_text(
             MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}",
@@ -361,22 +357,6 @@ def check_failure_before_body(case, fault):
     case.check_offline(report)
 
 
-def check_placed_parent(case):
-    placement = case.cwd / "placement.json"
-    placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
-    (case.cwd / "release").touch()
-    case.report("run", *case.execution, "--placement", placement)
-    before = case.snapshot()
-    target = case.cwd / "linked.sqlite"
-    rerun = ["rerun", *case.authoring, "--from-db", case.db, "--task", "z_consumer",
-             "--artifact-root", case.cas]
-    for target_args in (["--dry-run"], ["--db", target]):
-        assert not case.cli("placed YAML parent refuses selection", *rerun, *target_args,
-                            code=2, error="configured placement supports scalar/control tasks").strip()
-        assert case.snapshot() == before and not list(case.cwd.glob("linked.sqlite*"))
-        case.effects("a_producer", "b_held", "late_return", "z_consumer", "zz_independent")
-
-
 def check_dependency_authoring(case, *, yaml):
     case.source.write_text(DEPENDENCY_SOURCE, encoding="utf-8")
     case.manifest.write_text(DEPENDENCY_YAML, encoding="utf-8")
@@ -452,8 +432,6 @@ def check_journey(journey, *, postgres):
     faults = ("encode",) if postgres else ("encode", "missing", "corrupt")
     for fault in faults:
         check_failure_before_body(ObjectCase(journey, f"json_{fault}", postgres), fault)
-    if not postgres:
-        check_placed_parent(ObjectCase(journey, "json_placed", postgres))
     check_dependency_authoring(ObjectCase(journey, "deps_python", postgres), yaml=False)
     check_dependency_authoring(ObjectCase(journey, "deps_yaml", postgres), yaml=True)
 

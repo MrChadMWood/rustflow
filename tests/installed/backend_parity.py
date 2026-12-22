@@ -303,35 +303,6 @@ def consumer(value):
     return sum(value["numbers"])
 """
 
-PLACED = PRELUDE + """
-
-@task
-def a_extract():
-    mark("a_extract")
-    return 3
-
-
-@task(inputs={"value": "a_extract"})
-def b_write(value):
-    mark("b_write")
-    return value * 2
-
-
-@task(inputs={"value": "a_extract"})
-def c_read(value):
-    mark("c_read")
-    return value + 1
-"""
-PLACEMENT = {
-    "groups": {"writes": {"tasks": ["b_write"], "children": []}},
-    "group_routes": {"writes": ["writer"]},
-    "requires": {"c_read": ["read"]},
-    "profiles": {
-        "writer": {"capabilities": ["write"]},
-        "reader": {"capabilities": ["read"]},
-    },
-}
-
 MATERIALIZE = PRELUDE + """
 
 @task(assets=["example:rows"])
@@ -481,7 +452,7 @@ class Normalizer:
             return [self.value(v) for v in value]
         if key == "worker" and isinstance(value, str):
             # Which local worker of a cohort claims a task is scheduling, not
-            # a logical outcome. Placement routes are compared separately.
+            # a logical outcome.
             return "<worker>"
         if key in VOLATILE_KEYS and isinstance(value, (str, int)):
             return self.token(key, value)
@@ -923,18 +894,6 @@ def objects(codec):
     return scenario
 
 
-def placed_objects(store):
-    """Configured placement accepts trusted pickle on both stores."""
-    store.write(OBJECTS % ("pickle", "pickle"))
-    policy = store.cwd / "placement.json"
-    policy.write_text(json.dumps({"profiles": {"local": {}}}), encoding="utf-8")
-    report = store.invoke("run", store.args(
-        "run", "--artifact-root", store.cas, "--placement", policy), expect=0)
-    require(values(report) == {"summary": 6}, f"placed objects: {values(report)}")
-    store.invoke("inspect", store.args("inspect", source=False), expect=0)
-    store.checkpoint("after run")
-
-
 def objects_custom(store):
     store.write(CUSTOM_OBJECTS)
     report = store.invoke("run", store.args(
@@ -951,21 +910,6 @@ def scenario_named(store):
     cas = ["--artifact-root", store.cas]
     report = store.invoke("run", store.args("run", *cas, "--workers", "1"), expect=0)
     require(values(report) == {"consumer": 42}, f"named: {values(report)}")
-    store.invoke("inspect", store.args("inspect", source=False), expect=0)
-    store.checkpoint("after run")
-
-
-def scenario_placement(store):
-    store.write(PLACED)
-    policy = store.cwd / "placement.json"
-    policy.write_text(json.dumps(PLACEMENT), encoding="utf-8")
-    report = store.invoke("run", store.args("run", "--placement", policy), expect=0)
-    require(values(report) == {"a_extract": 3, "b_write": 6, "c_read": 4}, "placement values")
-    # The routed b_write and the read-only c_read run on different slots;
-    # unconstrained a_extract may run on either, so it is not compared.
-    raw = {name: row["worker"] for name, row in report["tasks"].items()}
-    require(raw["b_write"] != raw["c_read"], f"placement routes: {raw}")
-    store.steps.append({"label": "routes", "separate": True})
     store.invoke("inspect", store.args("inspect", source=False), expect=0)
     store.checkpoint("after run")
 
@@ -1276,9 +1220,7 @@ SCENARIOS = {
     "objects_json": objects("json"),
     "objects_pickle": objects("pickle"),
     "objects_custom": objects_custom,
-    "placed_pickle": placed_objects,
     "named": scenario_named,
-    "placement": scenario_placement,
     "materialize": scenario_materialize,
     "once": scenario_once,
     "once_resolution": scenario_once_resolution,

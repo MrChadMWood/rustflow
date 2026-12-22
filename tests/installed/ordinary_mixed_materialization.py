@@ -722,7 +722,6 @@ def check_journey(root, flow, python, env, pg=None):
         [*base, "--completed-empty"],
         [*base, "--empty-asset", B],
         [*base, "--dry-run"],
-        [*base, "--placement", cwd / "placement.json"],
         [*base, "--workers", "2"],
         cli(source, db, cas, "ns:foreign"),
         cli(source, db, cas, "not-a-key"),

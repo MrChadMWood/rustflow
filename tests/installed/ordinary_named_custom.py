@@ -251,10 +251,6 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
         invoke("native refusal of a substituted origin pin",
                [python, "-I", "-c", BYPASS, source, db, cas], code=2,
                error="invalid version-1 DAG request")
-        policy = root / "placement.json"
-        policy.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
-        invoke("configured custom named refusal",
-               [flow, "run", *authoring, *storage, "--placement", policy], code=2)
         invoke("PostgreSQL custom named refusal",
                [flow, "run", *authoring, "--postgres", "--artifact-root", cas], code=2,
                error="requires two JSON slots")

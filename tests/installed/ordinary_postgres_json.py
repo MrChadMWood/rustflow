@@ -1,4 +1,4 @@
-"""Exercise installed PostgreSQL/local-CAS JSON, including configured replacement."""
+"""Exercise installed PostgreSQL/local-CAS JSON: fresh runs and runner-loss resume."""
 
 import argparse
 import os
@@ -11,9 +11,6 @@ import tempfile
 from pathlib import Path
 
 from postgres_preview import ROOT, Journey, require
-from ordinary_objects import (
-    Case, JSON_CONSUME, JSON_PRODUCE, PAYLOAD, YamlCase, check_offline_placed_object, check_placed_json,
-)
 from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, expected_postgres_major
 
 sys.path.insert(0, str(ROOT / "tools"))
@@ -43,21 +40,11 @@ def check_json(journey, wheel, image, major):
     ).strip()
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "expected one cached image ID")
     with journey.server(image_id, expected_major=major) as version:
-        for db in ("json_public", "json_sdk", "json_resume_cli", "json_resume_sdk", "json_placed"):
+        for db in ("json_public", "json_sdk", "json_resume_cli", "json_resume_sdk"):
             journey.sql("postgres", f"CREATE DATABASE {db}")
         public_journey(journey, native, python)
         public_resume(journey, python, sdk=False)
         public_resume(journey, python, sdk=True)
-        check_placed_json(Case(
-            journey.root / "json_placed", journey.flow, python, journey.flow_env("json_placed"),
-            "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD,
-        ), postgres=journey)
-        for db, authoring in (("json_offline", Case), ("json_offline_yaml", YamlCase)):
-            journey.sql("postgres", f"CREATE DATABASE {db}")
-            check_offline_placed_object(authoring(
-                journey.root / db, journey.flow, python, journey.flow_env(db),
-                "json", JSON_PRODUCE, JSON_CONSUME,
-            ), postgres=journey)
     return version
 
 
@@ -92,7 +79,7 @@ def main():
     except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed PostgreSQL JSON: {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed PostgreSQL JSON fresh, runner-loss resume, and configured replacement (server_version_num={version}): {wheel}")
+    print(f"PASS installed PostgreSQL JSON fresh, and runner-loss resume (server_version_num={version}): {wheel}")
     return 0
 
 

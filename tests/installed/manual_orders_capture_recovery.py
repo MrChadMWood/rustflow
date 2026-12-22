@@ -12,7 +12,7 @@ import tempfile
 from incremental_capture import Capture, batch_pin, check_receipt, digest, record_options
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_named_recovery import history
-from ordinary_placed_json_recovery import mutate_copy
+from recovery_support import mutate_copy
 from ordinary_rerun import install
 
 STREAM = "sample-orders-v1"

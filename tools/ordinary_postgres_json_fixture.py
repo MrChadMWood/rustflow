@@ -86,9 +86,6 @@ def digest(data):
 def pre_endpoint_controls(journey, native, python, source, cas):
     probe = journey.root / "probe"
     probe.mkdir()
-    placement = {"profiles": {"local": {}}}
-    placement_file = probe / "placement.json"
-    placement_file.write_text(json.dumps(placement), encoding="utf-8")
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(probe / ".s.PGSQL.5432"))
         listener.listen()
@@ -104,13 +101,10 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ([journey.flow, "rerun", source, *storage, "--task", "consumer", "--dry-run",
               "--task", "producer", "--repair-task", "consumer", "--repair-task", "producer",
               "--repair-source", source], "LINKED_OBJECTS_REQUEST_SCOPE"),
-            (cli + ["--placement", placement_file, "--max-attempts", "1"],
-             "PLACEMENT_WITH_MAX_ATTEMPTS"),
         ):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
         # Unconfigured PostgreSQL object graphs accept trusted pickle v1 and
-        # origin-pinned custom codecs (ordinary_object_capabilities.py --postgres
-        # and the S3 lane), and classified retries, joins and cutoffs with
+        # origin-pinned custom codecs (the S3 lane), and classified retries, joins and cutoffs with
         # max_attempts on run and resume (ordinary_object_schedule.py
         # --postgres); only these remain refused before the endpoint.
         for label, options, error in (
@@ -149,10 +143,6 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ("rerun-postgres", [*storage[1:], "--task", "consumer", "--task", "producer", "--dry-run",
                                 "--repair-task", "consumer", "--repair-task", "producer"],
              {"repair_source": SOURCE}, {}, contract),
-            ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {},
-             "MAX_ATTEMPTS_SCOPE"),
-            ("resume", [*storage, "--max-attempts", "1"],
-             {"placement": {**placement, "expected_revision": 1}}, {}, "MAX_ATTEMPTS_SCOPE"),
             # As on the scalar route, one task does not both retry and carry
             # a cutoff.
             ("run", [*storage, "--max-attempts", "1"], {},

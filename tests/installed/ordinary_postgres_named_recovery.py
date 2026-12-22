@@ -11,7 +11,7 @@ from time import monotonic, sleep
 
 from ordinary_linked_json import stage_source
 from ordinary_postgres_named_json import NamedCase
-from ordinary_postgres_placed_json_recovery import identity, retained_rows
+from recovery_support import identity, retained_rows
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects
 from postgres_preview import DSN, Journey

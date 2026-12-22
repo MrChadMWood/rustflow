@@ -10,7 +10,7 @@ import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_named_outputs import authoring_sources, native
-from ordinary_placed_json_recovery import mutate_copy
+from recovery_support import mutate_copy
 from ordinary_rerun import check_effects, install
 
 

@@ -77,7 +77,6 @@ def preflight(cwd, flow, env):
             (["--postgres", "--artifact-root", cas, *use_config], scope),
             (["--db", "never.sqlite", *use_config], scope),
             ([*sqlite, *use_config, "--yaml", "absent.yaml"], scope),
-            ([*sqlite, *use_config, "--placement", "absent.json"], scope),
             ([*sqlite, "--config", fifo], b"must be a regular file"),
             ([*sqlite, "--config", "absent.json"], b"cannot read configuration snapshot"),
         ):

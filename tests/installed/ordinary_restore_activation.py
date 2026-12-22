@@ -9,9 +9,9 @@ fenced (checked by an optional native stale-fence probe). Resume then runs
 only the queued consumer, which reads the retained producer object under the
 new authority. The activated copy is then fenced and restored again: the
 second copy validates its multi-incarnation history, activates under another
-fresh incarnation and runs nothing. Lanes cover unconfigured managed JSON,
-configured JSON, configured trusted pickle and packaged custom codecs, a
-configured scalar graph, configured stock named fanout and an unconfigured stock named pair, on SQLite or (with --postgres) a private
+fresh incarnation and runs nothing. Lanes cover managed JSON, trusted pickle
+and packaged custom codecs, a scalar graph and a stock named pair, on SQLite or
+(with --postgres) a private
 PostgreSQL 16 server over a Unix socket using an offline dump and load.
 """
 
@@ -114,34 +114,18 @@ def right_sum(value):
 """
 
 
-def placement(routes, offline, revision=None):
-    value = {
-        "task_routes": routes,
-        "profiles": {"reader": {}, "loader": {"online": False} if offline else {}},
-    }
-    if offline:
-        value["retain_offline"] = True
-    if revision is not None:
-        value["expected_revision"] = revision
-    return value
-
-
-OBJECT_ROUTES = {"produce": ["reader"], "count": ["loader"]}
-NAMED_ROUTES = {"produce": ["reader"], "left_sum": ["reader"], "right_sum": ["loader"]}
-# name: (source, run options, routes, queued consumers, accepted before restore, final values)
+BOUNDED = ["--workers", "1", "--max-attempts", "1"]
+# name: (source, run options, queued consumers, accepted before restore, final values)
 LANES = {
-    "managed_json": (OBJECT_DAG, ["--workers", "1", "--max-attempts", "1"], None,
+    "managed_json": (OBJECT_DAG, BOUNDED,
                      ["count"], [], {"count": 4}),
-    "placed_json": (OBJECT_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
-    "placed_scalar": (SCALAR_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
-    "placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
-    "placed_custom": (CUSTOM_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
+    "managed_scalar": (SCALAR_DAG, BOUNDED, ["count"], [], {"count": 4}),
+    "managed_pickle": (PICKLE_DAG, BOUNDED, ["count"], [], {"count": 4}),
+    "managed_custom": (CUSTOM_DAG, BOUNDED, ["count"], [], {"count": 4}),
     # PostgreSQL with --s3: accepted objects live in a versioned bucket.
-    "s3_placed_json": (OBJECT_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
-    "s3_placed_pickle": (PICKLE_DAG, [], OBJECT_ROUTES, ["count"], [], {"count": 4}),
-    "placed_named": (NAMED_DAG, [], NAMED_ROUTES, ["right_sum"], ["left_sum"],
-                     {"left_sum": 19, "right_sum": 46}),
-    "named_pair": (NAMED_DAG, ["--workers", "1", "--max-attempts", "1"], None,
+    "s3_json": (OBJECT_DAG, BOUNDED, ["count"], [], {"count": 4}),
+    "s3_pickle": (PICKLE_DAG, BOUNDED, ["count"], [], {"count": 4}),
+    "named_pair": (NAMED_DAG, BOUNDED,
                    ["left_sum", "right_sum"], [], {"left_sum": 19, "right_sum": 46}),
 }
 
@@ -259,7 +243,7 @@ def blob(cas, ref):
 
 
 def check_lane(backend, lane, probe):
-    source_text, options, routes, queued, accepted, values = LANES[lane]
+    source_text, options, queued, accepted, values = LANES[lane]
     cwd = backend.root / lane
     cwd.mkdir()
     cas = cwd / "cas"
@@ -267,18 +251,12 @@ def check_lane(backend, lane, probe):
     dag, seed = cwd / "dag.py", cwd / "seed"
     dag.write_text(source_text, encoding="utf-8")
     seed.write_text("original", encoding="utf-8")
-    p1, p2 = cwd / "placement.json", cwd / "replacement.json"
-    placed = []
-    if routes:
-        p1.write_text(json.dumps(placement(routes, True)), encoding="utf-8")
-        p2.write_text(json.dumps(placement(routes, False, revision=1)), encoding="utf-8")
-        placed = ["--placement", p2]
     source, target = backend.name(lane, "source"), backend.name(lane, "target")
     for db in (source, target):
         backend.create(db)
     flow, storage = backend.flow, backend.storage
-    # A configured scalar graph keeps inline receipts and takes no artifact root.
-    artifact = [] if lane == "placed_scalar" else ["--artifact-root", cas]
+    # A scalar graph keeps inline receipts and takes no artifact root.
+    artifact = [] if lane == "managed_scalar" else ["--artifact-root", cas]
     s3 = lane.startswith("s3_")
     if s3:
         config = store_config(cwd / "object-store.json", backend.minio.endpoint, BUCKET,
@@ -300,16 +278,13 @@ def check_lane(backend, lane, probe):
     def inspect(db):
         return json.loads(backend.run(f"{lane}: inspect", [flow, "inspect", *storage(db)], cwd, db))
 
-    def resume(db, *, code, placement_args=None):
-        options = placed if placement_args is None else placement_args
-        out = backend.run(f"{lane}: resume", [flow, "resume", dag, *storage(db), *artifact, *options],
+    def resume(db, *, code):
+        out = backend.run(f"{lane}: resume", [flow, "resume", dag, *storage(db), *artifact],
                           cwd, db, code=code)
         return json.loads(out) if code != 2 else require(not out.strip(), "refused resume emitted a report")
 
     # Seed: the producer (and any online sibling) accepts; consumers queue.
     run = [flow, "run", dag, *storage(source), *artifact, *options]
-    if routes:
-        run += ["--placement", p1]
     report = json.loads(backend.run(f"{lane}: run until consumers queue", run, cwd, source, code=1))
     for task in queued:
         require(report["tasks"][task] == {"status": "pending"}, f"{lane}: {task} was not queued")
@@ -341,10 +316,10 @@ def check_lane(backend, lane, probe):
     require(backend.snapshot(source) == source_before, f"{lane}: inactive resume mutated the source")
     original_view = inspect(source)
 
-    # Restore without the authoring files or placement: recovery imports nothing.
+    # Restore without the authoring files: recovery imports nothing.
     offline = cwd / "offline-authoring"
     offline.mkdir()
-    for path in (dag, p1, p2):
+    for path in (dag,):
         if path.exists():
             path.rename(offline / path.name)
     expected = old
@@ -461,11 +436,6 @@ def check_lane(backend, lane, probe):
     require(recovery("status", source) == inactive and backend.snapshot(source) == source_before,
             f"{lane}: the original source changed after cutover")
     resume(source, code=2)
-    if routes:
-        # The first resume installed the replacement as the next policy revision.
-        p3 = cwd / "second-replacement.json"
-        p3.write_text(json.dumps(placement(routes, False, revision=2)), encoding="utf-8")
-        placed[:] = ["--placement", p3]
     second = restore_activated(backend, lane, cwd, recovery, inspect, resume, target, fresh,
                                {old, expected}, artifact, values, refs, effects, blobs, payload)
     print(f"{lane}: restored inactive copy activated {old[:8]}.. -> {fresh['incarnation'][:8]}.. "

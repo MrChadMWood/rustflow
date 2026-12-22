@@ -2,9 +2,7 @@
 
 Every NumPy, pandas and Polars value encodes above the 512 KiB worker control
 frame. ``--yaml`` declares the same graph in YAML (plan equality with the
-decorated Python source is asserted first); ``--postgres-s3`` (see
-ordinary_scientific_s3_objects.py) exchanges the same values between two
-separately provisioned runners through PostgreSQL and a versioned S3 bucket.
+decorated Python source is asserted first).
 """
 
 import argparse
@@ -16,7 +14,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
 from pathlib import Path
 from textwrap import dedent, indent
 
@@ -277,7 +274,7 @@ def _plan_tasks(plan):
     return tasks.values() if isinstance(tasks, dict) else tasks
 
 
-def check_journey(root, flow, name, env, *, placed=False, yaml=False):
+def check_journey(root, flow, name, env, *, yaml=False):
     root.mkdir()
     source = root / "dag.py"
     source.write_text(dag_source(name), encoding="utf-8")
@@ -288,27 +285,12 @@ def check_journey(root, flow, name, env, *, placed=False, yaml=False):
     storage = ["--db", db, "--artifact-root", cas]
     run_options = ["--workers", "1", "--max-attempts", "1"]
     resume_options = ["--workers", "1"]
-    if placed:
-        policy_path = root / "placement.json"
-        policy = {
-            "groups": {"encode": {"tasks": ["producer"]}, "decode": {"tasks": ["consumer"]}},
-            "group_routes": {"encode": ["writer"], "decode": ["reader"]},
-            "profiles": {"writer": {}, "reader": {"online": False}},
-            "retain_offline": True,
-        }
-        policy_path.write_text(json.dumps(policy), encoding="utf-8")
-        run_options = resume_options = ["--placement", policy_path]
-
-    def invoke(action, args, code=0, *, placement_revision=None):
+    def invoke(action, args, code=0):
         print(f"{name} {action}: {shlex.join(map(str, [flow, *args]))}", flush=True)
         report = json.loads(
             command(f"{name} {action}", [flow, *args], root, env, code=code)
         )
         fields = {"version", "tasks"}
-        if placement_revision is not None:
-            fields.add("placement_revision")
-            require(report.get("placement_revision") == placement_revision,
-                    "wrong placement revision")
         require(
             report.keys() == fields
             and type(report["version"]) is int
@@ -321,10 +303,9 @@ def check_journey(root, flow, name, env, *, placed=False, yaml=False):
         return report
 
     stopped = invoke(
-        "offline consumer" if placed else "one attempt",
+        "one attempt",
         ["run", *authoring, *storage, *run_options],
         code=1,
-        placement_revision=1 if placed else None,
     )
     first = stopped["tasks"]
     check_effects(root, {"producer": 1})
@@ -372,23 +353,9 @@ def check_journey(root, flow, name, env, *, placed=False, yaml=False):
     require(
         receipts.keys() == {"producer"}, "expected just the original producer receipt"
     )
-    if placed:
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
-            require(connection.execute("SELECT task, epoch FROM invocation ORDER BY task").fetchall()
-                    == [("consumer", 0), ("producer", 1)], "offline consumer acquired an attempt")
-            require(connection.execute("SELECT logical_id FROM worker").fetchall() == [("writer",)],
-                    "offline reader was registered")
-        policy.pop("retain_offline")
-        policy["expected_revision"] = 1
-        policy["group_routes"]["decode"] = ["replacement"]
-        policy["profiles"] = {"writer": {}, "replacement": {}}
-        policy_path.write_text(json.dumps(policy), encoding="utf-8")
-
     # A new CLI process must use the accepted predecessor, not recompute it.
     (root / "producer-unavailable").touch()
-    final_placement = 2 if placed else None
-    finished = invoke("exact resume", ["resume", *authoring, *storage, *resume_options],
-                      placement_revision=final_placement)
+    finished = invoke("exact resume", ["resume", *authoring, *storage, *resume_options])
     final = finished["tasks"]
     require(
         final["producer"] == producer, "resume replaced the producer's accepted object"
@@ -407,17 +374,9 @@ def check_journey(root, flow, name, env, *, placed=False, yaml=False):
         and end_receipts["producer"] == receipts["producer"],
         "resume did not preserve the original run and producer receipt",
     )
-    if placed:
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
-            claims = connection.execute(
-                "SELECT a.task, a.epoch, a.placement_revision, w.logical_id "
-                "FROM attempt a JOIN worker w ON a.worker = w.incarnation ORDER BY a.task"
-            ).fetchall()
-        require(claims == [("consumer", 1, 2, "replacement"), ("producer", 1, 1, "writer")],
-                "replacement did not preserve exact worker admissions")
     check_effects(root, {"producer": 1, "consumer": 1})
     require(
-        invoke("reopen", ["inspect", "--db", db], placement_revision=final_placement) == finished,
+        invoke("reopen", ["inspect", "--db", db]) == finished,
         "reopened report changed",
     )
     print(f"PASS {name}: exact SQLite resume preserved the scientific object "
@@ -445,7 +404,7 @@ def provision_venv(wheel, wheelhouse, name, venv):
     return python, env
 
 
-def provisioned(wheel, wheelhouse, cases, placed, yaml=False):
+def provisioned(wheel, wheelhouse, cases, yaml=False):
     """Run each case in its own fresh venv provisioned offline from the hash locks.
 
     Follows the documented lane procedure: the wheel alone without dependencies,
@@ -456,7 +415,7 @@ def provisioned(wheel, wheelhouse, cases, placed, yaml=False):
             python, env = provision_venv(wheel, wheelhouse, name, Path(temp).resolve() / "venv")
             code = subprocess.run(
                 [python, "-E", "-s", "-B", Path(__file__).resolve(), "--case", name,
-                 *(["--placed"] if placed else []), *(["--yaml"] if yaml else [])],
+                 *(["--yaml"] if yaml else [])],
                 check=False, env=env,
             ).returncode
             if code:
@@ -472,8 +431,6 @@ def main():
         action="append",
         help="run the selected library (repeatable; default: NumPy and pandas)",
     )
-    parser.add_argument("--placed", action="store_true",
-                        help="resume the original object in a replacement worker slot")
     parser.add_argument("--yaml", action="store_true",
                         help="declare the graph in YAML (after asserting plan equality)")
     parser.add_argument(
@@ -491,7 +448,7 @@ def main():
             parser.error("provide an existing .whl outside this checkout")
         if not wheelhouse.is_dir() or wheelhouse.is_relative_to(ROOT):
             parser.error("provide a local wheelhouse directory outside this checkout")
-        return provisioned(wheel, wheelhouse, cases, args.placed, args.yaml)
+        return provisioned(wheel, wheelhouse, cases, args.yaml)
     if sys.prefix == sys.base_prefix:
         parser.error("run with the Python interpreter from a fresh installed venv")
     try:
@@ -500,7 +457,7 @@ def main():
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             flow, env = environment(root, cases)
             for name in cases:
-                check_journey(root / name, flow, name, env, placed=args.placed, yaml=args.yaml)
+                check_journey(root / name, flow, name, env, yaml=args.yaml)
     except (
         AssertionError,
         KeyError,
@@ -515,7 +472,7 @@ def main():
         )
         return 1
     print(f"PASS installed ordinary scientific objects ({', '.join(cases)})"
-          f"{' placed' if args.placed else ''}{' YAML' if args.yaml else ''}")
+          f"{' YAML' if args.yaml else ''}")
     return 0
 
 
