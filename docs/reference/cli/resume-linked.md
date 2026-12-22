@@ -24,7 +24,8 @@ options:
                         print diagnostics as JSON and exit 1 if refused,
                         without running
   --db PATH             existing linked SQLite target
-  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --postgres            trusted local PostgreSQL Unix socket via
+                        RUSTFLOW_POSTGRES_DSN
   --repair-source EDITED
                         exact repair source used to create the target
                         (repaired targets only)

@@ -11,7 +11,8 @@ usage: flow recovery-copy [-h] (--db PATH | --postgres) [--target-db PATH]
 options:
   -h, --help            show this help message and exit
   --db PATH             existing SQLite database
-  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --postgres            trusted local PostgreSQL Unix socket via
+                        RUSTFLOW_POSTGRES_DSN
   --target-db PATH      fresh target path (SQLite only)
   --expect-incarnation ID
                         existing incarnation from recovery-status

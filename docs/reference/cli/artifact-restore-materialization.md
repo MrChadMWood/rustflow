@@ -16,6 +16,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --db PATH             existing SQLite database
-  --postgres            PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --postgres            trusted local PostgreSQL Unix socket via
+                        RUSTFLOW_POSTGRES_DSN
   --artifact-root ROOT  original private artifact store
 ```

@@ -42,7 +42,8 @@ options:
   -h, --help           show this help message and exit
   --yaml ASSETS.yaml   one required asset on SQLite
   --db PATH            new SQLite database
-  --postgres           PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --postgres           trusted local PostgreSQL Unix socket via
+                       RUSTFLOW_POSTGRES_DSN
   --artifact-root ABS  existing private artifact store
   --completed-empty    record coverage on either backend when one standalone
                        producer returns COMPLETED_EMPTY for one asset; no

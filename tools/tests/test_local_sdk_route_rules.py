@@ -62,7 +62,6 @@ ALLOWED = {
     ("local.py", "restore_materialization_artifact"): (2, "stage 6: materialization restore"),
     ("local.py", "_recovery"): (2, "stage 5: restore and recovery"),
     ("local.py", "provision_postgres"): (1, "stage 4: shared deployments"),
-    ("local.py", "_approved_plan"): (1, "stage 7: approved runs"),
 }
 
 

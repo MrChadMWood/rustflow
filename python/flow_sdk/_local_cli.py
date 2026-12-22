@@ -83,14 +83,16 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().error("invalid command arguments; see --help")
 
 
-def _add_backend(parser, *, db_help, required=True):
+# Execution-engine commands also accept a postgresql:// URL; the older
+# per-route stores accept only a Unix-socket keyword DSN.
+_SOCKET_ONLY = "trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN"
+
+
+def _add_backend(parser, *, db_help, required=True,
+                 postgres_help="PostgreSQL via RUSTFLOW_POSTGRES_DSN"):
     backend = parser.add_mutually_exclusive_group(required=required)
     backend.add_argument("--db", metavar="PATH", help=db_help)
-    backend.add_argument(
-        "--postgres",
-        action="store_true",
-        help="PostgreSQL via RUSTFLOW_POSTGRES_DSN",
-    )
+    backend.add_argument("--postgres", action="store_true", help=postgres_help)
     return backend
 
 
@@ -646,7 +648,7 @@ def build_parser():
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     materialize.add_argument("--yaml", metavar="ASSETS.yaml", help="one required asset on SQLite")
-    _add_backend(materialize, db_help="new SQLite database", required=False)
+    _add_backend(materialize, db_help="new SQLite database", required=False, postgres_help=_SOCKET_ONLY)
     materialize.add_argument(
         "--artifact-root", metavar="ABS", help="existing private artifact store"
     )
@@ -677,7 +679,7 @@ def build_parser():
     inspect_materialization.add_argument(
         "asset", metavar="ASSET", help="exact declared asset key"
     )
-    _add_backend(inspect_materialization, db_help="existing SQLite database")
+    _add_backend(inspect_materialization, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
     for verb, help_text, source_help, db_help in (
         (
             "run",
@@ -776,7 +778,7 @@ def build_parser():
         help="check the request against the native admission table; print diagnostics "
         "as JSON and exit 1 if refused, without running",
     )
-    _add_backend(resume_linked, db_help="existing linked SQLite target")
+    _add_backend(resume_linked, db_help="existing linked SQLite target", postgres_help=_SOCKET_ONLY)
     resume_linked.add_argument(
         "--repair-source",
         metavar="EDITED",
@@ -901,7 +903,7 @@ def build_parser():
     restore.add_argument("task", metavar="TASK", help="exact task name")
     restore.add_argument("file", metavar="FILE", help="file containing an exact copy")
     restore.add_argument("--slot", action="append", metavar="SLOT", help="exact accepted named output slot")
-    _add_backend(restore, db_help="existing SQLite database")
+    _add_backend(restore, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
     restore.add_argument(
         "--artifact-root",
         metavar="ROOT",
@@ -919,7 +921,7 @@ def build_parser():
     restore_materialization.add_argument(
         "file", metavar="FILE", help="file containing an exact copy"
     )
-    _add_backend(restore_materialization, db_help="existing SQLite database")
+    _add_backend(restore_materialization, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
     restore_materialization.add_argument(
         "--artifact-root",
         metavar="ROOT",
@@ -936,7 +938,7 @@ def build_parser():
     )
     for verb, help_text in _RECOVERY_HELP.items():
         recovery = commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        _add_backend(recovery, db_help="existing SQLite database")
+        _add_backend(recovery, db_help="existing SQLite database", postgres_help=_SOCKET_ONLY)
         if verb == "recovery-copy":
             recovery.add_argument(
                 "--target-db", metavar="PATH", help="fresh target path (SQLite only)"
