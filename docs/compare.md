@@ -5,9 +5,10 @@ each is written and run. It makes no performance claims; measured comparisons
 come after the first beta (see the [roadmap](roadmap.md)).
 
 The pipeline is the one from the [first tutorial](tutorials/first-workflow.md):
-read `orders.csv`, then total the paid orders. The RustFlow version is the
-tested tutorial file. The other three are display snippets; RustFlow's tests
-do not run them, so check each tool's documentation before relying on them.
+read `orders.csv`, then total the paid orders. RustFlow's tests run the
+RustFlow code on this page exactly as shown, including a resume from the
+database it leaves. The other three are display snippets; RustFlow's tests do
+not run them, so check each tool's documentation before relying on them.
 
 Checked on 20 December 2026 against Dagster 1.13.35, Prefect 3.9.8 and Apache
 Airflow 3.4.1, using these public pages:
@@ -22,16 +23,39 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
 === "RustFlow"
 
     ```python title="orders.py"
-    --8<-- "examples/tutorials/first-workflow/orders.py"
+    from csv import DictReader
+
+    from flow_sdk.local import task
+
+
+    @task(output_codec="json")
+    def read_orders():
+        with open("orders.csv", newline="", encoding="utf-8") as source:
+            return list(DictReader(source))
+
+
+    @task(inputs={"orders": "read_orders"})
+    def paid_total(orders):
+        return sum(int(o["amount_cents"]) for o in orders if o["status"] == "paid")
+    ```
+
+    ```python title="run.py"
+    from flow_sdk.local import run
+
+    report = run("orders.py", db="orders.sqlite", artifact_root="artifacts")
+    print(report["tasks"]["paid_total"]["value"])
     ```
 
     ```sh
     mkdir -m 700 artifacts
-    flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
+    python run.py
     ```
 
-    The runner exits when the work is done or stops. If it stops after
-    `read_orders`, `flow resume` finishes `paid_total` from the saved rows.
+    RustFlow plans `orders.py` without importing it, so the `run` call is in a
+    second file. The saved rows are in `orders.sqlite`: if a run stops after
+    `read_orders`, `flow resume orders.py --db orders.sqlite --artifact-root
+    "$PWD/artifacts"` finishes `paid_total` from them, and `flow run` starts a
+    run from the shell the same way.
 
 === "Dagster"
 
@@ -144,7 +168,7 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
 | | RustFlow | Dagster | Prefect | Airflow |
 | --- | --- | --- | --- | --- |
 | Unit you write | Task (function) | Asset or op | Task inside a flow | Task inside a DAG |
-| What runs it locally | The `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
+| What runs it locally | The Python `run` call or the `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
 | Where state lives | SQLite file or PostgreSQL | Dagster instance storage (`DAGSTER_HOME`) | Prefect API database | Airflow metadata database |
 | Continue after a crash | `flow resume`; finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
 | Uncertain attempt | Held for an operator by default | Retried or failed by policy | Retried or failed by policy | Retried or failed by policy |
