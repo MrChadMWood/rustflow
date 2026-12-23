@@ -71,13 +71,7 @@ class Minio:
             check=True, capture_output=True, text=True, timeout=15,
         ).stdout.split()[0]
         self.endpoint = f"http://{port}"
-        until = monotonic() + 60
-        while True:
-            status, _, _ = self.request("GET", "/minio/health/ready", sign=False, check=False)
-            if status == 200:
-                break
-            require(monotonic() < until, "MinIO did not become ready")
-            sleep(0.2)
+        self._await_ready("MinIO did not become ready")
         version = subprocess.run(
             [*self.docker, "inspect", "--format", "{{.Image}}", self.cid],
             check=True, capture_output=True, text=True, timeout=15,
@@ -98,9 +92,22 @@ class Minio:
         port = subprocess.run([*self.docker, "port", self.cid, "9000/tcp"], check=True,
                               capture_output=True, text=True, timeout=15).stdout.split()[0]
         self.endpoint = f"http://{port}"
+        self._await_ready("MinIO did not restart")
+
+    def _await_ready(self, message):
+        """Wait until MinIO serves signed S3 requests.
+
+        ``/minio/health/ready`` answers 200 once the HTTP listener is up,
+        which can precede the object layer: a request in that window gets
+        503 ``XMinioServerNotInitialized``. A signed bucket listing that
+        succeeds shows the layer is serving.
+        """
         until = monotonic() + 60
-        while self.request("GET", "/minio/health/ready", sign=False, check=False)[0] != 200:
-            require(monotonic() < until, "MinIO did not restart")
+        while not (
+            self.request("GET", "/minio/health/ready", sign=False, check=False)[0] == 200
+            and self.request("GET", "/", check=False)[0] == 200
+        ):
+            require(monotonic() < until, message)
             sleep(0.2)
 
     def request(self, method, path, data=None, *, sign=True, check=True, endpoint=None):
