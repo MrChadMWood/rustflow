@@ -17,8 +17,13 @@ from current_cli import build_current_lib_tests
 from fake_service_diagnostics import preserve_transcript
 from flow_sdk.prepare import prepare, prepare_yaml
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# These tests prove validation, effect exactly-once, permission rollback and
+# reconciliation, not elapsed time, so each workspace binds the prepared
+# profile with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class BlueprintEffects(unittest.TestCase):
     setUpClass = classmethod(effects.ExternalEffects.setUpClass.__func__)
     enable_effects = effects.ExternalEffects.enable_effects
@@ -239,7 +244,7 @@ def build(config, inputs, construction_inputs):
         result = self.invoke("run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         value = json.loads(result.stdout)
-        self.assertEqual(value["outcome"]["execution"], "SUCCEEDED", value)
+        self.assertEqual(value["outcome"].get("execution"), "SUCCEEDED", value)
         self.assertEqual(self.remote_commits(), [("account-a", "one")])
         command = value["approval"]["command_id"]
         self.source.unlink()
@@ -272,7 +277,7 @@ def build(config, inputs, construction_inputs):
         result = self.invoke("run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         value = json.loads(result.stdout)
-        self.assertEqual(value["outcome"]["execution"], "SUCCEEDED", value)
+        self.assertEqual(value["outcome"].get("execution"), "SUCCEEDED", value)
         self.assertEqual(self.remote_commits(), [("account-a", "one")])
         self.source.unlink()
         with database(self.workspace / "metadata.sqlite") as connection:

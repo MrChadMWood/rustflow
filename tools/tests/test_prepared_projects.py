@@ -18,6 +18,11 @@ import zipfile
 
 import test_secret_worker as fixture
 from store_fixtures import database
+from wall_clock_profile import (
+    WALL_CLOCK_LIMITS,
+    is_wall_clock_incidental,
+    wall_clock_incidental,
+)
 
 
 def write_fixture_wheel(
@@ -169,6 +174,8 @@ class PreparedProjects(unittest.TestCase):
         profile = json.loads(Path(self.profile).read_text())
         profile.pop("profile_id")
         profile["limits"]["source_bytes"] = "131072"
+        if is_wall_clock_incidental(self):
+            profile["limits"].update(WALL_CLOCK_LIMITS)
         profile["profile_id"] = content_id("profile", profile)
         self.profile = self.root / "prepared-profile.json"
         self.profile.write_text(json.dumps(profile))
@@ -705,6 +712,9 @@ class PreparedProjects(unittest.TestCase):
                 connection.execute("SELECT count(*) FROM launches").fetchone()[0], 0
             )
 
+    # Proves call-site locations and source-free inspection, not elapsed
+    # time: its three-task run binds the raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_precise_module_calls_compile_run_and_source_free_public_inspection(self):
         self.grants = []
         self.entry.write_text("from workflow import workflow\n")

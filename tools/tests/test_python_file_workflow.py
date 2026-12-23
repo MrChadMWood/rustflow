@@ -17,6 +17,7 @@ from python_workflow_fixture import PythonWorkflowFixture
 from jsonschema import Draft202012Validator
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -2081,7 +2082,7 @@ with DAG('cleanup_intent') as workflow:
         if source_run:
             self.authoring_source(text)
             command = [str(self.flow), 'run', str(self.source), '--interpreter', sys.executable,
-                       '--workspace', str(self.workspace), '--profile', str(fixtures.PROFILE),
+                       '--workspace', str(self.workspace), '--profile', str(self.profile),
                        '--candidate-profile', '--intent', 'command:r128:' + 'bd' * 16,
                        '--trust-project', '--json']
             result = subprocess.run(command, capture_output=True, text=True, timeout=20)
@@ -2227,6 +2228,9 @@ with DAG('cleanup_intent') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM workflow_tasks WHERE command_id=?', (reserved,)).fetchone()[0], 0)
         self.assertEqual(self.task_marker.read_text(), 'setup\nproduce\n')
 
+    # Proves cleanup scope and cold history, not elapsed time: its three-task
+    # source run binds the raised wall-clock lifetimes (wall_clock_profile.py).
+    @wall_clock_incidental
     def test_later_cleanup_scope_preserves_cold_source_backed_history_without_proof_cycle(self):
         self.construct_cleanup_intent(source_run=True)
         self.enable_keyed_capabilities(resource_scope=True)
@@ -2235,7 +2239,7 @@ with DAG('cleanup_intent') as workflow:
         marker = self.task_marker.read_text()
         inspected = subprocess.run([
             str(self.flow), 'inspect', '--workspace', str(self.workspace),
-            '--profile', str(fixtures.PROFILE), '--candidate-profile',
+            '--profile', str(self.profile), '--candidate-profile',
             '--intent', 'command:r128:' + 'bd' * 16, '--json',
         ], capture_output=True, text=True, timeout=20,
             env={'PATH': '/nonexistent', 'HOME': str(self.root)})

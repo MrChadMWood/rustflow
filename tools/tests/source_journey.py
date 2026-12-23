@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from current_cli import build_current_cli
+from wall_clock_profile import is_wall_clock_incidental, write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
@@ -26,6 +27,10 @@ def setup_workspace(case):
     case.workspace = case.root / 'workspace'
     case.source = case.root / 'ordinary source.py'
     case.marker = case.root / 'body'
+    if is_wall_clock_incidental(case):
+        case.profile = write_wall_clock_profile(
+            getattr(case, 'profile', PROFILE), case.root / 'wall-clock-profile.json'
+        )
     initialized = subprocess.run(
         [str(case.flow), 'init', '--workspace', str(case.workspace),
          '--profile', str(getattr(case, 'profile', PROFILE)), '--candidate-profile',

@@ -23,6 +23,7 @@ from current_cli import build_current_example
 from source_journey import ROOT, build_journey_cli, call_source, source_argv
 from test_environment_store import content_id
 from store_fixtures import database
+from wall_clock_profile import WALL_CLOCK_LIMITS, is_wall_clock_incidental, wall_clock_incidental
 
 
 def manifests(digest):
@@ -132,6 +133,9 @@ class RegistryControls(unittest.TestCase):
             self.assertEqual(graph.__dict__, before)
 
 
+# Proves blueprint expansion, identity and refusal, not elapsed time, so each
+# workspace binds its profile with only the wall-clock lifetimes raised.
+@wall_clock_incidental
 class NativeBlueprints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -230,6 +234,8 @@ class NativeBlueprints(unittest.TestCase):
         profile = json.loads(native.PROFILE.read_text())
         profile.pop("profile_id")
         profile["limits"]["source_bytes"] = "131072"
+        if is_wall_clock_incidental(self):
+            profile["limits"].update(WALL_CLOCK_LIMITS)
         profile["profile_id"] = content_id("profile", profile)
         self.profile = self.root / "prepared-profile.json"
         self.profile.write_text(json.dumps(profile))
