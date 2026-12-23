@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -203,10 +204,20 @@ class CapacityDiagnostics(unittest.TestCase):
                     diagnostic.observed_call(case)
             pid = int(pid_file.read_text())
             status = Path(f"/proc/{pid}/stat")
-            # A killed child may briefly remain a zombie awaiting the host
-            # reaper, but cannot retain the authoritative writer.
-            if status.exists():
-                self.assertEqual(status.read_text().rsplit(") ", 1)[1][0], "Z")
+            # SIGKILL is delivered, but a loaded host may not yet have run the
+            # child's exit: it can still read as running. Once it has exited it
+            # is at most a zombie awaiting the host reaper and cannot retain the
+            # authoritative writer. (The bound only turns a survivor into a failure.)
+            bound = time.monotonic() + 60
+            while True:
+                try:
+                    state = status.read_text().rsplit(") ", 1)[1][0]
+                except FileNotFoundError:
+                    return
+                if state == "Z" or time.monotonic() > bound:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(state, "Z", "killed native child kept running")
 
     def test_capture_failure_reports_error_and_always_cleans_up(self):
         with tempfile.TemporaryDirectory() as root:

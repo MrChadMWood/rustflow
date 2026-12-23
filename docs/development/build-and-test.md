@@ -83,7 +83,8 @@ python3 -B tools/project.py test-native --list
 The first two inspect static current contracts. The last two enumerate existing
 source checks and prerequisites. None establishes product behavior by itself.
 Run an exact Python method with `test-tools --case module.Class.test_method` or
-a bounded module with `--module test_name.py`. Use the checkout SDK through the
+a bounded module with `--module test_name.py`; `--durations FILE` with
+`--module` writes each module's wall seconds as TSV. Use the checkout SDK through the
 runner's existing import setup. The broader test suite may require the optional
 developer dependencies and real built fixtures; report those needs explicitly.
 
@@ -234,7 +235,10 @@ It provisions the contributor-tools environment offline from `uv.lock`
 
 - `tools/project.py test-tools` over the developer modules: every
   `test_*.py` module of `tools/tests` and `tests/fake_service` except those
-  `tools/tools-tests-excluded.tsv` lists, each with its reason;
+  `tools/tools-tests-excluded.tsv` lists, each with its reason. The modules
+  run as `--tools-jobs` concurrent shards (`RUSTFLOW_QUALIFY_TOOLS_JOBS`,
+  default 8, at most 16), each a separate `test-tools` invocation named
+  `source/tools-tests-N` with its own log;
 - `check-contracts`;
 - `public_docs.py check-generated`, `check-terms` and `check-literals`;
 - the strict site build;
@@ -242,6 +246,43 @@ It provisions the contributor-tools environment offline from `uv.lock`
 
 The source track needs `uv` with its cache filled, and the npm cache for
 `web/app`. Preflight runs `npm ci --offline` there for every blocking gate.
+
+The developer-module shards are balanced by recorded time: modules are
+placed longest first on the least-loaded shard, using the
+`tools-tests/<module>` rows of `tools/qualify_journey_durations.tsv`. A
+module with no row counts as long as the longest recorded one. The other
+source checks take seconds and run one after another beside the shards.
+Each shard has:
+
+- its own `TMPDIR`, a short directory directly under `--tmp-dir`. It is
+  removed when the shard passes. A failed shard keeps it, with the
+  diagnostics its modules retained there;
+- its own Cargo target directory. All source checks share one Cargo build
+  directory, so each executable still compiles once. Cargo hard-links the
+  executables it reports (`debug/flow`, the examples) into the target
+  directory on every build, and modules build several feature variants of
+  one executable. In a shared target directory, one shard would re-link the
+  binary another shard is running; the runtime then refuses it with
+  `GATE_IDENTITY_MISMATCH`.
+
+The source track never builds in the native track's Cargo target, whose
+workspace harnesses run `target/debug/flow*`.
+
+A failed shard's summary line names the modules that failed, errored or
+skipped, and its kept `TMPDIR`. Each shard writes `tools-tests-N-durations.tsv`, and the source
+track merges them into `tools-tests-durations.tsv` in the evidence
+directory. To refresh the table, replace its `tools-tests/` rows with that
+file's rows, taken from a second run against the same `--cargo-target-dir`.
+In a first run the shared Cargo build lands on whichever module of each shard
+builds first, which says nothing about where that module runs next time;
+every shard pays about the same build wait at its start. `--dry-run` prints each shard's modules and recorded seconds.
+To run the whole source track alone, as the gate runs it:
+
+```sh
+python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" --rehearse source \
+  --python313 /absolute/path/to/python3.13 --out-dir "$QUALIFICATION_ROOT" \
+  --cargo-target-dir "$NATIVE_TARGET" --tmp-dir "$FIXTURE_SCRATCH"
+```
 
 A blocking module must pass whole, with no skip, in the gate's environment
 and leave the checkout clean. Each module builds the current executables it
@@ -629,6 +670,8 @@ The fresh evidence directory contains:
 - native check logs and MinIO fixture diagnostics;
 - `wheels-build.log` and `native.json` for the shared native build;
 - per-lane journey logs and `journey-durations.tsv`;
+- one log per source check and developer-module shard, and
+  `tools-tests-durations.tsv`;
 - `SHA256SUMS` for each lane's wheel and exact Git source archive. The gate verifies the wheel's source provenance and
 rechecks both hashes even on installed failure. To verify retained files later,
 run `sha256sum --check SHA256SUMS` from each lane directory. Retain the console

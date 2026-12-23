@@ -35,10 +35,9 @@ fn permit_fixture(typed_time: bool) {
         true,
     )
     .unwrap();
-    let path = std::env::current_dir().unwrap().join(format!(
-        "permit-budget-test-{}",
-        event_id("command").unwrap()
-    ));
+    // A private root: the package directory is shared source, read by other checks.
+    let scratch = crate::test_scratch::Scratch::new("permit-budget-test");
+    let path = scratch.path().join("workspace");
     initialize(&path, &event("command", 1), &profile).unwrap();
     {
         let mut store = Store::open(&path, &profile).unwrap();
@@ -294,5 +293,4 @@ fn permit_fixture(typed_time: bool) {
         assert_eq!(durable(), before_rows);
         assert_eq!(permit.prepare_inputs().unwrap(), expected);
     }
-    std::fs::remove_dir_all(path).unwrap();
 }

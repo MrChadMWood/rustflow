@@ -785,9 +785,12 @@ def tools_test_modules():
 
 
 TOOLS_TEST_MODULES = tools_test_modules()
+TOOLS_TESTS = "tools-tests"
 SOURCE = (
-    Check("tools-tests", (TOOLS_PYTHON, "-B", "tools/project.py", "test-tools",
-                          *(arg for module in TOOLS_TEST_MODULES for arg in ("--module", module)))),
+    # The gate splits this check into --tools-jobs concurrent shards; see
+    # tools_test_shards and Gate.source_track.
+    Check(TOOLS_TESTS, (TOOLS_PYTHON, "-B", "tools/project.py", "test-tools",
+                        *(arg for module in TOOLS_TEST_MODULES for arg in ("--module", module)))),
     Check("check-contracts", (TOOLS_PYTHON, "-B", "tools/project.py", "check-contracts")),
     Check("docs-check-generated", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-generated")),
     Check("docs-check-terms", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-terms")),
@@ -801,6 +804,11 @@ SOURCE = (
 # longest-first scheduling. A check missing from the table is scheduled first.
 JOURNEY_DURATIONS = Path(__file__).with_name("qualify_journey_durations.tsv")
 MAX_INSTALLED_JOBS = 8
+# Developer-module shards. Measured on 16 pinned CPUs beside the native
+# track: 8 shards finish in about 750-800 s; 12 finish sooner but trip the
+# load-sensitive product deadlines of the candidate profiles more often.
+DEFAULT_TOOLS_JOBS = 8
+MAX_TOOLS_JOBS = 16
 DEFAULT_HIJ_JOBS = 3
 DEFAULT_NATIVE_JOBS = 4
 _PRINT = threading.Lock()
@@ -879,6 +887,49 @@ def recorded_durations(path=JOURNEY_DURATIONS):
         name, seconds = line.split("\t")
         durations[name] = float(seconds)
     return durations
+
+
+def tools_test_shards(modules, jobs, durations):
+    """Split the developer modules into at most ``jobs`` shards of about equal recorded time.
+
+    Each module's recorded seconds are the ``tools-tests/<module>`` rows of
+    the duration table. Modules are placed longest first on the least-loaded
+    shard; a module without a row costs as much as the longest recorded one,
+    so it is placed early. Returns (recorded seconds, modules) per shard,
+    each shard's modules in name order.
+    """
+    recorded = {module: durations[f"{TOOLS_TESTS}/{module}"] for module in modules
+                if f"{TOOLS_TESTS}/{module}" in durations}
+    unknown = max(recorded.values(), default=1.0)
+    cost = {module: recorded.get(module, unknown) for module in modules}
+    shards = [[] for _ in range(max(1, min(jobs, len(modules))))]
+    loads = [0.0] * len(shards)
+    for module in sorted(modules, key=lambda module: (-cost[module], module)):
+        index = loads.index(min(loads))
+        shards[index].append(module)
+        loads[index] += cost[module]
+    return [(load, tuple(sorted(shard))) for load, shard in zip(loads, shards)]
+
+
+def tools_test_shard_check(index, modules, durations_file):
+    """The ``test-tools`` invocation of one shard, writing its module times to ``durations_file``."""
+    return Check(f"{TOOLS_TESTS}-{index}", (
+        TOOLS_PYTHON, "-B", "tools/project.py", "test-tools", "--durations", str(durations_file),
+        *(arg for module in modules for arg in ("--module", module)),
+    ))
+
+
+def modules_not_green(log):
+    """The developer modules a failed ``test-tools`` log names as failing, erroring or skipping."""
+    modules = set()
+    for line in log.splitlines():
+        match = (re.match(r"(?:FAIL|ERROR): \S+ \((test_\w+)\.", line)
+                 or re.match(r"(?:FAIL|ERROR): (?:setUpClass|tearDownClass) \((test_\w+)\.", line)
+                 or re.match(r"(?:FAIL|ERROR): (?:setUpModule|tearDownModule) \((test_\w+)\)", line)
+                 or re.match(r"\S+ \((test_\w+)\.\S+\) \.\.\. skipped", line))
+        if match:
+            modules.add(f"{match.group(1)}.py")
+    return sorted(modules)
 
 
 def longest_first(specs, durations):
@@ -2140,10 +2191,13 @@ class Gate:
         that use it. ``python3.14`` resolves to the gate's 3.14 interpreter,
         which the generated CLI reference pages are checked with.
         """
-        specs = longest_first([spec for spec in SOURCE if spec.tier in self.tiers],
-                              recorded_durations())
+        durations = recorded_durations()
+        specs = longest_first([spec for spec in SOURCE if spec.tier in self.tiers], durations)
         if not specs:
             return
+        shards = (tools_test_shards(TOOLS_TEST_MODULES, self.args.tools_jobs, durations)
+                  if any(spec.name == TOOLS_TESTS for spec in specs) else [])
+        serial = [spec for spec in specs if spec.name != TOOLS_TESTS]
         with (
             timed("source", failed=lambda: self.outcomes.under("source/")),
             tempfile.TemporaryDirectory(prefix="rf-source-", dir=self.args.tmp_dir) as scratch,
@@ -2168,13 +2222,82 @@ class Gate:
 
             ready = self.chain("source", [("tools-env", provision)])
             fills = {TOOLS_PYTHON: str(tools / "bin/python"), DOCS_OUTPUT: str(docs / "site")}
-            for spec in specs:
-                name = f"source/{spec.name}"
-                if not ready:
-                    self.outcomes.block(name, "source/tools-env")
-                    continue
-                spec = replace(spec, args=tuple(fills.get(arg, arg) for arg in spec.args))
-                self.attempt(name, self.check, "source", spec, dict(env))
+            shard_checks = [tools_test_shard_check(index, modules,
+                                                   self.out / f"{TOOLS_TESTS}-{index}-durations.tsv")
+                            for index, (_, modules) in enumerate(shards, 1)]
+            if not ready:
+                for spec in (*shard_checks, *serial):
+                    self.outcomes.block(f"source/{spec.name}", "source/tools-env")
+                return
+
+            def filled(spec):
+                return replace(spec, args=tuple(fills.get(arg, arg) for arg in spec.args))
+
+            # Developer modules build and run Cargo executables. Every source
+            # check shares one Cargo build directory of its own, so each
+            # executable compiles once, but each shard has its own Cargo
+            # target directory: Cargo hard-links the executables it reports
+            # (target/debug/flow and the examples) there on every build, and
+            # modules build several feature variants of one executable. A
+            # shared target directory would let one shard re-link the binary
+            # another shard is running. Nothing here touches the native
+            # track's target directory, whose harnesses run target/debug/flow*.
+            cargo = Path(self.env.get("CARGO_TARGET_DIR", scratch / "cargo"))
+
+            def cargo_dirs(name):
+                return {"CARGO_TARGET_DIR": str(cargo / f"source-{name}"),
+                        "CARGO_BUILD_BUILD_DIR": str(cargo / "source-build")}
+
+            def shard(index, spec):
+                # A private TMPDIR per shard: no two shards share scratch.
+                # Short, directly under --tmp-dir: fixtures put Unix sockets in it.
+                # Removed after a passed shard; a failed shard keeps it, with
+                # the diagnostics its modules retained there, and names it.
+                tmp = tempfile.mkdtemp(prefix=f"ts{index}-", dir=self.args.tmp_dir)
+                passed, _ = self.attempt(f"source/{spec.name}", self.tools_test_shard, filled(spec),
+                                         dict(env, TMPDIR=tmp, **cargo_dirs(f"shard-{index}")))
+                if passed:
+                    shutil.rmtree(tmp, ignore_errors=True)
+
+            def rest():
+                for spec in serial:
+                    self.attempt(f"source/{spec.name}", self.check, "source", filled(spec),
+                                 dict(env, **cargo_dirs("checks")))
+
+            # The shards run concurrently; the other source checks are short
+            # and run one after another beside them.
+            with ThreadPoolExecutor(max_workers=len(shard_checks) + 1) as pool:
+                futures = [pool.submit(shard, index, spec)
+                           for index, spec in enumerate(shard_checks, 1)]
+                futures.append(pool.submit(rest))
+                for future in futures:
+                    future.result()
+            if shard_checks:
+                self.record_tools_test_durations(shard_checks)
+
+    def tools_test_shard(self, spec, env):
+        """Run one developer-module shard; a failure names the modules that were not green."""
+        try:
+            self.check("source", spec, env)
+        except subprocess.CalledProcessError as error:
+            log = (self.out / f"{spec.name}.log").read_text(errors="replace")
+            modules = modules_not_green(log)
+            raise ValueError(f"child exited with status {error.returncode}; modules not green: "
+                             f"{', '.join(modules) or 'see the log'}; scratch kept: {env['TMPDIR']}") from error
+
+    def record_tools_test_durations(self, shard_checks):
+        # Diagnostic measurements; refresh the tools-tests/<module> rows of
+        # tools/qualify_journey_durations.tsv from them.
+        rows = {}
+        for spec in shard_checks:
+            path = self.out / f"{spec.name}-durations.tsv"
+            if path.is_file():
+                for line in path.read_text().splitlines()[1:]:
+                    module, seconds = line.split("\t")
+                    rows[f"{TOOLS_TESTS}/{module}"] = float(seconds)
+        (self.out / f"{TOOLS_TESTS}-durations.tsv").write_text("journey\telapsed_s\n" + "".join(
+            f"{name}\t{seconds:.3f}\n" for name, seconds in sorted(rows.items(), key=lambda item: -item[1])
+        ))
 
     def python_lane(self, minor, interpreter, built, slots):
         if not built:
@@ -2334,7 +2457,16 @@ def dry_run(args):
     print("lint:", *sorted(LINT))
     source = longest_first([spec for spec in SOURCE if spec.tier in tiers], durations)
     if source:
-        print("source track: tools-env", *(f"{spec.name}({seconds(spec)})" for spec in source))
+        serial = [spec for spec in source if spec.name != TOOLS_TESTS]
+        print("source track: tools-env, then", *(f"{spec.name}({seconds(spec)})" for spec in serial),
+              "one after another")
+        if len(serial) != len(source):
+            shards = tools_test_shards(TOOLS_TEST_MODULES, args.tools_jobs, durations)
+            print(f"source track: {TOOLS_TESTS}: {len(TOOLS_TEST_MODULES)} modules in {len(shards)} "
+                  f"concurrent shards beside them, each its own test-tools process and TMPDIR")
+            for index, (load, modules) in enumerate(shards, 1):
+                print(f"source/{TOOLS_TESTS}-{index} ({len(modules)} modules, {load:.0f} recorded "
+                      "seconds):", *modules)
     print("native track: these phases at the same time, then the workspace regression")
     for phase, checks in NATIVE:
         selected = [spec for spec in checks if spec.tier in tiers and spec.name not in LINT]
@@ -2481,6 +2613,11 @@ def postgres_rehearsal(selector):
     return None
 
 
+# Rehearses the whole blocking source track: tools-env, the developer-module
+# shards and the other source checks, on the gate's interpreters.
+SOURCE_REHEARSAL = "source"
+
+
 def rehearse(args, env, spec):
     clean_cut(args.commit)
     wheel = outside(args.wheel) if args.wheel else None
@@ -2520,6 +2657,12 @@ def rehearse(args, env, spec):
             require(not gate.outcomes, gate.outcomes.summary())
         elif spec is WORKSPACE:
             emit(workspace_summary(gate.workspace_regression()))
+        elif args.rehearse == SOURCE_REHEARSAL:
+            # As the gate's preflight does for the web app checks.
+            subprocess.run(["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
+                           cwd=ROOT / "web/app", env=env, check=True)
+            gate.source_track()
+            require(not gate.outcomes, gate.outcomes.summary())
         else:
             gate.check("rehearsal", spec)
         clean_cut(args.commit)
@@ -2772,6 +2915,12 @@ def main(argv=None):
              f"(default: {DEFAULT_HIJ_JOBS})",
     )
     parser.add_argument(
+        "--tools-jobs", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_TOOLS_JOBS", DEFAULT_TOOLS_JOBS)),
+        help=f"concurrent shards of the source track's developer modules, 1 to {MAX_TOOLS_JOBS} "
+             f"(default: {DEFAULT_TOOLS_JOBS})",
+    )
+    parser.add_argument(
         "--cpus", type=int,
         default=int(os.environ.get("RUSTFLOW_QUALIFY_CPUS", max(1, len(os.sched_getaffinity(0)) // 2))),
         help="pin the gate and its children to this many CPUs (default: half of those available)",
@@ -2795,7 +2944,7 @@ def main(argv=None):
     installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
     native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE} | {
         spec.name: spec for phase in POSTGRES_PHASES for spec in dict(NATIVE)[phase]
-    } | dict.fromkeys(POSTGRES_PHASES) | {WORKSPACE.name: WORKSPACE}
+    } | dict.fromkeys(POSTGRES_PHASES) | {WORKSPACE.name: WORKSPACE, SOURCE_REHEARSAL: None}
     selectors = installed_selectors | native_selectors
     parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
                         help="run one selector from --list; yields focused evidence only")
@@ -2816,6 +2965,8 @@ def main(argv=None):
     if args.list:
         inventory(args.installed_supplements, args.tier)
         return 0
+    if not 1 <= args.tools_jobs <= MAX_TOOLS_JOBS:
+        parser.error(f"--tools-jobs must be 1 to {MAX_TOOLS_JOBS}")
     if args.dry_run:
         dry_run(args)
         return 0
@@ -2929,7 +3080,8 @@ def main(argv=None):
             f"Tier: {args.tier or BLOCKING}\n"
             f"Interpreter matrix: {'full' if full_matrix(args) else 'release (reviewed 3.13 subset)'}\n"
             f"Python lane limit: {args.python_jobs}\nJourney workers per lane: {args.installed_jobs}\n"
-            f"Native track workers: {args.native_jobs}; local H/I/J workers: {args.hij_jobs}\n"
+            f"Native track workers: {args.native_jobs}; local H/I/J workers: {args.hij_jobs}; "
+            f"developer-module shards: {args.tools_jobs}\n"
             f"Gate CPUs: {len(cpus)} ({cpu_ranges(cpus)}); "
             f"Cargo jobs: {args.cargo_jobs}; default test threads: {args.test_threads}; "
             f"reduced priority: {'on' if args.reduced_priority else 'off'}",

@@ -334,6 +334,14 @@ with DAG('retention-flood') as workflow:
                 self.assertIsNone(child.poll())
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.05)
+            # The terminal commit precedes the writer's release. Wait until a
+            # thread of the CLI is blocked writing its report into the full
+            # pipe: only then is the native writer claimed to be released.
+            threads = Path(f'/proc/{child.pid}/task')
+            while not any((thread / 'wchan').read_text().endswith('pipe_write') for thread in threads.iterdir()):
+                self.assertIsNone(child.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
             self.assertIsNone(child.poll(), 'report should be blocked on the unread pipe')
             # A second ordinary writer succeeds while the first CLI is still
             # blocked delivering its optional report, not running native work.

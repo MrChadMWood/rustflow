@@ -25,7 +25,8 @@ class QualificationTests(unittest.TestCase):
             SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
                             cargo_jobs=16, test_threads=4, reduced_priority=False,
                             tmp_dir=self.root, release=False, local_hij_browser=None,
-                            installed_supplements=False, hij_jobs=3, native_jobs=4, publication=False,
+                            installed_supplements=False, hij_jobs=3, native_jobs=4, tools_jobs=3,
+                            publication=False,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
@@ -100,6 +101,11 @@ class QualificationTests(unittest.TestCase):
                          {spec.name for spec in (*journeys, *qualify.SOURCE)})
         units = {f"native-postgres/{spec.name}" for spec in dict(qualify.NATIVE)["native-postgres"]}
         units |= {f"local-hij/{label}" for label in qualify.qualify_interpreters.HIJ}
+        # Every blocking developer module has a recorded duration for
+        # balancing the source track's shards, and no other module has one.
+        modules = {f"{qualify.TOOLS_TESTS}/{module}" for module in qualify.TOOLS_TEST_MODULES}
+        self.assertLessEqual(modules, set(recorded))
+        units |= modules
         self.assertEqual({name for name in recorded if "/" in name} - units,
                          {name for name in recorded if name.startswith("workspace/")})
         self.assertNotIn("installed-supplements/", qualify.sys.stdout.getvalue())
@@ -339,6 +345,16 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(sorted([*modules, *excluded]), discovered)
         self.assertIn("test_qualify_local_preview.py", modules)
         self.assertIn("test_service.py", modules)
+        # The shards' union is the blocking set exactly, no module twice, at
+        # every shard count the gate accepts.
+        durations = qualify.recorded_durations()
+        for jobs in range(1, qualify.MAX_TOOLS_JOBS + 1):
+            shards = qualify.tools_test_shards(modules, jobs, durations)
+            self.assertEqual(len(shards), jobs)
+            sharded = [module for _, shard in shards for module in shard]
+            self.assertEqual(sorted(sharded), sorted(modules))
+            self.assertEqual(len(sharded), len(set(sharded)))
+            self.assertTrue(all(shard for _, shard in shards))
         self.assertEqual(qualify.tiers_of(SimpleNamespace()), {qualify.BLOCKING})
         self.assertEqual(qualify.tiers_of(SimpleNamespace(tier="nightly")),
                          {qualify.BLOCKING, qualify.SCALE})
@@ -361,6 +377,33 @@ class QualificationTests(unittest.TestCase):
         # The scale tier has no source check: the developer modules block.
         command.assert_not_called()
         check.assert_not_called()
+
+    def test_developer_module_shards_balance_recorded_time_and_name_failed_modules(self):
+        durations = {"tools-tests/a.py": 9.0, "tools-tests/b.py": 5.0, "tools-tests/c.py": 4.0,
+                     "tools-tests/d.py": 1.0, "e.py": 50.0}
+        # Longest first onto the least-loaded shard; an unrecorded module
+        # costs as much as the longest recorded one.
+        self.assertEqual(qualify.tools_test_shards(["a.py", "b.py", "c.py", "d.py"], 2, durations),
+                         [(10.0, ("a.py", "d.py")), (9.0, ("b.py", "c.py"))])
+        self.assertEqual(qualify.tools_test_shards(["a.py", "x.py", "b.py"], 2, durations),
+                         [(14.0, ("a.py", "b.py")), (9.0, ("x.py",))])
+        self.assertEqual(qualify.tools_test_shards(["a.py"], 4, durations), [(9.0, ("a.py",))])
+        log = "\n".join((
+            "test_one (test_alpha.Alpha.test_one) ... ok",
+            "test_two (test_beta.Beta.test_two) ... skipped 'needs a fixture'",
+            "FAIL: test_three (test_gamma.Gamma.test_three)",
+            "ERROR: setUpClass (test_delta.Delta)",
+            "ERROR: test_four (test_epsilon.Epsilon.test_four) (case='x')",
+        ))
+        self.assertEqual(qualify.modules_not_green(log), [
+            "test_beta.py", "test_delta.py", "test_epsilon.py", "test_gamma.py",
+        ])
+        spec = qualify.tools_test_shard_check(3, ("test_alpha.py",), self.root / "d.tsv")
+        (self.root / f"{spec.name}.log").write_text(log)
+        with patch.object(self.gate, "check", side_effect=subprocess.CalledProcessError(2, "x")):
+            with self.assertRaisesRegex(ValueError, "status 2; modules not green: test_beta.py, .*"
+                                        "; scratch kept: /t/ts3-x$"):
+                self.gate.tools_test_shard(spec, {"TMPDIR": "/t/ts3-x"})
 
     def test_list_and_dry_run_select_one_tier_without_running(self):
         for tier, present, absent in (
@@ -387,9 +430,15 @@ class QualificationTests(unittest.TestCase):
     def test_source_track_provisions_tools_then_runs_each_check_in_private_scratch(self):
         self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
         seen = []
+        lock = threading.Lock()
 
         def check(phase, spec, env):
-            seen.append((phase, spec.args, env))
+            with lock:
+                seen.append((phase, spec.args, env))
+            if spec.name.startswith(f"{qualify.TOOLS_TESTS}-"):
+                durations = Path(spec.args[spec.args.index("--durations") + 1])
+                modules = spec.args[spec.args.index("--module") + 1::2]
+                durations.write_text("module\telapsed_s\n" + "".join(f"{m}\t1.500\n" for m in modules))
 
         with (
             patch.object(self.gate, "command") as command,
@@ -403,7 +452,29 @@ class QualificationTests(unittest.TestCase):
         tools = Path(sync.kwargs["extra"]["UV_PROJECT_ENVIRONMENT"])
         self.assertTrue(tools.is_relative_to(self.root))
         self.assertEqual({phase for phase, *_ in seen}, {"source"})
-        self.assertEqual(len(seen), sum(spec.tier == qualify.BLOCKING for spec in qualify.SOURCE))
+        jobs = self.gate.args.tools_jobs
+        self.assertEqual(len(seen), sum(spec.tier == qualify.BLOCKING for spec in qualify.SOURCE)
+                         - 1 + jobs)
+        # Each shard is its own test-tools invocation with its own TMPDIR;
+        # together they select each blocking module exactly once.
+        shards = [(argv, env) for _, argv, env in seen if "--durations" in argv]
+        self.assertEqual(len(shards), jobs)
+        sharded = [arg for argv, _ in shards for arg in argv[argv.index("--module") + 1::2]]
+        self.assertEqual(sorted(sharded), sorted(qualify.TOOLS_TEST_MODULES))
+        self.assertEqual(len({env["TMPDIR"] for _, env in shards}), jobs)
+        self.assertTrue(all(Path(env["TMPDIR"]).is_relative_to(self.root) for _, env in shards))
+        self.assertTrue(all("TMPDIR" not in env for _, argv, env in seen if "--durations" not in argv))
+        # One Cargo build directory for every source check; a Cargo target
+        # directory per shard and one for the other checks, so no shard
+        # re-links an executable that another shard runs.
+        self.assertEqual(len({env["CARGO_BUILD_BUILD_DIR"] for _, _, env in seen}), 1)
+        targets = [env["CARGO_TARGET_DIR"] for _, argv, env in seen if "--durations" in argv]
+        self.assertEqual(len(set(targets)), jobs)
+        self.assertFalse(set(targets) & {env["CARGO_TARGET_DIR"] for _, argv, env in seen
+                                         if "--durations" not in argv})
+        recorded = qualify.recorded_durations(self.root / f"{qualify.TOOLS_TESTS}-durations.tsv")
+        self.assertEqual(recorded, {f"{qualify.TOOLS_TESTS}/{module}": 1.5
+                                    for module in qualify.TOOLS_TEST_MODULES})
         for _, argv, env in seen:
             self.assertNotIn(qualify.TOOLS_PYTHON, argv)
             self.assertNotIn(qualify.DOCS_OUTPUT, argv)
@@ -413,6 +484,33 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(str(tools / "bin/python"), [arg for _, argv, _ in seen for arg in argv])
         self.assertEqual(self.gate.outcomes.failed, [])
         self.assertFalse([path for path in self.root.iterdir() if path.name.startswith("rf-source-")])
+        # A passed shard's scratch is removed.
+        self.assertFalse([env["TMPDIR"] for _, env in shards if Path(env["TMPDIR"]).exists()])
+
+    def test_failed_developer_module_shard_keeps_and_names_its_scratch(self):
+        self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
+        shards = {}
+        lock = threading.Lock()
+
+        def check(phase, spec, env):
+            if not spec.name.startswith(f"{qualify.TOOLS_TESTS}-"):
+                return
+            with lock:
+                shards[spec.name] = env["TMPDIR"]
+            (Path(env["TMPDIR"]) / "diagnostic").write_text("kept\n")
+            if spec.name == f"{qualify.TOOLS_TESTS}-2":
+                (self.gate.out / f"{spec.name}.log").write_text("FAIL: test_x (test_gamma.G.test_x)\n")
+                raise subprocess.CalledProcessError(1, spec.args)
+
+        with patch.object(self.gate, "command"), patch.object(self.gate, "check", side_effect=check):
+            self.gate.source_track()
+        failed = f"source/{qualify.TOOLS_TESTS}-2"
+        kept = shards.pop(f"{qualify.TOOLS_TESTS}-2")
+        self.assertEqual([name for name, _ in self.gate.outcomes.failed], [failed])
+        self.assertIn(f"modules not green: test_gamma.py; scratch kept: {kept}",
+                      str(dict(self.gate.outcomes.failed)[failed]))
+        self.assertEqual((Path(kept) / "diagnostic").read_text(), "kept\n")
+        self.assertFalse([tmp for tmp in shards.values() if Path(tmp).exists()])
 
     def test_postgres_scalar_renewal_has_one_serial_journey_with_fixture_image(self):
         spec = qualify.journey("postgres_preview", "--renewal", name="postgres-scalar-renewal")
@@ -1494,6 +1592,22 @@ class QualificationTests(unittest.TestCase):
         lanes = {minor: self.hij_lane_fixture(minor)[0] for minor in ("3.13", "3.14")}
         _, capture_command = self.hij_lane_fixture("3.14")
 
+        class CargoLock:
+            """The gate's H/I/J Cargo lock, recording which thread holds it."""
+
+            def __init__(self):
+                self.lock, self.owner = threading.Lock(), None
+
+            def __enter__(self):
+                self.lock.acquire()
+                self.owner = threading.get_ident()
+
+            def __exit__(self, *exc):
+                self.owner = None
+                self.lock.release()
+
+        self.gate.hij_cargo_lock = cargo = CargoLock()
+
         def command(argv, log, *, capture=False, **kwargs):
             if capture:
                 return capture_command(argv, log, capture=capture)
@@ -1515,8 +1629,10 @@ class QualificationTests(unittest.TestCase):
                 # except the one that fills the pool: it runs through, so the
                 # pool keeps draining toward the other lane's chains instead
                 # of every worker waiting on a chain that has no worker.
+                # A Cargo chain runs through too: the other workers may be
+                # Cargo chains waiting for its lock, outside this count.
                 # (The wait bound only turns a regression into a failure.)
-                if active[0] < 3:
+                if active[0] < 3 and cargo.owner != threading.get_ident():
                     lock.wait_for(lambda: overlapped[0], timeout=60)
             qualify.time.sleep(0.02)
             with log.open("a") as output:

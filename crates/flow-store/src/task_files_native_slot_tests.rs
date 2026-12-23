@@ -181,10 +181,9 @@ fn compare_available(c: &Connection, p: &OperationalProfile, sequence: i64, resu
 // This is file-record proof coverage, not a fabricated task/stage authority.
 fn with_file_proof(consume: impl FnOnce(&Store<'_>, &Value, i64)) {
     let p = profile();
-    let path = std::env::current_dir().unwrap().join(format!(
-        "native-slot-files-{}",
-        event_id("command").unwrap()
-    ));
+    // A private root: the package directory is shared source, read by other checks.
+    let scratch = crate::test_scratch::Scratch::new("native-slot-files");
+    let path = scratch.path().join("workspace");
     initialize(&path, "command:r128:00000000000000000000000000000041", &p).unwrap();
     {
         let store = Store::open(&path, &p).unwrap();
@@ -219,7 +218,6 @@ fn with_file_proof(consume: impl FnOnce(&Store<'_>, &Value, i64)) {
             .unwrap();
         consume(&store, &result, sequence);
     }
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 fn replace_fact(c: &Connection, p: &OperationalProfile, sequence: i64, body: &Value) {
@@ -439,10 +437,9 @@ fn file_factory_errors_precede_record_faults_and_use_current_limits() {
 #[test]
 fn stage_count_contract_launch_registration_order_is_owned_semantics() {
     let p = profile();
-    let path = std::env::current_dir().unwrap().join(format!(
-        "native-slot-stage-{}",
-        event_id("command").unwrap()
-    ));
+    // A private root: the package directory is shared source, read by other checks.
+    let scratch = crate::test_scratch::Scratch::new("native-slot-stage");
+    let path = scratch.path().join("workspace");
     initialize(&path, "command:r128:00000000000000000000000000000051", &p).unwrap();
     {
         let mut store = Store::open(&path, &p).unwrap();
@@ -526,5 +523,4 @@ fn stage_count_contract_launch_registration_order_is_owned_semantics() {
             Err(launch_error)
         );
     }
-    std::fs::remove_dir_all(path).unwrap();
 }

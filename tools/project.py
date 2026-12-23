@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.case import _SubTest
@@ -48,6 +49,27 @@ class CaseResult(unittest.TextTestResult):
         self.cases = {}
         self.fixtures = []
         self.issues = {}
+        # Wall seconds per test module, class and module fixtures included:
+        # the time since the previous test stopped goes to the next to stop.
+        self.module_seconds = {}
+        self._mark = time.monotonic()
+        self._module = None
+
+    def _charge(self, module):
+        now = time.monotonic()
+        if module is not None:
+            self.module_seconds[module] = self.module_seconds.get(module, 0.0) + now - self._mark
+        self._mark = now
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        self._module = type(test).__module__
+        self._charge(self._module)
+
+    def stopTestRun(self):
+        super().stopTestRun()
+        # The last module's tearDownClass and tearDownModule.
+        self._charge(self._module)
 
     def startTest(self, test):
         super().startTest(test)
@@ -108,7 +130,8 @@ class CaseResult(unittest.TextTestResult):
             yield dict(case=name, status=status, details=details)
 
 
-def run_suite(suite: unittest.TestSuite, scope: str, *, selection=None, source_binding=None) -> int:
+def run_suite(suite: unittest.TestSuite, scope: str, *, selection=None, source_binding=None,
+              durations=None) -> int:
     selected = [test.id() for test in iter_tests(suite)]
     # Only the report goes to standard output: route descriptor 1 (child
     # processes such as pip or a native CLI write there) to standard error.
@@ -123,6 +146,10 @@ def run_suite(suite: unittest.TestSuite, scope: str, *, selection=None, source_b
         os.dup2(saved, 1)
         os.close(saved)
     outcomes = list(result.case_outcomes(selected))
+    if durations is not None:
+        durations.write_text('module\telapsed_s\n' + ''.join(
+            f'{module}.py\t{seconds:.3f}\n' for module, seconds in sorted(
+                result.module_seconds.items(), key=lambda item: -item[1])))
     complete = (result.wasSuccessful() and result.testsRun > 0 and not result.skipped and
                 all(item['status'] == 'PASS' for item in outcomes))
     binding = source_binding() if source_binding else {}
@@ -238,13 +265,14 @@ def historical_case(name, selectors):
     return any(name == selector or name.rsplit('.', 1)[0] == selector for selector in selectors)
 
 
-def report_selection(suite, scope, list_only, *, source_binding=None, **omitted):
+def report_selection(suite, scope, list_only, *, source_binding=None, durations=None, **omitted):
     selection = {'cases': [test.id() for test in iter_tests(suite)], **omitted}
     if list_only:
         print(json.dumps(dict(selection, scope=scope, product_qualification='NOT_RUN'), indent=2))
         return 0
     print(json.dumps(dict(selection, scope=scope)), file=sys.stderr, flush=True)
-    return run_suite(suite, scope, selection=selection, source_binding=source_binding)
+    return run_suite(suite, scope, selection=selection, source_binding=source_binding,
+                     durations=durations)
 
 
 def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) -> int:
@@ -263,8 +291,11 @@ def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) 
                                 recorded_cut_only_cases=recorded)
 
 
-def run_tool_module(root, filenames, matches, list_only):
-    """Run current graph cohorts without importing unrelated test modules."""
+def run_tool_module(root, filenames, matches, list_only, durations=None):
+    """Run current graph cohorts without importing unrelated test modules.
+
+    ``durations``, if given, receives each module's wall seconds as TSV.
+    """
     if isinstance(filenames, str):
         filenames = [filenames]
     if len(set(filenames)) != len(filenames):
@@ -311,7 +342,8 @@ def run_tool_module(root, filenames, matches, list_only):
         return report_selection(unittest.TestSuite(selected), 'CURRENT_DEVELOPER_MODULE', list_only,
                                 separate_compatibility_cases=excluded_compat,
                                 recorded_cut_only_cases=excluded_recorded,
-                                separate_historical_cases=excluded_history, omitted_by_match=excluded_match)
+                                separate_historical_cases=excluded_history, omitted_by_match=excluded_match,
+                                durations=durations)
 
 
 def compatibility_cases(root: Path) -> list[str]:
@@ -651,6 +683,8 @@ def main(argv: list[str] | None = None) -> int:
     tools.add_argument('--historical', action='store_true', help='opt in to archived recipes and evidence cases')
     tools.add_argument('--bind-source', action='store_true', help='include clean committed source identity for exact current cases')
     tools.add_argument('--list', action='store_true', help='list test IDs without executing tests')
+    tools.add_argument('--durations', type=Path,
+                       help='with --module: write each module\'s wall seconds to this TSV file')
     native = commands.add_parser('test-native', help='run exact fixture-dependent Rust controls')
     native.add_argument('--case', action='append', help='exact Rust test selector; repeat for shared inputs')
     native.add_argument('--list', action='store_true', help='list selectors and required inputs without building')
@@ -675,12 +709,12 @@ def main(argv: list[str] | None = None) -> int:
             }, indent=2))
             return 0
         if args.command == 'test-tools':
-            if args.match and not args.module:
-                raise ValueError('--match requires --module')
+            if (args.match or args.durations) and not args.module:
+                raise ValueError('--match and --durations require --module')
             if args.module:
                 if args.historical or args.bind_source:
                     raise ValueError('--module selects current cases without --historical or --bind-source')
-                return run_tool_module(root, args.module, args.match, args.list)
+                return run_tool_module(root, args.module, args.match, args.list, args.durations)
             if args.historical and (args.compatibility or not (args.list or args.case)):
                 raise ValueError('--historical requires --list or an exact --case, not --compatibility')
             binding = None

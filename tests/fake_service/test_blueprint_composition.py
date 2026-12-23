@@ -13,6 +13,7 @@ import uuid
 import test_journey as effects
 import test_native_controls as controls
 import test_blueprints as blueprints
+from current_cli import build_current_lib_tests
 from fake_service_diagnostics import preserve_transcript
 from flow_sdk.prepare import prepare, prepare_yaml
 from store_fixtures import database
@@ -314,6 +315,10 @@ def build(config, inputs, construction_inputs):
             pause_permission=True,
             ordinary_completion=True,
         )
+        if native:
+            # Build the paired native control before the run pauses: Cargo
+            # time inside the paused invocation would spend its deadline.
+            native_tests = build_current_lib_tests(effects.ROOT, "flow-store")
         process = subprocess.Popen(
             self.args("generic"),
             stdin=subprocess.PIPE,
@@ -346,18 +351,12 @@ def build(config, inputs, construction_inputs):
             )
             checked = subprocess.run(
                 [
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "--offline",
-                    "-p",
-                    "flow-store",
+                    native_tests,
                     "paired_blueprint_effect_permission_transaction_controls",
-                    "--",
                     "--ignored",
                     "--nocapture",
                 ],
-                cwd=effects.ROOT,
+                cwd=effects.ROOT / "crates/flow-store",
                 env=env,
                 capture_output=True,
                 text=True,

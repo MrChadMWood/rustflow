@@ -83,6 +83,17 @@ class CommandChecks(unittest.TestCase):
             self.assertEqual(module_report['separate_historical_cases'], [replay])
             self.assertEqual(module_report['recorded_cut_only_cases'], [recorded])
             self.assertEqual(module_report['separate_compatibility_cases'], [historical])
+            # --durations records each selected module's wall seconds.
+            timed = root / 'durations.tsv'
+            modules = run('--module', 'test_rs10_parent.py', '--module', 'test_rs10_child.py',
+                          '--durations', str(timed))
+            self.assertEqual(modules.returncode, 0, modules.stderr)
+            rows = [line.split('\t') for line in timed.read_text().splitlines()]
+            self.assertEqual(rows[0], ['module', 'elapsed_s'])
+            self.assertCountEqual([name for name, _ in rows[1:]],
+                                  ['test_rs10_parent.py', 'test_rs10_child.py'])
+            self.assertTrue(all(float(seconds) >= 0 for _, seconds in rows[1:]))
+            self.assertEqual(run('--durations', str(timed)).returncode, 2)
             omitted = run('--module', 'test_rs10_parent.py', '--match', 'old_reader')
             self.assertEqual(omitted.returncode, 2)
             self.assertEqual(json.loads(omitted.stdout)['separate_compatibility_cases'], [historical])
