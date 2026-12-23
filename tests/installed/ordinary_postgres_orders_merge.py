@@ -14,9 +14,9 @@ from contextlib import closing
 from pathlib import Path
 
 from incremental_capture import canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past, wait_until
 from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
-from ordinary_postgres_ordered_inbox import copy_inbox, wait_for
+from ordinary_postgres_ordered_inbox import copy_inbox
 from postgres_preview import Journey
 
 DATABASE = "orders_merge"
@@ -274,7 +274,7 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         return held["status"] == "held"
 
     held = None
-    wait_for(recover, "interrupted no-op did not preserve its original hold", seconds=15)
+    wait_past(recover, "the interrupted no-op's original hold", 15)
     require(held["fence"]["attempt"] == new_attempt, "the original dispatch fence changed")
     if paused_held:
         require(held == paused_hold, "the late original return changed the expired attempt's hold")
@@ -513,17 +513,16 @@ HOLD_DEPLOYMENT = """\
 BEGIN;
 SELECT pg_backend_pid() FROM flow_native_v1.deployment WHERE singleton FOR UPDATE;
 DO $$
-DECLARE waiting int; started timestamptz := clock_timestamp();
+DECLARE waiting int;
 BEGIN
+  -- No wall-clock deadline: a wake that never contends ends its command,
+  -- and the test then stops this holder (see gated()).
   LOOP
     PERFORM pg_stat_clear_snapshot();
     SELECT count(*) INTO waiting FROM pg_stat_activity
       WHERE datname = current_database() AND pid <> pg_backend_pid()
         AND cardinality(pg_blocking_pids(pid)) > 0;
     EXIT WHEN waiting >= 2;
-    IF clock_timestamp() - started > interval '30 seconds' THEN
-      RAISE EXCEPTION 'two sensor wakes did not contend';
-    END IF;
     PERFORM pg_sleep(0.005);
   END LOOP;
 END $$;
@@ -545,15 +544,25 @@ def gated(pg, env, commands):
     try:
         holder.stdin.write(HOLD_DEPLOYMENT)
         holder.stdin.close()
-        wait_for(lambda: pg.sql(DATABASE, "SELECT count(*) FROM pg_stat_activity "
-                                f"WHERE application_name = '{HOLDER}' AND query LIKE 'DO $$%'").strip() == "1"
-                 or holder.poll() is not None, "lock holder did not take the deployment row")
+        wait_until(lambda: pg.sql(DATABASE, "SELECT count(*) FROM pg_stat_activity "
+                                  f"WHERE application_name = '{HOLDER}' AND query LIKE 'DO $$%'").strip()
+                   == "1", "the lock holder's deployment row", holder)
         require(holder.poll() is None, "lock holder exited early")
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(
-                lambda command: subprocess.run(command, env=env, cwd=pg.root, capture_output=True,
-                                               text=True, timeout=90, check=False),
-                commands))
+        wakes = [subprocess.Popen(command, env=env, cwd=pg.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) for command in commands]
+        try:
+            # Both wakes wait on the held row until the holder sees them both;
+            # a wake that ends first never contended. No wall-clock deadline.
+            wait_until(lambda: holder.poll() is not None, "two contending sensor wakes", *wakes)
+        except AssertionError:
+            pg.sql(DATABASE, "SELECT pg_cancel_backend(pid) FROM pg_stat_activity "
+                             f"WHERE application_name = '{HOLDER}'")
+            raise
+        finally:
+            results = [subprocess.CompletedProcess(wake.args, None, *wake.communicate())
+                       for wake in wakes]
+            for wake, result in zip(wakes, results):
+                result.returncode = wake.returncode
         out, err = holder.communicate()
     finally:
         if holder.poll() is None:
@@ -619,20 +628,23 @@ def interrupt_confirmation(pg, env, command, committed):
     psql = [*pg.docker, "exec", pg.name, "psql", "-h", "/run/rustflow", "-U", "postgres",
             "-d", DATABASE, "-XAt", "-v", "ON_ERROR_STOP=1", "-c"]
     lock = subprocess.Popen(
-        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(15)"],
+        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(86400)"],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     delivery = None
+    # The blockade holds until the test cancels it below, never for a fixed
+    # time, and no wait has a wall-clock deadline: each is bounded by the
+    # process that must make it true.
     try:
-        wait_for(
+        wait_until(
             lambda: native("""
                 SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'flow_native_v1.acceptance'::regclass
                                AND mode = 'ShareLock' AND granted)
-            """) == "t", "acceptance blockade did not start",
+            """) == "t", "the acceptance blockade", lock,
         )
         delivery = subprocess.Popen(command, env=env, cwd=pg.root, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, start_new_session=True)
-        wait_for(committed, "destination did not commit an original no-op receipt")
+        wait_until(committed, "the destination commit of an original no-op receipt", delivery)
         attempt = native("""
             SELECT id FROM flow_native_v1.attempt
             WHERE task = 'orders-3' AND epoch = 1 AND dispatch_gate = 'authorized'
@@ -698,11 +710,11 @@ def pause_delivery(pg, env, command, destination, *, recover, status, redeliver,
             """)
             return bool(attempt)
 
-        wait_for(authorized, "the original delivery was not authorized")
+        wait_until(authorized, "the original delivery's authorization", delivery)
         # Stop, not kill: the original process keeps its native fence and pending write.
         os.killpg(delivery.pid, signal.SIGSTOP)
-        wait_for(lambda: Path(f"/proc/{delivery.pid}/stat").read_text().split(") ", 1)[1][0] == "T",
-                 "the original delivery did not stop")
+        wait_until(lambda: Path(f"/proc/{delivery.pid}/stat").read_text().split(") ", 1)[1][0] == "T",
+                   "the original delivery's stop", delivery)
         require(delivery.poll() is None, "the original delivery exited before its write")
         require(native(f"""
             SELECT count(*) FROM pg_stat_activity
@@ -719,7 +731,7 @@ def pause_delivery(pg, env, command, destination, *, recover, status, redeliver,
             held = recover()
             return held["status"] == "held"
 
-        wait_for(expired, "the expired resource claim was not held", seconds=30)
+        wait_past(expired, "the expired resource claim's hold", 30)
         require(held["fence"]["attempt"] == attempt
                 and set(held) == {"version", "status", "capture_receipt", "fence", "hold_generation"},
                 "the hold changed the original fence or reported more than the native hold")
