@@ -93,9 +93,15 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(
             journeys, [spec for _, group in qualify._JOURNEY_GROUPS for spec in group],
         )
-        # Every journey has a recorded duration for longest-first scheduling.
-        self.assertEqual(set(qualify.recorded_durations()),
+        # Every journey has a recorded duration for longest-first scheduling;
+        # native-track and local H/I/J rows are named "<part>/<unit>".
+        recorded = qualify.recorded_durations()
+        self.assertEqual({name for name in recorded if "/" not in name},
                          {spec.name for spec in (*journeys, *qualify.SOURCE)})
+        units = {f"native-postgres/{spec.name}" for spec in dict(qualify.NATIVE)["native-postgres"]}
+        units |= {f"local-hij/{label}" for label in qualify.qualify_interpreters.HIJ}
+        self.assertEqual({name for name in recorded if "/" in name} - units,
+                         {name for name in recorded if name.startswith("workspace/")})
         self.assertNotIn("installed-supplements/", qualify.sys.stdout.getvalue())
         self.assertEqual(qualify.main(["--list", "--installed-supplements"]), 0)
         self.assertIn("installed-supplements/paired-exact-resume (3.14):",
@@ -1384,7 +1390,14 @@ class QualificationTests(unittest.TestCase):
         self.assertGreater(chained, 0)
         for group in groups:
             self.assertEqual(group, sorted(group, key=checks.index))
-        self.assertTrue(all(len(group) > len(checks) // 8 for group in groups))
+        durations = qualify.recorded_durations()
+
+        def cost(group):
+            return sum(durations.get(f"native-postgres/{spec.name}", 5.0) for spec in group)
+
+        # Longest-first placement: no group exceeds an even share by more than its longest case.
+        longest = max(durations.get(f"native-postgres/{spec.name}", 5.0) for spec in checks)
+        self.assertLessEqual(max(map(cost, groups)), sum(map(cost, groups)) / 4 + longest)
         restart = dict(qualify.NATIVE)["native-postgres-restart"]
         self.assertEqual(qualify.postgres_groups(restart, 4, {}, "native-postgres-restart"), [list(restart)])
         self.assertEqual(qualify.postgres_groups(checks, 1, {}, "native-postgres"), [list(checks)])
@@ -1433,6 +1446,7 @@ class QualificationTests(unittest.TestCase):
         harness = qualify.Harness("flow-store: unittests src/lib.rs", "unittests src/lib.rs",
                                   Path("/t/flow_store"), self.root, {})
         other = qualify.Harness("flow-cli: tests/a.rs", "tests/a.rs", Path("/t/a"), self.root, {})
+        empty = qualify.Harness("flow-cli: tests/empty.rs", "tests/empty.rs", Path("/t/empty"), self.root, {})
         runs = []
 
         def command(argv, log, extra=None, capture=False):
@@ -1443,7 +1457,7 @@ class QualificationTests(unittest.TestCase):
             if "--list" in argv:
                 return subprocess.CompletedProcess(argv, 0, "a: test\nb: test\nc: test\nd: bench\n", "")
             runs.append(tuple(argv))
-            count = len(argv) - 2 if "--exact" in argv else 5
+            count = len(argv) - 2 if "--exact" in argv else 0 if argv[0] == "/t/empty" else 5
             return subprocess.CompletedProcess(
                 argv, 0, f"running {count} tests\ntest result: ok. {count} passed; 0 failed; 1 ignored; "
                          f"0 measured; 0 filtered out; finished in 0.01s\n", "")
@@ -1451,17 +1465,17 @@ class QualificationTests(unittest.TestCase):
         self.gate.env = {"CARGO_TARGET_DIR": str(target)}
         with (
             patch.object(self.gate, "command", side_effect=command),
-            patch.object(qualify, "workspace_harnesses", return_value=[other, harness]),
+            patch.object(qualify, "workspace_harnesses", return_value=[other, empty, harness]),
             patch.object(qualify.subprocess, "run", side_effect=run),
         ):
             self.gate.args.native_jobs = 2
             reports = self.gate.workspace_regression()
-        self.assertEqual(reports, [(5, 0, 1), (3, 0, 2)])
-        self.assertCountEqual(runs, [("/t/a",), ("/t/flow_store", "--exact", "a", "c"),
+        self.assertEqual(reports, [(5, 0, 1), (0, 0, 1), (3, 0, 2)])
+        self.assertCountEqual(runs, [("/t/a",), ("/t/empty",), ("/t/flow_store", "--exact", "a", "c"),
                                      ("/t/flow_store", "--exact", "b")])
         log = (self.gate.out / "workspace-regression.log").read_text()
         self.assertIn("     Running unittests src/lib.rs (/t/flow_store) shard 2 of 2\n", log)
-        self.assertEqual(len(qualify.cargo_test_reports(log, qualify.WORKSPACE)), 3)
+        self.assertEqual(len(qualify.cargo_test_reports(log, qualify.WORKSPACE)), 4)
 
     def test_both_lanes_hij_chains_overlap_on_one_shared_pool_and_keep_whole_logs(self):
         from concurrent.futures import ThreadPoolExecutor

@@ -1005,6 +1005,16 @@ TERM_ALLOWED_LINES = (
         "tools/project.py task R32-",
         "the contributor command that lists a work item's tests takes its ID",
     ),
+    (
+        "development/build-and-test.md",
+        "`ordinary-sensor-cursor-reset`",
+        "the interpreter matrix names every installed journey by its exact selector",
+    ),
+    (
+        "development/build-and-test.md",
+        "`ordinary-capture-consumers`",
+        "the interpreter matrix names every local H/I/J chain by its exact label",
+    ),
 )
 
 

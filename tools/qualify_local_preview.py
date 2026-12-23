@@ -2192,7 +2192,7 @@ class Gate:
                          f"{completed.stdout}")
                 elapsed = time.monotonic() - started
                 try:
-                    reports = cargo_test_reports(block, spec)
+                    reports = cargo_test_reports(block, spec, whole=False)
                     require(completed.returncode == 0,
                             f"{spec.name}: {harness.display}{label} exited with status {completed.returncode}")
                     error = None
@@ -2330,7 +2330,8 @@ def wheel_artifacts(lane, cut, minor, release=None):
     return wheel, archive
 
 
-def cargo_test_reports(text, spec):
+def cargo_test_reports(text, spec, whole=True):
+    """Each top-level harness's (passed, failed, ignored); ``whole`` requires a passed test overall."""
     blocks = re.split(r"^[ \t]*Running ", text, flags=re.M)[1:]
     require(blocks, f"{spec.name}: Cargo log lacks top-level test harnesses")
     reports = []
@@ -2352,7 +2353,7 @@ def cargo_test_reports(text, spec):
             f"{spec.name}: zero tests passed in {harness}",
         )
         reports.append((passed, failed, ignored))
-    require(any(passed for passed, _, _ in reports), f"{spec.name}: zero tests passed")
+    require(not whole or any(passed for passed, _, _ in reports), f"{spec.name}: zero tests passed")
     return reports
 
 
@@ -2420,12 +2421,22 @@ def dry_run(args):
     source = longest_first([spec for spec in SOURCE if spec.tier in tiers], durations)
     if source:
         print("source track: tools-env", *(f"{spec.name}({seconds(spec)})" for spec in source))
+    print("native track: these phases at the same time, then the workspace regression")
     for phase, checks in NATIVE:
-        selected = [spec.name for spec in checks if spec.tier in tiers and spec.name not in LINT]
-        if selected:
-            print(f"native track/{phase}:", *selected)
+        selected = [spec for spec in checks if spec.tier in tiers and spec.name not in LINT]
+        if not selected:
+            continue
+        if phase == "native-postgres":
+            groups = postgres_groups(selected, args.native_jobs, durations, phase)
+            for index, group in enumerate(groups, 1):
+                print(f"native track/{phase}/worker-{index} ({len(group)} cases, own server):",
+                      *(spec.name for spec in group))
+        else:
+            print(f"native track/{phase}:", *(spec.name for spec in selected))
     if WORKSPACE.tier in tiers:
-        print(f"native track/workspace: {WORKSPACE.name}")
+        print(f"native track/workspace: {WORKSPACE.name}: one build, then every harness on "
+              f"{args.native_jobs} processes; split into {args.native_jobs} shards:",
+              *sorted(WORKSPACE_SHARDS))
     print("wheels/build: one native build for every lane")
     for minor, _ in PYTHON_LANES:
         lane = f"python{minor}"
