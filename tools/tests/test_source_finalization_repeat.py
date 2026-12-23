@@ -18,11 +18,16 @@ from jsonschema import Draft202012Validator
 from store_fixtures import database
 import test_source_cli as source_cli
 from source_journey import setup_workspace, source_argv
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = source_cli.ROOT
 PROFILE = source_cli.PROFILE
 
 
+# Proves source finalization, replay and invocation-policy budgets; its expiry
+# oracles are the commands' own policy deadlines, not the profile's wall-clock
+# lifetimes, so each workspace binds the profile with those raised.
+@wall_clock_incidental
 class SourceFinalizationRepeat(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -123,7 +128,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
             command['arguments']['targets'] = [dict(task_path='produce',output_name='result')]
         request = self.root / 'construction-request.json'
         request.write_text(json.dumps(command))
-        argv = [str(self.driver), str(self.workspace), str(PROFILE), str(request)]
+        argv = [str(self.driver), str(self.workspace), str(self.profile), str(request)]
         stderr_path = self.root / 'construction-driver.stderr'
         observations = []
         passed = False
@@ -237,7 +242,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     for recovery_argv, expected in (
                         (argv, 'SOURCE_RECOVERY_REQUIRED'),
                         ([*argv, 'recover-source'], 'WORKFLOW_NOT_FOUND'),
-                        ([str(self.driver), str(self.workspace), str(PROFILE), str(child_request), 'recover-workflow'], 'WORKFLOW_NOT_FOUND'),
+                        ([str(self.driver), str(self.workspace), str(self.profile), str(child_request), 'recover-workflow'], 'WORKFLOW_NOT_FOUND'),
                         ([*argv, 'recover'], 'SOURCE_COMMAND_INCOMPLETE'),
                     ):
                         refused = subprocess.run(recovery_argv, input='', capture_output=True, text=True, timeout=20)
@@ -388,7 +393,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 self.assertEqual(self.marker.read_text(),marker)
         try:
             with stderr_path.open('w+') as stderr:
-                process = subprocess.Popen([str(self.driver), str(self.workspace), str(PROFILE), str(request)],
+                process = subprocess.Popen([str(self.driver), str(self.workspace), str(self.profile), str(request)],
                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True)
                 try:
                     def receive():
@@ -452,12 +457,12 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         self.assertEqual(process.returncode, -signal.SIGKILL)
                         # Store::open and exact public SOURCE repeat both reach
                         # the pending-parent guard, without any writer mutation.
-                        reopen = [([str(self.driver), str(self.workspace), str(PROFILE), str(request)],
+                        reopen = [([str(self.driver), str(self.workspace), str(self.profile), str(request)],
                                    'WORKFLOW_RECOVERY_REQUIRED' if before_steps else 'SOURCE_RECOVERY_REQUIRED')]
                         if before_steps:
                             child_request=self.root / 'workflow-request.json'
                             child_request.write_text(json.dumps(pending['result']['workflow_command']))
-                            reopen.append(([str(self.driver),str(self.workspace),str(PROFILE),str(child_request),'recover-workflow'],'SOURCE_RECOVERY_REQUIRED'))
+                            reopen.append(([str(self.driver),str(self.workspace),str(self.profile),str(child_request),'recover-workflow'],'SOURCE_RECOVERY_REQUIRED'))
                             self.source.unlink()
                         else:
                             reopen.append((source_argv(self, 'run', intent=source_id),'SOURCE_RECOVERY_REQUIRED'))
@@ -468,7 +473,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             self.assertIn(expected_refusal, refused.stdout + refused.stderr)
                             self.assertEqual(image(), before)
                             assert_marker()
-                        recovery_argv = [str(self.driver), str(self.workspace), str(PROFILE), str(request), 'recover']
+                        recovery_argv = [str(self.driver), str(self.workspace), str(self.profile), str(request), 'recover']
                         if before_steps:
                             if not source_successor:
                                 unavailable=subprocess.run([*recovery_argv[:-1],'recover-source'],capture_output=True,text=True,timeout=20)
@@ -572,7 +577,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
             workflow_raw=connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0]
             original_members=connection.execute("SELECT * FROM facts WHERE kind='SOURCE_INVOCATION_MEMBER' ORDER BY sequence").fetchall()
             before=self.catalog_for_successor(connection)
-        argv=[str(self.driver),str(self.workspace),str(PROFILE),str(request),'recover-source']
+        argv=[str(self.driver),str(self.workspace),str(self.profile),str(request),'recover-source']
         changed=copy.deepcopy(command)
         changed['arguments']['interpreter']='/nonexistent'
         request.write_text(json.dumps(changed))
@@ -724,7 +729,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 install(values)
                 before=image()
                 for argv in (source_argv(self,'inspect',intent=command['command_id']),
-                             [str(self.driver),str(self.workspace),str(PROFILE),str(request),'recover']):
+                             [str(self.driver),str(self.workspace),str(self.profile),str(request),'recover']):
                     refused=subprocess.run(argv,capture_output=True,text=True,timeout=20)
                     self.assertNotEqual(refused.returncode,0)
                     self.assertIn('CORRUPT_STORE',refused.stdout+refused.stderr)
@@ -822,7 +827,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 self.assertNotEqual(inspected.returncode, 0)
                 self.assertIn('CORRUPT_STORE', inspected.stdout + inspected.stderr)
                 self.assertEqual(image(), before)
-                replay = subprocess.run([str(self.driver), str(self.workspace), str(PROFILE), str(self.root / 'request.json'), 'recover'], capture_output=True, text=True, timeout=20)
+                replay = subprocess.run([str(self.driver), str(self.workspace), str(self.profile), str(self.root / 'request.json'), 'recover'], capture_output=True, text=True, timeout=20)
                 self.assertNotEqual(replay.returncode, 0)
                 self.assertIn('CORRUPT_STORE', replay.stdout + replay.stderr)
                 self.assertEqual(image(), before)
@@ -863,7 +868,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     maximum_segments='3',overall_deadline_ms='30000',segment_deadline_ms='3000')))
         request = self.root / 'request.json'
         request.write_text(json.dumps(command))
-        executed = subprocess.run([str(self.driver),str(self.workspace),str(PROFILE),str(request)],input='execute\nclose\n',
+        executed = subprocess.run([str(self.driver),str(self.workspace),str(self.profile),str(request)],input='execute\nclose\n',
                                   capture_output=True,text=True,timeout=20)
         (self.root / 'execution.json').write_text(json.dumps(dict(stdout=executed.stdout,stderr=executed.stderr,returncode=executed.returncode)))
         self.assertEqual(executed.returncode,0,executed.stdout + executed.stderr)
@@ -910,7 +915,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         try:
             with stderr_path.open("w+") as stderr:
                 process = subprocess.Popen(
-                    [str(self.driver), str(self.workspace), str(PROFILE), str(request)],
+                    [str(self.driver), str(self.workspace), str(self.profile), str(request)],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True,
                 )
                 try:
