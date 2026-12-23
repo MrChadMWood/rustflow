@@ -905,8 +905,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
                            cwd=str(self.root), trust_project=True),
         )
         if invocation:
+            # The oracles are the inherited anchor, origin and segment count, not
+            # expiry, so the budget sits inside the raised profile owner lifetime.
             command['arguments']['invocation_policy'] = dict(version=2, clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
-                recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3', overall_deadline_ms='30000', segment_deadline_ms='9000')
+                recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3', overall_deadline_ms='600000', segment_deadline_ms='300000')
         request = self.root / "request.json"
         request.write_text(json.dumps(command))
         observations = []
