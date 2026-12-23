@@ -25,7 +25,7 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from time import monotonic, sleep, time_ns
+from time import sleep, time_ns
 
 from local_preview import NO_VALUE, ROOT, check_report, command, require
 from postgres_preview import Journey
@@ -52,19 +52,6 @@ def contended():
 
 # SQLite only: a dispatch that outlives its killed engine keeps the resumed
 # cohort polling while the contended retry is not yet eligible.
-PIN = """
-
-@task
-def pin():
-    with Path("pin.effect").open("a", encoding="utf-8") as effect:
-        effect.write("once\\n")
-    deadline = monotonic() + 60
-    while not Path("release").exists() and monotonic() < deadline:
-        sleep(0.02)
-    return True
-"""
-
-
 def now_ms():
     return time_ns() // 1_000_000
 
@@ -103,10 +90,9 @@ def race(flow, source, storage, cwd, env, read_attempts, read_workers, *, hold_w
         for _ in range(2)
     ]
     try:
-        until = monotonic() + 15
+        # No wall-clock deadline: bounded by the two resumes.
         while read_workers() != workers_before + 2:
             require(all(r.poll() is None for r in runners), "a resume exited before registering")
-            require(monotonic() < until, "two resumes did not register their workers")
             sleep(0.01)
         if hold_writer is not None:
             hold_writer(deadline, runners)

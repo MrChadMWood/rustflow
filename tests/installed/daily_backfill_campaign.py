@@ -10,9 +10,9 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
-from time import monotonic, sleep, time_ns
+from time import sleep, time_ns
 
-from local_preview import require
+from local_preview import require, wait_until
 from ordinary_retry import install_sqlite_venv
 
 
@@ -52,13 +52,9 @@ def write_source(path, days, daily_rows, *, pad_first=0):
     return levels[-1][0]
 
 
-def wait_for(query, description):
-    deadline = monotonic() + 4
-    while monotonic() < deadline:
-        if query():
-            return
-        sleep(0.005)
-    raise AssertionError(description)
+def wait_for(query, description, process):
+    # No wall-clock deadline: bounded by the command that must reach the state.
+    wait_until(query, description, process, poll=0.005)
 
 
 def installed_journey(flow, env, root, count, *, stage_restart=False, restore=False,
@@ -159,7 +155,7 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
     ]
     staged = []
     for fetcher in fetchers:
-        out, err = fetcher.communicate(timeout=30)
+        out, err = fetcher.communicate()
         require(fetcher.returncode == 0, err.decode())
         staged.append(json.loads(out))
     if stage_restart:
@@ -180,13 +176,13 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
         try:
             wait_for(lambda: native_guard.execute(
                 "SELECT count(*) FROM attempt WHERE dispatch_gate = 'authorized'"
-            ).fetchone()[0] == 1, "apply never reached the protected destination boundary")
+            ).fetchone()[0] == 1, "apply reaching the protected destination boundary", apply)
             native_guard.execute("BEGIN IMMEDIATE")
             target_guard.commit()
             with closing(sqlite3.connect(destination)) as observed:
                 wait_for(lambda: observed.execute(
                     "SELECT count(*) FROM target_receipt WHERE day = ?", (first,),
-                ).fetchone()[0] == 1, "destination did not commit the original operation")
+                ).fetchone()[0] == 1, "the destination commit of the original operation", apply)
                 require(observed.execute("SELECT count(*) FROM target_rows").fetchone() == (10_000,),
                         "destination did not apply the multirow input")
             os.killpg(apply.pid, signal.SIGKILL)
@@ -718,7 +714,7 @@ def check_held_bypass(flow, env, root, run, call, options, db_path, destination,
         for _ in range(3)
     ]
     for racer in racers:
-        out, err = racer.communicate(timeout=30)
+        out, err = racer.communicate()
         require(racer.returncode == 0 and json.loads(out) == held,
                 f"a concurrent apply bypassed the hold: {out!r} {err!r}")
     require(held_state(db_path, destination) == retained,
@@ -846,7 +842,7 @@ def interrupt_stage(flow, env, root, profile, db_path):
         query = """SELECT a.deadline FROM daily_campaign_stage s JOIN attempt a USING(run, revision, task)
             WHERE s.member_index=0 AND s.stage_commit IS NULL AND a.state='dispatch'"""
         try:
-            wait_for(lambda: guard.execute(query).fetchone(), "fetch did not reach its native lease")
+            wait_for(lambda: guard.execute(query).fetchone(), "the fetch's native lease", process)
             guard.execute("BEGIN IMMEDIATE")
             row = guard.execute(query).fetchone()
             require(row is not None, "fetch settled before the pre-acceptance interruption")

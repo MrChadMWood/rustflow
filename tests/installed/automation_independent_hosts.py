@@ -222,9 +222,10 @@ class Journey:
         """)
         return {int(pid) for pid in rows.split()}
 
-    def blocked_by(self, holder, count, label, timeout=60):
-        until = monotonic() + timeout
+    def blocked_by(self, holder, count, label, procs):
+        """The sessions waiting on `holder`; no wall-clock deadline, bounded by `procs`."""
         while True:
+            ended = [proc for proc in procs if proc.poll() is not None]
             rows = self.sql(f"""
                 SELECT pid, wait_event_type, wait_event,
                        left(regexp_replace(query, '\\s+', ' ', 'g'), 120) FROM pg_stat_activity
@@ -234,14 +235,17 @@ class Journey:
             if len(waiting) >= count:
                 require(len(waiting) == count, f"{label}: unexpected waiters {waiting}")
                 return waiting
-            require(monotonic() < until, f"{label}: expected {count} waiting sessions, got {waiting}")
+            require(not ended, f"{label}: a command exited ({[p.returncode for p in ended]}) "
+                    f"before {count} sessions waited, got {waiting}")
             sleep(0.02)
 
-    def drained(self, pids, label, timeout=60):
-        """Wait until the orphaned backends of a lost node have ended."""
-        until = monotonic() + timeout
+    def drained(self, pids, label):
+        """Wait until the orphaned backends of a lost node have ended.
+
+        No wall-clock deadline: the server ends them once their client is
+        gone, and each probe is a query to that server.
+        """
         while pids & self.backends():
-            require(monotonic() < until, f"{label}: orphaned backends {pids & self.backends()} survived")
             sleep(0.05)
 
     def hold_deployment(self):
@@ -268,7 +272,7 @@ class Journey:
         gate = self.hold_deployment()
         try:
             proc = self.start(name, operation, *operands, tag=f"{label}-lost")
-            waiting = self.blocked_by(gate.pid, 1, label)
+            waiting = self.blocked_by(gate.pid, 1, label, [proc])
             orphans = {int(row[0]) for row in waiting}
             self.lose(name)
             proc.wait(timeout=30)
@@ -286,7 +290,7 @@ class Journey:
         try:
             gate.query(f"SELECT pg_advisory_lock({GATE_KEY})")
             proc = self.start(name, operation, *operands, tag=f"{label}-lost")
-            waiting = self.blocked_by(gate.pid, 1, label)
+            waiting = self.blocked_by(gate.pid, 1, label, [proc])
             require(waiting[0][3].strip().upper().startswith("COMMIT"),
                     f"{label}: the node did not wait at COMMIT: {waiting}")
             orphans = {int(row[0]) for row in waiting}
@@ -305,7 +309,7 @@ class Journey:
         gate = self.hold_deployment()
         try:
             procs = [self.start(name, operation, *operands, tag=f"{label}-race") for name in names]
-            waiting = self.blocked_by(gate.pid, len(procs), label)
+            waiting = self.blocked_by(gate.pid, len(procs), label, procs)
             gate.query("COMMIT")
         finally:
             gate.close()

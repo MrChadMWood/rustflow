@@ -14,7 +14,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import ROOT, check_report, command, db_snapshot, require
 from ordinary_materialization import ASSET, check_postgres_restart, receipts
@@ -56,13 +56,13 @@ POSTGRES_SOURCE = (
     + """\
     assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
     if Path("check-live-scope").exists():
-        from time import monotonic, sleep
+        from time import sleep
 
+        # Held until the test has checked, never for a fixed time;
+        # os.getcwd() raises once the test removed its directory.
         Path("live-ready").touch()
-        deadline = monotonic() + 15
         while not Path("live-checked").exists():
-            if monotonic() >= deadline:
-                raise RuntimeError("live scope was not checked")
+            os.getcwd()
             sleep(0.01)
 """
     + SOURCE[SOURCE.index('    with Path("producer.effect")') :]
@@ -319,14 +319,12 @@ def observe_claim(invoke, label, argv, cwd, db, pg, code):
     with ThreadPoolExecutor(max_workers=1) as pool:
         running = pool.submit(invoke, label, argv, cwd, db=db, code=code)
         try:
-            deadline = monotonic() + 15
-            while not (cwd / "live-ready").exists():
+            while not (cwd / "live-ready").exists():  # bounded by the command
                 if running.done():
                     running.result()  # Preserve diagnostics if the command refused early.
                     raise AssertionError(
                         f"{label}: completed before exposing a live claim"
                     )
-                require(monotonic() < deadline, f"{label}: no live body")
                 sleep(0.01)
             require(
                 not (cwd / "producer.effect").exists(), "effect preceded observation"

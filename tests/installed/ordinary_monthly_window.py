@@ -869,10 +869,10 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     if Path("v3-interrupt").exists():
         import time
         Path("v3-interrupt-entered").write_bytes(b"once\\n")
-        deadline = time.monotonic() + 15
+        # Held until the test releases it, never for a fixed time;
+        # Path.cwd() raises once the test removed its directory.
         while not Path("v3-interrupt-release").exists():
-            if time.monotonic() >= deadline:
-                raise RuntimeError("interruption fixture was not released")
+            Path.cwd()
             time.sleep(0.01)
     result = {
         "whole-asset": b"v3:whole",

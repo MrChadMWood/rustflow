@@ -36,9 +36,10 @@ def graph(path, producers, *, barrier=False):
         if barrier and key == "a":
             source += [
                 "    Path('entered').touch()",
-                "    deadline = time.monotonic() + 20",
+                # Held until the test releases it, never for a fixed time;
+                # Path.cwd() raises once the test removed its directory.
                 "    while not Path('release').exists():",
-                "        assert time.monotonic() < deadline, 'barrier release missing'",
+                "        Path.cwd()",
                 "        time.sleep(0.01)",
             ]
         source.append(f"    return {value}")
@@ -189,13 +190,11 @@ def exercise(root, flow, env, *, baseline):
         cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as running:
         try:
-            deadline = time.monotonic() + 10
-            while not (root / "entered").exists():
+            while not (root / "entered").exists():  # bounded by the run
                 if running.poll() is not None:
                     stdout, stderr = running.communicate()
                     raise AssertionError(("original producer exited before barrier",
                                           running.returncode, stdout, stderr))
-                require(time.monotonic() < deadline, "original producer never reached the barrier")
                 time.sleep(0.01)
             (before,) = attempts(db)
             require(before[0] == "p_a" and before[4] == "dispatch", before)
@@ -208,7 +207,7 @@ def exercise(root, flow, env, *, baseline):
                   f"while original attempt {before[1]} was dispatched", flush=True)
         finally:
             (root / "release").touch()
-        stdout, stderr = running.communicate(timeout=25)
+        stdout, stderr = running.communicate()
         require(running.returncode == 1 and not stderr and stdout, (stdout, stderr))
     (first,) = attempts(db)
     require(first[:4] == before[:4] and first[4] == "accepted" and not effects.exists(), first)

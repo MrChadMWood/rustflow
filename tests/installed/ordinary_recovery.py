@@ -530,7 +530,7 @@ def check_engine_live_source(case):
                     "deactivation did not fence the admitted source")
             # The runner's next write meets the fence: it stops, and its
             # body with it, before the barrier releases.
-            stdout, stderr = incumbent.communicate(timeout=30)
+            stdout, stderr = incumbent.communicate()
         finally:
             release.touch()
             if incumbent.poll() is None:
@@ -668,7 +668,7 @@ def check_engine_live_backup(case):
                     "the reload changed the deployment identity")
             # The survivor's session ended with the dropped database.
             release.touch()
-            stdout, stderr = incumbent.communicate(timeout=30)
+            stdout, stderr = incumbent.communicate()
         finally:
             release.touch()
             if incumbent.poll() is None:

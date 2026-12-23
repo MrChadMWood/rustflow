@@ -20,11 +20,10 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 from incremental_capture import canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past, wait_until
 from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
 from postgres_preview import Journey
 
@@ -62,6 +61,7 @@ class Proxy:
         self.release = threading.Event()
         self.committed = threading.Event()
         self.lock = threading.Lock()
+        self.threads = []
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
@@ -89,8 +89,19 @@ class Proxy:
             client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             server.connect(self.target)
-            threading.Thread(target=self._upstream, args=(client, server, mode), daemon=True).start()
-            threading.Thread(target=self._downstream, args=(client, server, mode), daemon=True).start()
+            session = [
+                threading.Thread(target=self._upstream, args=(client, server, mode), daemon=True),
+                threading.Thread(target=self._downstream, args=(client, server, mode), daemon=True),
+            ]
+            self.threads.extend(session)
+            for thread in session:
+                thread.start()
+
+    def session_ended(self):
+        """Why no proxied destination session can still commit, or None."""
+        if any(thread.is_alive() for thread in self.threads):
+            return None
+        return "the proxied destination session ended"
 
     def _upstream(self, client, server, mode):
         try:
@@ -103,9 +114,11 @@ class Proxy:
                     # The destination session is still alive and will commit
                     # after native recovery has already held the attempt.
                     self.parked.set()
-                    self.release.wait(60)
+                    # Parked until the test releases it (always, in its
+                    # cleanup), never for a fixed time.
+                    self.release.wait()
                     server.sendall(header + body)
-                    self.committed.wait(10)
+                    self.committed.wait()
                     continue
                 server.sendall(header + body)
         except (EOFError, OSError):
@@ -145,15 +158,6 @@ class Proxy:
                     end.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-
-
-def wait_for(probe, message, *, seconds=5):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if probe():
-            return
-        time.sleep(0.05)
-    require(False, message)
 
 
 def outcome(confirmation):
@@ -337,7 +341,7 @@ def journey(root, wheel, pg, dest):
         held = run("ordered-recover", *pins(2))
         return held["status"] == "held"
 
-    wait_for(recover, "expired dispatch did not retain its original hold", seconds=20)
+    wait_past(recover, "the expired dispatch's original hold", 20)
     attempt = native("""
         SELECT a.id FROM flow_native_v1.attempt a WHERE a.task = 'orders-3' AND a.epoch = 1
     """)
@@ -404,8 +408,8 @@ def journey(root, wheel, pg, dest):
     late = subprocess.Popen([pg.flow, "capture", "ordered-deliver", workspace, *pins(4), *remote],
                             env=environment(), cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        wait_for(writer_proxy.parked.is_set, "the destination COMMIT was not parked", seconds=20)
-        stdout, _ = late.communicate(timeout=30)
+        wait_until(writer_proxy.parked.is_set, "the parked destination COMMIT", late)
+        stdout, _ = late.communicate()
         require(late.returncode == 0 and json.loads(stdout)["status"] == "unconfirmed",
                 "an uncommitted destination transaction was reported as settled")
         require(len(receipts()) == 4, "the parked destination transaction was visible")
@@ -416,10 +420,11 @@ def journey(root, wheel, pg, dest):
             late_held = run("ordered-recover", *pins(4))
             return late_held["status"] == "held"
 
-        wait_for(recover_late, "the paused delivery was not held after lease expiry", seconds=20)
+        wait_past(recover_late, "the paused delivery's hold after lease expiry", 20)
         writer_proxy.release.set()
-        wait_for(writer_proxy.committed.is_set, "the original destination session did not commit")
-        wait_for(lambda: len(receipts()) == 5, "the late destination commit is not visible")
+        wait_until(writer_proxy.committed.is_set, "the original destination session's commit",
+                   writer_proxy.session_ended)
+        require(len(receipts()) == 5, "the late destination commit is not visible")
     finally:
         writer_proxy.release.set()
         if late.poll() is None:

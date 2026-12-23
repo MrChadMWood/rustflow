@@ -23,8 +23,9 @@ from postgres_preview import Journey
 
 
 SOURCE = """\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 
 def record(task):
@@ -41,10 +42,10 @@ def a_producer():
 
 def b_held():
     record("b_held")
-    deadline = monotonic() + 20
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path("release").exists():
-        if monotonic() >= deadline:
-            raise RuntimeError("barrier timed out")
+        getcwd()
         sleep(0.01)
     record("late_return")
     return None

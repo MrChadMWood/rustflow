@@ -10,7 +10,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import SENTINELS, check_report, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart
@@ -39,9 +39,10 @@ def producer():
     if Path("observe-postgres").exists():
         assert {DSN!r} not in os.environ
         Path("producer-entered").touch()
-        until = time.monotonic() + 12
+        # Held until the test has checked, never for a fixed time;
+        # os.getcwd() raises once the test removed its directory.
         while not Path("claim-checked").exists():
-            assert time.monotonic() < until
+            os.getcwd()
             time.sleep(0.02)
     if Path("observe").exists():
         with closing(sqlite3.connect("file:run.sqlite?mode=ro", uri=True)) as con:
@@ -367,16 +368,12 @@ def observe_postgres(pg, db, cwd, invoke, *, rollback):
     with ThreadPoolExecutor(max_workers=1) as pool:
         running = pool.submit(invoke)
         try:
-            deadline = monotonic() + 10
-            while not (cwd / "producer-entered").exists():
+            while not (cwd / "producer-entered").exists():  # bounded by the command
                 if running.done():
                     running.result()
                     raise AssertionError(
                         "command completed before exposing a live claim"
                     )
-                require(
-                    monotonic() < deadline, "producer did not reach the claim probe"
-                )
                 sleep(0.02)
             require(
                 not (cwd / "producer.effect").exists()

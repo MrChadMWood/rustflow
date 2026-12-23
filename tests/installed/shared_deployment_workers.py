@@ -191,6 +191,9 @@ def env_var(name):
 class Node:
     """One `flow worker` process in its own working directory."""
 
+    # Every worker this test started: what bounds a wait that names none.
+    started = []
+
     def __init__(self, flow, env, cwd, name, *extra, backend="team", tls="verify-full"):
         cwd.mkdir()
         self.name = name
@@ -201,6 +204,7 @@ class Node:
             cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=self.output,
             stderr=subprocess.STDOUT, start_new_session=True,
         )
+        Node.started.append(self)
         self.registered = self.wait_event("registered")
         self.native = self.registered["pid"]
         self.incarnation = self.registered["incarnation"]
@@ -230,13 +234,14 @@ class Node:
                 found.append(value)
         return found
 
-    def wait_event(self, kind, timeout=TIMEOUT):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait_event(self, kind):
+        """The worker's first `kind` event; no wall-clock deadline, bounded by the worker."""
+        while True:
+            ended = self.process.poll() is not None
             for event in self.events():
                 if event["event"] == kind:
                     return event
-            if self.process.poll() is not None and kind != "exited":
+            if ended:
                 break
             time.sleep(0.1)
         self.output.seek(0)
@@ -244,9 +249,9 @@ class Node:
             f"{self.name}: no {kind} event; output: {self.output.read()[-2000:]!r}"
         )
 
-    def exit(self, timeout=TIMEOUT):
-        code = self.process.wait(timeout=timeout)
-        return code, self.wait_event("exited", timeout=5)
+    def exit(self):
+        code = self.process.wait()  # bounded by the worker's own drain
+        return code, self.wait_event("exited")
 
     def kill(self):
         for pid in (self.native, self.process.pid):
@@ -274,14 +279,21 @@ def flow_json(flow, env, cwd, *args, code=0, error=None):
     return json.loads(stdout) if code == 0 and stdout.strip() else None
 
 
-def wait_for(what, predicate, timeout=TIMEOUT):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def wait_for(what, predicate, *nodes):
+    """Wait with no wall-clock deadline.
+
+    The wait is bounded by the workers that can make `predicate` true: the
+    named `nodes`, or by default every worker this test started. It fails
+    once none of them is still running.
+    """
+    while True:
+        owners = nodes or Node.started
+        ended = all(node.process.poll() is not None for node in owners)
         value = predicate()
         if value:
             return value
+        require(not ended, f"every worker ({[n.name for n in owners]}) exited before {what}")
         time.sleep(0.2)
-    raise AssertionError(f"timed out waiting for {what}")
 
 
 def started_in(marks, cwd, event="slow-started"):
@@ -394,11 +406,11 @@ def journey(root, wheel):
         a = Node(flow, env, root / "node-a", "node-a")
         nodes.append(a)
         submit("killed")
-        wait_for("slow on node-a", lambda: started_in(marks, root / "node-a"))
+        wait_for("slow on node-a", lambda: started_in(marks, root / "node-a"), a)
         b = Node(flow, env, root / "node-b", "node-b", "--slots", "2")
         nodes.append(b)
         a.kill()
-        report = wait_for("the killed run to settle", lambda: settled("killed"))
+        report = wait_for("the killed run to settle", lambda: settled("killed"), b)
         require(report["state"] == "succeeded", f"killed run: {report}")
         require(report["tasks"]["slow"]["attempts"] == 2, f"slow attempts: {report}")
         require(report["tasks"]["tail"]["value"] == 2, f"tail: {report}")
@@ -416,11 +428,11 @@ def journey(root, wheel):
         require(code == 0 and exited["exit"] == "drained", f"node-b drain: {exited}")
         require(exited["claimed"] >= 1 and exited["lost"] == 0, f"node-b: {exited}")
         submit("late")
-        wait_for("slow on node-c", lambda: started_in(marks, root / "node-c"))
+        wait_for("slow on node-c", lambda: started_in(marks, root / "node-c"), c)
         os.kill(c.native, signal.SIGSTOP)
         d = Node(flow, env, root / "node-d", "node-d", "--slots", "2")
         nodes.append(d)
-        report = wait_for("the late run to settle", lambda: settled("late"))
+        report = wait_for("the late run to settle", lambda: settled("late"), d)
         require(report["state"] == "succeeded", f"late run: {report}")
         require(report["tasks"]["slow"]["attempts"] == 2, f"late slow attempts: {report}")
         before = inspect("late")
@@ -445,7 +457,7 @@ def journey(root, wheel):
         code, exited = d.exit()
         require(code == 0 and exited["exit"] == "drained", f"node-d: {exited}")
         submit("replaced")
-        report = wait_for("the replaced run to settle", lambda: settled("replaced"))
+        report = wait_for("the replaced run to settle", lambda: settled("replaced"), e)
         require(report["state"] == "succeeded", f"replaced run: {report}")
         require(report["tasks"]["slow"]["attempts"] == 1, f"replaced: {report}")
         e.process.send_signal(signal.SIGTERM)
@@ -464,8 +476,8 @@ def journey(root, wheel):
             nodes.append(f)
             proxy.drop_next.set()
             submit("unknown")
-            wait_for("a dropped COMMIT reply", lambda: proxy.dropped == 1)
-            report = wait_for("the unknown run to settle", lambda: settled("unknown"))
+            wait_for("a dropped COMMIT reply", lambda: proxy.dropped == 1, f)
+            report = wait_for("the unknown run to settle", lambda: settled("unknown"), f)
             require(report["state"] == "succeeded", f"unknown run: {report}")
             require(report["tasks"]["slow"]["attempts"] == 1, f"slow ran again: {report}")
             require(len(started_in(marks, root / "node-f")) == 1, "slow started twice")
@@ -484,7 +496,7 @@ def journey(root, wheel):
                     f"work was admitted while the database was unreachable: {stalled}")
             require(f.process.poll() is None, "node-f gave up during the outage")
             proxy.mode = "pass"
-            report = wait_for("the outage run to settle", lambda: settled("outage"))
+            report = wait_for("the outage run to settle", lambda: settled("outage"), f)
             require(report["state"] == "succeeded", f"outage run: {report}")
             f.process.send_signal(signal.SIGTERM)
             code, exited = f.exit()

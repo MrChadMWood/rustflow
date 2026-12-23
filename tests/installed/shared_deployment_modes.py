@@ -179,7 +179,7 @@ def journey(root, wheel, rounds, fallback_ms):
         report = run_flow("deploy", "submit", str(dag), "--run-id", run)
         require(report["state"] == "active", f"submit: {report}")
         report = wait_for(run, lambda: (lambda r: r if r["state"] != "active" else None)(
-            run_flow("deploy", "inspect", "--run-id", run)), timeout=600)
+            run_flow("deploy", "inspect", "--run-id", run)))
         require(report["state"] == "succeeded" and report["tasks"]["sink"]["value"] == VALUE,
                 f"{run}: {report['state']}")
         return report
@@ -224,7 +224,7 @@ def journey(root, wheel, rounds, fallback_ms):
         names[w3.incarnation] = "w3"
         run_flow("domains", "assign", "hot", "--owner", w3.incarnation)
         report = wait_for(run, lambda: (lambda r: r if r["state"] != "active" else None)(
-            run_flow("deploy", "inspect", "--run-id", run)), timeout=600)
+            run_flow("deploy", "inspect", "--run-id", run)))
         require(report["state"] == "succeeded" and report["tasks"]["sink"]["value"] == VALUE,
                 f"{run}: {report['state']}")
         code, exited = workers["w1"].exit()

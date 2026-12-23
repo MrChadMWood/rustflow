@@ -12,7 +12,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from time import monotonic, sleep, time_ns
+from time import sleep, time_ns
 
 from local_preview import NO_VALUE, ROOT, check_report, command, require
 from ordinary_objects import CODEC, CUSTOM, install
@@ -20,17 +20,19 @@ from ordinary_objects import check_consumer, check_object
 from ordinary_resume import lose_runner
 
 WAIT = '''\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 
 def barrier(name):
     with Path(name + ".entered").open("ab") as marker:
         marker.write(b"entered\\n")
-    until = monotonic() + 80
+    # No wall-clock bound: the test creates the release (or the engine stops
+    # this body at its cutoff), and getcwd() fails once the test has removed
+    # this work directory.
     while not Path("release").exists():
-        if monotonic() >= until:
-            raise RuntimeError("test barrier not released")
+        getcwd()
         sleep(0.02)
 '''
 
@@ -69,9 +71,9 @@ def consumer(value):
 '''
 
 LOSS = '''\
-from os import getpid
+from os import getcwd, getpid
 from pathlib import Path
-from time import monotonic, sleep, time_ns
+from time import sleep, time_ns
 
 from flow_sdk.local import task
 
@@ -92,10 +94,10 @@ def producer(flag):
     assert flag is False
     Path("body.pid").write_text(str(getpid()), encoding="ascii")
     record("producer")
-    until = monotonic() + 65
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path("release").exists():
-        if monotonic() >= until:
-            raise RuntimeError("test barrier not released")
+        getcwd()
         sleep(0.02)
     Path("return.ms").write_text(str(time_ns() // 1_000_000), encoding="ascii")
     record("late_return")
@@ -192,11 +194,10 @@ def facts(db, engine=True):
         )
 
 
-def wait_for(ready, proc, label, timeout):
-    until = monotonic() + timeout
+def wait_for(ready, proc, label):
+    # No wall-clock deadline: bounded by the runner, which must stay live.
     while not ready():
         require(proc.poll() is None, f"runner exited before {label}")
-        require(monotonic() < until, f"timed out waiting for {label}")
         sleep(0.02)
 
 
@@ -227,7 +228,7 @@ def journey(root, flow, env, kind):
     run = [flow, "run", source, *storage, *options]
     with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE) as proc:
         try:
-            wait_for(marker.exists, proc, "body/encoder entry", 8)
+            wait_for(marker.exists, proc, "body/encoder entry")
             initial, receipts, pin = facts(db, engine)
             require(
                 len(initial) == 1
@@ -242,10 +243,7 @@ def journey(root, flow, env, kind):
                 and (cutoff is None or initial_end < cutoff),
                 f"did not observe the original {lease_ms // 1000}-second lease",
             )
-            wait_for(
-                lambda: now_ms() > initial_end + 100, proc, "original lease expiry",
-                lease_ms // 1000 + 3,
-            )
+            wait_for(lambda: now_ms() > initial_end + 100, proc, "original lease expiry")
             renewed, receipts, pin = facts(db, engine)
             require(
                 len(renewed) == 1
@@ -260,7 +258,7 @@ def journey(root, flow, env, kind):
                 # Do not release this child: it would return if still allowed.
             else:
                 (cwd / "release").touch()
-            stdout, _ = proc.communicate(timeout=25)
+            stdout, _ = proc.communicate()
         finally:
             if proc.poll() is None:
                 (cwd / "release").touch()
@@ -390,9 +388,7 @@ def runner_loss(root, flow, env):
             5_000 < initial_end - now_ms() <= ENGINE_LEASE_MS and initial_end < cutoff,
             "did not observe the original 15-second lease",
         )
-        until = monotonic() + 18
         while now_ms() <= initial_end + 100:
-            require(monotonic() < until, "timed out waiting past initial lease")
             require(not body_exit.poll(20), "producer exited before runner loss")
         renewed, accepted, pin = loss_facts(db)
         require(
@@ -410,7 +406,7 @@ def runner_loss(root, flow, env):
         # Reuse the ordinary restart helper's PID-pinned SIGKILL of just the
         # native coordinator, without cancelling or otherwise writing SQLite.
         lose_runner([flow, "run", *args], cwd, env, flow, before_kill, held_task="producer")
-        require(body_exit.poll(5000), "released fixture worker did not exit")
+        require(body_exit.poll(), "released fixture worker did not exit")
     finally:
         if body_fd is not None:
             try:

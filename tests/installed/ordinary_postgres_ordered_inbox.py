@@ -9,26 +9,16 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import closing
 from pathlib import Path
 
 from incremental_capture import canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past, wait_until
 from ordinary_capture_declaration import COLUMNS, ROW, SCHEMA, STREAM, private_file
 from postgres_preview import Journey
 
 DATABASE = "ordered_owner_orders"
 COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
-
-
-def wait_for(probe, message, *, seconds=5):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if probe():
-            return
-        time.sleep(0.04)
-    require(False, message)
 
 
 def journey(root, wheel, pg, *, reconcile=False, mixed=False):
@@ -144,22 +134,25 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
     psql = [*pg.docker, "exec", pg.name, "psql", "-h", "/run/rustflow", "-U", "postgres",
             "-d", DATABASE, "-XAt", "-v", "ON_ERROR_STOP=1", "-c"]
     lock = subprocess.Popen(
-        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(15)"],
+        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(86400)"],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     delivery = None
+    # The blockade holds until the test cancels it below, never for a fixed
+    # time, and no wait has a wall-clock deadline: each is bounded by the
+    # process that must make it true.
     try:
-        wait_for(
+        wait_until(
             lambda: native("""
                 SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'flow_native_v1.acceptance'::regclass
                                AND mode = 'ShareLock' AND granted)
-            """) == "t", "acceptance blockade was not installed",
+            """) == "t", "the acceptance blockade", lock,
         )
         delivery = subprocess.Popen(
             args("ordered-deliver", *third_pins, *inbox_option), env=env, cwd=root,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
-        wait_for(lambda: len(delivered()) == 2, "successor did not commit its destination effect")
+        wait_until(lambda: len(delivered()) == 2, "the successor's destination commit", delivery)
         attempt = native("""
             SELECT a.id FROM flow_native_v1.attempt a WHERE a.task = 'orders-3'
               AND a.epoch = 1 AND a.dispatch_gate = 'authorized'
@@ -176,7 +169,7 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
             SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
               AND query LIKE 'BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE;%'
         """)
-        lock.communicate(timeout=5)
+        lock.communicate()
 
     rows = delivered()
     require({row[0] for row in rows} == {entry[0], original_third["materializations"][0]}
@@ -189,7 +182,7 @@ def journey(root, wheel, pg, *, reconcile=False, mixed=False):
         recovered = run("ordered-recover", *third_pins)
         return recovered["status"] == "held"
 
-    wait_for(recover, "expired dispatch did not retain its original hold", seconds=15)
+    wait_past(recover, "the expired dispatch's original hold", 15)
     require(recovered["fence"]["attempt"] == attempt and recovered["fence"]["epoch"] == 1
             and recovered["capture_receipt"] == original_third["receipt"], "hold replaced the original fence")
     waiting = run("ordered-deliver", *pins(fourth, 4, prior=third), *inbox_option)

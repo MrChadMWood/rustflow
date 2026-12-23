@@ -201,15 +201,14 @@ def _bridge(directory, name, port):
     def die_with_parent():
         libc.prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
-    subprocess.Popen(
+    bridge = subprocess.Popen(
         ["socat", f"UNIX-LISTEN:{directory / name},fork,mode=0600,unlink-early",
          f"TCP:127.0.0.1:{port},connect-timeout=3,nodelay"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=die_with_parent, env={"PATH": os.defpath},
     )
-    until = monotonic() + 10
-    while not (directory / name).exists():
-        require(monotonic() < until, f"{name} bridge did not start")
+    while not (directory / name).exists():  # bounded by the bridge, not the wall clock
+        require(bridge.poll() is None, f"{name} bridge did not start")
         sleep(0.02)
 
 
@@ -302,10 +301,9 @@ def host_init(name, own, hide, relay, own_root=False):
     else:
         args = None
     relay_proc = subprocess.Popen(args, stdin=subprocess.DEVNULL) if args else None
-    until = monotonic() + 10
     probe = f"/run/host/pg/{PG_SOCKET}" if relay == "socket-worker" else None
-    while probe and not os.path.exists(probe):
-        require(relay_proc.poll() is None and monotonic() < until, "host relay did not start")
+    while probe and not os.path.exists(probe):  # bounded by the relay, not the wall clock
+        require(relay_proc.poll() is None, "host relay did not start")
         sleep(0.02)
     if relay in ("db", "s3"):
         sleep(0.2)

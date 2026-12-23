@@ -11,6 +11,7 @@ import unittest
 
 import test_asset_authoring as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 PROGRAM = """from flow_sdk import task,asset,graph_asset,AssetKey,Output
@@ -26,6 +27,9 @@ def report(value): return value+1
 """
 
 
+# These tests prove graph-asset composition, receipts and refusals, not elapsed time, so each workspace binds the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class GraphAssets(unittest.TestCase):
     setUpClass = classmethod(fixture.AssetAuthoring.setUpClass.__func__)
     setUp = fixture.AssetAuthoring.setUp

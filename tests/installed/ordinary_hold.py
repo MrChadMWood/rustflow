@@ -9,7 +9,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
 
@@ -17,7 +17,7 @@ DAG = """\
 import fcntl
 import os
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -44,8 +44,9 @@ def dependent(value):
 def z_independent():
     # No scheduler edge. Synchronize only the fixture, so this task cannot
     # complete before the lost child releases its effect file at process exit.
-    deadline = monotonic() + 15
-    while monotonic() < deadline:
+    # No wall-clock bound: the lost child exits right after its effect, and
+    # getcwd() fails once the test has removed this work directory.
+    while True:
         try:
             with Path("lost.effect").open("rb") as effect:
                 fcntl.flock(effect, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -53,9 +54,8 @@ def z_independent():
                     break
         except (FileNotFoundError, BlockingIOError):
             pass
+        os.getcwd()
         sleep(0.01)
-    else:
-        raise RuntimeError("lost child did not exit after its effect")
     with Path("independent.effect").open("ab") as effect:
         effect.write(b"independent\\n")
     return 42
@@ -63,8 +63,9 @@ def z_independent():
 
 
 HELD_DAG = """\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -73,10 +74,10 @@ from flow_sdk.local import task
 def lost():
     with Path("lost.effect").open("ab") as effect:
         effect.write(b"lost\\n")
-    deadline = monotonic() + 20
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path("release").exists():
-        if monotonic() > deadline:
-            raise RuntimeError("fixture barrier timed out")
+        getcwd()
         sleep(0.01)
     return 5
 
@@ -160,15 +161,14 @@ def check_exit(root, flow, storage, invoke, snapshot):
 
 
 def wait_for(path, live):
-    deadline = monotonic() + 20
-    while monotonic() < deadline:
+    # No wall-clock deadline: bounded by the live run, which must write `path`.
+    while True:
         if path.exists():
             return
         if live.done():
             live.result()
             raise AssertionError(f"run exited before {path.name}")
         sleep(0.02)
-    raise AssertionError(f"timed out waiting for {path.name}")
 
 
 def check_held(root, flow, storage, invoke, snapshot):

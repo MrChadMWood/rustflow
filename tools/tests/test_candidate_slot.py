@@ -10,6 +10,7 @@ import test_builder_candidate_preflight as preflight
 import test_source_cli as source_fixture
 import test_asset_authoring as asset_fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -133,6 +134,9 @@ finally:os.pwrite=original;os.close(fd)
 """)
 
 
+# These tests prove slot transport, refusal classification and native admission, not elapsed time, so each workspace binds the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class NativeCandidateSlot(unittest.TestCase):
     argv = asset_fixture.AssetAuthoring.argv
     call = source_fixture.SourceCli.call

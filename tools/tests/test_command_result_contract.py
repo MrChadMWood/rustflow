@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 import test_source_cli as fixture
 from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = fixture.ROOT
 SCHEMA = ROOT / "schemas/command-result.schema.json"
@@ -46,6 +47,9 @@ def envelopes(value):
         yield from envelopes(parsed)
 
 
+# These tests prove the command result contract, not elapsed time, so each workspace binds the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class CommandResultContract(unittest.TestCase):
     setUpClass = classmethod(build_journey_cli)
     setUp = setup_workspace

@@ -565,7 +565,7 @@ def journey(root, wheel):
                 f"latest: {latest}")
         require(inspect("retried")["state"] == "active",
                 "the retry was due before the newer input was accepted")
-        pinned = wait_for("the retried run", lambda: settled("retried"), timeout=RETRY_MS / 1000 + 60)
+        pinned = wait_for("the retried run", lambda: settled("retried"))
         require(pinned["state"] == "succeeded" and pinned["tasks"]["i_use"]["value"] == 10,
                 f"pinned: {pinned}")
         rows = [(e, s) for t, e, _, s, _ in attempts("retried") if t == "i_use"]

@@ -211,8 +211,7 @@ def journey(root, flow, env):
     lost = subprocess.Popen(held.argv(*b3), cwd=root, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
     try:
-        deadline = time.monotonic() + 30
-        while len(attempts()) == len(before) and time.monotonic() < deadline:
+        while len(attempts()) == len(before):  # bounded by the delivery, not the clock
             require(lost.poll() is None, "delivery exited before it was admitted")
             time.sleep(0.02)
         require(len(attempts()) == len(before) + 1, "the delivery was never admitted")
@@ -267,15 +266,14 @@ def journey(root, flow, env):
     lost6 = subprocess.Popen(applied.argv(*b6), cwd=root, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, start_new_session=True)
     try:
-        deadline = time.monotonic() + 30
-        while (not [row for row in attempts() if row not in before and row[3] == "authorized"]
-               and time.monotonic() < deadline):
+        # No wall-clock deadline: each wait is bounded by the delivery.
+        while not [row for row in attempts() if row not in before and row[3] == "authorized"]:
             require(lost6.poll() is None, "applied delivery exited before it was authorized")
             time.sleep(0.01)
         native_lock = sqlite3.connect(native_db, isolation_level=None, timeout=10)
         native_lock.execute("BEGIN IMMEDIATE")
         blocker.execute("ROLLBACK")
-        while not applied.rows() and time.monotonic() < deadline:
+        while not applied.rows():
             require(lost6.poll() is None, "applied delivery exited before its inbox commit")
             time.sleep(0.01)
         require(len(applied.rows()) == 1, "the inbox application never committed")
@@ -384,8 +382,7 @@ def resolve_held(root, flow, env, capture, deployment, native_db, recovery, atte
     def serve(service, config):
         listener = subprocess.Popen([flow, "recovery", service, config, "--json"], cwd=root,
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        deadline = time.monotonic() + 30
-        while not socket.is_socket() and time.monotonic() < deadline:
+        while not socket.is_socket():  # bounded by the listener, not the clock
             if listener.poll() is not None:
                 require(False, f"{service} exited before listening: {listener.communicate()}")
             time.sleep(0.02)

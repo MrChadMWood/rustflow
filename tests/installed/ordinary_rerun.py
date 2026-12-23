@@ -17,6 +17,7 @@ from local_preview import (
     command,
     db_snapshot,
     require,
+    wait_until,
 )
 from ordinary_resume import lose_runner
 
@@ -116,8 +117,9 @@ sys.addaudithook(observe)
 YAML_PYTHON = b'''\
 """Installed selected-rerun fixture: import probe 86d71120."""
 
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 
 def record(name):
@@ -143,10 +145,10 @@ def C(b):
     assert type(b) is int and b == 41
     if Path("lose-c").exists():
         Path("yaml_runner_gate.effect").write_bytes(b"once\\n")
-        deadline = monotonic() + 20
+        # No wall-clock bound: the test always creates the release, and
+        # getcwd() fails once the test has removed this work directory.
         while not Path("release").exists():
-            if monotonic() >= deadline:
-                raise RuntimeError("linked runner-loss barrier timed out")
+            getcwd()
             sleep(0.01)
         Path("late_return.effect").write_bytes(b"once\\n")
     return b + 1
@@ -948,7 +950,6 @@ def check_engine_held(root, flow, python, env, *, postgres=None):
     outcome is undecided, so no rerun that needs it, or any rerun of a run
     that is not settled, is admitted."""
     from concurrent.futures import ThreadPoolExecutor
-    from time import monotonic, sleep
 
     cwd = root / "engine-held"
     cwd.mkdir()
@@ -963,10 +964,7 @@ def check_engine_held(root, flow, python, env, *, postgres=None):
     with ThreadPoolExecutor(max_workers=1) as executor:
         live = executor.submit(store.invoke, "hold B after its effect", run, code=1)
         try:
-            deadline = monotonic() + 20
-            while not (cwd / "B.effect").exists():
-                require(monotonic() < deadline and not live.done(), "B never started")
-                sleep(0.02)
+            wait_until((cwd / "B.effect").exists, "B started", live)
             ack = json.loads(store.invoke(
                 "cancel live B", [flow, "cancel", "B", *store.storage, "--run-id", PARENT]
             ))

@@ -15,7 +15,7 @@ import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from local_preview import FIXTURES, ROOT, command, db_snapshot, require
+from local_preview import FIXTURES, ROOT, SENTINELS, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_materialization_dag import check_receipts
 from ordinary_multi_materialization import slots
@@ -256,9 +256,22 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
 
     def invoke(label, argv, db, cwd=operator, *, code=0):
         label = f"{cases.name} {label} ({cwd.name})"
-        if pg:
-            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
-        return command(label, argv, cwd, env, code=code)
+        # The SDK driver keeps the engine stderr of its last refused call; show
+        # it when the exit code is wrong and never leave it in the operator.
+        engine = driver.with_name("engine-stderr.log")
+        try:
+            if pg:
+                return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
+            return command(label, argv, cwd, env, code=code)
+        except AssertionError as exc:
+            if not engine.is_file():
+                raise
+            detail = engine.read_text(encoding="utf-8", errors="replace")[-4000:]
+            if any(token in detail for token in (pg.sentinels if pg else SENTINELS)):
+                detail = "(withheld: it contains a secret or task-output sentinel)"
+            raise AssertionError(f"{exc}\nengine stderr kept by the SDK driver:\n{detail}") from None
+        finally:
+            engine.unlink(missing_ok=True)
 
     def snapshot(db):
         return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
@@ -437,26 +450,29 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
             [row] = rows
             return row
 
+        launched = now_ms()
         with subprocess.Popen(
             materialize("cli", source, db, cas),
             cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as proc:
             try:
-                wait_for((cwd / "batch-ready.effect").exists, proc, "producer barrier", 8)
+                wait_for((cwd / "batch-ready.effect").exists, proc, "producer barrier")
                 attempt, epoch, state, initial_end = active_producer()
+                # The lease was granted after the launch and before this read,
+                # however long either took on a loaded host.
                 require(
                     epoch == 1 and state == "dispatch"
-                    and 25_000 < initial_end - now_ms() <= 35_000,
+                    and initial_end - launched > 25_000 and initial_end - now_ms() <= 35_000,
                     "did not observe the original producer lease",
                 )
-                wait_for(lambda: now_ms() > initial_end + 100, proc, "original lease expiry", 38)
+                wait_for(lambda: now_ms() > initial_end + 100, proc, "original lease expiry")
                 current = active_producer()
                 require(
                     current[:3] == (attempt, epoch, state) and current[3] > now_ms(),
                     "producer was not renewed on the original fence",
                 )
                 (cwd / "release").touch()
-                stdout, stderr = proc.communicate(timeout=15)
+                stdout, stderr = proc.communicate()
             finally:
                 if proc.poll() is None:
                     proc.kill()

@@ -224,9 +224,8 @@ def check_output(row, codec_id, descriptors, cas=None):
 
 def observe_renewal(proc, db, task, entered):
     """Follow one long attempt past its first lease; return distinct lease ends."""
-    until = monotonic() + 30
-    while not entered.exists():
-        require(proc.poll() is None and monotonic() < until, f"{task} never started")
+    while not entered.exists():  # bounded by the run, not the wall clock
+        require(proc.poll() is None or entered.exists(), f"{task} never started")
         sleep(0.02)
     [(attempt, epoch, state, first_end)] = leases(db, task)
     require(epoch == 1 and state == "running"
@@ -581,10 +580,9 @@ def held_report(out):
     return tasks["quick"]["status"] == "succeeded" and tasks["slow"]["status"] == "held"
 
 
-def wait_for(path, proc, seconds=60):
-    until = monotonic() + seconds
-    while not path.exists():
-        require(proc.poll() is None and monotonic() < until, f"{path.name} never appeared")
+def wait_for(path, proc):
+    while not path.exists():  # bounded by the run, not the wall clock
+        require(proc.poll() is None or path.exists(), f"{path.name} never appeared")
         sleep(0.02)
 
 

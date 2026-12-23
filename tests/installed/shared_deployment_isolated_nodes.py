@@ -153,13 +153,14 @@ class IsolatedNode:
                 found.append(value)
         return found
 
-    def wait_event(self, kind, timeout=TIMEOUT):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait_event(self, kind):
+        """The worker's first `kind` event; no wall-clock deadline, bounded by the worker."""
+        while True:
+            ended = self.process.poll() is not None
             for event in self.events():
                 if event["event"] == kind:
                     return event
-            if self.process.poll() is not None and kind != "exited":
+            if ended:
                 break
             time.sleep(0.1)
         self.output.seek(0)
@@ -206,7 +207,7 @@ def journey(root, wheel):
                                "--backend", "team")
             return report if report["state"] != "active" else None
 
-        final = wait_for("the isolated run to settle", settled)
+        final = wait_for("the isolated run to settle", settled, a, b)
         require(final["state"] == "succeeded", f"isolated run: {final}")
         paths = [str(operator), str(a.home), str(b.home)]
         tasks = final["tasks"]

@@ -102,10 +102,10 @@ print(json.dumps(report))
 
 REPAIR_BODY = b"""\
     if Path("hold").exists():
-        until = monotonic() + 30
+        # Held until the test releases it, never for a fixed time;
+        # Path.cwd() raises once the test removed its directory.
         while not Path("release").exists():
-            if monotonic() >= until:
-                raise TimeoutError("test failed to release B")
+            Path.cwd()
             sleep(0.01)
     return {"key": a["key"], "size": len(a["padding"])}
 """
@@ -127,10 +127,10 @@ OVERLAP_GATE = b"""\
     count = len(upstream["padding"])
     if Path("hold-b").exists() and not Path("b-entered").exists():
         Path("b-entered").touch()
-        until = monotonic() + 30
+        # Held until the test releases it, never for a fixed time;
+        # Path.cwd() raises once the test removed its directory.
         while not Path("release-b").exists():
-            if monotonic() >= until:
-                raise TimeoutError("test failed to release retained JSON consumer")
+            Path.cwd()
             sleep(0.01)
         assert upstream == {"key": "original", "padding": "q" * 300000}
     elif Path("hold-b").exists():
@@ -684,9 +684,8 @@ def repaired_selection(lane, flow, python):
             "--max-attempts", "1"]
     with lane.popen(step) as process:
         try:
-            until = time.monotonic() + 20
             while (root / "B.effect").read_text() != "B\nB\n":
-                require(process.poll() is None and time.monotonic() < until,
+                require(process.poll() is None,  # bounded by the run, not the clock
                         "repaired B failed to reach its body")
                 time.sleep(0.01)
             require(inspect(PARENT) == original, "original changed during the new run")
@@ -787,9 +786,8 @@ def overlapping_consumers(lane, flow, python):
     (cwd / "hold-b").touch()
     with lane.popen([*rerun, "--run-id", "first"]) as process:
         try:
-            until = time.monotonic() + 20
             while not (cwd / "b-entered").exists():
-                require(process.poll() is None and time.monotonic() < until,
+                require(process.poll() is None,  # bounded by the run, not the clock
                         "first B did not enter its body with exact retained JSON")
                 time.sleep(0.01)
             active_attempt = b_attempt("first", "running")
@@ -863,10 +861,10 @@ def a():
 def b(upstream):
     if Path("hold-b").exists():
         Path("b-entered").touch()
-        until = monotonic() + 60
+        # Held until the test releases it, never for a fixed time;
+        # Path.cwd() raises once the test removed its directory.
         while not Path("release-b").exists():
-            if monotonic() >= until:
-                raise TimeoutError("test failed to release the original consumer")
+            Path.cwd()
             sleep(0.01)
     assert upstream == {"key": "original", "padding": "q" * 300000}
     with Path("b.effect").open("a") as effect:
@@ -908,10 +906,9 @@ def producer_rerun_during_consumption(lane, flow):
     launch = [flow, "run", source, *lane.storage, "--workers", "2", *store, "--run-id", PARENT]
     with lane.popen(launch) as process:
         try:
-            until = time.monotonic() + 60
             while not ((cwd / "b-entered").exists() and lane.started(PARENT)
                        and set(lane.accepted(PARENT)) == {"a", "e"}):
-                require(process.poll() is None and time.monotonic() < until,
+                require(process.poll() is None,  # bounded by the run, not the clock
                         "original b did not enter its body after a and e accepted")
                 time.sleep(0.02)
             parent_facts = lane.facts(PARENT)

@@ -225,7 +225,7 @@ def check_repair(root, flow, python, env):
 
 def check_uncertain(root, flow, env):
     from concurrent.futures import ThreadPoolExecutor
-    from time import monotonic, sleep
+    from time import sleep
 
     case = Case(root, flow, env, "uncertain", held=True)
     lost = case.cwd / "lose-b"
@@ -233,9 +233,8 @@ def check_uncertain(root, flow, env):
     with ThreadPoolExecutor(max_workers=1) as executor:
         live = executor.submit(case.seed, code=1)
         try:
-            deadline = monotonic() + 20
-            while not (case.cwd / "B.effect").exists():
-                require(monotonic() < deadline and not live.done(), "B never started")
+            while not (case.cwd / "B.effect").exists():  # bounded by the run
+                require(not live.done() or (case.cwd / "B.effect").exists(), "B never started")
                 sleep(0.02)
             ack = json.loads(case.invoke(
                 "cancel live B",

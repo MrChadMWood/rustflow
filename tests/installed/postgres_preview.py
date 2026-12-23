@@ -14,7 +14,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
-from time import monotonic, sleep
 from urllib.parse import quote
 
 from local_preview import (
@@ -25,6 +24,7 @@ from local_preview import (
     case,
     check_report,
     require,
+    wait_until,
 )
 from preview_matrix import POSTGRES_IMAGE, check_postgres_version, expected_postgres_major
 
@@ -331,19 +331,17 @@ def maximum(low):
             journey.run_args(source),
             cwd=cwd,
             env=journey.flow_env(db),
-            timeout=45,
+            timeout=None,
         )
         gate = cwd / "sessions.checked"
         try:
-            deadline = monotonic() + 15
-            while not all(
-                (cwd / f"{task}.entered").is_file() for task in ("flag", "empty")
-            ):
-                if future.done():
-                    future.result()  # Surface safe diagnostics before timeout.
-                    raise AssertionError("run finished without both task markers")
-                require(monotonic() < deadline, "two tasks did not rendezvous")
-                sleep(0.02)
+            # Bounded by the run: the fixture's own rendezvous detects a
+            # serialized pair, and its failure ends the run.
+            wait_until(
+                lambda: all((cwd / f"{task}.entered").is_file() for task in ("flag", "empty")),
+                "both task markers",
+                future,
+            )
             peers = journey.sql(
                 db,
                 "SELECT count(*) FROM pg_stat_activity "
@@ -560,9 +558,14 @@ def check_scalar_renewal(journey):
         + """
 @task
 def independent():
+    # This bound detects a serialized producer (the behaviour under test);
+    # the marker lets the test fail at once instead of waiting on the run.
+    from time import monotonic
+
     until = monotonic() + 8
     while not Path("body.entered").exists():
         if monotonic() >= until:
+            Path("independent.failed").touch()
             raise RuntimeError("producer did not overlap")
         sleep(0.02)
     Path("independent.entered").touch()
@@ -580,10 +583,14 @@ def independent():
     run = journey.run_args(source)
     with subprocess.Popen(run, cwd=cwd, env=env, stdout=subprocess.PIPE) as proc:
         try:
-            wait_for((cwd / "body.entered").exists, proc, "producer entry", 8)
+            wait_for((cwd / "body.entered").exists, proc, "producer entry")
             attempt, epoch, original, worker = journey.sql(db, query).strip().split("|")
             require(epoch == "1", "expected one original attempt")
-            wait_for((cwd / "independent.entered").exists, proc, "parallel branch", 8)
+            def overlapped():
+                require(not (cwd / "independent.failed").exists(), "producer did not overlap")
+                return (cwd / "independent.entered").exists()
+
+            wait_for(overlapped, proc, "parallel branch")
             require(
                 journey.sql(db, """
                     SELECT worker_incarnation FROM flow_native_v2.attempt
@@ -591,7 +598,7 @@ def independent():
                 """).strip() == worker,
                 "the parallel branch did not run on a second slot of the same worker",
             )
-            wait_for(lambda: now_ms() > int(original) + 100, proc, "first lease expiry", 40)
+            wait_for(lambda: now_ms() > int(original) + 100, proc, "first lease expiry")
             renewed = journey.sql(db, query).strip().split("|")
             require(
                 renewed[:2] == [attempt, epoch]
@@ -599,7 +606,7 @@ def independent():
                 "original attempt did not retain authority beyond its first lease",
             )
             (cwd / "release").touch()
-            stdout, _ = proc.communicate(timeout=8)
+            stdout, _ = proc.communicate()
         finally:
             if proc.poll() is None:
                 proc.kill()

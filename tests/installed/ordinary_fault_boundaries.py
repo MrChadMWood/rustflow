@@ -43,14 +43,14 @@ from contextlib import closing
 from pathlib import Path
 from time import monotonic, sleep, time_ns
 
-from local_preview import NO_VALUE, ROOT, SENTINELS, check_report, command, require
+from local_preview import NO_VALUE, ROOT, SENTINELS, check_report, command, pid_owner, require
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
 
 BARRIER = '''\
-from os import getpid
+from os import getcwd, getpid
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -60,11 +60,11 @@ def mark(name):
         marker.write(b"once\\n")
 
 
-def gate(name, limit):
-    until = monotonic() + limit
+def gate(name):
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path("release").exists():
-        if monotonic() >= until:
-            raise RuntimeError("fixture barrier timed out: " + name)
+        getcwd()
         sleep(0.002)
 '''
 
@@ -73,7 +73,7 @@ RACE = BARRIER + '''
 @task
 def target():
     mark("target.entered")
-    gate("target", 30)
+    gate("target")
     mark("target.returned")
     return 11
 
@@ -100,7 +100,7 @@ def producer(flag):
     mark("producer.effect")
     count = len(Path("producer.effect").read_bytes().splitlines())
     Path("producer.%d.pid" % count).write_text(str(getpid()), encoding="ascii")
-    gate("producer", {limit})
+    gate("producer")
     mark("producer.returned")
     return 100 + count
 
@@ -134,13 +134,17 @@ def lines(path):
     return len(path.read_bytes().splitlines()) if path.exists() else 0
 
 
-def wait_until(ready, label, timeout, proc=None):
-    until = monotonic() + timeout
+def wait_until(ready, label, owner):
+    # No wall-clock deadline: bounded by `owner`, a process this test owns
+    # (a Popen), or a callable that returns why its process has ended.
     while not ready():
-        if proc is not None and proc.poll() is not None:
-            out, err = proc.communicate()
-            raise AssertionError(f"runner exited ({proc.returncode}) before {label}: {err!r}")
-        require(monotonic() < until, f"timed out waiting for {label}")
+        if hasattr(owner, "poll"):
+            if owner.poll() is not None:
+                out, err = owner.communicate()
+                raise AssertionError(f"runner exited ({owner.returncode}) before {label}: {err!r}")
+        elif reason := owner():
+            require(ready(), f"{reason} before {label}")
+            return
         sleep(0.005)
 
 
@@ -361,7 +365,7 @@ def race_once(backend, index, offset):
     run = store.popen([flow, "run", source, *store.storage, "--workers", "1"])
     cancel_argv = [flow, "cancel", "target", *store.storage]
     try:
-        wait_until((cwd / "target.entered").exists, "target body entry", 20, run)
+        wait_until((cwd / "target.entered").exists, "target body entry", run)
         if offset == "before":
             (cwd / "release").touch()
             run_out, run_err = run.communicate(timeout=60)
@@ -471,7 +475,7 @@ def a_done():
 def target(seed):
     mark("target.effect")
     mark("target.entered")
-    gate("target", 30)
+    gate("target")
     mark("target.returned")
     return 11
 
@@ -528,7 +532,7 @@ def run_race_once(backend, index, offset):
     run = store.popen([flow, "run", source, *store.storage, "--workers", "1"])
     cancel_argv = [flow, "cancel", "--run", *store.storage]
     try:
-        wait_until((cwd / "target.entered").exists, "target body entry", 20, run)
+        wait_until((cwd / "target.entered").exists, "target body entry", run)
         if offset == "before":
             (cwd / "release").touch()
             run_out, run_err = run.communicate(timeout=60)
@@ -676,7 +680,7 @@ def run_cancel_outlasts_lock(backend):
     run = store.popen([flow, "run", source, *store.storage, "--workers", "1"])
     holder = None
     try:
-        wait_until((cwd / "target.entered").exists, "target body entry", 20, run)
+        wait_until((cwd / "target.entered").exists, "target body entry", run)
         holder = subprocess.Popen(
             [*backend.journey.docker, "exec", backend.journey.name, "psql", "-h", "/run/rustflow",
              "-U", "postgres", "-d", store.database, "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
@@ -688,7 +692,7 @@ def run_cancel_outlasts_lock(backend):
         wait_until(lambda: store.sql(
             "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'run-lock-holder' "
             "AND query LIKE '%pg_sleep%' AND state = 'active'").strip() == "1",
-            "lock holder", 20, holder)
+            "lock holder", holder)
         cancel = store.popen([flow, "cancel", "--run", *store.storage])
         out, err = cancel.communicate(timeout=150)
         leak_free("run cancel behind a lock", out.decode(), err.decode(), sentinels=store.sentinels)
@@ -732,7 +736,7 @@ def paused_worker(backend, *, retry_safe):
     flow, cwd = backend.flow, store.cwd
     source = cwd / "dag.py"
     source.write_text(
-        PAUSED.format(options=', loss_policy="retry_safe"' if retry_safe else "", limit=150),
+        PAUSED.format(options=', loss_policy="retry_safe"' if retry_safe else ""),
         encoding="utf-8",
     )
     args = [source, *store.storage, "--workers", "1"]
@@ -741,7 +745,7 @@ def paused_worker(backend, *, retry_safe):
     fd = None
     stopped = False
     try:
-        wait_until((cwd / "producer.1.pid").exists, "original producer body", 30, original)
+        wait_until((cwd / "producer.1.pid").exists, "original producer body", original)
         fd = coordinator(original, flow)
         for _ in range(20):
             signal.pidfd_send_signal(fd, signal.SIGSTOP)
@@ -765,7 +769,7 @@ def paused_worker(backend, *, retry_safe):
         lease = OLD_LEASE_MS if retry_safe else ENGINE_LEASE_MS
         require(paused_at < deadline <= paused_at + lease, "no live claim at pause")
         # The claim expires while its owner is stopped; no renewal can happen.
-        wait_until(lambda: now_ms() > deadline + 500, "claim expiry while paused", 45)
+        wait_until(lambda: now_ms() > deadline + 500, "claim expiry while paused", original)
         require(store.facts()[0]["producer"] == first, "a stopped owner renewed its claim")
         if retry_safe:
             # Let any execution return immediately once it is running.
@@ -798,7 +802,8 @@ def paused_worker(backend, *, retry_safe):
         # The stale body returns value 101 from the expired epoch while its
         # owner is still stopped. Resuming the owner first would race it: a
         # resumed owner stops a body whose lease has ended.
-        wait_until(lambda: (cwd / "producer.returned").exists(), "stale body return", 30)
+        wait_until(lambda: (cwd / "producer.returned").exists(), "stale body return",
+                   pid_owner(int((cwd / "producer.1.pid").read_text()), "stale body"))
         # The original owner returns holding that result.
         signal.pidfd_send_signal(fd, signal.SIGCONT)
         stopped = False
@@ -855,7 +860,7 @@ def a_seed():
 @task(inputs={"flag": "a_seed"})
 def producer(flag):
     mark("producer.effect")
-    gate("producer", {limit})
+    gate("producer")
     mark("producer.returned")
     return 99
 
@@ -878,13 +883,13 @@ def backend_loss(backend, mode):
     store = backend.store(f"loss-{mode}")
     flow, cwd = backend.flow, store.cwd
     source = cwd / "dag.py"
-    source.write_text(LOSS.replace("{limit}", "150"), encoding="utf-8")
+    source.write_text(LOSS, encoding="utf-8")
     args = [source, *store.storage, "--workers", "1"]
     docker = pg.docker
     run = store.popen([flow, "run", *args])
     down = False
     try:
-        wait_until((cwd / "producer.effect").exists, "producer body entry", 30, run)
+        wait_until((cwd / "producer.effect").exists, "producer body entry", run)
         before = store.facts()
         require(
             before[1].keys() == {"a_seed"} and before[0]["producer"][0][:2] == (1, "running"),

@@ -189,13 +189,18 @@ def inspect(work, env, db="run.sqlite", *extra):
     return report(flow(work, env, "inspect", "--db", db, *extra).stdout)
 
 
-def wait_for(what, predicate, timeout=60):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if predicate():
-            return
+def wait_for(what, predicate, owner=None):
+    """Wait for `predicate` with no wall-clock deadline.
+
+    The wait is bounded by `owner`, the process that must make it true, or,
+    without one, by the clock that a timestamp predicate reads.
+    """
+    while not predicate():
+        if owner is not None and owner.poll() is not None:
+            if predicate():
+                return
+            raise AssertionError(f"{owner.args!r} exited ({owner.returncode}) before {what}")
         time.sleep(0.2)
-    raise AssertionError(f"timed out waiting for {what}")
 
 
 def task_row(work, env, task, db="run.sqlite"):
@@ -246,11 +251,11 @@ def rearmed(root, name, scenario):
     raise AssertionError(f"{name}: no attempt in {ATTEMPTS} reached its window in time")
 
 
-def wait_for_row(what, work, env, task, state):
-    """The task's inspected row once it reaches `state`."""
+def wait_for_row(what, work, env, task, state, owner):
+    """The task's inspected row once it reaches `state`, while `owner` runs."""
     rows = []
     wait_for(what, lambda: rows.append(task_row(work, env, task)) or
-             rows[-1].get("state") == state)
+             rows[-1].get("state") == state, owner)
     return rows[-1]
 
 
@@ -288,7 +293,7 @@ def retry(root, env):
         copy("retry", work, "dag.py")
         run = page.start(work, "flow run dag.py --db run.sqlite")
         try:
-            waiting = wait_for_row("the first retry wait", work, env, "finish", "retry_wait")
+            waiting = wait_for_row("the first retry wait", work, env, "finish", "retry_wait", run)
             page.run(work, "touch ready")
             early(waiting["eligible_at_ms"], "touch ready")
         except Late:
@@ -344,7 +349,7 @@ def retry(root, env):
                                start_new_session=True,
                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         try:
-            waiting = wait_for_row("the retry wait", work, env, "finish", "retry_wait")
+            waiting = wait_for_row("the retry wait", work, env, "finish", "retry_wait", run)
             os.killpg(run.pid, signal.SIGINT)
         finally:
             run.communicate()
@@ -451,7 +456,7 @@ def cancel(root, env):
     work = new_dir(root, "cancel")
     copy("cancel", work, "dag.py")
     run = page.start(work, "flow run dag.py --db run.sqlite")
-    wait_for("extract to run", lambda: task_state(work, env, "extract") == "running")
+    wait_for("extract to run", lambda: task_state(work, env, "extract") == "running", run)
     expect_states(report(page.run(work, "flow inspect --db run.sqlite")),
                   {"extract": "running", "transform": "waiting", "load": "waiting"})
     answer = json.loads(page.run(work, "flow cancel transform --db run.sqlite"))
@@ -477,7 +482,7 @@ def cancel(root, env):
     copy("cancel", work, "dag.py")
     run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    wait_for("extract to run", lambda: task_state(work, env, "extract") == "running")
+    wait_for("extract to run", lambda: task_state(work, env, "extract") == "running", run)
     answer = json.loads(flow(work, env, "cancel", "extract", "--db", "run.sqlite").stdout)
     require(answer["outcome"] == "held_for_recovery", f"{answer}")
     finished(run, 1)
@@ -506,7 +511,7 @@ def cancel(root, env):
     copy("cancel", work, "dag.py")
     run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    wait_for("extract to run", lambda: task_state(work, env, "extract") == "running")
+    wait_for("extract to run", lambda: task_state(work, env, "extract") == "running", run)
     answer = json.loads(flow(work, env, "cancel", "--run", "--db", "run.sqlite").stdout)
     require(answer["outcome"] == "unresolved"
             and answer["tasks"]["extract"] == "held_for_recovery", f"{answer}")
@@ -536,7 +541,7 @@ def kill_runner(work, env, started):
     run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            start_new_session=True)
-    wait_for("load to start", started)
+    wait_for("load to start", started, run)
     os.killpg(run.pid, signal.SIGKILL)
     run.wait(timeout=30)
 
@@ -586,7 +591,7 @@ def held_task(root, env):
     copy("held-task", work, "dag.py")
     run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    wait_for("load to run", lambda: task_state(work, env, "load") == "running")
+    wait_for("load to run", lambda: task_state(work, env, "load") == "running", run)
     flow(work, env, "cancel", "load", "--db", "run.sqlite")
     finished(run, 1)
     hold = json.loads(flow(work, env, "recovery", "list", "--db", "run.sqlite").stdout)["holds"][0]
@@ -786,7 +791,7 @@ def resume(root, env):
     wait_for("the run", lambda: task_state(work, env, "first", "shared.sqlite") is not None
              or flow(work, env, "runs", "list", "--db", "shared.sqlite", code=None).returncode == 0
              and '"nightly"' in flow(work, env, "runs", "list", "--db", "shared.sqlite",
-                                     code=None).stdout)
+                                     code=None).stdout, run)
     joined = page.run(work, "flow resume dag.py --db shared.sqlite --run-id nightly --workers 1")
     original = finished(run, 0)
     require(report(joined)["tasks"] == report(original)["tasks"], f"{joined}\n{original}")
@@ -933,7 +938,7 @@ def rerun(root, env):
     copy("held-task", held, "dag.py")
     run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite", "--run-id", "first"],
                            cwd=held, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    wait_for("load to run", lambda: task_state(held, env, "load") == "running")
+    wait_for("load to run", lambda: task_state(held, env, "load") == "running", run)
     flow(held, env, "cancel", "load", "--db", "run.sqlite")
     run.communicate(timeout=60)
     refused = flow(held, env, "rerun", "dag.py", "--parent", "first", "--from", "report",

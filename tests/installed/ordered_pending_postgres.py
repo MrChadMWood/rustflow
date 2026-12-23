@@ -19,12 +19,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import closing
 from pathlib import Path
 
 from incremental_capture import canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past
 from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
 from postgres_preview import Journey
 
@@ -219,10 +218,9 @@ def load_failure(root, pg):
                          "--commit", receipt["commit"], "--materialization", receipt["materializations"][0])
         require(landing["status"] == "accepted", "retained landing bytes did not verify")
 
-    deadline = time.monotonic() + LEASE_SECONDS + 20
-    while (held := ws.run("ordered-recover", *inbox.pins(first, 1)))["status"] != "held":
-        require(time.monotonic() < deadline, "the expired failed load did not retain a hold")
-        time.sleep(1)
+    held = wait_past(
+        lambda: (value := ws.run("ordered-recover", *inbox.pins(first, 1)))["status"] == "held"
+        and value, "the expired failed load's hold", LEASE_SECONDS + 20, poll=1)
     require(held["fence"]["epoch"] == 1 and held["capture_receipt"] == b1["receipt"],
             "the hold replaced the original attempt")
     require(inbox.deliver(*inbox.pins(first, 1)) == held, "a held failed load was repeated")

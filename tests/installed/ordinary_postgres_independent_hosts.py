@@ -68,10 +68,10 @@ def mark(name, event):
 
 def body(name, value):
     mark(name, "start")
-    until = monotonic() + 900
+    # Held until the test releases it, never for a fixed time;
+    # Path.cwd() raises once the test removed its directory.
     while not Path(name + ".release").exists():
-        if monotonic() >= until:
-            raise RuntimeError("barrier not released")
+        Path.cwd()
         sleep(0.02)
     mark(name, "return")
     return value
@@ -162,10 +162,11 @@ class Journey:
                 f"{name}: {self.registered[name]}")
         self.log(f"{name}: flow worker {self.registered[name]['incarnation']}")
 
-    def event(self, name, kind, timeout=60):
+    def event(self, name, kind):
+        """The worker's first `kind` event; no wall-clock deadline, bounded by the worker."""
         proc, stdout = self.procs[name]
-        until = monotonic() + timeout
         while True:
+            ended = proc.poll() is not None
             stdout.flush()
             stdout.seek(0)
             for line in stdout.read().splitlines():
@@ -175,8 +176,7 @@ class Journey:
                     continue
                 if isinstance(value, dict) and value.get("event") == kind:
                     return value
-            require(monotonic() < until and (proc.poll() is None or kind == "exited"),
-                    f"{name}: no {kind} event: "
+            require(not ended, f"{name}: no {kind} event: "
                     f"{(self.out / f'{name}.stderr').read_text()[-2000:]}")
             sleep(0.1)
 
@@ -189,12 +189,15 @@ class Journey:
             found[task] = path.read_text().split()
         return found
 
-    def wait(self, label, predicate, timeout):
-        until = monotonic() + timeout
+    def wait(self, label, predicate, worker):
+        """Wait with no wall-clock deadline, bounded by the worker that must act."""
+        proc = self.procs[worker][0]
         while not (value := predicate()):
-            if monotonic() >= until:
+            if proc.poll() is not None and not (value := predicate()):
                 state = self.operator("deploy", "inspect", "--run-id", "join", code=None)
-                raise AssertionError(f"timed out waiting for {label}; the run: {state}")
+                raise AssertionError(f"{worker} exited before {label}; the run: {state}")
+            if value:
+                break
             sleep(0.1)
         return value
 
@@ -219,13 +222,14 @@ class Journey:
         owner = {}
         # 1. node-a runs the seed and a branch; node-b and node-c join.
         self.worker("node-a")
-        owner["node-a"] = self.wait("node-a body", lambda: self.started_branch("node-a", ()), 90)
+        owner["node-a"] = self.wait("node-a body", lambda: self.started_branch("node-a", ()),
+                                    "node-a")
         self.worker("node-b")
         owner["node-b"] = self.wait(
-            "node-b body", lambda: self.started_branch("node-b", owner.values()), 90)
+            "node-b body", lambda: self.started_branch("node-b", owner.values()), "node-b")
         self.worker("node-c", clock=True)
         owner["node-c"] = self.wait(
-            "node-c body", lambda: self.started_branch("node-c", owner.values()), 90)
+            "node-c body", lambda: self.started_branch("node-c", owner.values()), "node-c")
         require(sorted(owner.values()) == sorted(BRANCHES), f"branches not spread: {owner}")
         require(self.hosts["node-c"].preloaded("flow-local", "rf-clock.so"),
                 "node-c engine does not use the host clock shim")
@@ -252,7 +256,7 @@ class Journey:
             (work_b / f"{branch}.release").touch()
         report = self.wait("node-b completion", lambda: (
             lambda r: r if r["state"] != "active" else None)(
-                self.operator("deploy", "inspect", "--run-id", "join")), 240)
+                self.operator("deploy", "inspect", "--run-id", "join")), "node-b")
         require(report["state"] == "succeeded", f"the run did not complete: {report}")
         for task, value in VALUES.items():
             require(report["tasks"][task]["state"] == "succeeded"
@@ -288,10 +292,10 @@ class Journey:
         host_c.thaw()
         self.log(f"node-c resumed after {paused_ns / 1e9:.1f}s with clocks set back by the pause")
         self.wait("node-c body return",
-                  lambda: self.effects("node-c").get(late) == ["start", "return"], 60)
+                  lambda: self.effects("node-c").get(late) == ["start", "return"], "node-c")
         sleep(5)
         self.operator("workers", "drain", workers["node-c"])
-        exited = self.event("node-c", "exited", timeout=120)
+        exited = self.event("node-c", "exited")
         self.record("late-return", exited)
         self.log(f"node-c exited: {exited}")
         require(exited["lost"] == 1 and exited["succeeded"] == 0,
@@ -303,7 +307,7 @@ class Journey:
         require(self.operator("deploy", "inspect", "--run-id", "join") == before,
                 "late return changed the run")
         self.operator("workers", "drain", workers["node-b"])
-        self.event("node-b", "exited", timeout=120)
+        self.event("node-b", "exited")
         return {"owner": owner, "workers": workers, "late_exit": exited,
                 "paused_s": paused_ns / 1e9}
 

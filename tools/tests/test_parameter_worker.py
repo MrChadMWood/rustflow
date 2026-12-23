@@ -5,8 +5,12 @@ import os
 from pathlib import Path
 from source_journey import ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# These tests prove parameter resolution and results, not elapsed time, so each workspace binds the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class ParameterWorker(unittest.TestCase):
     setUpClass=classmethod(build_journey_cli)
     setUp=setup_workspace

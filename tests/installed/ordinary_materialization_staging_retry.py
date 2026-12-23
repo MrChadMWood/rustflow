@@ -229,10 +229,9 @@ def check_journey(root, flow, env, pg=None):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
-            deadline = time.monotonic() + 60
-            while not pid_file.exists():
-                require(process.poll() is None, "runner exited before the producer ran")
-                require(time.monotonic() < deadline, "producer did not start")
+            while not pid_file.exists():  # bounded by the runner, not the wall clock
+                require(process.poll() is None or pid_file.exists(),
+                        "runner exited before the producer ran")
                 time.sleep(0.05)
             runner = int(pid_file.read_text(encoding="ascii"))
             require(

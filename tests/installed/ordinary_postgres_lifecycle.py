@@ -279,9 +279,10 @@ from flow_sdk.local import task
 def producer():
     with Path("body").open("a", encoding="utf-8") as effect:
         effect.write("once\\n")
-    until = monotonic() + 65
+    # Held until the test releases it, never for a fixed time;
+    # Path.cwd() raises once the test removed its directory.
     while not Path("release").exists():
-        assert monotonic() < until
+        Path.cwd()
         sleep(0.03)
     return {result}
 """, encoding="utf-8")
@@ -322,16 +323,16 @@ def producer():
     with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           start_new_session=True) as process:
         try:
-            wait_for((cwd / "body").exists, process, "first dispatch", 8)
-            wait_for(lambda: dispatch() != [""], process, "the first attempt row", 8)
+            wait_for((cwd / "body").exists, process, "first dispatch")
+            wait_for(lambda: dispatch() != [""], process, "the first attempt row")
             original = dispatch()
             wait_for(lambda: time_ns() // 1_000_000 > int(original[2]) and dispatch() != original,
-                     process, "same invocation beyond the first lease", 45)
+                     process, "same invocation beyond the first lease")
             renewed = dispatch()
             require(renewed[:2] == original[:2] and original[1] == "1"
                     and int(renewed[2]) > int(original[2]), "the original fence did not renew")
             (cwd / "release").touch()
-            raw, err = process.communicate(timeout=12)
+            raw, err = process.communicate()  # bounded by the command it awaits
             require(process.returncode == 0, f"{route} completion refused: {err.decode()}")
         finally:
             if process.poll() is None:

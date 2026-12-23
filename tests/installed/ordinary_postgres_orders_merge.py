@@ -554,7 +554,7 @@ def gated(pg, env, commands):
                 lambda command: subprocess.run(command, env=env, cwd=pg.root, capture_output=True,
                                                text=True, timeout=90, check=False),
                 commands))
-        out, err = holder.communicate(timeout=30)
+        out, err = holder.communicate()
     finally:
         if holder.poll() is None:
             holder.kill()
@@ -650,7 +650,7 @@ def interrupt_confirmation(pg, env, command, committed):
             SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
               AND query LIKE 'BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE;%'
         """)
-        lock.communicate(timeout=5)
+        lock.communicate()
 
 
 def pause_delivery(pg, env, command, destination, *, recover, status, redeliver, successor, terminals):
@@ -737,7 +737,7 @@ def pause_delivery(pg, env, command, destination, *, recover, status, redeliver,
         require(terminals() == before_terminals, "the destination changed while the original was stopped")
 
         os.killpg(delivery.pid, signal.SIGCONT)
-        stdout, stderr = delivery.communicate(timeout=30)
+        stdout, stderr = delivery.communicate()
         stderr = stderr.decode("utf-8", errors="replace")
         require(delivery.returncode == 2 and not stdout
                 and "inbox delivery not confirmed; resolve the exact retained plan, do not repeat" in stderr,

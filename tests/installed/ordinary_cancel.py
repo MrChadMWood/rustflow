@@ -9,7 +9,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import (
     NO_VALUE,
@@ -24,8 +24,9 @@ from ordinary_retry import EARLY_DELAY_MS, now_ms, wait_until_eligible
 from postgres_preview import Journey
 
 DAG = """\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -36,12 +37,11 @@ def record(name):
 
 
 def gate(name):
-    deadline = monotonic() + 20
-    while monotonic() < deadline:
-        if Path(name + ".release").is_file():
-            return
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
+    while not Path(name + ".release").is_file():
+        getcwd()
         sleep(0.01)
-    raise RuntimeError("fixture barrier timed out")
 
 
 @task
@@ -149,15 +149,15 @@ def check_ack(stdout, name, disposition):
 
 
 def wait_for(label, ready, runner):
-    deadline = monotonic() + 8
-    while monotonic() < deadline:
+    # No wall-clock deadline: the barrier holds the live run, so the wait ends
+    # when the barrier is reached or fails when the run has exited first.
+    while True:
         if runner.done():
             runner.result()  # Preserve the runner's sanitized error, if any.
             raise AssertionError(f"run exited at barrier: {label}")
         if ready():
             return
         sleep(0.02)
-    raise AssertionError(f"timed out at barrier: {label}")
 
 
 def check_overlap(cwd, operator, flow, storage, invoke, snapshot):
@@ -320,7 +320,6 @@ def check_retry(cwd, operator, flow, storage, invoke, snapshot, env, sentinels):
             env=env,
             stdout=sink,
             stderr=subprocess.PIPE,
-            timeout=10,
             check=False,
         )
     stderr = lost.stderr.decode("utf-8", errors="replace")

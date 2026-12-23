@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -48,7 +48,6 @@ def accepted_receipt(task_name):
             ],
             check=True,
             capture_output=True,
-            timeout=5,
         )
         [row] = result.stdout.splitlines()
         return json.loads(row)
@@ -104,10 +103,10 @@ def producer(sample):
         outputs[last] += b"!"
     mark("batch-ready")
     if mode == "renewal":
-        deadline = monotonic() + 65
+        # No wall-clock bound: the test always creates the release, and
+        # os.getcwd() fails once the test has removed this work directory.
         while not Path("release").exists():
-            if monotonic() >= deadline:
-                raise RuntimeError("materialization test barrier not released")
+            os.getcwd()
             sleep(0.02)
     if mode == "producer-loss":
         os.kill(os.getpid(), signal.SIGKILL)

@@ -22,25 +22,15 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import closing
 from pathlib import Path
 
 from historical_capture_window import COLUMNS, DECLARATION, SCHEMA, SOURCE
 from incremental_capture import Capture, canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_until
 from ordinary_capture_declaration import private_file
 from ordinary_retry import install_sqlite_venv
 from protected_once_inbox import Inbox
-
-
-def wait_for(probe, message, *, seconds=30):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if probe():
-            return
-        time.sleep(0.02)
-    require(False, message)
 
 
 def stopped(pid):
@@ -61,12 +51,11 @@ class Paused:
         self.process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, start_new_session=True)
         try:
-            def admitted():
-                require(self.process.poll() is None, "the original delivery exited before admission")
-                return authorized()
-            wait_for(admitted, "the original delivery was never authorized")
+            # No wall-clock deadlines: the delivery is this test's process.
+            wait_until(authorized, "the original delivery's authorization", self.process)
             os.killpg(self.process.pid, signal.SIGSTOP)
-            wait_for(lambda: stopped(self.process.pid), "the original delivery did not stop")
+            wait_until(lambda: stopped(self.process.pid), "the original delivery's stop",
+                       self.process)
             self.lock.execute("ROLLBACK")
         except BaseException:
             self.close()

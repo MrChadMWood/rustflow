@@ -30,7 +30,7 @@ def observe_postgres(journey, root, db, argv, success):
             require(observed == "1|0|0|0" and not list((root / "cas").rglob("blob-*")),
                     "bytes or receipts escaped before terminal success")
             (root / "release").touch()
-            output, diagnostic = runner.communicate(timeout=30)
+            output, diagnostic = runner.communicate()
             require(runner.returncode == int(not success) and not diagnostic,
                     "wrong provisional materialization exit or unexpected diagnostic")
             return json.loads(output)

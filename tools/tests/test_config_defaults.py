@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 import test_config_cli as fixtures
 from source_journey import ROOT, build_journey_cli, call_source, setup_workspace, source_argv
+from wall_clock_profile import wall_clock_incidental
 
 
 class ConfigDefaults(unittest.TestCase):
@@ -119,6 +120,9 @@ class ConfigDefaults(unittest.TestCase):
         self.assertEqual(self.data()['effective'],fixtures.tagged({'count':7,'nullable':None}))
 
 
+# These tests prove default resolution and results, not elapsed time, so each workspace binds the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class DefaultWorker(unittest.TestCase):
     setUpClass=classmethod(build_journey_cli)
     setUp=setup_workspace

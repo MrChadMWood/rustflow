@@ -178,6 +178,25 @@ bound is needed to show which limit fired, derive it from the next limit that
 could end the wait, as the authored-deferral pipe tests bound the pipe budget
 by the claimed lease.
 
+The mark belongs to the class whose workspace is built: a class that borrows
+another class's `setUp` (as `test_candidate_slot` borrows the source CLI
+setup) does not inherit that class's mark and needs its own.
+
+Installed journeys (`tests/installed`) have no wall-clock deadline on a wait
+for a state that a process must reach, such as a barrier marker, a lock
+waiter, a worker event or a settled run. `local_preview.wait_until` waits
+until the condition holds and fails once its owner has ended: the command,
+worker, proxy session or task body (`pid_owner`, `bodies_in`) that could
+still make it true. Fixture barriers hold until the test releases them and
+end once the test has removed their working directory, not after a fixed
+time. A wait for a state that a fixed instant brings, such as a lease
+expiry, uses `local_preview.wait_past`: it fails only on a probe that began
+after its bound, however long each probe took. Rendezvous timeouts whose
+expiry is the serialization or overlap being detected keep their timeouts.
+The materialization SDK driver keeps the engine's stderr from a refused
+call, and the artifact-input journey prints it, with secret sentinels
+withheld, when a step fails.
+
 In the native backup-retention fixture, the inode/availability checks use a
 private, finite reader lifetime so SQLite page-copy time does not obscure
 those checks. The separate copied-cut deadline test crosses the unchanged

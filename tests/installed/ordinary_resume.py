@@ -9,14 +9,15 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
-from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
+from local_preview import NO_VALUE, ROOT, bodies_in, check_report, db_snapshot, require
 from postgres_preview import Journey
 
 DAG = """\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -53,10 +54,10 @@ def a_failed():
 @task(after=["a_flag", "a_empty", "a_number"])
 def b_held():
     record("b_held")
-    deadline = monotonic() + 20
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path("release").is_file():
-        if monotonic() >= deadline:
-            raise RuntimeError("fixture barrier timed out")
+        getcwd()
         sleep(0.01)
     record("late_return")
     return 99
@@ -146,17 +147,29 @@ else:
 
 
 def wait_for(marker, runner=None, log=None):
-    deadline = monotonic() + 8
-    while monotonic() < deadline:
+    """Wait for one barrier marker, bounded by the process that must write it.
+
+    There is no wall-clock deadline. The wait ends when the marker holds one
+    entry, or fails when it is repeated or invalid, or when its owner has
+    ended: `runner` (a live CLI that must still be running at the barrier) or,
+    without one, the last task body whose working directory is the marker's.
+    """
+    owner = None if runner is not None else bodies_in(marker.parent)
+    while True:
         if runner is not None and runner.poll() is not None:
             detail = log.read_text(errors="replace")[-4000:] if log is not None else ""
             raise AssertionError(
                 f"runner exited before the barrier (status {runner.returncode}): {detail}"
             )
-        if marker.is_file() and marker.read_bytes() == b"once\n":
+        data = marker.read_bytes() if marker.is_file() else b""
+        if data == b"once\n":
+            return
+        require(b"once\n".startswith(data), f"repeated or invalid barrier marker: {marker.name}")
+        if owner is not None and (reason := owner()):
+            data = marker.read_bytes() if marker.is_file() else b""
+            require(data == b"once\n", f"{reason} before barrier marker {marker.name}")
             return
         sleep(0.02)
-    raise AssertionError(f"missing or repeated barrier marker: {marker.name}")
 
 
 def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held", started=None):
@@ -190,9 +203,7 @@ def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held", started=None):
                 signal.pidfd_send_signal(fd, signal.SIGKILL)
             finally:
                 os.close(fd)
-            require(
-                cli.wait(timeout=8) == 137, "native coordinator did not die by SIGKILL"
-            )
+            require(cli.wait() == 137, "native coordinator did not die by SIGKILL")
         finally:
             # The held body may still execute even though acceptance is fenced.
             release.touch()

@@ -129,13 +129,13 @@ def check_live(pg):
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     ) as runner:
         try:
-            wait_for((case.cwd / "overrun.effect").is_file, runner, "active overrun", 8)
+            wait_for((case.cwd / "overrun.effect").is_file, runner, "active overrun")
             assert case.history()["attempts"]["overrun"]["state"] == "running"
             # The older recovery verb runs `flow restore status` on the engine
             # deployment: it reads the live deployment as active.
             status = json.loads(case.command("recovery-status", "--postgres"))
             assert status["route"] == "engine" and status["active"] is True, status
-            stdout, _ = runner.communicate(timeout=25)
+            stdout, _ = runner.communicate()
             assert runner.returncode == 1, runner.returncode
         finally:
             if runner.poll() is None:
@@ -190,14 +190,14 @@ def cancelled():
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as runner:
         try:
-            wait_for((case.cwd / "timely.effect").is_file, runner, "timely prerequisite", 8)
+            wait_for((case.cwd / "timely.effect").is_file, runner, "timely prerequisite")
             assert now_ms() < cutoff
             check_ack(
                 case.command("cancel", "cancelled", "--postgres"),
                 "cancelled", "cancelled_before_dispatch",
             )
             (case.cwd / "timely.release").touch()
-            stdout, stderr = runner.communicate(timeout=15)
+            stdout, stderr = runner.communicate()
             assert runner.returncode == 1 and not stderr, stderr
         finally:
             if runner.poll() is None:

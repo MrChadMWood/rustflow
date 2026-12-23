@@ -19,25 +19,15 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import closing
 from pathlib import Path
 
 from incremental_capture import canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past, wait_until
 from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
 from postgres_preview import Journey
 
 DATABASE = "grouped_owner_orders"
-
-
-def wait_for(probe, message, *, seconds=5):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if probe():
-            return
-        time.sleep(0.04)
-    require(False, message)
 
 
 def journey(root, wheel, pg):
@@ -176,21 +166,24 @@ def journey(root, wheel, pg):
     psql = [*pg.docker, "exec", pg.name, "psql", "-h", "/run/rustflow", "-U", "postgres",
             "-d", DATABASE, "-XAt", "-v", "ON_ERROR_STOP=1", "-c"]
     lock = subprocess.Popen(
-        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(15)"],
+        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(86400)"],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     held_pins = grouped.pins([5, 6], prior=4)
     delivery = None
+    # The blockade holds until the test cancels it below, never for a fixed
+    # time, and no wait has a wall-clock deadline: each is bounded by the
+    # process that must make it true.
     try:
-        wait_for(lambda: native("""
+        wait_until(lambda: native("""
             SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'flow_native_v1.acceptance'::regclass
                            AND mode = 'ShareLock' AND granted)""") == "t",
-                 "acceptance blockade was not installed")
+                   "the acceptance blockade", lock)
         delivery = subprocess.Popen(
             args("ordered-deliver", *held_pins, "--destination", grouped.destination), env=env, cwd=root,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
-        wait_for(lambda: len(grouped.rows()) == 6, "the group did not commit its destination effect")
+        wait_until(lambda: len(grouped.rows()) == 6, "the group's destination commit", delivery)
         attempt = native("""SELECT id FROM flow_native_v1.attempt WHERE task = 'group-5-6'
                             AND epoch = 1 AND dispatch_gate = 'authorized'""")
         require(attempt and delivery.poll() is None, "lost the original authorized group attempt")
@@ -203,7 +196,7 @@ def journey(root, wheel, pg):
             delivery.communicate(timeout=5)
         native("""SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
                   AND query LIKE 'BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE;%'""")
-        lock.communicate(timeout=5)
+        lock.communicate()
     effects = grouped.rows()
     recovered = None
 
@@ -212,7 +205,7 @@ def journey(root, wheel, pg):
         recovered = run("ordered-recover", *held_pins)
         return recovered["status"] == "held"
 
-    wait_for(recover, "expired group dispatch did not retain its original hold", seconds=20)
+    wait_past(recover, "the expired group dispatch's original hold", 20)
     require(recovered["fence"]["attempt"] == attempt and recovered["fence"]["epoch"] == 1,
             "the hold replaced the original group fence")
     for label in ("held", "held after a fresh status read"):

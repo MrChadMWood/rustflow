@@ -1,8 +1,8 @@
 """Installed selected-rerun fixture: import probe 86d71120."""
 
 from pathlib import Path
-from os import _exit
-from time import monotonic, sleep
+from os import _exit, getcwd
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -15,10 +15,10 @@ def record(name):
 @task
 def a_held():
     record("a_held")
-    deadline = monotonic() + 24
+    # No wall-clock bound: the test always creates the release, and
+    # getcwd() fails once the test has removed this work directory.
     while not Path("release").is_file():
-        if monotonic() >= deadline:
-            raise RuntimeError("fixture barrier timed out")
+        getcwd()
         sleep(0.01)
     if Path("lose-child").is_file():
         _exit(9)

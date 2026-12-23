@@ -57,7 +57,7 @@ from workspace_export import export_postgres, export_sqlite, projection
 PRELUDE = """\
 import os
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import RetryTask, task
 
@@ -71,9 +71,10 @@ def mark(name):
 
 def gate(name):
     mark(name)
-    until = monotonic() + 60
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path(name + ".release").exists():
-        assert monotonic() < until, "gate was never released"
+        os.getcwd()
         sleep(0.02)
 """
 
@@ -684,12 +685,11 @@ class Postgres:
         return {"namespace": namespace, "incarnation": incarnation}
 
 
-def wait_file(path, process=None, seconds=30):
-    deadline = monotonic() + seconds
+def wait_file(path, process):
+    # No wall-clock deadline: bounded by the process that must write `path`.
     while not path.exists():
-        if process is not None and process.poll() is not None:
+        if process.poll() is not None:
             raise AssertionError(f"process exited before {path.name}: {process.returncode}")
-        require(monotonic() < deadline, f"timed out waiting for {path.name}")
         sleep(0.02)
 
 
@@ -1256,7 +1256,7 @@ RACE_ROOTS = 24
 RACE = """\
 import os
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -1266,9 +1266,10 @@ def body(index):
         effect.write(f"{os.getpid()}\\n")
         effect.flush()
         os.fsync(effect.fileno())
-    until = monotonic() + 90
+    # No wall-clock bound: the test always creates the gate, and getcwd()
+    # fails once the test has removed this work directory.
     while not Path("go").exists():
-        assert monotonic() < until, "race gate was never opened"
+        os.getcwd()
         sleep(0.01)
     return index
 """ + "".join(f"""
@@ -1344,15 +1345,14 @@ def check_concurrent_kill(journey):
             [flow, verb, source, "--postgres", "--workers", "2"], cwd=cwd, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         processes.append(start("run"))
-        deadline = monotonic() + 30
+        # No wall-clock deadlines: every gated body holds its contender live,
+        # so each wait ends at its claims or when a contender has exited.
         while not effects():
-            require(monotonic() < deadline and processes[0].poll() is None, "run never claimed")
+            require(processes[0].poll() is None, "run never claimed")
             sleep(0.02)
         processes.extend(start("resume") for _ in range(RACE_PROCESSES - 1))
         # Every worker of every process holds one gated claim.
-        deadline = monotonic() + 60
         while len(effects()) < 2 * RACE_PROCESSES:
-            require(monotonic() < deadline, f"only {len(effects())} concurrent claims")
             require(all(p.poll() is None for p in processes), "a contender exited early")
             sleep(0.02)
         active = int(sql("SELECT count(*) FROM flow_native_v1.attempt WHERE state = 'active'"))
@@ -1388,10 +1388,14 @@ def check_concurrent_kill(journey):
         require(stranded <= victim_tasks | {"sink"},
                 f"work other than the victim's claims was stranded: {stranded}")
         # The victim's leases must expire before a retry-safe fresh attempt.
-        final = None
+        # The leases end at fixed instants. Only a resume that started after
+        # this bound can show they never let the run complete, however slowly
+        # each resume ran.
+        final, expired = None, False
         deadline = monotonic() + 120
         while final is None or tasks(final)["sink"] != "succeeded":
-            require(monotonic() < deadline, f"run never completed: {final}")
+            require(not expired, f"run never completed: {final}")
+            expired = monotonic() >= deadline
             result = subprocess.run(
                 [flow, "resume", source, "--postgres", "--workers", "2"], cwd=cwd, env=env,
                 capture_output=True, timeout=120, check=False)

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from historical_capture_window import COLUMNS, DECLARATION, SCHEMA, SOURCE, AppendInbox
 from incremental_capture import Capture, batch_pin, canonical, digest
-from local_preview import ROOT, require
+from local_preview import ROOT, require, wait_past
 from ordinary_capture_declaration import private_file
 from ordinary_retry import install_sqlite_venv
 
@@ -110,10 +110,8 @@ def journey(root, flow, env):
         )
 
     require(recover()["status"] == "unconfirmed", "a live attempt was converted early")
-    deadline = time.monotonic() + LEASE_SECONDS + 30
-    while (held := recover())["status"] != "held":
-        require(time.monotonic() < deadline, "the expired failed load did not retain a hold")
-        time.sleep(2)
+    held = wait_past(lambda: (value := recover())["status"] == "held" and value,
+                     "the expired failed load's hold", LEASE_SECONDS + 30, poll=2)
     require(held["hold"]["reason"] == "prior_dispatch_unresolved" and held["hold"]["epoch"] == 1,
             "the failed load lost its original attempt")
     require(recover() == held, "repeating recovery changed the hold")

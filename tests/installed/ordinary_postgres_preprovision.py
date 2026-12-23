@@ -6,14 +6,13 @@ all_done joins or cutoffs (which it cannot pin) before any state.
 
 import argparse
 import json
-import select
 import shutil
 import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
-from time import monotonic, monotonic_ns
+from time import monotonic_ns
 
 from postgres_preview import ROOT, Journey, require
 
@@ -232,16 +231,17 @@ def check_race(journey, workload):
     with subprocess.Popen(blocker, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
         lock.stdin.write("BEGIN;\nSELECT 'locked' FROM flow_native_v1.deployment FOR UPDATE;\n")
         lock.stdin.flush()
-        require(select.select([lock.stdout], [], [], 5)[0] and lock.stdout.readline().strip() == "locked",
+        # Blocks until psql answers or exits: bounded by psql, not the clock.
+        require(lock.stdout.readline().strip() == "locked",
                 "could not lock deployment for the race")
         with (
             subprocess.Popen(args[0], cwd=first, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as a,
             subprocess.Popen(args[1], cwd=second, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as b,
         ):
             try:
-                limit = monotonic() + 3
+                # No wall-clock deadline: bounded by the two first runs.
                 waiters = 0
-                while waiters != 2 and monotonic() < limit:
+                while waiters != 2 and a.poll() is None and b.poll() is None:
                     waiters = int(journey.sql(
                         db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
                         "AND wait_event_type = 'Lock' AND query LIKE '%flow_native_v1.deployment%FOR UPDATE'",
@@ -250,8 +250,8 @@ def check_race(journey, workload):
                 lock.stdin.write("COMMIT;\n\\q\n")
                 lock.stdin.flush()
             require(waiters == 2, "both first runs did not contend at the native deployment lock")
-            outputs = [(task, cwd, *task.communicate(timeout=30)) for task, cwd in ((a, first), (b, second))]
-        require(lock.wait(timeout=5) == 0, "race barrier did not release")
+            outputs = [(task, cwd, *task.communicate()) for task, cwd in ((a, first), (b, second))]
+        require(lock.wait() == 0, "race barrier did not release")
 
     winner, loser = sorted(outputs, key=lambda row: row[0].returncode)
     require(winner[0].returncode == 0 and loser[0].returncode == 2 and not loser[2]

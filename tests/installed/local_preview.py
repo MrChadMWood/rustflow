@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic, sleep
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
@@ -28,6 +29,95 @@ NO_VALUE = object()
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def _ended(owner):
+    """Why `owner` can no longer make a condition true, or None while it can."""
+    if hasattr(owner, "poll"):  # subprocess.Popen
+        code = owner.poll()
+        return None if code is None else f"process {owner.args!r} exited with status {code}"
+    if hasattr(owner, "done"):  # concurrent.futures.Future
+        if not owner.done():
+            return None
+        owner.result()  # Preserve the command's own diagnostics if it failed.
+        return "the command finished"
+    return owner() or None
+
+
+def wait_until(ready, label, *owners, poll=0.02):
+    """Return the first truthy `ready()`; there is no wall-clock deadline.
+
+    A loaded host only makes the wait longer. The wait fails as soon as no
+    owner can still make the condition true: a Popen that has exited, a Future
+    that is done, or a callable that returns the reason it has ended. `ready`
+    may raise to report a repeated or invalid marker. Every caller names at
+    least one owner, so the wait is bounded by a process the test owns.
+    """
+    require(owners, f"{label}: an owned wait needs an owner")
+    while True:
+        value = ready()
+        if value:
+            return value
+        for owner in owners:
+            reason = _ended(owner)
+            if reason:
+                # The condition may have become true just before the owner ended.
+                value = ready()
+                if value:
+                    return value
+                raise AssertionError(f"{reason} before {label}")
+        sleep(poll)
+
+
+def wait_past(probe, label, seconds, poll=0.04):
+    """Return the first truthy `probe()` for a state that a fixed instant brings.
+
+    For example a lease that ends at a recorded time. `seconds` bounds when that
+    instant has certainly passed, not how fast this host runs: the wait fails
+    only on a probe that began after the bound, however long each probe took.
+    """
+    bound = monotonic() + seconds
+    while True:
+        late = monotonic() >= bound
+        value = probe()
+        if value:
+            return value
+        require(not late, f"{label}: not reached {seconds} s after the wait began")
+        sleep(poll)
+
+
+def pid_owner(pid, name):
+    """An owner for one process that is not this test's child: it has ended
+    once the process is gone or a zombie."""
+
+    def ended():
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return f"{name} (pid {pid}) exited"
+        return f"{name} (pid {pid}) exited" if stat.rsplit(") ", 1)[1][0] in "ZX" else None
+
+    return ended
+
+
+def bodies_in(directory):
+    """An owner for task bodies that outlive their runner: it has ended once
+    no process of this user has its working directory under `directory`."""
+    directory = Path(directory).resolve()
+
+    def ended():
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                cwd = Path(os.readlink(proc / "cwd"))
+            except OSError:
+                continue
+            if cwd == directory or cwd.is_relative_to(directory):
+                return None
+        return f"no task body is left in {directory}"
+
+    return ended
 
 
 def command(label, args, cwd, env, *, code=0, error=None):

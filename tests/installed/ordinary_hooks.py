@@ -17,8 +17,9 @@ from ordinary_retry import now_ms, wait_until_eligible
 from postgres_preview import Journey
 
 HEADER = """\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import RetryTask{decorator_import}
 
@@ -210,11 +211,11 @@ def crash_after_hook(journey, postgres, yaml):
     graph.task("a_parent", 'raise ValueError("definitive failure")')
     graph.task("b_failure_hook", parent="a_parent", rule="on_failure")
     graph.task("c_other_hook", parent="a_parent", rule="on_success")
+    # No wall-clock bound: the test always creates the release, and getcwd()
+    # fails once the test has removed this work directory.
     graph.task("z_barrier", """\
-deadline = monotonic() + 20
 while not Path("release").exists():
-    if monotonic() >= deadline:
-        raise RuntimeError("fixture barrier timed out")
+    getcwd()
     sleep(0.01)
 record("late_return")
 """, parent="b_failure_hook")

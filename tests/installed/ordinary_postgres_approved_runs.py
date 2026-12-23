@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import ROOT, require
 from ordinary_postgres_retry_safe_loss import ready_scans
@@ -28,7 +28,7 @@ from preview_matrix import POSTGRES_IMAGE
 WAITING = 40
 SOURCE = '''\
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -47,10 +47,10 @@ def a_seed():
 def producer(flag):
     assert flag is False
     record("producer")
-    until = monotonic() + 65
+    # Held until the test releases it, never for a fixed time;
+    # Path.cwd() raises once the test removed its directory.
     while not Path("release").exists():
-        if monotonic() >= until:
-            raise RuntimeError("test barrier not released")
+        Path.cwd()
         sleep(0.02)
     record("late_return")
     return 99
@@ -115,14 +115,12 @@ def kill_cohort(cli, flow):
         signal.pidfd_send_signal(fd, signal.SIGKILL)
     finally:
         os.close(fd)
-    require(cli.wait(timeout=8) == 137, "native engine did not die by SIGKILL")
+    require(cli.wait() == 137, "native engine did not die by SIGKILL")
 
 
-def wait_for(paths, cli, timeout=30):
-    until = monotonic() + timeout
-    while not all(path.is_file() for path in paths):
+def wait_for(paths, cli):
+    while not all(path.is_file() for path in paths):  # bounded by the cohort
         require(cli.poll() is None, "cohort exited before the barrier")
-        require(monotonic() < until, f"timed out waiting for {[p.name for p in paths]}")
         sleep(0.02)
 
 

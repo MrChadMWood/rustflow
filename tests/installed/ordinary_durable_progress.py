@@ -28,17 +28,17 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from time import monotonic, sleep
 
-from local_preview import NO_VALUE, ROOT, check_report, require
+from local_preview import NO_VALUE, ROOT, check_report, pid_owner, require
+from local_preview import wait_until as shared_wait_until
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
 
 DAG = '''\
 import sqlite3
-from os import getpid
+from os import getcwd, getpid
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -79,10 +79,10 @@ def a_seed():
 def b_gate(seed):
     Path("b_gate.pid").write_text(str(getpid()), encoding="ascii")
     Path("b_gate.entered").touch()
-    until = monotonic() + 60
+    # Held until the test opens it, never for a fixed time; getcwd() raises
+    # once the test removed this run's directory.
     while not Path("go").exists():
-        if monotonic() >= until:
-            raise RuntimeError("fixture gate was not opened")
+        getcwd()
         sleep(0.01)
     record("b_gate")
     Path("b_gate.returned").touch()
@@ -144,12 +144,9 @@ def postgres_facts(pg, db):
     """))
 
 
-def wait_until(predicate, label, limit, runner=None):
-    deadline = monotonic() + limit
-    while not predicate():
-        require(runner is None or runner.poll() is None, f"runner exited before {label}")
-        require(monotonic() < deadline, f"timed out waiting for {label}")
-        sleep(0.02)
+def wait_until(predicate, label, owner):
+    """Wait with no wall-clock deadline, bounded by the owning process."""
+    shared_wait_until(predicate, label, owner)
 
 
 def coordinator(cli, flow):
@@ -226,7 +223,7 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
         run, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     ) as cli:
         try:
-            wait_until((cwd / "b_gate.entered").exists, "the gated body", 30, cli)
+            wait_until((cwd / "b_gate.entered").exists, "the gated body", cli)
             engine, engine_fd = coordinator(cli, flow)
             body_fd = body_of(cwd, engine)
             body_exit = select.poll()
@@ -254,7 +251,8 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
             # Freeze the coordinator, then let the body return its result into
             # the suspended runner. Nothing can commit it.
             signal.pidfd_send_signal(engine_fd, signal.SIGSTOP)
-            wait_until(lambda: process_state(engine) == "T", "the stopped coordinator", 5)
+            wait_until(lambda: process_state(engine) == "T", "the stopped coordinator",
+                       pid_owner(engine, "the coordinator"))
             frozen = facts()
             require(
                 frozen["receipts"] == live["receipts"]
@@ -266,7 +264,8 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
                 "store changed before the coordinator stopped",
             )
             (cwd / "go").touch()
-            require(body_exit.poll(15_000), "gated body did not return while the runner was stopped")
+            # Bounded by the body process itself, not the wall clock.
+            require(body_exit.poll(), "gated body did not return while the runner was stopped")
             require((cwd / "b_gate.returned").exists(), "gated body did not reach its return")
             effects("a_seed", "b_gate")
             admissions("a_seed", "b_gate")
@@ -275,7 +274,7 @@ def check_progress(cwd, flow, storage, env, invoke, facts, states, *, backend):
             require(facts() == frozen, "inspection changed the store")
 
             signal.pidfd_send_signal(engine_fd, signal.SIGKILL)
-            require(cli.wait(timeout=10) == 137, "native coordinator did not die by SIGKILL")
+            require(cli.wait() == 137, "native coordinator did not die by SIGKILL")
         finally:
             (cwd / "go").touch()
             if cli.poll() is None:

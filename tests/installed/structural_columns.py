@@ -21,7 +21,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
 from postgres_preview import Journey
@@ -147,17 +147,18 @@ def count_keys(source: Annotated[AssetView, Uses(match="key")]):
         raise RetryTask("products are not ready yet")
     if source.key == "crm:customers" and Path("hold").exists():
         Path("customers.started").touch()
-        deadline = monotonic() + 30
+        # No wall-clock bound: the test always creates the release, and
+        # getcwd() fails once the test has removed this work directory.
         while not Path("release").exists():
-            if monotonic() > deadline:
-                raise RuntimeError("fixture barrier timed out")
+            getcwd()
             sleep(0.01)
     return len(source.columns("key"))
 """
 
 REUSE_HEADER = """\
+from os import getcwd
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 from typing import Annotated
 from flow_sdk.local import AssetView, RetryTask, Uses, asset, task
 """
@@ -389,15 +390,14 @@ def check_refusals(journey, postgres):
 
 
 def wait_for(path, live):
-    deadline = monotonic() + 60
-    while monotonic() < deadline:
+    # No wall-clock deadline: bounded by the live run, which must write `path`.
+    while True:
         if path.exists():
             return
         if live.done():
             live.result()
             raise AssertionError(f"run exited before {path.name}")
         sleep(0.02)
-    raise AssertionError(f"timed out waiting for {path.name}")
 
 
 def check_reuse_run(case, label, argv):

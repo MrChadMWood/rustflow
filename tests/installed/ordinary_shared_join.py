@@ -31,7 +31,7 @@ import sys
 import tempfile
 from contextlib import ExitStack, closing
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from local_preview import ROOT, require
 from ordinary_rerun import install
@@ -39,7 +39,7 @@ from postgres_preview import Journey
 
 GATE = """\
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 from flow_sdk.local import task
 
@@ -47,10 +47,10 @@ from flow_sdk.local import task
 def gate(name):
     with Path(name + ".effect").open("ab") as effect:
         effect.write(b"once\\n")
-    deadline = monotonic() + 60
+    # Held until the test releases it, never for a fixed time;
+    # Path.cwd() raises once the test removed its directory.
     while not Path(name + ".release").is_file():
-        if monotonic() >= deadline:
-            raise RuntimeError("fixture gate timed out")
+        Path.cwd()
         sleep(0.02)
 """
 
@@ -194,14 +194,12 @@ class Lane:
         return set(found)
 
     def wait_entered(self, count, procs):
-        deadline = monotonic() + 20
-        while len(entered := self.entered()) < count:
+        while len(entered := self.entered()) < count:  # bounded by `procs`
             for proc in procs:
                 if proc.poll() is not None:
                     stdout, stderr = proc.communicate()
                     require(False, f"a participant exited early ({proc.returncode}): "
                                    f"{proc.args}\n{stdout}\n{stderr}")
-            require(monotonic() < deadline, f"only {sorted(entered)} entered")
             sleep(0.02)
         require(len(entered) == count, f"unexpected concurrent bodies: {sorted(entered)}")
         return entered

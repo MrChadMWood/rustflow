@@ -12,8 +12,12 @@ from test_environment_store import content_id
 import source_journey as fixture
 import test_native_checks as check_fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# These tests prove asset execution, receipts and refusals, not elapsed time, so each workspace binds the
+# candidate with only its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class AssetAuthoring(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
