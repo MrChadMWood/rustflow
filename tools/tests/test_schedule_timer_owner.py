@@ -7,9 +7,10 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import patch
 
 from flow_sdk import schedule_timer as timer
@@ -125,3 +126,38 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
         with self.assertRaisesRegex(timer.Refused, "wake fence"):
             timer.wake_on_notification(self.owner, self.fail)
         self.launch.assert_not_called()
+
+    def test_released_owner_reacquires_beside_spawning_threads(self):
+        # A child spawned by another thread holds a copy of the owner FD until
+        # its exec. Release must not wait for it, or a free owner is "busy".
+        # CPython keeps the GIL through vfork and posix_spawn; preexec_fn takes
+        # the fork path, as extension threads and free-threaded builds can.
+        stop = Event()
+        self.enterContext(warnings.catch_warnings())
+        warnings.simplefilter("ignore", DeprecationWarning)
+
+        def spawn():
+            while not stop.is_set():
+                subprocess.Popen(["/bin/true"], preexec_fn=lambda: None).wait()
+
+        spawners = [Thread(target=spawn) for _ in range(4)]
+        for thread in spawners:
+            thread.start()
+        try:
+            refused = 0
+            for _ in range(2000):
+                try:
+                    with timer._owner(self.owner):
+                        pass
+                except timer.Refused:
+                    refused += 1
+        finally:
+            stop.set()
+            for thread in spawners:
+                thread.join()
+        self.assertEqual(refused, 0, "refused of 2000 uncontended owner cycles")
+        with timer._owner(self.owner):
+            with self.assertRaisesRegex(timer.Refused, "busy"):
+                with timer._owner(self.owner):
+                    pass
+

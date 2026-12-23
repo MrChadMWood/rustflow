@@ -65,6 +65,13 @@ durability guarantee.
    WAL-reset fix. A newer unreviewed version is not sufficient.
 2. Acquire the private root and OS-held `owner.lock`; verify filesystem/capacity.
    Hold the content guard before opening a short metadata transaction.
+   Both are nonblocking `flock` locks on a fresh open file description. Each
+   guard unlocks its description (`LOCK_UN`) when dropped rather than relying
+   on the close. A child that another thread of the same process is spawning
+   holds a copy of every descriptor until its `exec`. With close alone, that
+   child would keep the lock held and a free workspace would report
+   `WORKSPACE_BUSY` or `GC_BUSY`. Exclusion is unchanged: another process or
+   another description in this process is refused while the lock is held.
 3. Durably install `init-request.json`, containing the stable request binding and
    fresh workspace/incarnation/acceptance IDs. This is bootstrap intent, not
    permission to run tasks.

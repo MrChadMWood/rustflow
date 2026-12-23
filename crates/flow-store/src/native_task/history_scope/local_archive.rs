@@ -8,6 +8,13 @@ const MARKER_PREFIX: &str = "pg1:";
 
 pub struct LocalHistoryArchive(DestinationLock);
 
+impl Drop for LocalHistoryArchive {
+    fn drop(&mut self) {
+        // Release on the description itself; see `crate::advisory_lock`.
+        let _ = self.0.dir.unlock();
+    }
+}
+
 impl LocalHistoryArchive {
     pub fn acquire(path: &Path, enroll: bool) -> Result<Self> {
         if !exact_locator(path) || dir_stat(&open_directory(path)?)?.st_mode & 0o077 != 0 {
@@ -15,6 +22,8 @@ impl LocalHistoryArchive {
         }
         let guard = Self(DestinationLock::acquire(path, enroll)?);
         // Exclude both other enrollments and ordinary HistoryArchive writers.
+        // Drop releases it; unlocking a description that did not get it is a
+        // no-op, so a refused acquire releases nothing another holder owns.
         guard.0.dir.try_lock().map_err(io_error)?;
         if enroll {
             empty_except(&guard.0.dir, &[LOCK.as_bytes()])?;

@@ -1,6 +1,8 @@
 //! Native task coordination and candidate workspace storage. No worker execution.
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+mod advisory_lock;
 pub mod artifact_verification;
 #[cfg(target_os = "linux")]
 mod capture_prefix;

@@ -484,3 +484,63 @@ fn enrollment_respects_archive_lock_and_reopen_checks_sidecar_version() {
     assert!(matches!(f.acquire(&scope), Err(CommandError::Format)));
     assert_eq!(fs::read_dir(&f.paths.archive).unwrap().count(), 1);
 }
+
+/// Dropped destination, scope and local archive locks are released even while
+/// a child spawned by another thread still holds a copy before `exec`.
+#[test]
+fn destination_and_archive_locks_reacquire_beside_spawning_children() {
+    use crate::advisory_lock::tests::{RELEASE_CYCLES, refused_reacquires};
+    let f = Fixture::new();
+    let unregistered = refused_reacquires(|| UnregisteredGuard::acquire(&f.paths.destination));
+    let local = f.root.path().join("local-archive");
+    DirBuilder::new().mode(0o700).create(&local).unwrap();
+    let archive = refused_reacquires(|| LocalHistoryArchive::acquire(&local, true));
+    let scope = f.enroll().unwrap();
+    let managed = refused_reacquires(|| f.acquire(&scope));
+    assert_eq!(
+        (unregistered, archive, managed),
+        (0, 0, 0),
+        "refused of {RELEASE_CYCLES} uncontended cycles each"
+    );
+}
+
+#[test]
+fn other_process_destination_holder_is_still_refused() {
+    use crate::advisory_lock::tests::with_other_process_holder;
+    let f = Fixture::new();
+    let local = f.root.path().join("local-archive");
+    DirBuilder::new().mode(0o700).create(&local).unwrap();
+    with_other_process_holder(
+        "native_task::history_scope::tests::destination_holder_child",
+        &[
+            ("RF_DESTINATION_LOCK_PATH", f.paths.destination.as_os_str()),
+            ("RF_LOCAL_ARCHIVE_LOCK_PATH", local.as_os_str()),
+        ],
+        || {
+            io_kind(
+                UnregisteredGuard::acquire(&f.paths.destination),
+                io::ErrorKind::WouldBlock,
+            );
+            io_kind(f.enroll(), io::ErrorKind::WouldBlock);
+            io_kind(
+                LocalHistoryArchive::acquire(&local, true),
+                io::ErrorKind::WouldBlock,
+            );
+        },
+    );
+    drop(UnregisteredGuard::acquire(&f.paths.destination).unwrap());
+    drop(LocalHistoryArchive::acquire(&local, true).unwrap());
+}
+
+#[test]
+fn destination_holder_child() {
+    let (Some(destination), Some(local)) = (
+        std::env::var_os("RF_DESTINATION_LOCK_PATH"),
+        std::env::var_os("RF_LOCAL_ARCHIVE_LOCK_PATH"),
+    ) else {
+        return;
+    };
+    let _destination = UnregisteredGuard::acquire(Path::new(&destination)).unwrap();
+    let _archive = LocalHistoryArchive::acquire(Path::new(&local), true).unwrap();
+    crate::advisory_lock::tests::hold_until_released();
+}
