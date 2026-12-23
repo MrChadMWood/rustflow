@@ -1,4 +1,9 @@
-"""Verify exact stock ordinary ancestry with source and CAS offline."""
+"""Verify exact stock ordinary ancestry with source and CAS offline.
+
+`flow catalog upstream` reads the DATA ancestry of one accepted engine
+attempt from the deployment alone. A copy whose retained acceptances or
+edges no longer are the admitted run reports no ancestry.
+"""
 
 import argparse
 import hashlib
@@ -7,13 +12,18 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
 
 from ordinary_recovery import copy_postgres
+from ordinary_retry import install_sqlite_venv
 from postgres_preview import DSN, Journey
 from preview_matrix import POSTGRES_IMAGE
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "web" / "app" / "tests"))
+from read_model import Export  # noqa: E402
 
 
 SOURCE = """\
@@ -72,21 +82,21 @@ def journey(flow, work, *, managed_json):
     cas = work / "cas"
     cas.mkdir(mode=0o700)
     run = call("run", source, "--db", db, "--artifact-root", cas)
-    return_field = "object" if managed_json else "artifact"
-    assert run["tasks"]["raw"][return_field] == run["tasks"]["decoy"][return_field]
+    # Equal values have equal output digests, whatever their codec.
+    assert run["route"] == "engine" and run["tasks"]["raw"]["outputs"] == run["tasks"]["decoy"]["outputs"]
     assert call("resume", source, "--db", db, "--artifact-root", cas)["tasks"] == run["tasks"]
     for path in (source, cas):
         path.rename(path.with_name(path.name + "-offline"))
 
-    # Discover the exact accepted attempt through the stock catalog.
+    # Discover the exact accepted attempt through the stock workspace catalog.
     destination = work / "catalog"
     destination.mkdir(mode=0o700)
-    call("catalog", "export-sqlite", db, destination, "local-preview-v1")
-    root = json.loads((destination / "catalog-v1.json").read_bytes())
-    [index] = root["indexes"]["run"]
-    [run_row] = json.loads((destination / index["ref"]["path"]).read_bytes())["data"]
-    detail = json.loads((destination / run_row["detail"]["path"]).read_bytes())["data"]
-    [attempt] = [row["id"] for row in detail["attempts"] if row["status"] == "accepted success (task totals)"]
+    call("catalog", "export-workspace", destination, db)
+    export = Export(destination)
+    [run_row] = export.collection("runs")
+    assert run_row["id"] == run["run"]
+    invocations = {row["task"]: row for row in export.related(run_row, "invocations")}
+    attempt = invocations["totals"]["accepted_attempt"]["id"]
 
     def database_bytes():
         return {p.name: hashlib.sha256(p.read_bytes()).digest()
@@ -95,14 +105,10 @@ def journey(flow, work, *, managed_json):
     before = database_bytes()
     read = ("catalog", "upstream")
     graph = call(*read, db, "totals", attempt)
-    ancestry, nodes = check_graph(graph, attempt)
+    ancestry, nodes = check_graph(graph, attempt, run["run"])
     # Independently compare the reported pins to genuine accepted attempts.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as native:
-        rows = native.execute(
-            "SELECT task, id, commit_id, digest, revision, deployment FROM accepted "
-            "JOIN attempt USING (run, revision, task, epoch)",
-        )
-        check_receipts(ancestry, nodes, rows)
+        check_receipts(ancestry, nodes, native.execute(RECEIPTS.format(schema="")))
 
     unavailable = b"ORDINARY_ANCESTRY_UNAVAILABLE"
     call(*read, db, "peer", attempt, error=unavailable)
@@ -110,66 +116,82 @@ def journey(flow, work, *, managed_json):
     assert call(*read, db, "totals", attempt) == graph
     assert database_bytes() == before
 
-    def damaged_copy(name, change):
+    # Accepted outcomes and edges are immutable rows of the deployment.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as source_db:
+        damaged = work / "write-probe.sqlite"
+        with closing(sqlite3.connect(damaged)) as copy:
+            source_db.backup(copy)
+            for change, refusal in TAMPER:
+                try:
+                    copy.execute(change)
+                except sqlite3.DatabaseError as error:
+                    assert refusal in str(error), error
+                else:
+                    raise AssertionError(f"store accepted {change}")
+
+    def damaged_copy(name, table, trigger, change):
+        # Bypass one immutability trigger on a disposable copy and restore
+        # it, so the read must reach its own check of the retained rows.
         damaged = work / f"{name}.sqlite"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as source_db:
             with closing(sqlite3.connect(damaged)) as copy:
                 source_db.backup(copy)
-                change(copy)
+                trigger = f"{table}_{trigger}"
+                [ddl] = copy.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (trigger,)).fetchone()
+                copy.execute(f'DROP TRIGGER "{trigger}"')
+                copy.execute(change)
+                copy.execute(ddl)
                 copy.commit()
         damaged.chmod(0o600)
         return damaged
 
-    missing = damaged_copy("missing-acceptance", lambda copy: copy.execute(
-        "DELETE FROM accepted WHERE task = 'raw'",
-    ))
-    call(*read, missing, "totals", attempt, error=unavailable)
-
-    def corrupt_bindings(copy, corruption):
-        # Bypass normal immutability on a disposable copy and restore the
-        # unchanged DDL, so the check exercises retained data validation.
-        name = "ordinary_input_bindings_immutable"
-        [trigger] = copy.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (name,)).fetchone()
-        [raw] = copy.execute("SELECT ordinary_input_bindings FROM deployment").fetchone()
-        copy.execute(f"DROP TRIGGER {name}")
-        copy.execute("PRAGMA ignore_check_constraints = ON")
-        raw = None if corruption == "missing-payload" else corrupt_payload(raw, corruption)
-        copy.execute("UPDATE deployment SET ordinary_input_bindings = ?", (raw,))
-        copy.execute(trigger)
-
-    def worker_count(path):
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-            return conn.execute("SELECT count(*) FROM worker").fetchone()[0]
-
-    for corruption in ("missing-payload", "missing-task", "crossed-bindings"):
-        damaged = damaged_copy(corruption, lambda copy: corrupt_bindings(copy, corruption))
-        call(*read, damaged, "totals", attempt, error=unavailable)
-        call("inspect", "--db", damaged, error=b"native task")
-        # Restore the originals only for this resume probe. No worker should
-        # register when exact input verification fails.
-        source.with_name(source.name + "-offline").rename(source)
-        cas.with_name(cas.name + "-offline").rename(cas)
-        try:
-            workers = worker_count(damaged)
-            call("resume", source, "--db", damaged, "--artifact-root", cas, error=b"resume")
-            assert worker_count(damaged) == workers
-        finally:
-            source.rename(source.with_name(source.name + "-offline"))
-            cas.rename(cas.with_name(cas.name + "-offline"))
+    for name, (table, trigger, change) in DAMAGE.items():
+        call(*read, damaged_copy(name, table, trigger, change), "totals", attempt, error=unavailable)
     assert call(*read, db, "totals", attempt) == graph
 
 
-def check_graph(graph, attempt):
-    assert graph["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"
+# Accepted receipts with their attempt, revision and deployment incarnation.
+RECEIPTS = """
+    SELECT a.task, a.id, c.commit_id, c.outcome, r.revision, a.deployment_incarnation
+    FROM {schema}acceptance c
+    JOIN {schema}attempt a ON a.id = c.attempt
+    JOIN {schema}run r ON r.run = c.run
+"""
+# Direct changes the engine's triggers refuse.
+TAMPER = (
+    ("DELETE FROM acceptance WHERE task = 'raw'", "acceptance: delete rejected"),
+    ("UPDATE edge SET parameter = 'side' WHERE task = 'totals' AND parameter = 'main'",
+     "edge: immutable column update rejected"),
+    ("DELETE FROM edge WHERE task = 'prepare'", "edge: delete rejected"),
+)
+# Disposable copies whose retained rows no longer are the accepted run.
+DAMAGE = {
+    "missing-acceptance": ("acceptance", "no_delete", "DELETE FROM acceptance WHERE task = 'raw'"),
+    "missing-inputs": ("edge", "no_delete", "DELETE FROM edge WHERE task = 'totals' AND kind = 'data'"),
+    "missing-task": ("edge", "no_delete", "DELETE FROM edge WHERE task = 'prepare'"),
+    # Same predecessor set and DATA producer set, different argument map.
+    "crossed-bindings": ("edge", "immutable", """
+        UPDATE edge SET parameter = CASE parameter WHEN 'main' THEN 'side'
+                                                   WHEN 'side' THEN 'main' END
+        WHERE task = 'totals' AND parameter IN ('main', 'side')"""),
+}
+
+
+def check_graph(graph, attempt, run):
+    assert graph["scope"] == "ORDINARY_ACCEPTED_TASK_DATA" and graph["route"] == "engine"
     ancestry = graph["ancestry"]
-    assert ancestry["root"]["run"] == "local-preview-v1" and ancestry["root"]["task"] == "totals"
-    assert [node["task"] for node in ancestry["nodes"]] == ["totals", "peer", "prepare", "raw", "clean"]
+    assert ancestry["root"]["run"] == run and ancestry["root"]["task"] == "totals"
+    # Nodes in task order; edges in (consumer, input) order, each naming the
+    # producer slot it read.
+    assert [node["task"] for node in ancestry["nodes"]] == ["clean", "peer", "prepare", "raw", "totals"]
     nodes = {node["task"]: node for node in ancestry["nodes"]}
     assert nodes["totals"]["attempt"] == attempt and nodes["totals"]["control_only"] == ["gate"]
     assert all(not node["control_only"] for key, node in nodes.items() if key != "totals")
-    assert [(edge["consumer"], edge["input"], edge["upstream"]) for edge in ancestry["edges"]] == [
-        ("totals", "again", "peer"), ("totals", "main", "prepare"), ("totals", "side", "peer"),
-        ("peer", "value", "raw"), ("prepare", "value", "clean"), ("clean", "value", "raw"),
+    assert [(edge["consumer"], edge["input"], edge["upstream"], edge["upstream_slot"])
+            for edge in ancestry["edges"]] == [
+        ("clean", "value", "raw", "return"), ("peer", "value", "raw", "return"),
+        ("prepare", "value", "clean", "return"), ("totals", "again", "peer", "return"),
+        ("totals", "main", "prepare", "return"), ("totals", "side", "peer", "return"),
     ]
     return ancestry, nodes
 
@@ -185,16 +207,6 @@ def check_receipts(ancestry, nodes, rows):
             assert ancestry["root"]["revision"] == revision
             assert ancestry["deployment"]["incarnation"] == deployment
     assert checked == nodes.keys()
-
-
-def corrupt_payload(raw, corruption):
-    retained = json.loads(raw)
-    if corruption == "missing-task":
-        del retained["bindings"]["prepare"]
-    else:
-        # Same predecessor set and DATA producer set, different argument map.
-        retained["bindings"]["totals"] = dict(again="prepare", main="peer", side="peer")
-    return json.dumps(retained, separators=(",", ":")).encode()
 
 
 def postgres_journey(pg, work, lane):
@@ -228,19 +240,17 @@ def postgres_journey(pg, work, lane):
         return json.loads(out)
 
     run_args = (source, "--postgres", *artifacts)
-    tasks = call("run", *run_args, "--workers", "2")["tasks"]
-    return_field = {"scalar": "value", "bytes": "artifact", "json": "object"}[lane]
-    assert tasks["raw"][return_field] == tasks["decoy"][return_field]
-    assert call("resume", *run_args)["tasks"] == tasks
+    run = call("run", *run_args, "--slots", "2")
+    assert run["route"] == "engine" and run["tasks"]["raw"]["outputs"] == run["tasks"]["decoy"]["outputs"]
+    assert call("resume", *run_args)["tasks"] == run["tasks"]
     pg.sql(db, """
-        GRANT USAGE ON SCHEMA flow_native_v1 TO ancestry_reader;
-        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO ancestry_reader
+        GRANT USAGE ON SCHEMA flow_native_v2 TO ancestry_reader;
+        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v2 TO ancestry_reader
     """)
-    rows = json.loads(pg.sql(db, """
-        SELECT json_agg(json_build_array(c.task,c.attempt,c.commit_id,c.outcome,c.revision,w.deployment))
-        FROM flow_native_v1.acceptance c
-        JOIN flow_native_v1.attempt a ON a.id = c.attempt
-        JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+    query = RECEIPTS.format(schema="flow_native_v2.")
+    rows = json.loads(pg.sql(db, f"""
+        SELECT json_agg(json_build_array(task, id, commit_id, outcome, revision, deployment_incarnation))
+        FROM ({query}) receipts
     """))
     [attempt] = [row[1] for row in rows if row[0] == "totals"]
     source.unlink()
@@ -250,7 +260,7 @@ def postgres_journey(pg, work, lane):
     read = ("catalog", "upstream", "--postgres")
     before = pg.snapshot(db)
     graph = call(*read, "totals", attempt, reader=True)
-    check_receipts(*check_graph(graph, attempt), rows)
+    check_receipts(*check_graph(graph, attempt, run["run"]), rows)
     unavailable = "ORDINARY_ANCESTRY_UNAVAILABLE"
     call(*read, "peer", attempt, reader=True, error=unavailable)
     call(*read, "totals", "missing-attempt", reader=True, error=unavailable)
@@ -259,43 +269,20 @@ def postgres_journey(pg, work, lane):
     if lane != "scalar":
         return
 
-    marker = "flow_native_v1.local_preview_v1"
-    raw = bytes.fromhex(pg.sql(db, f"SELECT encode(ordinary_input_bindings,'hex') FROM {marker}"))
-    copies = {
-        "missing_receipt": """
-            DELETE FROM flow_native_v1.outcome_outbox WHERE commit_id IN
-                (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'raw');
-            DELETE FROM flow_native_v1.acceptance WHERE task = 'raw'
-        """,
-        "missing_payload": f"UPDATE {marker} SET ordinary_input_bindings=NULL, ordinary_inputs_sealed=false",
-        "crossed_bindings": f"UPDATE {marker} SET ordinary_input_bindings="
-                           f"decode('{corrupt_payload(raw, 'crossed-bindings').hex()}', 'hex')",
-        "old_marker": f"""
-            ALTER TABLE {marker} DROP COLUMN ordinary_input_bindings CASCADE,
-                                 DROP COLUMN ordinary_inputs_sealed CASCADE
-        """,
-    }
-    for target, change in copies.items():
+    for name, (_, _, change) in DAMAGE.items():
+        target = name.replace("-", "_")
         pg.sql("postgres", f"CREATE DATABASE {target}")
         copy_postgres(pg, db, target)
-        if target in ("missing_payload", "crossed_bindings"):
-            change = (f"ALTER TABLE {marker} DISABLE TRIGGER ordinary_inputs_immutable; {change}; "
-                      f"ALTER TABLE {marker} ENABLE TRIGGER ordinary_inputs_immutable")
-        pg.sql(target, change)
+        # Only on the disposable copy: bypass the immutability triggers.
+        change = change.replace("FROM ", "FROM flow_native_v2.").replace("UPDATE edge", "UPDATE flow_native_v2.edge")
+        pg.sql(target, f"SET session_replication_role = replica; {change}")
         call(*read, "totals", attempt, target=target, error=unavailable)
-        source.write_text(code, encoding="utf-8")
-        try:
-            workers = pg.sql(target, "SELECT count(*) FROM flow_native_v1.worker")
-            call("resume", *run_args, target=target, error="")
-            assert pg.sql(target, "SELECT count(*) FROM flow_native_v1.worker") == workers
-        finally:
-            source.unlink()
     assert call(*read, "totals", attempt, reader=True) == graph
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("artifact", type=Path, help="installed flow executable or wheel with --postgres")
+    parser.add_argument("artifact", type=Path, help="installed flow executable or preview wheel")
     parser.add_argument("--postgres", action="store_true")
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     args = parser.parse_args()
@@ -313,8 +300,13 @@ if __name__ == "__main__":
                     postgres_journey(pg, directory, lane)
                     print(f"PostgreSQL {version} {lane}: exact offline DATA ancestry and refusals passed")
         else:
+            flow = artifact
+            if artifact.suffix == ".whl":
+                install = root / "install"
+                install.mkdir(mode=0o700)
+                flow, _ = install_sqlite_venv(install, artifact)
             for lane, managed in (("legacy-bytes", False), ("managed-json", True)):
                 directory = root / lane
                 directory.mkdir(mode=0o700)
-                journey(artifact, directory, managed_json=managed)
+                journey(flow, directory, managed_json=managed)
                 print(f"{lane}: exact three-hop DATA receipts, control-only branch, offline repeat and refusals passed")

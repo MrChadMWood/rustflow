@@ -30,7 +30,10 @@ edge (sorted by consumer and input) names the consumer's parameter in
 [linked rerun](rerun.md) reused instead of running names its accepted
 attempt in the parent and `bound_from`, the run it is bound from. An attempt
 that is not an accepted success of the named task is refused with
-`ORDINARY_ANCESTRY_UNAVAILABLE`.
+`ORDINARY_ANCESTRY_UNAVAILABLE`. So is a deployment whose retained rows no
+longer are the admitted run: a task's invocation or edges that differ from
+the run's stored plan, a missing acceptance, or a binding that names
+another task's or another run's acceptance. No partial graph is returned.
 
 ### Runs on older routes
 

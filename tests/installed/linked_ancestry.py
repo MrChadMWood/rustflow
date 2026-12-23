@@ -1,6 +1,10 @@
-"""Verify installed SQLite linked DATA ancestry with direct parent pins."""
+"""Verify installed SQLite linked DATA ancestry with direct parent pins.
 
-import hashlib
+A linked engine run (`flow rerun --parent`) lives in its parent's
+deployment and binds the parent's accepted outcomes; `flow catalog upstream`
+pins each bound outcome to the parent's exact acceptance.
+"""
+
 import json
 import os
 import sqlite3
@@ -9,6 +13,8 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
+
+from ordinary_retry import install_sqlite_venv
 
 
 SOURCE = """\
@@ -54,132 +60,156 @@ def journey(flow, work):
         assert result.returncode == 0 and not result.stderr, result
         return json.loads(result.stdout)
 
-    def receipts(path):
+    def receipts(path, run):
+        # Each accepted outcome of the run with its attempt and incarnation.
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            return dict((task, (revision, attempt, deployment, epoch, commit, outcome))
-                        for task, revision, attempt, deployment, epoch, commit, outcome in db.execute(
-                            "SELECT task,revision,id,deployment,epoch,commit_id,digest FROM accepted "
-                            "JOIN attempt USING (run,revision,task,epoch)"
-                        ))
+            return {task: (revision, attempt, deployment, epoch, commit, outcome)
+                    for task, revision, attempt, deployment, epoch, commit, outcome in db.execute(
+                        "SELECT c.task, i.revision, c.attempt, a.deployment_incarnation, c.epoch, "
+                        "c.commit_id, c.outcome FROM acceptance c "
+                        "JOIN attempt a ON a.id = c.attempt "
+                        "JOIN invocation i ON i.run = c.run AND i.task = c.task WHERE c.run = ?",
+                        (run,))}
 
-    parent, target, restored = (work / f"{name}.sqlite" for name in ("parent", "target", "restored"))
+    db, restored = work / "deployment.sqlite", work / "restored.sqlite"
     source, cas = work / "dag.py", work / "cas"
     source.write_text(SOURCE, encoding="utf-8")
     cas.mkdir(mode=0o700)
-    original = invoke("run", source, "--db", parent, "--artifact-root", cas)
-    old = receipts(parent)
-    assert old["decoy"][-1] == old["gate"][-1] == old["raw"][-1]
-    assert original["tasks"]["raw"]["artifact"] == original["tasks"]["gate"]["artifact"]
-    result = invoke("rerun", source, "--from-db", parent, "--db", target, "--artifact-root", cas,
-                    "--task", "report", "--task", "prepare", "--task", "guard")
-    assert set(result["tasks"]) == {"prepare", "guard", "report"}
-    assert result["tasks"]["prepare"]["artifact"] == original["tasks"]["raw"]["artifact"]
-    current = receipts(target)
-    assert old["prepare"][1] != current["prepare"][1] and old["prepare"][-1] == current["prepare"][-1]
-    assert old == receipts(parent)
-    assert old["raw"][0] != current["report"][0] and old["raw"][2] != current["report"][2]
+    storage = ("--db", db, "--artifact-root", cas)
+    original = invoke("run", source, *storage, "--run-id", "parent")
+    old = receipts(db, "parent")
+    outputs = {task: row["outputs"] for task, row in original["tasks"].items()}
+    assert outputs["decoy"] == outputs["gate"] == outputs["raw"]
+    # The linked run lives in the parent's deployment: it binds the parent's
+    # accepted raw, decoy and gate and runs prepare and its descendants.
+    linked = ("rerun", source, *storage, "--parent", "parent", "--from", "prepare", "--downstream",
+              "--run-id", "linked")
+    result = invoke(*linked)
+    decision = {row["task"]: (row["action"], row.get("commit"), row.get("source_run"))
+                for row in result["decision"]["tasks"]}
+    assert decision == {
+        **{task: ("bind", old[task][4], "parent") for task in ("decoy", "gate", "raw")},
+        **{task: ("run", None, None) for task in ("guard", "prepare", "report")},
+    }, decision
+    report = result["report"]
+    assert report["run"] == "linked" and report["state"] == "succeeded"
+    assert report["tasks"]["prepare"]["outputs"] == outputs["raw"]
+    current = receipts(db, "linked")
+    assert current.keys() == {"guard", "prepare", "report"}
+    assert old["prepare"][1] != current["prepare"][1]
+    assert old == receipts(db, "parent")
+    # The same source: one plan revision, two runs.
+    assert old["raw"][0] == current["report"][0]
 
-    parent.rename(work / "parent.offline")
-    assert invoke("resume-linked", source, "--db", target, "--artifact-root", cas) == result
-    assert receipts(target) == current
+    # The same linked request again replays the linked run; nothing reruns.
+    again = invoke(*linked)
+    assert again["replayed"] is True and again["report"]["tasks"] == report["tasks"]
+    assert receipts(db, "linked") == current and old == receipts(db, "parent")
     source.rename(work / "source.offline")
 
-    def ancestry(db, task="report", attempt=current["report"][1], **kwargs):
-        return invoke("catalog", "upstream", db, task, attempt, **kwargs)
+    def ancestry(store, task="report", attempt=current["report"][1], **kwargs):
+        return invoke("catalog", "upstream", store, task, attempt, **kwargs)
 
     def assert_proof(reply, attached):
-        assert reply["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"
+        assert reply["scope"] == "ORDINARY_ACCEPTED_TASK_DATA" and reply["route"] == "engine"
         graph = reply["ancestry"]
-        namespace = graph["deployment"]["namespace"]
         assert graph["deployment"]["incarnation"] == attached
-        assert graph["root"] == dict(run="local-preview-v1", revision=current["report"][0], task="report")
+        assert graph["root"] == dict(run="linked", revision=current["report"][0], task="report")
         assert graph["edges"] == [
-            dict(consumer="report", input="direct", upstream="raw", upstream_scope="retained-parent"),
-            dict(consumer="report", input="recomputed", upstream="prepare", upstream_scope="target"),
-            dict(consumer="prepare", input="seed", upstream="raw", upstream_scope="retained-parent"),
+            dict(consumer="prepare", input="seed", upstream="raw", upstream_slot="return"),
+            dict(consumer="report", input="direct", upstream="raw", upstream_slot="return"),
+            dict(consumer="report", input="recomputed", upstream="prepare", upstream_slot="return"),
         ]
-        assert [node["task"] for node in graph["nodes"]] == ["report", "prepare"]
-        for node in graph["nodes"]:
-            task = node["task"]
-            _, attempt, deployment, _, commit, outcome = current[task]
-            assert node["attempt"] == attempt and node["commit"] == commit and node["outcome"] == outcome
-            assert node["deployment"] == dict(namespace=namespace, incarnation=deployment)
-        assert graph["nodes"][0]["control_only"] == ["guard"]
-        assert graph["nodes"][1]["retained_control_only"] == ["gate"]
-        revision, attempt, incarnation, epoch, commit, outcome = old["raw"]
-        assert graph["parent"] == dict(
-            deployment=dict(namespace=namespace, incarnation=incarnation), revision=revision,
-            nodes=[dict(invocation=dict(run="local-preview-v1", revision=revision, task="raw"),
-                        deployment=dict(namespace=namespace, incarnation=incarnation),
-                        attempt=attempt, epoch=epoch, commit=commit, outcome=outcome)],
-        )
+        # The linked run's own acceptances, and the parent's accepted raw
+        # pinned exactly through the binding, with the run that accepted it.
+        _, attempt, _, _, commit, outcome = old["raw"]
+        assert graph["nodes"] == [
+            dict(task="prepare", attempt=current["prepare"][1], commit=current["prepare"][4],
+                 outcome=current["prepare"][5], control_only=["gate"]),
+            dict(task="raw", attempt=attempt, commit=commit, outcome=outcome, control_only=[],
+                 bound_from="parent"),
+            dict(task="report", attempt=current["report"][1], commit=current["report"][4],
+                 outcome=current["report"][5], control_only=["guard"]),
+        ]
 
-    # Corrupt only disposable copies. Rehash the changed canonical link so the
-    # refusal must reach binding validation or the independent target pins.
-    def damaged(name, change):
+    # Damage only disposable copies, bypassing one immutability trigger so
+    # the refusal must come from the ancestry read's own checks.
+    def damaged(name, table, trigger, change, *params):
         path = work / f"{name}.sqlite"
-        with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as original_db:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as original_db:
             with closing(sqlite3.connect(path)) as copy:
                 original_db.backup(copy)
-                [raw] = copy.execute("SELECT plan FROM preview_rerun_link").fetchone()
-                link = json.loads(raw)
-
-                def canonical():
-                    return json.dumps(link, ensure_ascii=False, separators=(",", ":")).encode()
-
-                assert canonical() == raw
-                change(link)
-                changed = canonical()
-                copy.execute("UPDATE preview_rerun_link SET plan = ?", (changed,))
-                copy.execute("UPDATE deployment SET preview_rerun_digest = ?",
-                             ("sha256:" + hashlib.sha256(changed).hexdigest(),))
+                trigger = f"{table}_{trigger}"
+                [ddl] = copy.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (trigger,)).fetchone()
+                copy.execute(f'DROP TRIGGER "{trigger}"')
+                assert copy.execute(change, params).rowcount
+                copy.execute(ddl)
                 copy.commit()
         path.chmod(0o600)
         return path
 
-    crossed_maps = damaged("crossed-maps", lambda link: link["supplied_inputs"]["bindings"].update(
-        report=dict(direct="prepare", recomputed="raw"),
-    ))
-    crossed_receipt = damaged("crossed-receipt", lambda link: link["supplied_inputs"]["parent_receipts"]["raw"].update(
-        commit=old["gate"][-2],
-    ))
-    missing_receipt = damaged("missing-parent", lambda link: link["supplied_inputs"]["parent_receipts"].clear())
-    missing_proof = damaged("missing-proof", lambda link: link.pop("supplied_inputs"))
-    # Even a plausible attempt ID, with the expected task, value and commit,
-    # changes the target revision and cannot replace the original attestation.
-    crossed_attempt = damaged("crossed-parent-attempt", lambda link:
-        link["supplied_inputs"]["parent_receipts"]["raw"]["fence"].update(attempt=old["decoy"][1]))
+    copies = (
+        # The report's two DATA parameters swapped.
+        damaged("crossed-maps", "edge", "immutable",
+                "UPDATE edge SET parameter = CASE parameter WHEN 'direct' THEN 'recomputed' "
+                "ELSE 'direct' END WHERE run = 'linked' AND task = 'report' AND kind = 'data'"),
+        # raw bound to the parent's equal gate value instead of its own.
+        damaged("crossed-receipt", "binding", "immutable",
+                "UPDATE binding SET commit_id = ? WHERE run = 'linked' AND task = 'raw'", old["gate"][4]),
+        # raw bound to the parent's equal decoy value: same bytes, another task.
+        damaged("crossed-parent-attempt", "binding", "immutable",
+                "UPDATE binding SET commit_id = ? WHERE run = 'linked' AND task = 'raw'", old["decoy"][4]),
+        # raw bound to a run that never accepted it.
+        damaged("crossed-run", "binding", "immutable",
+                "UPDATE binding SET source_run = 'linked' WHERE run = 'linked' AND task = 'raw'"),
+        damaged("missing-binding", "binding", "no_delete",
+                "DELETE FROM binding WHERE run = 'linked' AND task = 'raw'"),
+        damaged("missing-parent", "acceptance", "no_delete",
+                "DELETE FROM acceptance WHERE run = 'parent' AND task = 'raw'"),
+    )
 
     cas_offline = work / "cas.offline"
     cas.rename(cas_offline)
-    first = ancestry(target)
-    assert_proof(first, current["report"][2])
+    incarnation = invoke("restore", "status", "--db", db)["incarnation"]
+    first = ancestry(db)
+    assert_proof(first, incarnation)
     unavailable = b"ORDINARY_ANCESTRY_UNAVAILABLE"
-    ancestry(target, task="prepare", error=unavailable)
-    ancestry(target, attempt=old["report"][1], error=unavailable)
-    for damaged_db in (crossed_maps, crossed_receipt, missing_receipt, missing_proof, crossed_attempt):
+    ancestry(db, task="prepare", error=unavailable)
+    # The parent's own report attempt roots the parent run's ancestry.
+    parent = ancestry(db, attempt=old["report"][1])["ancestry"]
+    assert parent["root"]["run"] == "parent"
+    assert {node["task"]: node["attempt"] for node in parent["nodes"]} == {
+        task: old[task][1] for task in ("prepare", "raw", "report")}
+    for damaged_db in copies:
         ancestry(damaged_db, error=unavailable)
-    assert ancestry(target) == first
+    assert ancestry(db) == first
 
-    # Supported linked byte restore verifies the original CAS without parent
-    # or source. Historical target attempts keep their original incarnation.
+    # Restore verifies the deployment without parent run source; the copy
+    # is activated under a fresh incarnation with every receipt kept.
     cas_offline.rename(cas)
-    incarnation = current["report"][2]
     expect = ("--expect-incarnation", incarnation)
-    invoke("recovery-deactivate", "--db", target, *expect)
-    invoke("recovery-copy", "--db", target, "--target-db", restored, *expect, "--artifact-root", cas)
-    invoke("recovery-validate", "--db", restored, *expect, "--artifact-root", cas)
-    invoke("recovery-activate", "--db", restored, *expect, "--artifact-root", cas)
-    assert receipts(restored) == current
-    restored_incarnation = invoke("recovery-status", "--db", restored)["incarnation"]
+    invoke("restore", "deactivate", "--db", db, *expect)
+    invoke("restore", "copy", "--db", db, "--target-db", restored, *expect)
+    validated = invoke("restore", "validate", "--db", restored, *expect, "--artifact-root", cas)
+    assert validated["problems"] == [] and validated["runs"] == 2, validated
+    invoke("restore", "activate", "--db", restored, *expect, "--artifact-root", cas)
+    assert receipts(restored, "linked") == current and receipts(restored, "parent") == old
+    restored_incarnation = invoke("restore", "status", "--db", restored)["incarnation"]
     assert restored_incarnation != incarnation
     cas.rename(cas_offline)
     assert_proof(ancestry(restored), restored_incarnation)
 
 
 if __name__ == "__main__":
+    # An installed flow executable, or a preview wheel to install first.
     flow = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-linked-ancestry-") as scratch:
-        journey(flow, Path(scratch))
-    print("Stock SQLite: linked target DATA and original parent attempt pins, offline read, "
-          "crossed/missing refusal, exact resume and linked restore passed.")
+        if flow.suffix == ".whl":
+            install = Path(scratch) / "install"
+            install.mkdir(mode=0o700)
+            flow, _ = install_sqlite_venv(install, flow)
+        work = Path(scratch) / "work"
+        work.mkdir(mode=0o700)
+        journey(flow, work)
+    print("Stock SQLite: linked run DATA and bound parent attempt pins, offline read, "
+          "crossed/missing refusal, exact replay and restore passed.")

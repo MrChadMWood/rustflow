@@ -21,7 +21,7 @@ use super::{
     Error, Outcome, Result, SocketEndpoint, Target, engine_error, open_postgres, open_sqlite_read,
     select_run, wire,
 };
-use flow_engine::Engine;
+use flow_engine::{Engine, PlanSpec};
 use flow_model::identity::BlobHasher;
 use flow_model::native_task::{OutcomeStatus, valid_key};
 use flow_runtime::flow_artifacts::{ArtifactError, ArtifactStore, LocalCas};
@@ -409,6 +409,94 @@ const MAX_ROWS: usize = 1 << 21;
 const UNAVAILABLE: &str = "ORDINARY_ANCESTRY_UNAVAILABLE";
 const SOURCE: &str = "CATALOG_SOURCE_FAILED";
 
+/// The run's stored plan, if it still has the run's revision.
+fn stored_plan(
+    snapshot: &read::Snapshot,
+    run: &str,
+) -> std::result::Result<PlanSpec, &'static str> {
+    let revision = &snapshot
+        .runs
+        .iter()
+        .find(|row| row.run == run)
+        .ok_or(UNAVAILABLE)?
+        .revision;
+    snapshot
+        .plans
+        .get(revision)
+        .and_then(|document| PlanSpec::parse(document))
+        .filter(|plan| plan.revision() == *revision)
+        .ok_or(UNAVAILABLE)
+}
+
+/// Ancestry is only reported from rows that are exactly the run's plan: the
+/// task's invocation pins the planned definition and inputs, and its stored
+/// edges are the planned edges. A store whose rows were changed after
+/// admission reports no ancestry rather than a different one.
+fn planned(
+    plan: &PlanSpec,
+    invocation: Option<&InvocationRow>,
+    into: &[flow_store_api::EdgeRow],
+) -> std::result::Result<(), &'static str> {
+    let invocation = invocation.ok_or(UNAVAILABLE)?;
+    let task = plan
+        .tasks
+        .iter()
+        .find(|task| task.task == invocation.id.task)
+        .ok_or(UNAVAILABLE)?;
+    let key = |predecessor: &str,
+               kind,
+               slot: &Option<String>,
+               parameter: &Option<String>,
+               optional,
+               binding| {
+        (
+            predecessor.to_owned(),
+            kind,
+            slot.clone(),
+            parameter.clone(),
+            optional,
+            binding,
+        )
+    };
+    let mut expected: Vec<_> = task
+        .after
+        .iter()
+        .map(|e| {
+            key(
+                &e.predecessor,
+                e.kind,
+                &e.slot,
+                &e.parameter,
+                e.optional,
+                e.binding,
+            )
+        })
+        .collect();
+    let mut stored: Vec<_> = into
+        .iter()
+        .map(|e| {
+            key(
+                &e.predecessor,
+                e.kind,
+                &e.slot,
+                &e.parameter,
+                e.optional,
+                e.binding,
+            )
+        })
+        .collect();
+    expected.sort_unstable();
+    stored.sort_unstable();
+    if invocation.definition == task.definition
+        && invocation.inputs == task.inputs
+        && expected == stored
+    {
+        Ok(())
+    } else {
+        Err(UNAVAILABLE)
+    }
+}
+
 /// The DATA ancestry of one accepted attempt of an engine deployment, or
 /// `Ok(None)` when `selector` (a SQLite path or `--postgres`) is not an
 /// engine deployment holding that attempt, so the old reader answers.
@@ -460,6 +548,7 @@ fn ancestry<S: Store + Sessions>(
         .filter(|row| row.status == OutcomeStatus::Succeeded)
         .ok_or(UNAVAILABLE)?;
     let run = root.invocation.run.clone();
+    let plan = stored_plan(&snapshot, &run)?;
     let mut engine = Engine::open(store).map_err(|_| SOURCE)?;
     let mut seen = BTreeSet::from([task.to_owned()]);
     let mut pending = VecDeque::from([task.to_owned()]);
@@ -485,7 +574,13 @@ fn ancestry<S: Store + Sessions>(
                     .acceptances
                     .iter()
                     .find(|row| row.commit == binding.commit)
-                    .filter(|row| row.status == OutcomeStatus::Succeeded)
+                    // The bound acceptance is this task's, in the run the
+                    // binding names: never another task's equal value.
+                    .filter(|row| {
+                        row.status == OutcomeStatus::Succeeded
+                            && row.invocation.task == name
+                            && row.invocation.run == binding.source_run
+                    })
                     .ok_or(UNAVAILABLE)?;
                 json!({"task": name, "attempt": bound.attempt, "commit": bound.commit,
                        "outcome": bound.outcome, "bound_from": binding.source_run})
@@ -497,6 +592,7 @@ fn ancestry<S: Store + Sessions>(
                 .is_some_and(|row| row.state == InvocationState::Succeeded)
         };
         let into = snapshot.edges_into(&run, &name);
+        planned(&plan, snapshot.invocation(&run, &name), into)?;
         let supplied: BTreeSet<&str> = into
             .iter()
             .filter(|edge| edge.kind == EdgeKind::Data && succeeded(&edge.predecessor))

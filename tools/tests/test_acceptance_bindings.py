@@ -232,22 +232,7 @@ INDIRECT_JOURNEYS = {
 # Acceptance-named journey variants that fail on the current cut, so the
 # blocking gate cannot run them yet: (journey, variant flags) -> the failure.
 # Each must become a lane once its journey is brought up to date.
-NOT_YET_GREEN = {
-    ('ordinary_yaml_retry', frozenset()):
-        'fails at cf7af1a9: "work: missing or invalid persisted retry deadline"',
-    ('ordinary_yaml_retry', frozenset({'--postgres'})):
-        'fails at cf7af1a9: "work: missing or invalid persisted retry deadline"',
-    ('ordinary_upstream', frozenset()):
-        "fails at cf7af1a9: the run report has no 'artifact' return field",
-    ('ordinary_upstream', frozenset({'--postgres'})):
-        'fails at cf7af1a9: psql reads schema flow_native_v1, which no longer exists',
-    ('linked_ancestry', frozenset()):
-        'fails at cf7af1a9: it reads an "accepted" SQLite table that no longer exists',
-    ('ordinary_environment', frozenset({'--lifecycle'})):
-        'fails at cf7af1a9: it reads a "deadline" SQLite column that no longer exists',
-    ('ordinary_environment', frozenset({'--lifecycle', '--postgres'})):
-        'fails at cf7af1a9 with the same stale "deadline" column read',
-}
+NOT_YET_GREEN = {}
 
 # Options that parameterize a journey without selecting a different variant;
 # the gate supplies its own (the PostgreSQL image, the wheel digest).

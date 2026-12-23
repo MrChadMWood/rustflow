@@ -73,22 +73,18 @@ except LocalRunIncomplete as incomplete:
 print(json.dumps(report))
 """
 
-SQLITE_QUERIES = (
-    "SELECT run, revision, task, definition, inputs, predecessors FROM invocation ORDER BY task",
-    "SELECT task, epoch, commit_id, digest, hex(bundle) FROM accepted ORDER BY task",
-    "SELECT task, epoch, state, id FROM attempt ORDER BY task, epoch",
-    "SELECT epoch, failed_at_ms, eligible_at_ms FROM preview_retry_failure "
-    "WHERE task = 'work' ORDER BY epoch",
+# The execution engine's pins, receipts and attempt history, read without
+# writing. A failed attempt that was followed by a scheduled retry is one the
+# invocation spent a retry on; its end is the anchor of the chosen delay.
+QUERIES = (
+    "SELECT run, revision, task, definition, inputs FROM {s}invocation ORDER BY task",
+    "SELECT task, epoch, commit_id, status, outcome FROM {s}acceptance ORDER BY task",
+    "SELECT task, epoch, state, id FROM {s}attempt ORDER BY task, epoch",
+    "SELECT a.epoch, a.ended_at_ms FROM {s}attempt a JOIN {s}invocation i USING (run, task) "
+    "WHERE a.task = 'work' AND a.state = 'failed' AND a.epoch <= i.retries_used ORDER BY a.epoch",
 )
-PG_QUERIES = (
-    "SELECT run, revision, task, definition, inputs, predecessors "
-    "FROM flow_native_v1.invocation ORDER BY task",
-    "SELECT task, attempt, commit_id, outcome, encode(bundle, 'hex') "
-    "FROM flow_native_v1.acceptance ORDER BY task",
-    "SELECT task, epoch, state, id FROM flow_native_v1.attempt ORDER BY task, epoch",
-    "SELECT epoch, retry_recorded_ms, retry_eligible_ms FROM flow_native_v1.attempt "
-    "WHERE task = 'work' AND retry_eligible_ms IS NOT NULL ORDER BY epoch",
-)
+SQLITE_QUERIES = tuple(query.format(s="") for query in QUERIES)
+PG_QUERIES = tuple(query.format(s="flow_native_v2.") for query in QUERIES)
 
 
 def manifest_with_retry(clause):
@@ -135,7 +131,10 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
     source.write_bytes(implementation)
 
     started = now_ms()
-    stdout = invoke("run to first classified retry", [flow, "run", *cli], code=1)
+    # A run follows its retries to settlement: stop after the first attempts
+    # of upstream and work so the retry stays scheduled across processes.
+    stdout = invoke("run to first classified retry", [flow, "run", *cli, "--max-attempts", "2"],
+                    code=1)
     previous_attempts, previous_failures = [], []
     # Re-evaluating upstream now would yield a different result.
     seed.write_text("7", encoding="utf-8")
@@ -149,16 +148,15 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
                     "missing invocation pins or original upstream receipt")
             original_pins, original_receipt = pins, receipts[0]
         require((pins, receipts) == (original_pins, [original_receipt]), "pending retry changed retained pins")
-        retry_state = "retry_scheduled" if storage == ["--postgres"] else "retry_failed"
         require(
             [(task, number) for task, number, _, _ in attempts]
             == [("upstream", 1), *(("work", number) for number in range(1, epoch + 1))]
             and (epoch == 1 or attempts[:-1] == previous_attempts)
-            and attempts[-1][2] == retry_state,
+            and attempts[-1][2] == "failed",
             "unexpected attempt count, epochs or classified state",
         )
         require(
-            failures == [*previous_failures, (epoch, deadline - delay, deadline)],
+            failures == [*previous_failures, (epoch, deadline - delay)],
             "chosen retry eligibility/count not retained",
         )
         previous_attempts, previous_failures = attempts, failures
@@ -173,8 +171,11 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
         source.write_bytes(implementation)
         manifest.write_bytes(declaration)
         require(now_ms() < deadline, "setup consumed the early-reopen window")
+        # An executing resume waits for the retry inside the process; a
+        # resume with no slots verifies the exact plan and reports without work.
         require(
-            json.loads(invoke("early CLI resume", [flow, "resume", *cli], code=1)) == first_report,
+            json.loads(invoke("early verifying resume", [flow, "resume", *cli, "--slots", "0"]))
+            == first_report,
             "early resume moved eligibility or ran pending work",
         )
         require(now_ms() < deadline, "early resume crossed the stored eligibility time")
@@ -201,7 +202,9 @@ def check_retry(cwd, flow, storage, invoke, snapshot, rows, *, extended=False):
         if epoch == count:
             (cwd / "ready").touch()
         started = now_ms()
-        stdout = invoke("eligible SDK resume", sdk, code=0 if epoch == count else 1)
+        # Before the last retry, stop after one attempt so the next stays scheduled.
+        reopen = sdk if epoch == count else [flow, "resume", *cli, "--max-attempts", "1"]
+        stdout = invoke("eligible resume", reopen, code=0 if epoch == count else 1)
 
     expected = {"upstream": ("succeeded", 41), "work": ("succeeded", 42), "collect": ("succeeded", False)}
     check_report(stdout, expected)
@@ -251,7 +254,7 @@ def check_fresh_refusal(cwd, flow, storage, invoke, snapshot, rows, *, clause):
             "invalid policy created a store or task effects")
 
 
-def cases(root, flow, configure, *, postgres=False):
+def cases(root, flow, configure):
     suite = [
         ("fixed", check_retry, {}),
         ("ordinary_error", check_terminal, {"exception": "raise ValueError()", "enabled": True}),
@@ -261,10 +264,8 @@ def cases(root, flow, configure, *, postgres=False):
         }),
         ("malformed", check_fresh_refusal, {"clause": "{delay_ms: true}"}),
     ]
-    if postgres:
-        suite.append(("extended_refused", check_fresh_refusal, {"clause": "{delay_ms: 1, max_retries: 2}"}))
-    else:
-        suite.append(("extended", check_retry, {"extended": True}))
+    # The engine runs the exact extended budget on both backends.
+    suite.append(("extended", check_retry, {"extended": True}))
     for name, check, opts in suite:
         cwd = root / name
         cwd.mkdir()
@@ -306,7 +307,7 @@ def check_postgres(root, wheel, image):
             return journey.command(label, argv, cwd=cwd, env=journey.flow_env(db), code=code)
 
         def rows():
-            if not journey.sql(db, "SELECT to_regclass('flow_native_v1.invocation')").strip():
+            if not journey.sql(db, "SELECT to_regclass('flow_native_v2.invocation')").strip():
                 return None
             results = []
             for query in PG_QUERIES:
@@ -317,7 +318,7 @@ def check_postgres(root, wheel, image):
         return ["--postgres"], invoke, lambda: journey.snapshot(db), rows
 
     with journey.server(image):
-        cases(root, journey.flow, configure, postgres=True)
+        cases(root, journey.flow, configure)
 
 
 def main():

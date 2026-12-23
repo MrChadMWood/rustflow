@@ -4,10 +4,12 @@ daily_backfill_large_resume_4096	1418.449
 tools-tests-discovery	1191.409
 backend_parity	579.974
 tools-tests	536.591
+ordinary_environment_lifecycle	355.000
 ordinary_artifact_input_materialization	262.247
 postgres-ordinary_subset_materialization	250.012
 daily_backfill_large_resume	237.000
 ordinary_deferral	211.719
+postgres-ordinary_environment_lifecycle	190.000
 guide_examples	160.000
 postgres-ordinary_scalar_batch_materialization	153.225
 postgres-ordinary_mixed_materialization	143.822
@@ -40,6 +42,9 @@ postgres-scalar-renewal	62.871
 postgres-ordinary_multi_materialization	62.144
 postgres-ordinary_materialization_dag	61.806
 plan_limit_boundary	61.000
+ordinary_yaml_retry	60.000
+postgres-ordinary_yaml_retry	60.000
+postgres-ordinary_upstream	60.000
 ordinary_rerun	59.514
 ordinary_postgres_rerun	56.149
 postgres-independent-hosts	55.094
@@ -100,6 +105,7 @@ postgres-ordinary_durable_progress	21.000
 postgres-ordered-inbox-mixed-schemas	20.811
 grouped_postgres_inbox	20.274
 postgres-ordinary_checkpoint_restore	20.000
+ordinary_upstream	20.000
 ordinary_postgres_deadline	19.253
 postgres-ordered-inbox-reconcile	19.193
 ordinary_postgres_named_recovery	18.606
@@ -153,6 +159,7 @@ daily_backfill_stage_repair	10.177
 ordinary_cancel	10.117
 ordinary_named_recovery	10.016
 ordinary_claim_race	10.000
+linked_ancestry	10.000
 ordinary_resume	9.874
 postgres-engine_values	9.712
 postgres-ordinary_multi_repair	9.132
