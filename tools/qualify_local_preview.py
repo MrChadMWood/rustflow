@@ -749,17 +749,19 @@ JOURNEYS = (("installed", tuple(spec for _, specs in _JOURNEY_GROUPS for spec in
 TOOLS_PYTHON = "{tools-python}"
 DOCS_OUTPUT = "{docs-output}"
 TOOLS_GROUPS = ("docs", "tests")
-# The blocking tools/tests modules: every discovered test_*.py module except
-# those tools-tests-excluded.tsv lists with a reason (prebuilt fixtures,
-# historical inputs or optional packages the gate does not provide, or a
-# recorded failure). Remove a module's line there once it passes.
+# The blocking developer modules: every test_*.py module of tools/tests and
+# tests/fake_service except those tools-tests-excluded.tsv lists with a reason
+# (prebuilt fixtures, historical inputs or optional packages the gate does not
+# provide, or a recorded failure). Remove a module's line there once it passes.
 TOOLS_TEST_EXCLUDED = Path(__file__).with_name("tools-tests-excluded.tsv")
+TOOLS_TEST_DIRECTORIES = ("tools/tests", "tests/fake_service")
 
 
 def tools_test_modules():
     excluded = dict(line.split("\t", 1) for line in TOOLS_TEST_EXCLUDED.read_text().splitlines()
                     if line and not line.startswith("#"))
-    return tuple(sorted(path.name for path in (ROOT / "tools/tests").glob("test_*.py")
+    return tuple(sorted(path.name for folder in TOOLS_TEST_DIRECTORIES
+                        for path in (ROOT / folder).glob("test_*.py")
                         if path.name not in excluded))
 
 

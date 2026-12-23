@@ -1,7 +1,8 @@
-# tools/tests modules the gate's blocking tools-tests check leaves out.
-# Every other discovered test_*.py module is blocking. One line each:
-# module<TAB>reason. Remove a line once the module passes whole, with no
-# skip, in the gate's contributor-tools environment.
+# Developer modules (tools/tests, tests/fake_service) that the gate's
+# blocking tools-tests check leaves out. Every other test_*.py module there
+# is blocking. One line each: module<TAB>reason. Remove a line once the
+# module passes whole, with no skip, in the gate's contributor-tools
+# environment.
 test_blueprints.py	old trusted-builder route: candidate-profile task and invocation deadlines (3 s / 10 s) are missed under contention (TASK_DEADLINE, ARTIFACT_DEADLINE)
 test_callable_encoding.py	borrows FrontendIdentity, which needs prebuilt fixtures (a single flow-store unit-test executable in CARGO_TARGET_DIR) and FRONTEND_IDENTITY_FIXTURES
 test_callable_layout.py	borrows FrontendIdentity (prebuilt fixtures) and a provisioned FRONTEND_LAYOUT_V1_READER

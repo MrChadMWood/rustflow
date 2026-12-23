@@ -314,10 +314,12 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(all(len(row) == 2 and row[1].strip() for row in rows), rows)
         excluded = [module for module, _ in rows]
         self.assertEqual(len(excluded), len(set(excluded)))
-        discovered = sorted(path.name for path in (qualify.ROOT / "tools/tests").glob("test_*.py"))
+        discovered = sorted(path.name for folder in qualify.TOOLS_TEST_DIRECTORIES
+                            for path in (qualify.ROOT / folder).glob("test_*.py"))
         self.assertTrue(set(excluded) <= set(discovered), set(excluded) - set(discovered))
         self.assertEqual(sorted([*modules, *excluded]), discovered)
         self.assertIn("test_qualify_local_preview.py", modules)
+        self.assertIn("test_service.py", modules)
         self.assertEqual(qualify.tiers_of(SimpleNamespace()), {qualify.BLOCKING})
         self.assertEqual(qualify.tiers_of(SimpleNamespace(tier="nightly")),
                          {qualify.BLOCKING, qualify.SCALE})

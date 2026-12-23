@@ -188,9 +188,12 @@ def iter_tests(suite):
             yield test
 
 
+DEVELOPER_TEST_DIRECTORIES = ('tools/tests', 'tests/fake_service')
+
+
 def case_selection(root: Path):
     discovered = []
-    for directory in ('tools/tests', 'tests/fake_service'):
+    for directory in DEVELOPER_TEST_DIRECTORIES:
         loader = OwnedTestLoader()
         suite = loader.discover(str(root / directory))
         if loader.errors:
@@ -266,14 +269,18 @@ def run_tool_module(root, filenames, matches, list_only):
         filenames = [filenames]
     if len(set(filenames)) != len(filenames):
         raise ValueError('Select each developer module once')
+    paths = {}
     for filename in filenames:
-        if not re.fullmatch(r'test_\w+\.py', filename) or not (root / 'tools/tests' / filename).is_file():
-            raise ValueError('Select owned tools/tests/test_*.py modules')
+        found = [root / folder / filename for folder in DEVELOPER_TEST_DIRECTORIES
+                 if (root / folder / filename).is_file()]
+        if not re.fullmatch(r'test_\w+\.py', filename) or len(found) != 1:
+            raise ValueError('Select owned tools/tests or tests/fake_service test_*.py modules')
+        paths[filename] = found[0]
     with tool_import_paths(root):
         candidates = []
         for filename in filenames:
             module = importlib.import_module(filename.removesuffix('.py'))
-            if test_module_source(root, module.__name__) != root / 'tools/tests' / filename:
+            if test_module_source(root, module.__name__) != paths[filename]:
                 raise ValueError('Developer module origin does not match the selected path: ' + filename)
             loader = OwnedTestLoader()
             found = list(iter_tests(loader.loadTestsFromModule(module)))
@@ -313,7 +320,7 @@ def compatibility_cases(root: Path) -> list[str]:
 
 def test_module_source(root, module_name):
     origin = getattr(sys.modules.get(module_name), '__file__', None)
-    owned = {root / folder / (module_name + '.py') for folder in ('tools/tests', 'tests/fake_service')}
+    owned = {root / folder / (module_name + '.py') for folder in DEVELOPER_TEST_DIRECTORIES}
     if not origin or Path(origin).resolve() not in owned:
         raise ValueError('Selected test module is not from the developer checkout: ' + module_name)
     return Path(origin).resolve()

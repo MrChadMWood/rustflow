@@ -233,7 +233,7 @@ It provisions the contributor-tools environment offline from `uv.lock`
 (the `docs` and `tests` groups) with the gate's CPython 3.13. It then runs:
 
 - `tools/project.py test-tools` over the developer modules: every
-  `tools/tests/test_*.py` module except those
+  `test_*.py` module of `tools/tests` and `tests/fake_service` except those
   `tools/tools-tests-excluded.tsv` lists, each with its reason;
 - `check-contracts`;
 - `public_docs.py check-generated`, `check-terms` and `check-literals`;
