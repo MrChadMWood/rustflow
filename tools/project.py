@@ -246,18 +246,26 @@ def run_discovered_tools(root: Path, list_only: bool, historical: bool = False) 
                                 recorded_cut_only_cases=recorded)
 
 
-def run_tool_module(root, filename, matches, list_only):
-    """Run a current graph cohort without importing unrelated test modules."""
-    if not re.fullmatch(r'test_\w+\.py', filename) or not (root / 'tools/tests' / filename).is_file():
-        raise ValueError('Select one owned tools/tests/test_*.py module')
+def run_tool_module(root, filenames, matches, list_only):
+    """Run current graph cohorts without importing unrelated test modules."""
+    if isinstance(filenames, str):
+        filenames = [filenames]
+    if len(set(filenames)) != len(filenames):
+        raise ValueError('Select each developer module once')
+    for filename in filenames:
+        if not re.fullmatch(r'test_\w+\.py', filename) or not (root / 'tools/tests' / filename).is_file():
+            raise ValueError('Select owned tools/tests/test_*.py modules')
     with tool_import_paths(root):
-        module = importlib.import_module(filename.removesuffix('.py'))
-        if test_module_source(root, module.__name__) != root / 'tools/tests' / filename:
-            raise ValueError('Developer module origin does not match the selected path: ' + filename)
-        loader = OwnedTestLoader()
-        candidates = list(iter_tests(loader.loadTestsFromModule(module)))
-        if loader.errors or not candidates:
-            raise ValueError('Developer module lookup failed: ' + filename)
+        candidates = []
+        for filename in filenames:
+            module = importlib.import_module(filename.removesuffix('.py'))
+            if test_module_source(root, module.__name__) != root / 'tools/tests' / filename:
+                raise ValueError('Developer module origin does not match the selected path: ' + filename)
+            loader = OwnedTestLoader()
+            found = list(iter_tests(loader.loadTestsFromModule(module)))
+            if loader.errors or not found:
+                raise ValueError('Developer module lookup failed: ' + filename)
+            candidates.extend(found)
         compatibility = set(compatibility_cases(root))
         replay = historical_selectors(root)
         recorded = set(recorded_cut_only_cases(root))
@@ -616,7 +624,8 @@ def main(argv: list[str] | None = None) -> int:
     selection = tools.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='exact current test method; repeat to select more')
     selection.add_argument('--compatibility', action='store_true', help='explicit historical reader replay; not an initial-release gate')
-    selection.add_argument('--module', help='current owned cases in one tools/tests/test_*.py module')
+    selection.add_argument('--module', action='append',
+                           help='current owned cases in a tools/tests/test_*.py module; repeat to select more')
     tools.add_argument('--match', action='append', help='optional module case substring or glob; repeat to match any')
     tools.add_argument('--historical', action='store_true', help='opt in to archived recipes and evidence cases')
     tools.add_argument('--bind-source', action='store_true', help='include clean committed source identity for exact current cases')

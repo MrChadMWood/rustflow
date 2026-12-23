@@ -205,6 +205,76 @@ The native cache uses a child directory named for the full source commit to
 keep test binaries and intermediate build output from other cuts out of the
 run.
 
+### Gate tiers
+
+Every qualifier check has a tier. The release gate runs only the blocking
+tier: behaviour proofs cheap enough to hold up a merge or release. The scale
+tier holds performance, endurance and size runs. Each scale run has a cheaper
+blocking check that proves the same behaviour, so a scale run never blocks a
+release. Scale runs happen asynchronously, and their results are reported
+separately.
+
+| Tier | Selected by | Contents |
+| --- | --- | --- |
+| `blocking` | the default, or `--tier blocking` | lint, the source track, the native and PostgreSQL phases, both wheel lanes' journeys and native consumers, the workspace regression and, when requested, local H/I/J and the supplements |
+| `scale` | `--tier scale` | `plan_100k_tasks` (100,000 dispatches), `daily_backfill_large_resume_4096`, the 10,000-task PostgreSQL paging case, and the whole `test-tools` discovery |
+| `nightly` | `--tier nightly` | both |
+
+Each scale run and the blocking check that covers its behaviour:
+
+| Scale run | Blocking check |
+| --- | --- |
+| `plan_100k_tasks` | `plan_limit_boundary` admits 100,000 tasks at the hard ceiling with `--slots 0`, inspects and cancels them, refuses 100,001 with `PLAN_TOO_LARGE`, and drains 600 tasks with four workers |
+| `daily_backfill_large_resume_4096` | `daily_backfill_large_resume` at 704 days, which must fire every fault point, the re-provision and the day-512 capture |
+| `local_preview_ten_thousand_task_plan_pages_and_records_budgets` | the 1,000-task case, with the same oracle, crossing at least four readiness pages |
+
+The blocking source track runs beside the native track and needs no wheel.
+It provisions the contributor-tools environment offline from `uv.lock`
+(the `docs` and `tests` groups) with the gate's CPython 3.13. It then runs:
+
+- `tools/project.py test-tools` over the developer modules in
+  `TOOLS_TEST_MODULES`: those that pass whole, with no skip, in the gate's
+  environment and leave the checkout clean;
+- `check-contracts`;
+- `public_docs.py check-generated`, `check-terms` and `check-literals`;
+- the strict site build;
+- the web app's `typecheck` and `check-dist`.
+
+The source track needs `uv` with its cache filled, and the npm cache for
+`web/app`. Preflight runs `npm ci --offline` there for every blocking gate.
+
+The rest of the developer discovery is not yet green on its own. Some
+modules need prebuilt fixtures or historical inputs, such as
+`COLLECTION_PREPARED_BINARIES`, `RUSTFLOW_TEST_FIXED_PYTHON` or a populated
+`.cargo-home`. `test_dependencies.py` creates `.cargo-home` in the checkout,
+and later in-checkout builds then resolve against it and fail. The scale tier
+runs the whole discovery (`tools-tests-discovery`) so these failures stay
+visible. Add a module to `TOOLS_TEST_MODULES` once it passes.
+
+What to run in each situation:
+
+| When | Run |
+| --- | --- |
+| Local edit | the owning focused test (see Select tests) and, for qualifier changes, `test-tools --module test_qualify_local_preview.py` |
+| Worker exit | focused tests, `--rehearse` of each changed or added lane, `test_acceptance_bindings.py` and `check-contracts` |
+| Pre-merge | the same as worker exit, on the integrated branch |
+| Release gate | the exact-cut command above (blocking tier), with `--local-hij-browser` and `--installed-supplements` |
+| Nightly or asynchronous | `--tier scale` (or `--tier nightly`) on the same exact cut, and its results recorded beside the gate's |
+| Pre-publication | the passed release gate on the publication cut, plus the latest scale result for it |
+
+To run the scale tier, use the same exact-cut command with `--tier scale`
+added. Leave out `--local-hij-browser` and `--installed-supplements`, which
+are blocking checks. `--list --tier scale` prints its checks, and
+`--dry-run --tier scale` prints the steps in order with their recorded
+durations without building or running anything. `--list` without `--tier`
+prints every tier and marks the non-blocking checks with `tier=scale`.
+
+`tools/tests/test_acceptance_bindings.py` keeps the gate and the acceptance
+bindings in step. Every installed journey variant that an acceptance command
+names must be a blocking lane, or must have an explicit entry saying where it
+runs or why the gate cannot provision it. Every blocking lane must be bound
+by an acceptance case, or appear in the justified `UNBOUND_LANES` list.
+
 Each installed lane also checks one-shot timer restart, original wake recovery
 after a lost reply, catch-up, skip and coalesce across the DST fold,
 UTC and civil hourly, weekly and monthly cadence, and scheduled empty capture. These

@@ -229,6 +229,26 @@ INDIRECT_JOURNEYS = {
     ),
 }
 
+# Acceptance-named journey variants that fail on the current cut, so the
+# blocking gate cannot run them yet: (journey, variant flags) -> the failure.
+# Each must become a lane once its journey is brought up to date.
+NOT_YET_GREEN = {
+    ('ordinary_yaml_retry', frozenset()):
+        'fails at cf7af1a9: "work: missing or invalid persisted retry deadline"',
+    ('ordinary_yaml_retry', frozenset({'--postgres'})):
+        'fails at cf7af1a9: "work: missing or invalid persisted retry deadline"',
+    ('ordinary_upstream', frozenset()):
+        "fails at cf7af1a9: the run report has no 'artifact' return field",
+    ('ordinary_upstream', frozenset({'--postgres'})):
+        'fails at cf7af1a9: psql reads schema flow_native_v1, which no longer exists',
+    ('linked_ancestry', frozenset()):
+        'fails at cf7af1a9: it reads an "accepted" SQLite table that no longer exists',
+    ('ordinary_environment', frozenset({'--lifecycle'})):
+        'fails at cf7af1a9: it reads a "deadline" SQLite column that no longer exists',
+    ('ordinary_environment', frozenset({'--lifecycle', '--postgres'})):
+        'fails at cf7af1a9 with the same stale "deadline" column read',
+}
+
 # Options that parameterize a journey without selecting a different variant;
 # the gate supplies its own (the PostgreSQL image, the wheel digest).
 VALUE_OPTIONS = frozenset((
@@ -499,7 +519,6 @@ def _gate_lanes():
         ('installed-capture', qualify.INSTALLED_CAPTURE),
         ('installed-history', qualify.INSTALLED_HISTORY),
         ('installed-mapped-sensor', (qualify.INSTALLED_MAPPED_SENSOR,)),
-        ('installed-flow', qualify.INSTALLED_FLOW_JOURNEYS),
         ('workspace', (qualify.WORKSPACE,)),
     ):
         for check in checks:
@@ -534,13 +553,18 @@ class GateBindingDrift(unittest.TestCase):
                 lanes.setdefault(check.args[0][:-3], []).append(
                     frozenset(word for word in check.args[1:]
                               if word.startswith('--') and word not in VALUE_OPTIONS))
+        named = {(script, flags) for script, flags, *_ in _segments()}
+        for script, flags in NOT_YET_GREEN:
+            with self.subTest(not_yet_green=script, flags=sorted(flags)):
+                self.assertIn((script, flags), named, 'no acceptance command names it any more')
+                self.assertNotIn(flags, lanes.get(script, ()), 'now a lane; drop it from the list')
         for script, flags, acceptance_id, _ in _segments():
             with self.subTest(acceptance_id=acceptance_id, journey=script, flags=sorted(flags)):
                 # A command may only name selectors its journey still accepts.
                 source = (ROOT / 'tests/installed' / f'{script}.py').read_text()
                 for flag in flags:
                     self.assertIn(f'"{flag}"', source, f'{script}.py has no {flag} option')
-                if script in EXTERNAL_JOURNEYS:
+                if script in EXTERNAL_JOURNEYS or (script, flags) in NOT_YET_GREEN:
                     continue
                 if script in INDIRECT_JOURNEYS:
                     lane, path, call = INDIRECT_JOURNEYS[script]

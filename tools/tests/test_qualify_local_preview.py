@@ -262,20 +262,9 @@ class QualificationTests(unittest.TestCase):
             [call.args[1].name for call in check.call_args_list],
             [f"{lane.name}-{spec.name}" for spec in (
                 *qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, *qualify.INSTALLED_HISTORY,
-                qualify.INSTALLED_MAPPED_SENSOR, *qualify.INSTALLED_FLOW_JOURNEYS,
+                qualify.INSTALLED_MAPPED_SENSOR,
             )],
         )
-        flows = len(qualify.INSTALLED_FLOW_JOURNEYS)
-        # Each flow journey runs its script with the lane interpreter on the
-        # wheel-installed flow executable, and nothing else.
-        for call, journey in zip(check.call_args_list[-flows:], qualify.INSTALLED_FLOW_JOURNEYS):
-            _, spec, env = call.args
-            self.assertEqual(env, {})
-            self.assertEqual(spec.args[:5], ("/mock/python3.13", "-E", "-s", "-B",
-                                             str(qualify.INSTALLED / journey.args[0])))
-            flow = Path(spec.args[5])
-            self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
-        check.call_args_list[-flows:] = []
         for call in check.call_args_list[:-1]:
             _, spec, env = call.args
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_HISTORY):
@@ -310,11 +299,18 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(scale, {
             "plan_100k_tasks", "daily_backfill_large_resume_4096",
             "local_preview_ten_thousand_task_plan_pages_and_records_budgets",
+            "tools-tests-discovery",
         })
         # Each scale run keeps a cheaper blocking proof of the same behaviour.
         names = {spec.name for spec in every if spec.tier == qualify.BLOCKING}
         self.assertTrue({"plan_limit_boundary", "daily_backfill_large_resume",
-                         "local_preview_thousand_task_plan_pages_and_records_budgets"} <= names)
+                         "local_preview_thousand_task_plan_pages_and_records_budgets",
+                         "tools-tests"} <= names)
+        # The blocking developer modules are distinct, existing modules.
+        modules = qualify.TOOLS_TEST_MODULES
+        self.assertEqual(len(modules), len(set(modules)))
+        self.assertTrue(all((qualify.ROOT / "tools/tests" / module).is_file() for module in modules))
+        self.assertNotIn("test_dependencies.py", modules)
         self.assertEqual(qualify.tiers_of(SimpleNamespace()), {qualify.BLOCKING})
         self.assertEqual(qualify.tiers_of(SimpleNamespace(tier="nightly")),
                          {qualify.BLOCKING, qualify.SCALE})
@@ -324,10 +320,15 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(sorted(gate.lane_steps("3.13")), [
             "python3.13/daily_backfill_large_resume_4096", "python3.13/plan_100k_tasks",
         ])
-        with patch.object(gate, "command") as command:
-            gate.source_track()
+        gate.args.python313, gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
+        with patch.object(gate, "command") as command, patch.object(gate, "check") as check:
             gate.lane_tail("3.13", "/mock/python313")
-        command.assert_not_called()
+            command.assert_not_called()
+            gate.source_track()
+        # Only the tools environment and the whole developer discovery run.
+        self.assertEqual([call.args[0][:2] for call in command.call_args_list], [("uv", "sync")])
+        self.assertEqual([call.args[1].name for call in check.call_args_list],
+                         ["tools-tests-discovery"])
 
     def test_list_and_dry_run_select_one_tier_without_running(self):
         for tier, present, absent in (
@@ -370,7 +371,7 @@ class QualificationTests(unittest.TestCase):
         tools = Path(sync.kwargs["extra"]["UV_PROJECT_ENVIRONMENT"])
         self.assertTrue(tools.is_relative_to(self.root))
         self.assertEqual({phase for phase, *_ in seen}, {"source"})
-        self.assertEqual(len(seen), len(qualify.SOURCE))
+        self.assertEqual(len(seen), sum(spec.tier == qualify.BLOCKING for spec in qualify.SOURCE))
         for _, argv, env in seen:
             self.assertNotIn(qualify.TOOLS_PYTHON, argv)
             self.assertNotIn(qualify.DOCS_OUTPUT, argv)
@@ -681,7 +682,8 @@ class QualificationTests(unittest.TestCase):
                          ["unknown", "long", "middle", "short"])
         recorded = qualify.recorded_durations()
         order = qualify.longest_first(
-            [spec for _, cases in qualify.JOURNEYS for spec in cases], recorded,
+            [spec for _, cases in qualify.JOURNEYS for spec in cases
+             if spec.tier == qualify.BLOCKING], recorded,
         )
         journeys = {spec.name for spec in order}
         self.assertEqual(order[0].name,

@@ -257,8 +257,8 @@ python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --pr
 #### Large campaign resume (R32-E)
 
 `tests/installed/daily_backfill_large_resume.py` (selector
-`daily_backfill_large_resume`) settles a 4,096-day campaign (every 97th day
-nonempty) with 64-day request pages and an eight-day staging window through
+`daily_backfill_large_resume`) settles a 704-day campaign by default (every
+97th day nonempty) with 64-day request pages and an eight-day staging window through
 the public `flow backfill` commands. Every command is a fresh process; the
 journey resumes from the inspected durable position at each page boundary
 and fault. It loses the operator with SIGKILL at each crash point:
@@ -269,13 +269,22 @@ and fault. It loses the operator with SIGKILL at each crash point:
 | After committing a page, stage or apply | An `LD_PRELOAD` shim sends SIGKILL to `flow-local` at its first write to standard output, which follows the commit | The work is retained (exactly one page for `queue`); the resumed command replays it |
 | Operator restart mid-campaign | Re-provision the same profile | The original registration reply, with no change |
 
+The faults sit on fixed days: queue before (192) and after (448), stage after
+(291) and before (485), apply after (388) and before (582), and the full
+window at day 320. The re-provision happens at half the campaign. A run
+fails unless every fault day below its length fired, in order, and left its
+crash record, and unless the interleaved captures fired at days 0 and 512.
+704 days is the shortest campaign that reaches every point; `--days` refuses
+fewer days unless `RF_E_SMALL=1` is set, and refuses a length whose half
+falls on a fault day.
+
 Before and after each crash, the immutable request intents (position, key and
 payload), page evaluations, accepted stage rows and apply bindings must be an
 exact prefix of the later ones: the expansion is never regenerated and no
 historical member is deleted. Provision creates no intent or evaluation.
 Accepted intents never exceed the settled prefix plus the staging window and
-one page, and equal 64 times the accepted pages. At the end there are 4,096
-intents in 64 pages and an accepted stage for every day. Paged inspection
+one page, and equal 64 times the accepted pages. At the end there is one
+intent per day in 64-day pages and an accepted stage for every day. Paged inspection
 lists every member; sampled stage and apply receipts replay unchanged with the
 member's original stage commit, and the destination has one operation per
 nonempty day.
@@ -287,9 +296,12 @@ acceptance without waiting and without changing the campaign.
 
 ```sh
 TMPDIR=/tmp/opencode python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --out result.json
+# The scale tier's run (selector daily_backfill_large_resume_4096):
+TMPDIR=/tmp/opencode python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --days 4096
 ```
 
-The run takes about 25 minutes, almost all in two process starts per day. This
+The 704-day run takes about 3.5 minutes and the 4,096-day run about 25
+minutes, almost all in two process starts per day. This
 is one local SQLite workspace on one host. Fairness is shown as
 non-starvation of independent work while the backfill is at its admission
 bound, not as a measured share. The `--stage-restart` mode of
