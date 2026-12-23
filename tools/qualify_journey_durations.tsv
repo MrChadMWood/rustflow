@@ -2,8 +2,8 @@ journey	elapsed_s
 plan_100k_tasks	8893.000
 daily_backfill_large_resume_4096	1418.449
 tools-tests-discovery	1191.409
-tools-tests	694.000
 backend_parity	579.974
+tools-tests	536.591
 ordinary_artifact_input_materialization	262.247
 postgres-ordinary_subset_materialization	250.012
 daily_backfill_large_resume	237.000
