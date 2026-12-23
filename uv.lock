@@ -2399,6 +2399,9 @@ quality = [
     { name = "ruff" },
     { name = "typing-extensions" },
 ]
+tests = [
+    { name = "jsonschema" },
+]
 
 [package.metadata]
 
@@ -2412,6 +2415,7 @@ quality = [
     { name = "ruff", specifier = "==0.14.0" },
     { name = "typing-extensions", specifier = "==4.16.0" },
 ]
+tests = [{ name = "jsonschema", specifier = "==4.26.0" }]
 
 [[package]]
 name = "secretstorage"

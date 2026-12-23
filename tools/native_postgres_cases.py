@@ -42,6 +42,8 @@ class Case:
     harness: str = ""
     features: str = ""
     source: str = ""
+    # The gate tier (see tools/qualify_local_preview.py): "blocking" or "scale".
+    tier: str = "blocking"
 
 
 def case(target, test, db=None, *, key="", **options):
@@ -49,8 +51,9 @@ def case(target, test, db=None, *, key="", **options):
     return Case(target, test, ((key, db or f"t_{leaf}"[:63]),) if db is not False else (), **options)
 
 
-def keyed(target, test, continues=False, **keys):
-    return Case(target, test, tuple((key, db) for key, db in keys.items()), continues=continues)
+def keyed(target, test, continues=False, tier="blocking", **keys):
+    return Case(target, test, tuple((key, db) for key, db in keys.items()), continues=continues,
+                tier=tier)
 
 
 LOCAL = "local_preview_postgres"
@@ -85,8 +88,12 @@ SOCKET = (
           PREVIEW_RUN_CANCEL="preview_run_cancel"),
     keyed(LOCAL, "local_preview_check_constraints_deparse_to_a_fixed_point",
           PREVIEW_DEPARSE="preview_deparse"),
+    # Paged readiness over at least four pages; the 10,000-task run of the
+    # same oracle is in the scale tier.
+    keyed(LOCAL, "local_preview_thousand_task_plan_pages_and_records_budgets",
+          PREVIEW_PAGES="preview_pages"),
     keyed(LOCAL, "local_preview_ten_thousand_task_plan_pages_and_records_budgets",
-          PREVIEW_SCALE="preview_scale"),
+          tier="scale", PREVIEW_SCALE="preview_scale"),
     keyed(LOCAL, "owned_exchange_round_trips_and_format_reverification",
           EXCHANGE="preview_exchange"),
     keyed(LOCAL, "preview_once_scopes_hold_on_loss_without_repeat", PREVIEW_ONCE="preview_once"),

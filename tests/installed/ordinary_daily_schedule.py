@@ -1,4 +1,9 @@
-"""Exercise the installed civil schedules, backfill and daily capture."""
+"""Exercise the installed civil schedules, backfill and daily capture.
+
+Each prefix selector must run every case it names, including the daily
+catch-up, weekly, monthly and hourly cases the gate no longer runs again
+as separate installed-timer checks.
+"""
 
 import argparse
 import os
@@ -27,6 +32,7 @@ def main():
             (
                 "wheel_installed_ordinary_daily",
                 (
+                    "wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds",
                     "wheel_installed_ordinary_daily_evaluation_only_replays_and_launches",
                     "wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold",
                     "wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members",
@@ -34,6 +40,9 @@ def main():
                     "wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch",
                     "wheel_installed_ordinary_daily_backfill_cancel_competes_with_launch",
                     "wheel_installed_ordinary_daily_backfill_cancel_rolls_back_conflicts_and_replays",
+                    "wheel_installed_ordinary_daily_pending_recovers_selectors_after_reply_loss",
+                    "wheel_installed_ordinary_daily_skip_competes_with_admission",
+                    "wheel_installed_ordinary_daily_skip_preserves_original_and_drains",
                 ),
             ),
             (

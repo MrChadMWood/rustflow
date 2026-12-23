@@ -14,6 +14,8 @@ quality = [
     "ruff==0.14.0",
     "typing-extensions==4.16.0",
 ]
+# Third-party imports of the tools/tests developer suite.
+tests = ["jsonschema==4.26.0"]
 
 [tool.uv]
 package = false

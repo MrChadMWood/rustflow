@@ -3485,17 +3485,30 @@ fn checkpoint_reentry_holds_first_segment_and_last_epoch() {
     ));
 }
 
-/// A 10,000-task plan on PostgreSQL's old route: one whole-plan
-/// submission, paged readiness with at most one page per poll, a linear
-/// number of polls for a reverse-named chain, exact verification and
-/// source-free inspection, and recorded plan budgets.
+/// A 1,000-task plan on PostgreSQL's old route, which spreads across at
+/// least four readiness pages: one whole-plan submission, paged readiness
+/// with at most one page per poll, a linear number of polls for a
+/// reverse-named chain, exact verification and source-free inspection, and
+/// recorded plan budgets.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn local_preview_thousand_task_plan_pages_and_records_budgets() {
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_PAGES").expect("fresh fixture");
+    paged_plan_records_budgets(&url, 1_000);
+}
+
+/// The same oracle at 10,000 tasks. The scale tier of the local-preview
+/// gate runs it (`qualify_local_preview.py --tier scale`).
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
 fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_SCALE").expect("fresh fixture");
+    paged_plan_records_budgets(&url, 10_000);
+}
+
+fn paged_plan_records_budgets(url: &str, total: usize) {
     use flow_model::preview_submission::PreviewBudgets;
     use std::time::Instant;
-    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_SCALE").expect("fresh fixture");
-    let total = 10_000;
     // Root, fan, reverse-named chain behind the fan, joins at 64 upstreams.
     let chain = total / 5;
     let joins = 8;
@@ -3535,6 +3548,8 @@ fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
 
     let started = Instant::now();
     let (mut after, mut done, mut polls, mut ran) = (None::<InvocationId>, 0, 0, false);
+    // Pages the current sweep has left, and the most any sweep crossed.
+    let (mut sweep_pages, mut widest_sweep) = (0, 0);
     while done < total {
         let page = call(store.ready(after.as_ref(), READY_PAGE));
         polls += 1;
@@ -3547,12 +3562,18 @@ fn local_preview_ten_thousand_task_plan_pages_and_records_budgets() {
             continue;
         }
         after = page.next;
+        sweep_pages += 1;
         if after.is_none() {
             assert!(std::mem::take(&mut ran), "a sweep found no ready work");
+            widest_sweep = widest_sweep.max(std::mem::take(&mut sweep_pages));
         }
     }
     let run = started.elapsed();
     assert!(polls < 4 * total, "polls {polls} show a quadratic sweep");
+    assert!(
+        widest_sweep >= 4,
+        "no sweep crossed four readiness pages: {widest_sweep}"
+    );
     assert!(!call(store.local_preview_has_work()));
     call(store.verify_local_preview_plan(&submissions));
     let started = Instant::now();

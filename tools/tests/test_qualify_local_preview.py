@@ -93,7 +93,8 @@ class QualificationTests(unittest.TestCase):
             journeys, [spec for _, group in qualify._JOURNEY_GROUPS for spec in group],
         )
         # Every journey has a recorded duration for longest-first scheduling.
-        self.assertEqual(set(qualify.recorded_durations()), {spec.name for spec in journeys})
+        self.assertEqual(set(qualify.recorded_durations()),
+                         {spec.name for spec in (*journeys, *qualify.SOURCE)})
         self.assertNotIn("installed-supplements/", qualify.sys.stdout.getvalue())
         self.assertEqual(qualify.main(["--list", "--installed-supplements"]), 0)
         self.assertIn("installed-supplements/paired-exact-resume (3.14):",
@@ -261,9 +262,20 @@ class QualificationTests(unittest.TestCase):
             [call.args[1].name for call in check.call_args_list],
             [f"{lane.name}-{spec.name}" for spec in (
                 *qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE, *qualify.INSTALLED_HISTORY,
-                qualify.INSTALLED_MAPPED_SENSOR,
+                qualify.INSTALLED_MAPPED_SENSOR, *qualify.INSTALLED_FLOW_JOURNEYS,
             )],
         )
+        flows = len(qualify.INSTALLED_FLOW_JOURNEYS)
+        # Each flow journey runs its script with the lane interpreter on the
+        # wheel-installed flow executable, and nothing else.
+        for call, journey in zip(check.call_args_list[-flows:], qualify.INSTALLED_FLOW_JOURNEYS):
+            _, spec, env = call.args
+            self.assertEqual(env, {})
+            self.assertEqual(spec.args[:5], ("/mock/python3.13", "-E", "-s", "-B",
+                                             str(qualify.INSTALLED / journey.args[0])))
+            flow = Path(spec.args[5])
+            self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
+        check.call_args_list[-flows:] = []
         for call in check.call_args_list[:-1]:
             _, spec, env = call.args
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_HISTORY):
@@ -289,6 +301,85 @@ class QualificationTests(unittest.TestCase):
         venv = engine.parents[3]
         self.assertEqual(python.relative_to(venv), Path("bin/python"))
         self.assertEqual(engine.relative_to(venv), Path("site-packages/flow_sdk/_bin/flow-local"))
+
+    def test_tiers_keep_scale_runs_out_of_the_release_gate(self):
+        every = [*(spec for _, checks in qualify.NATIVE for spec in checks), *qualify.SOURCE,
+                 *(spec for _, checks in qualify.JOURNEYS for spec in checks)]
+        self.assertTrue({spec.tier for spec in every} <= {qualify.BLOCKING, qualify.SCALE})
+        scale = {spec.name for spec in every if spec.tier == qualify.SCALE}
+        self.assertEqual(scale, {
+            "plan_100k_tasks", "daily_backfill_large_resume_4096",
+            "local_preview_ten_thousand_task_plan_pages_and_records_budgets",
+        })
+        # Each scale run keeps a cheaper blocking proof of the same behaviour.
+        names = {spec.name for spec in every if spec.tier == qualify.BLOCKING}
+        self.assertTrue({"plan_limit_boundary", "daily_backfill_large_resume",
+                         "local_preview_thousand_task_plan_pages_and_records_budgets"} <= names)
+        self.assertEqual(qualify.tiers_of(SimpleNamespace()), {qualify.BLOCKING})
+        self.assertEqual(qualify.tiers_of(SimpleNamespace(tier="nightly")),
+                         {qualify.BLOCKING, qualify.SCALE})
+        self.gate.args.tier = qualify.SCALE
+        self.gate.args.local_hij_browser = Path("/mock/playwright")
+        gate = qualify.Gate(self.gate.args, self.root, {})
+        self.assertEqual(sorted(gate.lane_steps("3.13")), [
+            "python3.13/daily_backfill_large_resume_4096", "python3.13/plan_100k_tasks",
+        ])
+        with patch.object(gate, "command") as command:
+            gate.source_track()
+            gate.lane_tail("3.13", "/mock/python313")
+        command.assert_not_called()
+
+    def test_list_and_dry_run_select_one_tier_without_running(self):
+        for tier, present, absent in (
+            ("scale", "installed/plan_100k_tasks:", "installed/plan_limit_boundary:"),
+            ("blocking", "source/tools-tests:", "installed/plan_100k_tasks:"),
+        ):
+            with self.subTest(tier=tier), patch.object(subprocess, "run") as run:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(qualify.main(["--list", "--tier", tier]), 0)
+                self.assertIn(present, output.getvalue())
+                self.assertNotIn(absent, output.getvalue())
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(qualify.main(["--dry-run", "--tier", tier]), 0)
+                self.assertIn(f"dry run: tier {tier}", output.getvalue())
+                run.assert_not_called()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            qualify.main(["--list"])
+        self.assertIn("installed/plan_100k_tasks: many_runs.py --tasks 100000 tier=scale",
+                      output.getvalue())
+
+    def test_source_track_provisions_tools_then_runs_each_check_in_private_scratch(self):
+        self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
+        seen = []
+
+        def check(phase, spec, env):
+            seen.append((phase, spec.args, env))
+
+        with (
+            patch.object(self.gate, "command") as command,
+            patch.object(self.gate, "check", side_effect=check),
+        ):
+            self.gate.source_track()
+        sync = command.call_args_list[0]
+        self.assertEqual(sync.args[0][:5], ("uv", "sync", "--locked", "--offline",
+                                            "--no-python-downloads"))
+        self.assertIn("/mock/python313", sync.args[0])
+        tools = Path(sync.kwargs["extra"]["UV_PROJECT_ENVIRONMENT"])
+        self.assertTrue(tools.is_relative_to(self.root))
+        self.assertEqual({phase for phase, *_ in seen}, {"source"})
+        self.assertEqual(len(seen), len(qualify.SOURCE))
+        for _, argv, env in seen:
+            self.assertNotIn(qualify.TOOLS_PYTHON, argv)
+            self.assertNotIn(qualify.DOCS_OUTPUT, argv)
+            # python3.14 resolves to the gate's interpreter, first on PATH.
+            self.assertTrue(env["PATH"].split(":")[0].startswith(str(self.root)))
+            self.assertTrue(Path(env["RUSTFLOW_DOCS_OUTPUT_ROOT"]).is_relative_to(self.root))
+        self.assertIn(str(tools / "bin/python"), [arg for _, argv, _ in seen for arg in argv])
+        self.assertEqual(self.gate.outcomes.failed, [])
+        self.assertFalse([path for path in self.root.iterdir() if path.name.startswith("rf-source-")])
 
     def test_postgres_scalar_renewal_has_one_serial_journey_with_fixture_image(self):
         spec = qualify.journey("postgres_preview", "--renewal", name="postgres-scalar-renewal")
@@ -560,7 +651,8 @@ class QualificationTests(unittest.TestCase):
                 qualify.clean_cut(self.cut)
 
     def test_failed_journey_never_stops_the_lane_and_every_failure_is_recorded(self):
-        specs = [spec for _, cases in qualify.JOURNEYS for spec in cases]
+        specs = [spec for _, cases in qualify.JOURNEYS for spec in cases
+                 if spec.tier == qualify.BLOCKING]
         first = qualify.longest_first(specs, qualify.recorded_durations())[0]
         ran = []
 
@@ -591,7 +683,9 @@ class QualificationTests(unittest.TestCase):
         order = qualify.longest_first(
             [spec for _, cases in qualify.JOURNEYS for spec in cases], recorded,
         )
-        self.assertEqual(order[0].name, max(recorded, key=recorded.get))
+        journeys = {spec.name for spec in order}
+        self.assertEqual(order[0].name,
+                         max((name for name in recorded if name in journeys), key=recorded.get))
         self.assertEqual([recorded[spec.name] for spec in order],
                          sorted((recorded[spec.name] for spec in order), reverse=True))
         for jobs in (1, 2, 4):
@@ -677,6 +771,7 @@ class QualificationTests(unittest.TestCase):
 
                 with (
                     patch.object(qualify, "NATIVE", ()),
+                    patch.object(qualify, "SOURCE", ()),
                     patch.object(qualify, "clean_cut"),
                     patch.object(qualify, "workspace_summary"),
                     patch.object(self.gate, "build_wheels"),
@@ -703,6 +798,7 @@ class QualificationTests(unittest.TestCase):
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         with (
             patch.object(qualify, "NATIVE", ()),
+            patch.object(qualify, "SOURCE", ()),
             patch.object(qualify, "clean_cut"),
             patch.object(qualify, "workspace_summary"),
             patch.object(self.gate, "build_wheels", side_effect=subprocess.CalledProcessError(101, "cargo")),

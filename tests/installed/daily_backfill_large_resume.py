@@ -3,8 +3,9 @@
 Maintained selector: ``daily_backfill_large_resume``. See
 docs/development/scopes/store.md#large-campaign-resume-r32-e.
 
-An installed SQLite UTC daily campaign over thousands of days (4,096 by
-default) runs through the public ``flow backfill`` commands. Registration
+An installed SQLite UTC daily campaign over hundreds or thousands of days
+(704 by default, eleven request pages; the scale tier runs 4,096) runs through
+the public ``flow backfill`` commands. Registration
 creates no per-day rows; request pages are accepted lazily, at most one page
 beyond the bounded staging window. Every command is a fresh process that
 resumes from the durable position alone.
@@ -31,6 +32,11 @@ receipt after the campaign settles.
 Independent work in the same native store keeps progressing: an unrelated
 source capture commits every 512 days and while the campaign's staging window
 is full and its next day waits, without changing the campaign.
+
+The fault days are fixed (192, 291, 320, 388, 448, 485 and 582) and the
+re-provision falls on the middle day, so any campaign of at least 704 days
+reaches every fault and the day-512 capture; the journey asserts that each of
+them fired.
 """
 
 import argparse
@@ -52,6 +58,30 @@ FIRST = 20_000
 PAGE = 64
 WINDOW = 8
 SPACING = 97  # every 97th day is nonempty
+# Day index -> fault injected before settling that day. The middle day of the
+# campaign is re-provisioned as well (see faults()).
+FAULTS = {
+    PAGE * 3: "queue-before",
+    PAGE * 7: "queue-after",
+    SPACING * 3: "stage-after",
+    SPACING * 4: "apply-after",
+    SPACING * 5: "stage-before",
+    SPACING * 6: "apply-before",
+    PAGE * 5: "saturate",
+}
+FAULTS_DAY = {fault: day for day, fault in FAULTS.items()}
+CAPTURE_EVERY = 512
+# The smallest campaign that reaches every fault day and the first interleaved
+# capture after day 0, with the re-provision on a day of its own.
+MIN_DAYS = 704
+
+
+def faults(days):
+    """Every injected fault of a campaign of ``days`` days, by day index."""
+    middle = days // 2
+    if middle in FAULTS:
+        raise ValueError(f"the re-provision day {middle} collides with a fault")
+    return {day: fault for day, fault in {**FAULTS, middle: "reprovision"}.items() if day < days}
 KILL_SHIM = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -100,6 +130,7 @@ class Campaign:
         self.destination = root / "target.sqlite"
         self.crashes = []
         self.captures = []
+        self.fired = []  # (day index, fault) in the order they were injected
         shim = root / "kill-on-reply.so"
         source = root / "kill-on-reply.c"
         source.write_text(KILL_SHIM)
@@ -254,20 +285,12 @@ class Campaign:
         started = monotonic()
         self.provision()
         receipts = {}
-        faults = {
-            # day index -> fault injected before settling that day
-            PAGE * 3: "queue-before",
-            PAGE * 7: "queue-after",
-            SPACING * 3: "stage-after",
-            SPACING * 4: "apply-after",
-            SPACING * 5: "stage-before",
-            SPACING * 6: "apply-before",
-            self.days // 2: "reprovision",
-            PAGE * 5: "saturate",
-        }
+        planned = faults(self.days)
         index, queued = 0, 0
         while index < self.days:
-            fault = faults.get(index)
+            fault = planned.get(index)
+            if fault:
+                self.fired.append((index, fault))
             if fault or queued == index:
                 # The operator resumes from the durable position alone.
                 position = self.position()
@@ -305,7 +328,7 @@ class Campaign:
                 require(self.call("stage", index + WINDOW) == {"status": "waiting"},
                         "the staging window did not bound campaign admission")
                 self.independent(f"campaign window full at day {index}")
-            if index % 512 == 0:
+            if index % CAPTURE_EVERY == 0:
                 self.independent(f"interleaved at day {index}")
             if fault in ("apply-after", "apply-before"):
                 stage = self.call("stage", index)
@@ -314,9 +337,29 @@ class Campaign:
                 else:
                     self.lost_waiting("apply", index, label=f"apply day {index}")
             stage, applied = self.settle(index)
-            if index in self.nonempty or index % 512 == 0:
+            if index in self.nonempty or index % CAPTURE_EVERY == 0:
                 receipts[index] = (stage, applied)
             index += 1
+        # Every planned fault fired once, in day order, and left its record.
+        require(self.fired == sorted(planned.items()),
+                f"faults fired {self.fired}, planned {sorted(planned.items())}")
+        recorded = [crash["label"] for crash in self.crashes]
+        for day, fault in planned.items():
+            label = {
+                "queue-before": f"queue page at day {day}", "queue-after": f"queue page at day {day}",
+                "stage-after": f"stage day {day}", "stage-before": f"stage day {day}",
+                "apply-after": f"apply day {day}", "apply-before": f"apply day {day}",
+                "reprovision": f"re-provision at day {day}",
+            }.get(fault)
+            if label:
+                require(label in recorded, f"fault {fault} at day {day} left no crash record")
+        captured = [capture["label"] for capture in self.captures]
+        expected = [f"interleaved at day {day}" for day in range(0, self.days, CAPTURE_EVERY)]
+        require([label for label in captured if label.startswith("interleaved")] == expected,
+                f"interleaved captures {captured}")
+        if "saturate" in planned.values():
+            require(f"campaign window full at day {FAULTS_DAY['saturate']}" in captured,
+                    f"no capture while the staging window was full: {captured}")
         final = self.retained()
         require(len(final["intents"]) == self.days and final["settled"] == self.days
                 and len(final["evaluations"]) == -(-self.days // PAGE),
@@ -353,10 +396,16 @@ class Campaign:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("--days", type=int, default=4096, help="campaign size (at least 2,048)")
+    parser.add_argument("--days", type=int, default=MIN_DAYS,
+                        help=f"campaign size (default and minimum {MIN_DAYS}; the scale tier runs 4096)")
     parser.add_argument("--out", type=Path, help="file for the retained JSON result")
     args = parser.parse_args()
-    require(args.days >= 2048 or os.environ.get("RF_E_SMALL") == "1", "use a large campaign")
+    require(args.days >= MIN_DAYS or os.environ.get("RF_E_SMALL") == "1",
+            f"use a campaign of at least {MIN_DAYS} days, which reaches every fault day")
+    if args.days // 2 in FAULTS:
+        parser.error(f"--days {args.days} puts the re-provision on fault day {args.days // 2}")
+    if args.days >= MIN_DAYS:
+        require(set(faults(args.days)) == {*FAULTS, args.days // 2}, "a fault day lies beyond the campaign")
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-large-campaign-") as directory:
         root = Path(directory)

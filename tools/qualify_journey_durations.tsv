@@ -1,10 +1,11 @@
 journey	elapsed_s
 plan_100k_tasks	8893.000
-daily_backfill_large_resume	1418.449
+daily_backfill_large_resume_4096	1418.449
 backend_parity	579.974
 ordinary_artifact_input_materialization	262.247
 postgres-ordinary_subset_materialization	250.012
 ordinary_deferral	211.719
+daily_backfill_large_resume	209.200
 guide_examples	160.000
 postgres-ordinary_scalar_batch_materialization	153.225
 ordinary_daily_schedule	151.732
@@ -30,6 +31,7 @@ daily_backfill_stage_restart	66.502
 postgres-ordinary_completed_empty	65.867
 postgres-ordinary_gated_materialization	65.544
 load_failure_pending	64.725
+plan_limit_boundary	64.000
 postgres-scalar-renewal	62.871
 postgres-ordinary_multi_materialization	62.144
 postgres-ordinary_materialization_dag	61.806

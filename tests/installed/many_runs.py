@@ -4,7 +4,15 @@ Plain `flow run` submits a new run into the same deployment each time; the
 runs keep separate state, outputs and effects. Old command forms without
 `--run-id` refuse with ENGINE_RUN_REQUIRED once the choice is ambiguous, and
 name the run explicitly with it. `--tasks N` instead runs one plan of N
-independent tasks at the default limits and prints the elapsed time.
+independent tasks at the default limits and prints the elapsed time; at
+100,000 tasks that is the scale tier's endurance run.
+
+`--limit-boundary` proves the plan-size limit cheaply on SQLite: a plan of
+exactly the default limit (100,000 tasks) is admitted without dispatch
+(`--slots 0`), read back with `inspect` and settled with `cancel --run-id`;
+one more task is refused with `PLAN_TOO_LARGE` before anything is written;
+and 600 tasks (more than two 256-candidate readiness pages) drain through four
+workers to their exact values.
 """
 
 import argparse
@@ -54,6 +62,16 @@ WIDE = '''from flow_sdk.local import task
 
 {tasks}
 '''
+# The default plan limit, which is also the hard ceiling (docs/runbooks/local-limits.md).
+PLAN_LIMIT = 100_000
+# More than two readiness pages of at most 256 candidates each.
+PAGED_TASKS = 600
+
+
+def wide(count):
+    """N independent tasks; task i returns i % 7."""
+    body = "\n".join(f"@task\ndef t{index:06d}():\n    return {index % 7}\n" for index in range(count))
+    return WIDE.format(tasks=body)
 
 
 class Case:
@@ -165,17 +183,70 @@ def check_many(journey, postgres):
     require(len(listing["runs"]) == 5, "five runs share the deployment")
 
 
-def check_wide(journey, postgres, count):
-    case = Case(journey, "wide_plan", postgres)
-    body = "\n".join(f"@task\ndef t{index:06d}():\n    return {index % 7}\n" for index in range(count))
-    (case.dir / "dag.py").write_text(WIDE.format(tasks=body))
+def check_wide(journey, postgres, count, name="wide_plan"):
+    case = Case(journey, name, postgres)
+    (case.dir / "dag.py").write_text(wide(count))
     started = time.monotonic()
     report = case.report(f"run {count} tasks", "run", "dag.py", "--workers", "4", timeout=36000)
     elapsed = time.monotonic() - started
     require(report["state"] == "succeeded" and report["task_count"] == count
             and report["counts"] == {"succeeded": count}, f"wide plan: {report['counts']}")
-    require(report["tasks"][f"t{count - 1:06d}"]["value"] == (count - 1) % 7, "wide plan value")
+    values = {task: row.get("value") for task, row in report["tasks"].items()}
+    require(values == {f"t{index:06d}": index % 7 for index in range(count)},
+            "wide plan: a task value is missing or wrong")
     print(f"wide plan: tasks={count} slots=4 elapsed_seconds={elapsed:.1f}")
+
+
+def check_limit_boundary(journey):
+    """Admit, read and settle a plan at the default limit; refuse one more task."""
+    case = Case(journey, "limit_boundary", False)
+    (case.dir / "dag.py").write_text(wide(PLAN_LIMIT))
+    submitted = case.report(f"submit {PLAN_LIMIT} tasks", "run", "dag.py", "--slots", "0",
+                            timeout=None)
+    run = submitted["run"]
+    require(submitted["state"] == "active" and submitted["task_count"] == PLAN_LIMIT
+            and submitted["counts"] == {"ready": PLAN_LIMIT} and len(submitted["tasks"]) == PLAN_LIMIT,
+            f"a plan at the limit must be admitted with every task ready: {submitted['counts']}")
+    inspected = case.report("inspect the run at the limit", "inspect", "--run-id", run, timeout=None)
+    require(inspected == submitted, "inspect differs from the submission report")
+
+    cancel = json.loads(case.flow("cancel the run at the limit", "cancel", "--run-id", run,
+                                  timeout=None))
+    outcomes = cancel.get("tasks", {})
+    require(cancel.get("run") == run and len(outcomes) == PLAN_LIMIT
+            and set(outcomes.values()) == {"cancelled_before_dispatch"},
+            f"run cancel must cancel every task before dispatch: {cancel.get('run')} "
+            f"{len(outcomes)} {set(outcomes.values())}")
+    cancelled = case.report("inspect the cancelled run", "inspect", "--run-id", run, timeout=None)
+    require(cancelled["state"] == "cancelled" and cancelled["task_count"] == PLAN_LIMIT
+            and sum(cancelled["counts"].values()) == PLAN_LIMIT
+            and set(cancelled["counts"]) == {"cancelled"},
+            f"cancelled run: {cancelled['state']} {cancelled['counts']}")
+    listing = case.report("runs list after cancel", "runs", "list")
+    require([row["run"] for row in listing["runs"]] == [run], f"runs list: {listing}")
+
+    # One more task than the limit is refused before any state is written:
+    # in the existing deployment, and in a fresh directory.
+    (case.dir / "over.py").write_text(wide(PLAN_LIMIT + 1))
+    refusal = f"PLAN_TOO_LARGE: the plan has more than {PLAN_LIMIT} tasks"
+    stdout = case.flow("refuse one task over the limit", "run", "over.py", "--slots", "0",
+                       code=2, error=refusal, timeout=None)
+    require(not stdout.strip(), f"a refused plan printed a report: {stdout[:200]}")
+    require(case.report("runs list after refusal", "runs", "list") == listing,
+            "the refused plan changed the deployment")
+    fresh = case.dir / "fresh"
+    fresh.mkdir()
+    (fresh / "over.py").write_text((case.dir / "over.py").read_text())
+    journey.command("refuse one task over the limit in a fresh directory",
+                    [journey.flow, "run", "over.py", "--slots", "0", "--db", str(fresh / "runs.sqlite")],
+                    cwd=fresh, env=case.env, code=2, error=refusal, timeout=None)
+    require(sorted(path.name for path in fresh.iterdir()) == ["over.py"],
+            f"the refused plan wrote state: {sorted(path.name for path in fresh.iterdir())}")
+
+    # Paged readiness: more than two pages drain through four workers exactly.
+    check_wide(journey, False, PAGED_TASKS, name="paged_drain")
+    print(f"limit boundary: admitted, inspected and cancelled {PLAN_LIMIT} tasks; refused "
+          f"{PLAN_LIMIT + 1}; drained {PAGED_TASKS} tasks with four workers")
 
 
 def main():
@@ -183,7 +254,10 @@ def main():
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     parser.add_argument("--postgres", action="store_true", help="use the socket-only PostgreSQL fixture")
     parser.add_argument("--image", default="postgres:16.4", help="cached image for the PostgreSQL fixture")
-    parser.add_argument("--tasks", type=int, help="run one plan of N independent tasks instead")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tasks", type=int, help="run one plan of N independent tasks instead")
+    mode.add_argument("--limit-boundary", action="store_true",
+                      help="prove the 100,000-task plan limit and paged readiness instead (SQLite)")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -192,6 +266,8 @@ def main():
         parser.error("provide an existing .whl file outside this checkout")
     if args.tasks is not None and not 1 <= args.tasks <= 100_000:
         parser.error("--tasks is 1 to 100000")
+    if args.limit_boundary and args.postgres:
+        parser.error("--limit-boundary runs on SQLite")
     backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-runs-") as temp:
@@ -205,7 +281,9 @@ def main():
             journey = Journey(root, docker)
             journey.install(wheel)
             with journey.server(args.image) if args.postgres else nullcontext():
-                if args.tasks is None:
+                if args.limit_boundary:
+                    check_limit_boundary(journey)
+                elif args.tasks is None:
                     check_many(journey, args.postgres)
                 else:
                     check_wide(journey, args.postgres, args.tasks)
