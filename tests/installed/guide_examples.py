@@ -336,9 +336,13 @@ def retry(root, env):
     # before then cannot have claimed it.
     def stopped(work):
         copy("retry", work, "dag.py")
+        # A reader's terminal delivers Ctrl-C to a runner with the default
+        # disposition; a launcher that runs this journey in the background
+        # (`cmd &` in a script) passes SIGINT on as ignored.
         run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work,
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               start_new_session=True)
+                               start_new_session=True,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         try:
             waiting = wait_for_row("the retry wait", work, env, "finish", "retry_wait")
             os.killpg(run.pid, signal.SIGINT)
