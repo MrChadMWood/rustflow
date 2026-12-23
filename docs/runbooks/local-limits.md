@@ -85,7 +85,10 @@ observes rejection at renewal or the native command rejects the late result.
 The request pipe and the reply from its first byte or EOF each have a
 five-second budget and unchanged frame limits. Waiting for the child, including
 import and codec hooks, is bounded separately by the task budget (default ten
-minutes). Runner-side input staging and output installation each have the
+minutes). Checkpoint deferral attempts use the same budgets. Before any
+state is written, the declaration check, including a checkpoint deferral
+plan's validation, only parses the source; its child has five seconds plus one
+second per 128 KiB of request. Runner-side input staging and output installation each have the
 staging budget (default 30 seconds). Renewal stops by the task budget plus four
 staging budgets from claim start (default twelve minutes), even if a staging
 syscall is stuck; the runner cannot interrupt an arbitrary blocked filesystem

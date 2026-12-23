@@ -16,10 +16,13 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 #[cfg(test)]
-use {flow_model::native_task::TaskCommands, flow_store::native_task::SqliteTaskStore};
+use {
+    flow_model::native_task::TaskCommands, flow_store::native_task::SqliteTaskStore,
+    std::time::Instant,
+};
 
 const MODULE: &str = "flow_sdk._local_deferral_worker";
 
@@ -94,7 +97,11 @@ pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     let frame = json!({
         "version": 1, "phase": "validate", "source": plan.source, "tasks": plan.tasks,
     });
-    let raw = send(python, &frame, || true).map_err(|_| Error::Contract)?;
+    // The validate phase only parses the source, like the ordinary pre-plan
+    // declaration check, so it has that check's whole-process bound.
+    let frame = serde_json::to_vec(&frame).map_err(|_| Error::Contract)?;
+    let live = super::static_check_live(frame.len());
+    let raw = send(python, &frame, live).map_err(|_| Error::Contract)?;
     if !matches!(
         serde_json::from_slice::<Object<ValidatedReply>>(&raw),
         Ok(Object(ValidatedReply {
@@ -107,23 +114,16 @@ pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-fn send(python: &Path, frame: &serde_json::Value, live: impl Fn() -> bool) -> Result<Vec<u8>> {
-    let until = Instant::now() + PIPE_LIMIT;
-    let frame = serde_json::to_vec(frame).map_err(|_| Error::Child)?;
+/// `live` bounds the whole child. The request pipe and the reply each keep
+/// their own pipe budget inside that bound.
+fn send(python: &Path, frame: &[u8], live: impl Fn() -> bool) -> Result<Vec<u8>> {
     let package = installed_package()?;
     let launch = package
         .as_deref()
         .map_or(Launch::Direct(python), |package| {
             Launch::AuthoredCheckpoint { python, package }
         });
-    exchange(
-        launch,
-        MODULE,
-        &frame,
-        vec![],
-        || Instant::now() < until && live(),
-        Some(PIPE_LIMIT),
-    )
+    exchange(launch, MODULE, frame, vec![], live, Some(PIPE_LIMIT))
 }
 
 #[cfg(test)]
@@ -227,6 +227,7 @@ pub(in super::super) fn execute(
     if let Phase::Continuation(bytes) = phase {
         frame["checkpoint_hex"] = json!(hex(bytes));
     }
+    let frame = serde_json::to_vec(&frame).map_err(|_| Error::Child)?;
     let raw = match timing {
         Preparation::Legacy(started) => {
             // Keep the authored exchange's absolute cutoff, including when
@@ -237,7 +238,10 @@ pub(in super::super) fn execute(
             };
             send(python, &frame, || deadline.live())
         }
-        Preparation::Renewing(watch) => send(python, &frame, || watch.check().is_ok()),
+        // The same task budget and renewed lease as an ordinary attempt.
+        Preparation::Renewing(watch) => {
+            super::within_task_budget(watch, |live| send(python, &frame, live))
+        }
     }?;
     let reply = if matches!(phase, Phase::First) {
         parse_checkpoint_reply(&raw)

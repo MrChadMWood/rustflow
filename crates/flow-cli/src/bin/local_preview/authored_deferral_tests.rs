@@ -251,3 +251,74 @@ fn authored_checkpoint_boundary_across_processes() {
     drop(store);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A stand-in interpreter: `send` launches it directly with `-I -m MODULE`.
+fn fake_python(name: &str, body: &str) -> PathBuf {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let path = env::temp_dir().join(format!(
+        "flow-authored-deferral-{name}-{}",
+        std::process::id()
+    ));
+    let mut script = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o700)
+        .open(&path)
+        .unwrap();
+    script
+        .write_all(format!("#!/bin/sh\n{body}").as_bytes())
+        .unwrap();
+    path
+}
+
+/// The claimed-attempt bound `execute` uses without a renewal watch.
+fn claimed() -> impl Fn() -> bool {
+    let deadline = Deadline {
+        local: Instant::now() + Duration::from_millis(u64::from(LEASE_MS)),
+        unix_ms: now_ms() + i64::from(LEASE_MS),
+    };
+    move || deadline.live()
+}
+
+const REPLY: &str = r#"{"version":1,"status":"succeeded","value":42}"#;
+
+#[test]
+fn checkpoint_child_slower_than_pipe_budget_succeeds_within_lease() {
+    // Import, compile and body together outlast one five-second pipe budget;
+    // both pipes still finish promptly, so the lease alone bounds the wait.
+    let python = fake_python(
+        "slow",
+        &format!("/bin/cat >/dev/null\n/bin/sleep 7\nprintf '%s' '{REPLY}'\n"),
+    );
+    let started = Instant::now();
+    let reply = send(&python, b"{}", claimed());
+    fs::remove_file(&python).unwrap();
+    assert_eq!(reply.unwrap(), REPLY.as_bytes());
+    assert!(started.elapsed() > PIPE_LIMIT);
+}
+
+#[test]
+fn stalled_reply_fails_within_its_pipe_budget() {
+    // The first reply byte starts the reply budget; the lease is far away.
+    let python = fake_python(
+        "stalled-reply",
+        "/bin/cat >/dev/null\nprintf '{'\nexec /bin/sleep 30\n",
+    );
+    let started = Instant::now();
+    let reply = send(&python, b"{}", claimed());
+    fs::remove_file(&python).unwrap();
+    assert!(matches!(reply, Err(Error::Child)));
+    assert!((PIPE_LIMIT..PIPE_LIMIT + Duration::from_secs(3)).contains(&started.elapsed()));
+}
+
+#[test]
+fn stalled_request_write_fails_within_its_pipe_budget() {
+    // A child that never reads cannot accept a frame larger than the pipe.
+    let python = fake_python("stalled-request", "exec /bin/sleep 30\n");
+    let frame = vec![b' '; 1 << 20];
+    let started = Instant::now();
+    let reply = send(&python, &frame, claimed());
+    fs::remove_file(&python).unwrap();
+    assert!(matches!(reply, Err(Error::Child)));
+    assert!((PIPE_LIMIT..PIPE_LIMIT + Duration::from_secs(3)).contains(&started.elapsed()));
+}

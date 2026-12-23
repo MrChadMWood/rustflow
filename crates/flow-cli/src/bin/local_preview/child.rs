@@ -266,17 +266,20 @@ pub(super) fn run_renewed(
     stages: Vec<OwnedFd>,
     lease: &super::lease::Watch,
 ) -> Result<AttemptReply> {
-    // The plan's task budget, separate from the renewed lease and exchange.
+    within_task_budget(lease, |live| {
+        run_with(launch, request, stages, live, Some(PIPE_LIMIT))
+    })
+}
+
+/// Bound one renewed child exchange by the plan's task budget, separate from
+/// the renewed lease and the per-pipe budget the exchange applies itself.
+pub(super) fn within_task_budget<T>(
+    lease: &super::lease::Watch,
+    exchange: impl FnOnce(&dyn Fn() -> bool) -> Result<T>,
+) -> Result<T> {
     let budget = Duration::from_millis(u64::from(lease.budgets().task_ms));
     let supervised_until = Instant::now() + budget;
-    let result = run_with(
-        launch,
-        request,
-        stages,
-        || Instant::now() < supervised_until && lease.check().is_ok(),
-        Some(PIPE_LIMIT),
-    );
-    match result {
+    match exchange(&|| Instant::now() < supervised_until && lease.check().is_ok()) {
         // The exchange ended because the task budget elapsed while the lease
         // was still held: the process group was killed by the exchange.
         Err(Error::Child) if Instant::now() >= supervised_until && lease.check().is_ok() => {
@@ -579,12 +582,19 @@ fn static_check_limit(bytes: usize) -> Duration {
     STATIC_CHECK_BASE + Duration::from_secs(bytes as u64 / STATIC_CHECK_BYTES_PER_SECOND)
 }
 
-fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
-    let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
+/// The pre-plan deadline of a static check of `bytes` request bytes. It
+/// bounds the whole checker process: no plan, lease or task budget exists yet.
+pub(super) fn static_check_live(bytes: usize) -> impl Fn() -> bool {
     let deadline = Deadline {
-        local: Instant::now() + static_check_limit(frame.len()),
+        local: Instant::now() + static_check_limit(bytes),
         unix_ms: i64::MAX,
     };
+    move || deadline.live()
+}
+
+fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
+    let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
+    let live = static_check_live(frame.len());
     // A run's declaration check carries the whole plan (its source and every
     // task declaration), so it is bounded by the run frame rather than by one
     // wire message: an engine plan may hold the full task ceiling.
@@ -594,7 +604,7 @@ fn static_reply(python: &Path, request: serde_json::Value) -> Result<Vec<u8>> {
         &frame,
         MAX_RUN_BYTES,
         Vec::new(),
-        || deadline.live(),
+        live,
         None,
         None,
     )
