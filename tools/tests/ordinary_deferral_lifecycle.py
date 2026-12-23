@@ -32,6 +32,9 @@ _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
 # whose step returned after the instant it had to precede starts again.
 _WAKE_MS = 6000
 _RETRY_MS = 4000
+# An ordinary attempt's worker exchange stops this long before an absolute
+# cutoff, to leave time for acceptance (`LEASE_MARGIN_MS` in the runner).
+_ACCEPTANCE_MARGIN_MS = 5000
 # Each attempt is a complete check; this only bounds a machine that never
 # reaches the window at all.
 _ATTEMPTS = 10
@@ -385,10 +388,13 @@ producers:
     def test_cutoff_preserves_ended_deferral_without_dispatch(self):
         # The cutoff falls after the wake: the first process reports and
         # stops while the continuation is still asleep, then nothing runs.
+        # Its ordinary siblings must finish before their exchanges stop
+        # short of the cutoff.
         cutoff = self.author(budget=2 * _WAKE_MS)
-        # Before the run records a wake, only the cutoff is known.
-        first = self.incomplete(local.run, self.source, self.db,
-                                before=lambda: self.wake_due() or cutoff)
+        first = self.incomplete(
+            local.run, self.source, self.db,
+            before=lambda: min(filter(None, (self.wake_due(), cutoff - _ACCEPTANCE_MARGIN_MS))),
+        )
         self.assertEqual(first["poll"]["status"], "deferred")
         wait_for(cutoff)
         expired = {"status": "deadline_expired", "deadline_at_ms": cutoff}
