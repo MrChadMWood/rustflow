@@ -22,7 +22,7 @@ class TaskGroups(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         TrustedBuilderFixture.setUpClass.__func__(cls)
-        result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+        result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.release_flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'release/flow'
 

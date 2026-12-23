@@ -39,9 +39,6 @@ def build_current_example(root: Path, package: str, name: str, *, release: bool 
 def _build_executable(root: Path, package: str, kind: str, name: str,
                       *, release: bool = False) -> Path:
     env = dict(os.environ)
-    local_home = root / '.cargo-home'
-    if local_home.is_dir():
-        env.setdefault('CARGO_HOME', str(local_home))
     args = ['cargo', 'build', '--locked', '--offline', '-p', package,
             f'--{kind}', name, '--message-format=json-render-diagnostics']
     if release:

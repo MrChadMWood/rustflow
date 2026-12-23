@@ -24,7 +24,7 @@ class ConfigCli(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         build=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=dict(os.environ),capture_output=True,text=True)
         if build.returncode:raise AssertionError(build.stderr)
         cls.flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
 

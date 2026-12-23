@@ -54,6 +54,6 @@ class YamlRangeAttestation(unittest.TestCase):
         foreign=self.copy/'foreign';foreign.mkdir();(foreign/'Cargo.toml').write_text('[package]\nname="foreign-hidden"\nversion="0.0.0"\nedition="2024"\n[lib]\npath="lib.rs"\n')
         (foreign/'lib.rs').write_text('pub fn hidden() {}\n')
         manifest=self.copy/'Cargo.toml';manifest.write_text(manifest.read_text().replace('[dependencies]','[dependencies]\nforeign-hidden = { path = "foreign" }',1))
-        result=subprocess.run(['cargo','generate-lockfile','--offline','--manifest-path',str(manifest)],env=dict(os.environ,CARGO_HOME=str(self.gate.ROOT/'.cargo-home')),capture_output=True,text=True,timeout=30)
+        result=subprocess.run(['cargo','generate-lockfile','--offline','--manifest-path',str(manifest)],env=dict(os.environ),capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('CORRECTED_DEPENDENCY_GRAPH_CHANGED',self.gate.graph_errors(self.copy))

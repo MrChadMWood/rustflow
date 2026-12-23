@@ -27,7 +27,7 @@ class AliasDeclaration(unittest.TestCase):
                 "alias_prefix",
             ],
             cwd=root,
-            env=dict(os.environ, CARGO_HOME=str(root / ".cargo-home")),
+            env=dict(os.environ),
             capture_output=True,
             text=True,
             timeout=120,

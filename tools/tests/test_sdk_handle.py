@@ -25,7 +25,7 @@ class SdkHandle(unittest.TestCase):
             cls.sender = Path(os.environ['RUSTFLOW_SDK_SENDER']).resolve(strict=True)
         else:
             result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle','-p','flow-cli','--bin','flow'],
-                cwd=ROOT, env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+                cwd=ROOT, env=dict(os.environ),capture_output=True,text=True)
             if result.returncode: raise AssertionError(result.stderr)
             cls.sender = ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/sdk_bundle'
         cls.receiver = (ROOT/'python/rustflow_worker/sdk_handle.py').read_text()

@@ -144,6 +144,9 @@ def run_tests(directory: Path) -> int:
 def tool_import_paths(root: Path):
     paths = sys.path.copy()
     sys.path[:0] = [str(root / subdir) for subdir in ('.', 'tools/tests', 'tests/fake_service', 'python')]
+    # Developer tests keep their scratch and evidence under the gitignored
+    # target/ directory, which does not exist when CARGO_TARGET_DIR is elsewhere.
+    (root / 'target').mkdir(exist_ok=True)
     try:
         yield
     finally:

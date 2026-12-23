@@ -30,7 +30,7 @@ class SourceFinalization(unittest.TestCase):
             built = subprocess.run(
                 ["cargo", "build", "--locked", "--offline", "-p", package, *target],
                 cwd=ROOT,
-                env=dict(os.environ, CARGO_HOME=str(ROOT / ".cargo-home")),
+                env=dict(os.environ),
                 capture_output=True,
                 text=True,
                 timeout=120,

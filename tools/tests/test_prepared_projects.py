@@ -144,7 +144,7 @@ class PreparedProjects(unittest.TestCase):
                 "gated_command",
             ],
             cwd=root,
-            env=dict(os.environ, CARGO_HOME=str(root / ".cargo-home")),
+            env=dict(os.environ),
             capture_output=True,
             text=True,
         )

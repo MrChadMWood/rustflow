@@ -20,8 +20,6 @@ class EvidenceChecker(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         environment = dict(os.environ)
-        if (ROOT/'.cargo-home').is_dir():
-            environment.setdefault('CARGO_HOME', str(ROOT/'.cargo-home'))
         build=subprocess.run(['cargo','build','--locked','--offline','-p','xtask'],cwd=ROOT,
             env=environment,capture_output=True,text=True)
         if build.returncode: raise AssertionError(build.stderr)

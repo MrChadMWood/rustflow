@@ -13,7 +13,7 @@ class NativeHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli'],
-                                cwd=ROOT, env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')),
+                                cwd=ROOT, env=dict(os.environ),
                                 capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)

@@ -66,7 +66,6 @@ class SelectedProviderDependencies(unittest.TestCase):
         build = root / "build"
         environment = dict(
             os.environ,
-            CARGO_HOME=str(ROOT / ".cargo-home"),
             CARGO_TARGET_DIR=str(build),
             CARGO_INCREMENTAL="1",
         )

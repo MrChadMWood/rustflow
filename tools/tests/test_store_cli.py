@@ -20,12 +20,12 @@ class NativeStore(unittest.TestCase):
     def setUpClass(cls):
         cls.observations = []
         result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli'], cwd=ROOT,
-            env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')), capture_output=True, text=True)
+            env=dict(os.environ), capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.binary = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/flow'
         result = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-store', '--example', 'qualification'], cwd=ROOT,
-            env=dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home')), capture_output=True, text=True)
+            env=dict(os.environ), capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.probe = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'debug/examples/qualification'
@@ -296,7 +296,7 @@ class NativeStore(unittest.TestCase):
 
     def test_actual_unreviewed_linked_sqlite_rejects_before_workspace_creation(self):
         target = ROOT / 'target/unverified-sqlite'
-        env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'CARGO_HOME': str(ROOT / '.cargo-home'),
+        env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'CARGO_HOME': os.environ.get('CARGO_HOME', str(Path(os.environ['HOME']) / '.cargo')),
                'CARGO_TARGET_DIR': str(target), 'TMPDIR': str(ROOT / 'target'), 'LIBSQLITE3_SYS_USE_PKG_CONFIG': '1'}
         build = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli', '-p', 'flow-store', '--bins', '--examples'], cwd=ROOT,
                                env=env, capture_output=True, text=True, timeout=120)

@@ -19,7 +19,7 @@ class ExecutionPolicy(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         build=subprocess.run(['cargo','build','--locked','--offline','-p','flow-store','--example','execution_policy',
-            '-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            '-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if build.returncode: raise AssertionError('Execution policy fixture must build: '+build.stderr)
         target=ROOT/os.environ.get('CARGO_TARGET_DIR','target')
         cls.driver=target/'debug/examples/execution_policy'; cls.flow=target/'debug/flow'
