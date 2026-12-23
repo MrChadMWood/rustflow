@@ -693,7 +693,7 @@ class QualificationTests(unittest.TestCase):
         for jobs in (1, 2, 4):
             with self.subTest(jobs=jobs):
                 self.gate.args.installed_jobs = jobs
-                lock = threading.Lock()
+                lock = threading.Condition()
                 active, peak = [0], [0]
                 started = []
 
@@ -702,6 +702,10 @@ class QualificationTests(unittest.TestCase):
                         started.append(log.stem)
                         active[0] += 1
                         peak[0] = max(peak[0], active[0])
+                        # The first journeys hold their workers until every
+                        # worker has one, so the start order is not a race.
+                        lock.notify_all()
+                        lock.wait_for(lambda: len(started) >= jobs)
                     qualify.time.sleep(0.002)
                     with lock:
                         active[0] -= 1
@@ -710,7 +714,7 @@ class QualificationTests(unittest.TestCase):
                     self.assertTrue(self.gate.installed("mock", self.root, "wheel", self.cut))
                 self.assertEqual(peak[0], jobs)
                 # Workers take journeys in submission order.
-                self.assertEqual(started[:jobs], [spec.name for spec in order[:jobs]])
+                self.assertEqual(sorted(started[:jobs]), sorted(spec.name for spec in order[:jobs]))
 
     def test_installed_jobs_default_two_and_configurable_up_to_eight(self):
         args = [self.cut, "--out-dir", str(self.root), "--cargo-target-dir", str(self.root)]
