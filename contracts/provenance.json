@@ -18,7 +18,7 @@
   },
   "schemas/records.schema.json": {
     "source": "docs/baseline/schemas/records.schema.json",
-    "sha256": "4c73c688514acebd1c20bfeabaadb30644b890da7efec398a8beca86b4c175f7",
+    "sha256": "cec36000028d722b61b5b1ceb72cad1108e5d8d1ab64e80f5b1060f6d38e5ba5",
     "asset_records_adaptation_version": 2,
     "all_done_min_one_success_adaptation_version": 1,
     "one_failed_adaptation_version": 1,
@@ -51,9 +51,9 @@
       "docs/formats/monthly-calendar-windows.md"
     ],
     "adaptation_inputs": {
-      "docs/formats/monthly-calendar-windows.md": "43d8ad901aeecdf2d7221b52c9101c2aade43f38b21651aa2cdfeb5c59f683c9",
+      "docs/formats/monthly-calendar-windows.md": "505883f60401c6ea80c4ad48e58e277481880e24089733d2f10eaca0209f3943",
       "docs/decisions/RF-SDK-FIRST-002/BLUEPRINT_SCHEMA_LINEAGE.md": "0f3f4a1d5c32796a68f2104daf3c72450bf2737cde76213fa7737b195ed9ac1e",
-      "docs/formats/blueprints.md": "bb6beb83f365c7851ce23b7e472571d8f36bfc2b60a97608a587f54974ef654b",
+      "docs/formats/blueprints.md": "da15cc7d020b8aec6d093dfab664c9d9c89472efbef759284cf33c77fbceda14",
       "schemas/blueprint-provenance-defs.json": "6237481a0cbc48832460b9306539789f2adaf9afd90da129aa7f63322aeede85",
       "docs/formats/expansion-cohort-contract-model-v3.md": "d1a45d89bc828e84096af0ef226c68c6d720e5063b639a8025c944d785a27428",
       "docs/formats/declared-expansion-generations-model-v2.md": "f2741c6a23961c4c1506c1d05595cd9aecdc8206c9c7128e75c8d1e9e57a193d",

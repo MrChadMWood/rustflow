@@ -17,7 +17,7 @@ PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 class FrontendCli(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.binary=build_current_cli(ROOT);cls.observations=[]
+        cls.binary=build_current_cli(ROOT,release=True);cls.observations=[]
 
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix='frontend-cli-');self.addCleanup(temporary.cleanup)
@@ -228,7 +228,8 @@ class FrontendCli(unittest.TestCase):
 
     def test_unavailable_inherited_memory_cap_is_refused(self):
         # The parent CLI must start before it can reject the helper's cap.
-        # A much lower inherited limit can stop a debug ELF in the loader.
+        # A much lower inherited limit can stop the ELF in the loader; the
+        # optimized build loads below this cap, an unoptimized one does not.
         required=int(json.loads(PROFILE.read_text())['limits']['parser_memory_bytes'])
         cap=required-os.sysconf('SC_PAGE_SIZE')
         def lower():resource.setrlimit(resource.RLIMIT_AS,(cap,cap))

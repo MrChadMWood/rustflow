@@ -10,10 +10,17 @@ import unittest
 import test_declared_expansion as declared
 import test_collection_data as collection
 from store_fixtures import database
+from current_cli import build_current_example
 
 ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT/os.environ.get('CARGO_TARGET_DIR', 'target')
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
+
+
+def setUpModule():
+    # The examples the cases invoke by path.
+    build_current_example(ROOT, 'flow-store', 'cohort_control_api')
+    build_current_example(ROOT, 'flow-runtime', 'cohort_control_declared')
 
 
 def encoded(v):return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
@@ -25,7 +32,7 @@ class NativeDeny(declared.DeclaredExpansion):
         super().setUp()
         self.calls=[]
         def preserve():
-            out=ROOT/'native-cases'/(self._testMethodName+'-'+self.root.name)
+            out=ROOT/'target'/'native-cases'/(self._testMethodName+'-'+self.root.name)
             out.parent.mkdir(exist_ok=True)
             shutil.copytree(self.root,out)
             (out/'calls.json').write_text(json.dumps(self.calls,indent=2)+'\n')

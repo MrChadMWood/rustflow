@@ -8,6 +8,7 @@ from collections.abc import Collection
 from fnmatch import fnmatchcase
 import importlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -109,8 +110,18 @@ class CaseResult(unittest.TextTestResult):
 
 def run_suite(suite: unittest.TestSuite, scope: str, *, selection=None, source_binding=None) -> int:
     selected = [test.id() for test in iter_tests(suite)]
-    with redirect_stdout(sys.stderr):
-        result = unittest.TextTestRunner(verbosity=2, resultclass=CaseResult).run(suite)
+    # Only the report goes to standard output: route descriptor 1 (child
+    # processes such as pip or a native CLI write there) to standard error.
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        with redirect_stdout(sys.stderr):
+            result = unittest.TextTestRunner(verbosity=2, resultclass=CaseResult).run(suite)
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
     outcomes = list(result.case_outcomes(selected))
     complete = (result.wasSuccessful() and result.testsRun > 0 and not result.skipped and
                 all(item['status'] == 'PASS' for item in outcomes))

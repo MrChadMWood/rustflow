@@ -30,7 +30,7 @@ class StaticPlanCLI(unittest.TestCase):
             redirect_stderr(StringIO()) as stderr,
         ):
             self.assertEqual(_local_cli.main(["plan", "my pipeline.py"]), 0)
-        plan.assert_called_once_with("my pipeline.py")
+        plan.assert_called_once_with("my pipeline.py", yaml=None, assets=None)
         native.assert_not_called()
         self.assertEqual(stderr.getvalue(), "")
         self.assertEqual(

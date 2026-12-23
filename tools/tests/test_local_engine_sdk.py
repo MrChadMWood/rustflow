@@ -1,7 +1,7 @@
 """The SDK and `flow` CLI surface of the execution engine (migration stage 2).
 
 Request building is checked without a native build. With
-``RUSTFLOW_LOCAL_ENGINE`` naming a built ``flow-local``, the engine verbs run
+a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), the engine verbs run
 for real on SQLite: submit (``slots=0``), many runs per deployment, list,
 inspect, explain, cancel, the optional-input rule (D6), dispatch by legacy
 facet, and the refusal of execution while the worker loop is not linked.
@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from flow_sdk import _local_cli, local
 from local_plan_check import admit_checks
+from local_plan_check import use_engine
 
 _DAG = """\
 from flow_sdk.local import task
@@ -140,10 +141,9 @@ class EngineRequests(unittest.TestCase):
         native.assert_not_called()
 
 
-@unittest.skipUnless(os.environ.get("RUSTFLOW_LOCAL_ENGINE"), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class EngineVerbs(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(local, "_NATIVE", Path(os.environ["RUSTFLOW_LOCAL_ENGINE"])))
+        use_engine(self)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.directory / "dag.py"
         self.source.write_text(_DAG, encoding="utf-8")

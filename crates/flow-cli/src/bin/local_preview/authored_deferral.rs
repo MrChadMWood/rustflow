@@ -23,31 +23,55 @@ use {flow_model::native_task::TaskCommands, flow_store::native_task::SqliteTaskS
 
 const MODULE: &str = "flow_sdk._local_deferral_worker";
 
-macro_rules! sdk_source {
-    ($name:literal) => {
-        (
-            $name,
-            include_bytes!(concat!("../../../../../python/flow_sdk/", $name)) as &[u8],
-        )
-    };
-}
-
 const PACKAGE_FILES: &[(&str, &[u8])] = &[
     (
         "__init__.py",
         include_bytes!("../../../../../packaging/local-preview/__init__.py"),
     ),
-    sdk_source!("local.py"),
-    sdk_source!("local_config.py"),
-    sdk_source!("_local_cli.py"),
-    sdk_source!("_local_worker.py"),
-    sdk_source!("_local_deferral_worker.py"),
-    sdk_source!("_local_object.py"),
-    sdk_source!("_local_repair.py"),
-    sdk_source!("_protected_recovery.py"),
-    sdk_source!("_inbox_resolution.py"),
-    sdk_source!("_dependency.py"),
-    sdk_source!("_structure.py"),
+    (
+        "local.py",
+        include_bytes!("../../../../../python/flow_sdk/local.py"),
+    ),
+    (
+        "local_config.py",
+        include_bytes!("../../../../../python/flow_sdk/local_config.py"),
+    ),
+    (
+        "_local_cli.py",
+        include_bytes!("../../../../../python/flow_sdk/_local_cli.py"),
+    ),
+    (
+        "_local_worker.py",
+        include_bytes!("../../../../../python/flow_sdk/_local_worker.py"),
+    ),
+    (
+        "_local_deferral_worker.py",
+        include_bytes!("../../../../../python/flow_sdk/_local_deferral_worker.py"),
+    ),
+    (
+        "_local_object.py",
+        include_bytes!("../../../../../python/flow_sdk/_local_object.py"),
+    ),
+    (
+        "_local_repair.py",
+        include_bytes!("../../../../../python/flow_sdk/_local_repair.py"),
+    ),
+    (
+        "_protected_recovery.py",
+        include_bytes!("../../../../../python/flow_sdk/_protected_recovery.py"),
+    ),
+    (
+        "_inbox_resolution.py",
+        include_bytes!("../../../../../python/flow_sdk/_inbox_resolution.py"),
+    ),
+    (
+        "_dependency.py",
+        include_bytes!("../../../../../python/flow_sdk/_dependency.py"),
+    ),
+    (
+        "_structure.py",
+        include_bytes!("../../../../../python/flow_sdk/_structure.py"),
+    ),
 ];
 
 /// Installed checkpoint execution verifies the SDK next to the stock engine

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from flow_sdk import _local_cli, _local_worker, local
 from local_plan_check import (
     admit_checks, assert_admitted, assert_cli_refused, assert_refused, engine, refusing_native,
+    use_engine,
 )
 
 
@@ -527,7 +528,6 @@ class LocalYamlSDK(unittest.TestCase):
             self.assertEqual(str(error.exception), message)
 
 
-@unittest.skipUnless(engine(), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class YamlNamedCodecParity(unittest.TestCase):
     """A YAML manifest's named outputs and codecs lower to exactly the plan
     tasks of the decorated Python form, for every codec spelling, beside
@@ -549,7 +549,7 @@ class YamlNamedCodecParity(unittest.TestCase):
     )
 
     def setUp(self):
-        self.enterContext(patch.object(local, "_NATIVE", engine()))
+        use_engine(self)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.directory / "tasks.py"
         self.source.write_text(self.IMPLEMENTATION, encoding="utf-8")

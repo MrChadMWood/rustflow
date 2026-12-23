@@ -19,6 +19,7 @@ from jsonschema import Draft202012Validator
 import test_asset_authoring as authoring
 import test_asset_registry as registry
 import test_mapped_execution as mapped
+from current_cli import build_current_cli
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,9 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 class MonthlyCalendars(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.flow = Path(os.environ.get("RUSTFLOW_MONTHLY_FLOW", str(ROOT / "target/debug/flow"))).resolve()
+        selected = os.environ.get("RUSTFLOW_MONTHLY_FLOW")
+        cls.flow = Path(selected).resolve() if selected else build_current_cli(ROOT, release=True)
         if not cls.flow.is_file():
-            raise AssertionError("Build the normal monthly CLI consumer before this suite")
+            raise AssertionError("RUSTFLOW_MONTHLY_FLOW names no file")
         cls.observations = []
 
     def setUp(self):

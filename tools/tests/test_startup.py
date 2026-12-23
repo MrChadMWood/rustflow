@@ -78,7 +78,7 @@ class StartupBoundary(unittest.TestCase):
                 with self.subTest(operation=operation,options=options):
                     result=self.invoke([operation,*options])
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                    self.assertIn('Rustflow',result.stdout)
+                    self.assertRegex(result.stdout,'Rust[Ff]low')
                     if options:self.assertNotIn('startup_observation',json.loads(result.stdout)['data'])
 
     def test_poisoned_fifo_is_an_actual_blocking_negative_control(self):

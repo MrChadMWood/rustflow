@@ -1,7 +1,6 @@
 journey	elapsed_s
 plan_100k_tasks	8893.000
 daily_backfill_large_resume_4096	1418.449
-tools-tests-discovery	1191.409
 backend_parity	579.974
 tools-tests	536.591
 ordinary_environment_lifecycle	355.000

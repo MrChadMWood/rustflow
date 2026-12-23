@@ -113,10 +113,7 @@ def _authenticate(conn: socket.socket, roles: DeploymentRoles, *, server: bool) 
         for obj, name in (
             (socket, "SO_PEERCRED"),
             (socket, "MSG_CMSG_CLOEXEC"),
-            (fcntl, "F_GET_SEALS"),
-            (fcntl, "F_SEAL_WRITE"),
-            (fcntl, "F_SEAL_GROW"),
-            (fcntl, "F_SEAL_SHRINK"),
+            (os, "memfd_create"),
         )
     ):
         raise _Refused

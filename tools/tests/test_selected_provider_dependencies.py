@@ -63,6 +63,16 @@ class SelectedProviderDependencies(unittest.TestCase):
                 if original.is_file() and not destination.exists():
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(original, destination)
+            # Cargo also requires every explicitly declared target's file.
+            manifest = tomllib.loads((ROOT / member / "Cargo.toml").read_text())
+            for kind, folder in (("test", "tests"), ("bench", "benches"), ("example", "examples"), ("bin", "src/bin")):
+                for target in manifest.get(kind, []):
+                    relative = target.get("path") or f"{folder}/{target['name']}.rs"
+                    original = ROOT / member / relative
+                    destination = source / member / relative
+                    if original.is_file() and not destination.exists():
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(original, destination)
         build = root / "build"
         environment = dict(
             os.environ,

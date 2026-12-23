@@ -60,7 +60,7 @@ class StartupTraceBoundary(unittest.TestCase):
         self.assertEqual(report['network_attempts'],0)
         self.assertEqual(report['task_creation_attempts'],0)
         self.assertEqual(report['protected_path_attempts'],0)
-        self.assertIn('Rustflow',report['stdout'])
+        self.assertIn('RustFlow',report['stdout'])
 
     def test_all_help_version_modes_have_no_heavy_syscall_entries(self):
         for operation in ('help','--help','version','--version'):

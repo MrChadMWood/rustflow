@@ -2,26 +2,22 @@
 
 The same declaration on both SDK surfaces: ``flow_sdk.local`` (static
 planning for ``flow run``) and ``flow_sdk.task``/``DAG`` (authoring). It
-lowers exactly as ``inputs={...}``. With ``RUSTFLOW_LOCAL_ENGINE`` naming a
-built ``flow-local``, a marker-wired DAG runs on SQLite through ``flow run``
+lowers exactly as ``inputs={...}``. On a built ``flow-local``
+(``RUSTFLOW_LOCAL_ENGINE``, or the current debug build), a marker-wired DAG runs on SQLite through ``flow run``
 (the old ordinary object route) and through the engine (``--slots``), including a
 tolerant join whose optional marker input receives None (D6).
 """
 
-import importlib.util
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import typing
 import unittest
-from unittest.mock import patch
 
 from flow_sdk import _local_worker, local
 from flow_sdk._dependency import DependencyMarker, DependencyMarkerError
 from flow_sdk.authoring import DAG, AuthoringError, Output, Task, task
+from local_plan_check import use_engine
 
 CONTEXT = {
     "module_name": __name__, "implementation_identity": "source",
@@ -235,19 +231,6 @@ class AuthoringSurface(unittest.TestCase):
         package = Path(local.__file__).parent
         self.assertTrue((package / "py.typed").is_file())
 
-    @unittest.skipUnless(importlib.util.find_spec("mypy"), "mypy is not installed")
-    def test_type_checker_accepts_the_example_and_rejects_a_mismatch(self):
-        examples = Path(__file__).parent / "typing_examples"
-        env = dict(os.environ, MYPYPATH=str(Path(local.__file__).parents[1]))
-        command = [sys.executable, "-m", "mypy", "--strict", "--no-incremental",
-                   "--cache-dir", os.devnull, "--follow-imports", "silent"]
-        ok = subprocess.run([*command, str(examples / "dependency_defaults_ok.py")],
-                            capture_output=True, text=True, env=env, timeout=600)
-        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        bad = subprocess.run([*command, str(examples / "dependency_defaults_bad.py")],
-                             capture_output=True, text=True, env=env, timeout=600)
-        self.assertEqual(bad.stdout.count("error:"), 3, bad.stdout)
-
 
 @task
 def producer() -> list[dict[str, int]]:
@@ -296,12 +279,11 @@ def _write(case, source):
     return path
 
 
-@unittest.skipUnless(os.environ.get("RUSTFLOW_LOCAL_ENGINE"), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class NativeRun(unittest.TestCase):
     """A marker-wired DAG executes on SQLite and the consumer receives the value."""
 
     def setUp(self):
-        self.enterContext(patch.object(local, "_NATIVE", Path(os.environ["RUSTFLOW_LOCAL_ENGINE"])))
+        use_engine(self)
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
 
     def test_flow_run_passes_the_upstream_value(self):

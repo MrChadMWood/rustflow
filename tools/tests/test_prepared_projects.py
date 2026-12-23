@@ -5,6 +5,8 @@ import csv
 import fcntl
 import hashlib
 import io
+import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -2260,10 +2262,12 @@ def produce(credential, *, context: TaskContext):
         # Repack the already hash-installed development dependency as an explicit
         # local witness wheel. No network or package installation occurs in run.
         root = fixture.fixtures.ROOT
-        package = root / ".venv-quality/lib/python3.13/site-packages/pathspec"
-        self.assertTrue(
-            package.is_dir(), "Prepare pinned quality tools before this witness"
-        )
+        # pathspec 1.1.1 is pinned in uv.lock (docs group): the contributor-tools
+        # environment running this suite has it.
+        spec = importlib.util.find_spec("pathspec")
+        self.assertIsNotNone(spec, "Provision the contributor-tools environment (uv.lock docs group)")
+        package = Path(spec.origin).parent
+        self.assertEqual(importlib.metadata.version("pathspec"), "1.1.1")
         self.wheel = self.project / "pathspec-1.1.1-py3-none-any.whl"
         files = {
             "pathspec/" + path.relative_to(package).as_posix(): path.read_bytes()

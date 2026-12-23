@@ -10,11 +10,11 @@ import subprocess
 import tempfile
 import unittest
 
+from current_cli import build_current_cli, build_current_example
 import test_native_controls
-from test_native_backup import wrapper_variants, file_state
+from test_native_backup import backup_store_tests, wrapper_variants, file_state
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
 
 
@@ -31,17 +31,17 @@ class BackupEffects(unittest.TestCase):
         native.input = self.root / "builder-input.json"
         native.import_marker = self.root / "imported"
         native.task_marker = self.root / "task-ran"
-        native.driver = TARGET / "examples/trusted_builder"
-        native.effect_driver = TARGET / "examples/external_effect"
-        native.policy_driver = TARGET / "examples/execution_policy"
-        native.flow = TARGET / "flow"
+        native.driver = build_current_example(ROOT, "flow-runtime", "trusted_builder", release=True)
+        native.effect_driver = build_current_example(ROOT, "flow-runtime", "external_effect", release=True)
+        native.policy_driver = build_current_example(ROOT, "flow-store", "execution_policy", release=True)
+        native.flow = build_current_cli(ROOT, release=True)
         native.observations = []
         native.transcript = []
         native.enable_effects = lambda: None  # Already declared by native genesis.
         self.addCleanup(native.doCleanups)
         self.addCleanup(lambda: (self.root / "native-transcript.json").write_text(json.dumps(native.transcript + native.observations, indent=2)))
         environment = dict(os.environ, FLOW_BACKUP_INIT_WORKSPACE=str(native.workspace), FLOW_BACKUP_INIT_PROFILE=str(PROFILE))
-        command = [os.environ["FLOW_BACKUP_STORE_TEST_BINARY"], "--exact", "workspace::backup::tests::initialize_effect_fixture", "--ignored", "--nocapture"]
+        command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::initialize_effect_fixture", "--ignored", "--nocapture"]
         initialized = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=15)
         (self.root / "initialization.json").write_text(json.dumps(dict(command=command, exit=initialized.returncode, stdout=initialized.stdout, stderr=initialized.stderr)))
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
@@ -52,7 +52,7 @@ class BackupEffects(unittest.TestCase):
         native.input.write_text(json.dumps(dict(interpreter=sys.executable, source_path=str(native.source), cwd=str(self.root), capture_policy_id=json.loads(description.stdout)["record_id"])))
 
     def command(self, *args):
-        command = [str(TARGET / "flow"), *map(str, args), "--profile", str(PROFILE), "--candidate-profile", "--json"]
+        command = [str(self.native.flow), *map(str, args), "--profile", str(PROFILE), "--candidate-profile", "--json"]
         result = subprocess.run(command, capture_output=True, text=True, timeout=20)
         self.native.transcript.append(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
         self.assertEqual(result.returncode, 0, self.native.transcript[-1])

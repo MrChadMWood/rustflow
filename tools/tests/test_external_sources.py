@@ -21,7 +21,11 @@ class ExternalSources(unittest.TestCase):
         shutil.copytree(ROOT/self.entry['path'],self.vendor)
         for name in ('provenance','patch'):shutil.copy2(ROOT/self.entry[name],self.root/self.entry[name])
         proof=json.loads((self.root/self.entry['provenance']).read_text());archive=self.root/proof['upstream_archive']
-        archive.parent.mkdir(parents=True);shutil.copy2(ROOT/proof['upstream_archive'],archive)
+        # The pristine upstream crate: never in the ambient Cargo cache (the
+        # workspace patches it), so only a populated in-checkout Cargo home.
+        upstream=ROOT/proof['upstream_archive']
+        if not upstream.is_file():self.skipTest(f'needs the pristine upstream archive {proof["upstream_archive"]}')
+        archive.parent.mkdir(parents=True);shutil.copy2(upstream,archive)
 
     def verify(self):return external_sources.verify(self.package,self.entry,self.root)
 

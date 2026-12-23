@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from benchmarks.startup import blocks, measure, warm_cache
+from current_cli import build_current_cli
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -140,7 +141,8 @@ class BlockPhysical(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.binary = Path(os.environ.get('RUSTFLOW_STARTUP_BLOCK_BINARY', str(ROOT / 'target/debug/flow'))).resolve(strict=True)
+        selected = os.environ.get('RUSTFLOW_STARTUP_BLOCK_BINARY')
+        cls.binary = Path(selected).resolve(strict=True) if selected else build_current_cli(ROOT, release=True)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='startup-block-tests-', dir=ROOT / 'target')

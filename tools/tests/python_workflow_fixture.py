@@ -24,7 +24,7 @@ class PythonWorkflowFixture(TrustedBuilderFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.workflow_driver = build_current_example(ROOT, 'flow-runtime', 'python_workflow')
+        cls.workflow_driver = build_current_example(ROOT, 'flow-runtime', 'python_workflow', release=True)
 
     def construct(self,failed=False,control=False,source=None):
         self.authoring_source(source if source is not None else '''from pathlib import Path
