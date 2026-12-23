@@ -298,8 +298,10 @@ class NativeStore(unittest.TestCase):
         target = ROOT / 'target/unverified-sqlite'
         env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'CARGO_HOME': os.environ.get('CARGO_HOME', str(Path(os.environ['HOME']) / '.cargo')),
                'CARGO_TARGET_DIR': str(target), 'TMPDIR': str(ROOT / 'target'), 'LIBSQLITE3_SYS_USE_PKG_CONFIG': '1'}
-        build = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli', '-p', 'flow-store', '--bins', '--examples'], cwd=ROOT,
-                               env=env, capture_output=True, text=True, timeout=120)
+        # A separate system-SQLite build; it is not bounded by time.
+        build = subprocess.run(['cargo', 'build', '--locked', '--offline', '-p', 'flow-cli', '--bin', 'flow',
+                                '-p', 'flow-store', '--example', 'qualification'], cwd=ROOT,
+                               env=env, capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stderr)
         observer = subprocess.run([str(target / 'debug/examples/qualification'), 'engine'], capture_output=True, text=True, timeout=15)
         self.assertEqual(observer.returncode, 0, observer.stderr)
