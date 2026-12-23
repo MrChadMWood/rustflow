@@ -90,8 +90,8 @@ class S3ProviderIPCTests(unittest.TestCase):
             self.assertEqual(os.write(source, DATA), len(DATA))
             fcntl.fcntl(
                 source,
-                fcntl.F_ADD_SEALS,
-                fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK,
+                ipc.F_ADD_SEALS,
+                ipc._immutable_seals(),
             )
             with self.exchange() as (caller, deadline):
                 reply = ipc.upload_once(

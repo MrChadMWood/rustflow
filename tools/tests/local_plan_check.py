@@ -4,19 +4,23 @@ The SDK holds no feature-combination rules: before launching an execution
 command it asks the native admission table (`flow-local plan check --json`).
 Unit tests that fake the engine at the subprocess boundary admit every check
 with ``admit_checks``. Refusal tests build the exact request the SDK would
-launch and, when ``RUSTFLOW_LOCAL_ENGINE`` names a built ``flow-local``,
-assert the native diagnostic codes for that request. Without an engine they
-assert only that the request reached the native check without launching; the
-flow-cli request differential and admission-table tests prove the codes.
+launch and assert the native diagnostic codes of a built ``flow-local``:
+``RUSTFLOW_LOCAL_ENGINE``, or the current source's debug build.
 """
 
+import atexit
 import contextlib
+import functools
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
+import tempfile
 from unittest.mock import patch
 
+from current_cli import build_current_binary
 from flow_sdk import local
 
 # Tests may admit every check (``admit_checks``) or fake the subprocess
@@ -30,14 +34,45 @@ def _CHECK(built, request):
         _REAL_CHECK(built, request)
 
 
+@functools.cache
 def engine():
+    """``RUSTFLOW_LOCAL_ENGINE``, or the current source's debug ``flow-local``
+    built once per test process."""
     path = os.environ.get("RUSTFLOW_LOCAL_ENGINE")
-    return Path(path) if path else None
+    if path:
+        return Path(path)
+    return build_current_binary(Path(__file__).resolve().parents[2], "flow-cli", "flow-local")
 
 
 def admit_checks(test):
     """Every native plan check admits (the engine is faked by the test)."""
     test.enterContext(patch.object(local, "_check_plan"))
+
+
+@functools.cache
+def body_python():
+    """An interpreter that imports this checkout's ``flow_sdk`` in isolated
+    mode, as the engine starts task bodies: this one, or a private venv of
+    it whose site-packages names the checkout's ``python`` directory."""
+    probe = subprocess.run([sys.executable, "-I", "-c", "import flow_sdk.local"],
+                           capture_output=True, check=False)
+    if probe.returncode == 0:
+        return Path(sys.executable)
+    venv = Path(tempfile.mkdtemp(prefix="rf-body-python-"))
+    atexit.register(shutil.rmtree, venv, True)
+    subprocess.run([sys.executable, "-I", "-m", "venv", "--without-pip", venv],
+                   check=True, capture_output=True)
+    [site] = venv.glob("lib/python*/site-packages")
+    (site / "rustflow-checkout.pth").write_text(
+        str(Path(__file__).resolve().parents[2] / "python") + "\n", encoding="utf-8")
+    return venv / "bin" / "python"
+
+
+def use_engine(test):
+    """Run the test's SDK calls on the built engine, with task bodies in an
+    interpreter that imports this checkout's ``flow_sdk``."""
+    test.enterContext(patch.object(local, "_NATIVE", engine()))
+    test.enterContext(patch.object(sys, "executable", str(body_python())))
 
 
 class Unchecked(ValueError, AssertionError):

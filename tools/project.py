@@ -8,6 +8,7 @@ from collections.abc import Collection
 from fnmatch import fnmatchcase
 import importlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -109,8 +110,18 @@ class CaseResult(unittest.TextTestResult):
 
 def run_suite(suite: unittest.TestSuite, scope: str, *, selection=None, source_binding=None) -> int:
     selected = [test.id() for test in iter_tests(suite)]
-    with redirect_stdout(sys.stderr):
-        result = unittest.TextTestRunner(verbosity=2, resultclass=CaseResult).run(suite)
+    # Only the report goes to standard output: route descriptor 1 (child
+    # processes such as pip or a native CLI write there) to standard error.
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        with redirect_stdout(sys.stderr):
+            result = unittest.TextTestRunner(verbosity=2, resultclass=CaseResult).run(suite)
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
     outcomes = list(result.case_outcomes(selected))
     complete = (result.wasSuccessful() and result.testsRun > 0 and not result.skipped and
                 all(item['status'] == 'PASS' for item in outcomes))
@@ -144,6 +155,9 @@ def run_tests(directory: Path) -> int:
 def tool_import_paths(root: Path):
     paths = sys.path.copy()
     sys.path[:0] = [str(root / subdir) for subdir in ('.', 'tools/tests', 'tests/fake_service', 'python')]
+    # Developer tests keep their scratch and evidence under the gitignored
+    # target/ directory, which does not exist when CARGO_TARGET_DIR is elsewhere.
+    (root / 'target').mkdir(exist_ok=True)
     try:
         yield
     finally:
@@ -174,9 +188,12 @@ def iter_tests(suite):
             yield test
 
 
+DEVELOPER_TEST_DIRECTORIES = ('tools/tests', 'tests/fake_service')
+
+
 def case_selection(root: Path):
     discovered = []
-    for directory in ('tools/tests', 'tests/fake_service'):
+    for directory in DEVELOPER_TEST_DIRECTORIES:
         loader = OwnedTestLoader()
         suite = loader.discover(str(root / directory))
         if loader.errors:
@@ -252,14 +269,18 @@ def run_tool_module(root, filenames, matches, list_only):
         filenames = [filenames]
     if len(set(filenames)) != len(filenames):
         raise ValueError('Select each developer module once')
+    paths = {}
     for filename in filenames:
-        if not re.fullmatch(r'test_\w+\.py', filename) or not (root / 'tools/tests' / filename).is_file():
-            raise ValueError('Select owned tools/tests/test_*.py modules')
+        found = [root / folder / filename for folder in DEVELOPER_TEST_DIRECTORIES
+                 if (root / folder / filename).is_file()]
+        if not re.fullmatch(r'test_\w+\.py', filename) or len(found) != 1:
+            raise ValueError('Select owned tools/tests or tests/fake_service test_*.py modules')
+        paths[filename] = found[0]
     with tool_import_paths(root):
         candidates = []
         for filename in filenames:
             module = importlib.import_module(filename.removesuffix('.py'))
-            if test_module_source(root, module.__name__) != root / 'tools/tests' / filename:
+            if test_module_source(root, module.__name__) != paths[filename]:
                 raise ValueError('Developer module origin does not match the selected path: ' + filename)
             loader = OwnedTestLoader()
             found = list(iter_tests(loader.loadTestsFromModule(module)))
@@ -299,7 +320,7 @@ def compatibility_cases(root: Path) -> list[str]:
 
 def test_module_source(root, module_name):
     origin = getattr(sys.modules.get(module_name), '__file__', None)
-    owned = {root / folder / (module_name + '.py') for folder in ('tools/tests', 'tests/fake_service')}
+    owned = {root / folder / (module_name + '.py') for folder in DEVELOPER_TEST_DIRECTORIES}
     if not origin or Path(origin).resolve() not in owned:
         raise ValueError('Selected test module is not from the developer checkout: ' + module_name)
     return Path(origin).resolve()

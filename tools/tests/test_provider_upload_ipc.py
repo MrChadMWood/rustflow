@@ -34,8 +34,8 @@ class ProviderUploadIPCTest(unittest.TestCase):
             os.write(fd, self.data if data is None else data)
             if sealed:
                 fcntl.fcntl(
-                    fd, fcntl.F_ADD_SEALS,
-                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK,
+                    fd, ipc.F_ADD_SEALS,
+                    ipc._immutable_seals(),
                 )
             yield fd
         finally:

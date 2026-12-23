@@ -1,15 +1,15 @@
 journey	elapsed_s
 plan_100k_tasks	8893.000
+tools-tests	3755.265
 daily_backfill_large_resume_4096	1418.449
-tools-tests-discovery	1191.409
 backend_parity	579.974
-tools-tests	536.591
 workspace/flow-store: unittests src/lib.rs	375.757
 ordinary_artifact_input_materialization	262.247
 postgres-ordinary_subset_materialization	250.012
 daily_backfill_large_resume	237.000
 ordinary_deferral	211.719
 native-postgres/local_preview_ten_thousand_task_plan_pages_and_records_budgets	202.595
+ordinary_environment_lifecycle	199.400
 guide_examples	160.000
 postgres-ordinary_scalar_batch_materialization	153.225
 postgres-ordinary_mixed_materialization	143.822
@@ -28,6 +28,7 @@ yaml-postgres-retry-safe-loss	91.486
 ordinary_postgres_retry_safe_loss	88.745
 shared_deployment_control	88.569
 shared_deployment_workers	86.000
+postgres-ordinary_environment_lifecycle	82.800
 workspace/flow-cli: unittests src/main.rs	81.872
 postgres-ordinary_scalar_materialization	81.086
 ordinary_materialization_staging_retry	81.000
@@ -85,6 +86,7 @@ ordinary_two_scalar_materialization	33.506
 local-hij/ordered-pass-correction	33.244
 postgres-fault-run-cancel-race	32.828
 native-postgres/ordinary-object-postgres	32.734
+postgres-ordinary_yaml_retry	32.600
 ordinary_renewal_runner_loss	32.000
 postgres-ordinary_restore_activation	30.575
 ordinary_objects	30.526
@@ -101,6 +103,7 @@ ordinary_monthly_window	26.906
 postgres-fault-cancel-race	26.470
 ordinary_postgres_json	25.976
 postgres-ordered-hold-restart	25.849
+ordinary_yaml_retry	25.700
 ordinary_materialization_artifact_restore	25.512
 yaml-postgres-checkpoint	24.355
 incremental_capture	24.305
@@ -198,13 +201,14 @@ ordinary_claim_race	10.000
 ordinary_resume	9.874
 local-hij/checked-ordered	9.729
 postgres-engine_values	9.712
+postgres-ordinary_upstream	9.500
 workspace/flow-cli: unittests src/bin/flow-local.rs	9.439
 postgres-ordinary_multi_repair	9.132
 ordinary_recovery	9.051
 historical_capture_window	9.000
 ordinary_keyed_seal_loss	9.000
-ordinary_typed_config_cli	9.000
 postgres-many_runs	9.000
+ordinary_typed_config_cli	9.000
 postgres-ordered-correction	8.990
 engine_values	8.938
 workspace/flow-runtime: tests/exec_memory.rs	8.821
@@ -227,6 +231,7 @@ ordinary_capture_declaration	7.451
 ordinary-sensor-exact-cut	7.353
 workspace/flow-store: tests/publication_map.rs	7.330
 native-postgres/postgres_store_passes_every_conformance_case	7.249
+ordinary_upstream	7.200
 postgres-ordinary_shared_join	7.190
 local-hij/ordered-sparse-associated	7.165
 ordinary_resources	7.101
@@ -249,6 +254,7 @@ local-hij/named-ancestry-browser--inactive-linked	6.069
 many_runs	6.000
 workspace/flow-engine: tests/fault_corpus.rs	5.938
 postgres-ordinary_familiar_tasks	5.926
+linked_ancestry	5.900
 ordinary_definition_handoff	5.900
 native-postgres/native_claim_acknowledges_decisions_and_bounds_lock_wait	5.817
 workspace/flow-store: tests/daily_backfill_campaign.rs	5.763
@@ -338,8 +344,8 @@ native-postgres/completed_b1_regrouped_with_b2_is_refused_and_b2_proceeds	1.221
 native-postgres/a_killed_worker_process_is_resumed_without_rerunning_successes_on_postgres	1.202
 native-postgres/preview-activation	1.197
 native-postgres/transitions_record_instants_hosts_failures_and_restore_checks	1.192
-native-postgres/gated_once_discovery_pages	1.181
 native-postgres/postgres_inventory_reconcile_retirement_ack_loss	1.181
+native-postgres/gated_once_discovery_pages	1.181
 workspace/flow-model: tests/preview_submission.rs	1.171
 native-postgres/outbox_commit_order_and_rollback	1.162
 workspace/flow-cli: tests/protected_plan.rs	1.154
@@ -357,8 +363,8 @@ native-postgres/gated_runtime_requires_fresh_postgres_acknowledgement	1.051
 native-postgres/restore_retains_once_admission	1.029
 native-postgres/owned_orders_completion_requires_the_original_source_position_and_route	1.014
 native-postgres/active_backup_restores_inactive_and_refuses_surviving_authority	0.970
-native-postgres/exact_catalog_task_waits_then_replays_under_intent_lock	0.962
 native-postgres/seed_gated_once_restore_source	0.962
+native-postgres/exact_catalog_task_waits_then_replays_under_intent_lock	0.962
 native-postgres/stable_partition_once_guard_survives_membership_successor	0.950
 native-postgres/r32_s08_requires_an_exact_accepted_version_pass	0.918
 native-postgres/declared_overlap_arbitrates_without_blocking_other_assets	0.917
@@ -381,8 +387,8 @@ native-postgres/preview_once_run_cancellation_and_repeat_exclude_each_other	0.49
 native-postgres/reconciliation_restore_preserves_audit_and_original_attempt	0.467
 native-postgres/postgres_inventory_operation_bound_roles	0.458
 native-postgres/postgres_repeat_reservation_is_atomic_and_one_shot	0.454
-native-postgres/owned_exchange_round_trips_and_format_reverification	0.432
 native-postgres/gated_route_reservation_is_atomic_and_does_not_grant_dispatch	0.432
+native-postgres/owned_exchange_round_trips_and_format_reverification	0.432
 native-postgres/postgres_restore_retains_held_resolution_history	0.426
 native-postgres/history_ack_replays_after_commit_reply_loss	0.424
 native-postgres/local_preview_named_cancellation_arbitrates_and_reopens	0.421
@@ -400,13 +406,13 @@ native-postgres/scheduled_restore_validates_order_and_preserves_slot	0.348
 native-postgres/restore_retains_once_recovery_audits	0.339
 native-postgres/seal_history_survives_postgres_restore	0.334
 native-postgres/pending_protected_claim_arbitrates_with_confirmation_on_progress_scope	0.334
-native-postgres/assessed_release_races_and_rolls_back_without_enabling_repeat	0.311
 native-postgres/postgres_runs_the_artifact_journey_on_local_and_s3_stores	0.311
+native-postgres/assessed_release_races_and_rolls_back_without_enabling_repeat	0.311
 native-postgres/once_replacement_runtime_requires_fresh_acknowledgments	0.302
 native-postgres/postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes	0.297
 native-postgres/checkpoint_reentry_holds_first_segment_and_last_epoch	0.294
-native-postgres/planned_gated_once_pins_and_predecessors	0.285
 native-postgres/opted_in_owners_survive_stale_refusal_and_lost_body	0.285
+native-postgres/planned_gated_once_pins_and_predecessors	0.285
 native-postgres/preview-atomic-plan-rollback	0.283
 native-postgres/checkpoint_root_reenters_after_lost_continuation	0.282
 native-postgres/restore_retains_gated_once_admission_and_seal	0.271
@@ -421,11 +427,11 @@ native-postgres/required_success_uses_only_committed_same_revision_evidence	0.23
 native-postgres/ordinary_pending_skips_schedules_before_limit	0.233
 native-postgres/grouped_scope_after_completed_empty_gates_first_group_by_its_predicate	0.232
 native-postgres/catalog_postgres_exact_invocation_recovery_evidence	0.231
-native-postgres/preview-retained-loss-policy	0.227
 native-postgres/postgres_owned_claim_inventory_native_acceptance	0.227
+native-postgres/preview-retained-loss-policy	0.227
 native-postgres/hold_inspection_pages_reservations_without_resolving	0.221
-native-postgres/scheduled_admission_contends_and_releases_only_on_settlement	0.220
 native-postgres/resolutions_serialize_with_claims_and_with_each_other	0.220
+native-postgres/scheduled_admission_contends_and_releases_only_on_settlement	0.220
 native-postgres/seal_port_refuses_authorized_gate_and_conflicting_seal_before_any_write	0.219
 native-postgres/peer_once_operator_records_only_exact_audit	0.211
 native-postgres/overlapping_scope_claims_have_one_winner_and_never_wait_on_the_scope	0.206

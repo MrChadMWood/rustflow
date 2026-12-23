@@ -30,6 +30,7 @@ from unittest.mock import patch
 
 from flow_sdk import local
 from flow_sdk.local_config import ConfigSnapshot
+from local_plan_check import engine as local_engine
 
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "fixtures/plan_request_corpus.json"
@@ -186,9 +187,7 @@ class PlanRequestRules(unittest.TestCase):
         return result.returncode == 0 and json.loads(result.stdout)["route"] == "engine"
 
     def test_built_engine_refuses_exactly_the_legacy_refusals(self):
-        engine = os.environ.get("RUSTFLOW_LOCAL_ENGINE")
-        if not engine:
-            self.skipTest("RUSTFLOW_LOCAL_ENGINE names no built flow-local")
+        engine = local_engine()
         # Every row, including those that now guard only the frozen old routes.
         rules = subprocess.run(
             [engine, "plan", "rules", "--tsv", "--all"], capture_output=True, check=True,

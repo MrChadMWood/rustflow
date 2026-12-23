@@ -751,6 +751,11 @@ class DeclarationAtomicity(unittest.TestCase):
         original_call, original_definition = sdk.Task.__call__, sdk.DAG.definition
         self.addCleanup(setattr, sdk.Task, "__call__", original_call)
         self.addCleanup(setattr, sdk.DAG, "definition", original_definition)
+        # CallLocations also wraps Registry.instantiate and sets the blueprint
+        # observer for the rest of the process; undo both for later modules.
+        from flow_sdk import blueprint
+        self.addCleanup(setattr, blueprint.Registry, "instantiate", blueprint.Registry.instantiate)
+        self.addCleanup(blueprint._locations.reset, blueprint._locations.set(blueprint._locations.get()))
         observer = CallLocations(sdk, {"source_id": "fixture", "source_work": "1024", "source_bytes": "1"}, ast.parse(""), b"")
         graph = DAG("observer")
         with graph:

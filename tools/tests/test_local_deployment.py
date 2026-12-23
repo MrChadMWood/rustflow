@@ -2,7 +2,7 @@
 and `flow domains` (shared deployments).
 
 Argument handling is checked without a native build. With
-``RUSTFLOW_LOCAL_ENGINE`` naming a built ``flow-local``, a SQLite profile is
+a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), a SQLite profile is
 initialized, refused a second time, given a run, inspected and listed, and
 insecure or malformed profiles are refused before anything is written. The
 TLS and multi-node journeys are ``tests/installed/shared_deployment_workers.py``
@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_deployment, local
+from local_plan_check import use_engine
 
 _DAG = """\
 from flow_sdk.local import task
@@ -91,10 +92,9 @@ class Arguments(unittest.TestCase):
             self.assertIn(command, out.getvalue())
 
 
-@unittest.skipUnless(os.environ.get("RUSTFLOW_LOCAL_ENGINE"), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class SqliteProfile(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(local, "_NATIVE", Path(os.environ["RUSTFLOW_LOCAL_ENGINE"])))
+        use_engine(self)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.profiles = self.directory / "profiles"
         self.profiles.mkdir()

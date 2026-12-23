@@ -41,7 +41,7 @@ class TrustedBuilderFixture:
             ('policy_driver', 'flow-store', 'execution_policy'),
             ('bootstrap_driver', 'flow-runtime', 'python_bootstrap'),
         ):
-            setattr(cls, attribute, build_current_example(ROOT, package, example))
+            setattr(cls, attribute, build_current_example(ROOT, package, example, release=True))
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='trusted-builder-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target')); self.addCleanup(self.temp.cleanup)

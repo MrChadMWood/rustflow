@@ -19,7 +19,7 @@ class NativeGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations = []
-        env = dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home'))
+        env = dict(os.environ)
         build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','gated_command','--example','python_bootstrap',
                                 '-p','flow-cli','--bin','flow'],cwd=ROOT,env=env,capture_output=True,text=True)
         if build.returncode:

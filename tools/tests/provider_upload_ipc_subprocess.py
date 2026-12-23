@@ -60,8 +60,8 @@ def sealed_source():
     try:
         check(os.write(fd, DATA) == len(DATA), "short fixture memfd write")
         fcntl.fcntl(
-            fd, fcntl.F_ADD_SEALS,
-            fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK,
+            fd, 1033,  # F_ADD_SEALS: F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK
+            0x0008 | 0x0004 | 0x0002,
         )
         yield fd
     finally:

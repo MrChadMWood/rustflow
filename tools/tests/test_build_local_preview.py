@@ -174,6 +174,7 @@ assert set(flow_sdk.__all__) == {
     "DispatchSealUnknown", "InboxHoldSelector", "ReconciliationUnknown",
     "dispatch_seal_history", "inbox_reconciliation_history", "reconcile_inbox",
     "seal_non_start", "RepeatOnceUnknown", "repeat_once", "repeat_once_history",
+    "OnceReconcileUnknown", "once_reconciliation_history", "reconcile_once",
 }
 assert importlib.util.find_spec("flow_sdk.client") is None
 assert not hasattr(flow_sdk, "record_once_recovery")

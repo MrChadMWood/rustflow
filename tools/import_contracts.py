@@ -127,7 +127,7 @@ def workflow_seal_payloads():
     return v1, v2
 
 
-def adapted_records(raw, task_only_units=True, provider_operations=True, assets=True, native_checks=True, publications=True, publication_policy=True, native_check_v2=True, publication_journal=True, asset_authoring=True, partition_relations=True, workflow_reuse=True, asset_graph=True, partition_time=True, partition_membership=True, mapped_inputs=True, required_windows=True, partition_predecessors=False, asset_records_version=1, workflow_expansions=False, all_done_min_one_success=False, one_failed=False, one_done=False, workflow_expansion_generations=False, cohort_contracts=False, blueprint_provenance=False, monthly_windows=False, native_check_v3=False):
+def adapted_records(raw, task_only_units=True, provider_operations=True, assets=True, native_checks=True, publications=True, publication_policy=True, native_check_v2=True, publication_journal=True, asset_authoring=True, partition_relations=True, workflow_reuse=True, asset_graph=True, partition_time=True, partition_membership=True, mapped_inputs=True, required_windows=True, partition_predecessors=False, asset_records_version=1, workflow_expansions=False, all_done_min_one_success=False, one_failed=False, one_done=False, workflow_expansion_generations=False, cohort_contracts=False, blueprint_provenance=False, monthly_windows=False, native_check_v3=False, key_only_declarations=False):
     if type(asset_records_version) is not int or asset_records_version not in (1, 2):
         raise ValueError('Unknown asset records adaptation version')
     if workflow_expansion_generations and not workflow_expansions:
@@ -189,6 +189,10 @@ def adapted_records(raw, task_only_units=True, provider_operations=True, assets=
                           if case['properties']['record_type']['const'] == 'definition')
         definition['properties']['payload']['properties']['keyed_expansions'] = {
             '$ref': '#/$defs/KeyedExpansions'}
+        if key_only_declarations:
+            # A key-only declaration names no inputs (e5c9bdfac).
+            del schema['$defs']['KeyedExpansions']['properties']['templates']['items'][
+                'properties']['input_names']['minItems']
         schema['$defs']['Binding']['oneOf'].insert(0, {
             'type': 'object', 'properties': {
                 'kind': {'const': 'collection'}, 'task_path': {'type': 'string'},
@@ -346,7 +350,9 @@ def approved_record_target(raw,current):
                     adapted(partition_relations=relations),
                     adapted(partition_relations=relations, asset_graph=False))
     approved = (active_record_schema(raw),
+                active_record_schema(raw, key_only_declarations=False),
                 active_record_schema(raw, native_check_v3=False),
+                active_record_schema(raw, native_check_v3=False, key_only_declarations=False),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True, blueprint_provenance=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True, cohort_contracts=True),
                 adapted_records(raw, partition_predecessors=True, asset_records_version=2, workflow_expansions=True, all_done_min_one_success=True, one_failed=True, one_done=True, workflow_expansion_generations=True),
@@ -371,12 +377,13 @@ def approved_record_target(raw,current):
         return False
 
 
-def active_record_schema(raw, *, native_check_v3=True):
+def active_record_schema(raw, *, native_check_v3=True, key_only_declarations=True):
     return adapted_records(raw, partition_predecessors=True, asset_records_version=2,
                            workflow_expansions=True, all_done_min_one_success=True,
                            one_failed=True, one_done=True, workflow_expansion_generations=True,
                            cohort_contracts=True, blueprint_provenance=True, monthly_windows=True,
-                           native_check_v3=native_check_v3)
+                           native_check_v3=native_check_v3,
+                           key_only_declarations=key_only_declarations)
 
 
 def main():

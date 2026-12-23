@@ -232,9 +232,9 @@ The blocking source track runs beside the native track and needs no wheel.
 It provisions the contributor-tools environment offline from `uv.lock`
 (the `docs` and `tests` groups) with the gate's CPython 3.13. It then runs:
 
-- `tools/project.py test-tools` over the developer modules in
-  `TOOLS_TEST_MODULES`: those that pass whole, with no skip, in the gate's
-  environment and leave the checkout clean;
+- `tools/project.py test-tools` over the developer modules: every
+  `test_*.py` module of `tools/tests` and `tests/fake_service` except those
+  `tools/tools-tests-excluded.tsv` lists, each with its reason;
 - `check-contracts`;
 - `public_docs.py check-generated`, `check-terms` and `check-literals`;
 - the strict site build;
@@ -243,13 +243,19 @@ It provisions the contributor-tools environment offline from `uv.lock`
 The source track needs `uv` with its cache filled, and the npm cache for
 `web/app`. Preflight runs `npm ci --offline` there for every blocking gate.
 
-The rest of the developer discovery is not yet green on its own. Some
-modules need prebuilt fixtures or historical inputs, such as
-`COLLECTION_PREPARED_BINARIES`, `RUSTFLOW_TEST_FIXED_PYTHON` or a populated
-`.cargo-home`. `test_dependencies.py` creates `.cargo-home` in the checkout,
-and later in-checkout builds then resolve against it and fail. The scale tier
-runs the whole discovery (`tools-tests-discovery`) so these failures stay
-visible. Add a module to `TOOLS_TEST_MODULES` once it passes.
+A blocking module must pass whole, with no skip, in the gate's environment
+and leave the checkout clean. Each module builds the current executables it
+runs (`tools/tests/current_cli.py`), keeps its scratch under `TMPDIR` or the
+gitignored `target/`, and starts task bodies with an interpreter that imports
+this checkout's `flow_sdk`. Old trusted-builder fixtures run optimized
+builds, because the candidate profile's task and invocation deadlines are
+not met by unoptimized binaries. The excluded modules need prebuilt
+fixtures, historical inputs, a pinned interpreter or optional packages that
+the gate does not provide, or carry a recorded failure. Cases that replay an
+archive belong in `tools/historical-test-cases.txt` instead, so the rest of
+their module stays blocking. Remove a module's exclusion line once it
+passes. `tools/project.py test-tools` with no selection still runs the
+whole discovery, excluded modules included.
 
 What to run in each situation:
 

@@ -5,10 +5,11 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import subprocess
 import unittest
 from unittest.mock import patch
 import time
+
+from current_cli import build_current_cli
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -17,10 +18,10 @@ class StartupCache(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
-        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=Path(os.environ.get('RUSTFLOW_STARTUP_TEST_BINARY',str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'))).resolve(strict=True)
+        # Optimized: the harness refuses to hash an executable above 128 MiB,
+        # which an unoptimized flow exceeds.
+        selected=os.environ.get('RUSTFLOW_STARTUP_TEST_BINARY')
+        cls.binary=Path(selected).resolve(strict=True) if selected else build_current_cli(ROOT,release=True)
 
     @classmethod
     def tearDownClass(cls):

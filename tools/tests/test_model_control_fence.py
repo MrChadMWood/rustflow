@@ -11,10 +11,17 @@ import test_declared_expansion as declared
 from source_journey import source_argv
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
+from current_cli import build_current_example
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target')
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
+
+
+def setUpModule():
+    # The examples the cases invoke by path.
+    build_current_example(ROOT, 'flow-store', 'model_control_boundary')
+
 
 SOURCE = '''from pathlib import Path
 import json
@@ -77,7 +84,7 @@ class NativeModelFence(declared.DeclaredExpansion):
         self.payload_path = self.root / 'portable-payload.json'
         self.case_records = []
         def preserve():
-            folder = ROOT / 'model-control-fixtures' / (self._testMethodName + '-' + self.root.name)
+            folder = ROOT / 'target' / 'model-control-fixtures' / (self._testMethodName + '-' + self.root.name)
             folder.parent.mkdir(exist_ok=True)
             shutil.copytree(self.root, folder)
             (folder / 'control-receipt.json').write_text(json.dumps(self.case_records, indent=2) + '\n')

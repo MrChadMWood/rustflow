@@ -58,6 +58,13 @@ impl Backend for Sqlite {
             .unwrap()
             .restore_copy(&copy.database())
             .unwrap();
+        // A restored copy is as private as a fresh deployment.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(copy.database())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         Self(copy)
     }
 

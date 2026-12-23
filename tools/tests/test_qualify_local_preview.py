@@ -318,18 +318,27 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(scale, {
             "plan_100k_tasks", "daily_backfill_large_resume_4096",
             "local_preview_ten_thousand_task_plan_pages_and_records_budgets",
-            "tools-tests-discovery",
         })
         # Each scale run keeps a cheaper blocking proof of the same behaviour.
         names = {spec.name for spec in every if spec.tier == qualify.BLOCKING}
         self.assertTrue({"plan_limit_boundary", "daily_backfill_large_resume",
                          "local_preview_thousand_task_plan_pages_and_records_budgets",
                          "tools-tests"} <= names)
-        # The blocking developer modules are distinct, existing modules.
+        # The blocking developer modules are the whole discovery less an
+        # explicit exclusion, each excluded module existing and given a reason.
         modules = qualify.TOOLS_TEST_MODULES
         self.assertEqual(len(modules), len(set(modules)))
-        self.assertTrue(all((qualify.ROOT / "tools/tests" / module).is_file() for module in modules))
-        self.assertNotIn("test_dependencies.py", modules)
+        rows = [line.split("\t") for line in qualify.TOOLS_TEST_EXCLUDED.read_text().splitlines()
+                if line and not line.startswith("#")]
+        self.assertTrue(all(len(row) == 2 and row[1].strip() for row in rows), rows)
+        excluded = [module for module, _ in rows]
+        self.assertEqual(len(excluded), len(set(excluded)))
+        discovered = sorted(path.name for folder in qualify.TOOLS_TEST_DIRECTORIES
+                            for path in (qualify.ROOT / folder).glob("test_*.py"))
+        self.assertTrue(set(excluded) <= set(discovered), set(excluded) - set(discovered))
+        self.assertEqual(sorted([*modules, *excluded]), discovered)
+        self.assertIn("test_qualify_local_preview.py", modules)
+        self.assertIn("test_service.py", modules)
         self.assertEqual(qualify.tiers_of(SimpleNamespace()), {qualify.BLOCKING})
         self.assertEqual(qualify.tiers_of(SimpleNamespace(tier="nightly")),
                          {qualify.BLOCKING, qualify.SCALE})
@@ -349,10 +358,9 @@ class QualificationTests(unittest.TestCase):
             gate.lane_tail("3.13", "/mock/python313")
             command.assert_not_called()
             gate.source_track()
-        # Only the tools environment and the whole developer discovery run.
-        self.assertEqual([call.args[0][:2] for call in command.call_args_list], [("uv", "sync")])
-        self.assertEqual([call.args[1].name for call in check.call_args_list],
-                         ["tools-tests-discovery"])
+        # The scale tier has no source check: the developer modules block.
+        command.assert_not_called()
+        check.assert_not_called()
 
     def test_list_and_dry_run_select_one_tier_without_running(self):
         for tier, present, absent in (

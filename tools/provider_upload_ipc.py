@@ -20,6 +20,15 @@ from typing import BinaryIO, Literal
 if sys.platform == "linux":
     import fcntl
 
+# Linux memfd seal commands (<linux/fcntl.h>). Some CPython builds omit the
+# fcntl names although the kernel supports them, so name the ABI values.
+F_ADD_SEALS = 1033
+F_GET_SEALS = 1034
+F_SEAL_SEAL = 0x0001
+F_SEAL_SHRINK = 0x0002
+F_SEAL_GROW = 0x0004
+F_SEAL_WRITE = 0x0008
+
 _REQUEST = struct.Struct("!4s32sQ")
 _REQUEST_MAGIC = b"RFU1"
 _REPLY_MAGIC = b"RFR1"
@@ -104,10 +113,7 @@ def _authenticate(conn: socket.socket, roles: DeploymentRoles, *, server: bool) 
         for obj, name in (
             (socket, "SO_PEERCRED"),
             (socket, "MSG_CMSG_CLOEXEC"),
-            (fcntl, "F_GET_SEALS"),
-            (fcntl, "F_SEAL_WRITE"),
-            (fcntl, "F_SEAL_GROW"),
-            (fcntl, "F_SEAL_SHRINK"),
+            (os, "memfd_create"),
         )
     ):
         raise _Refused
@@ -226,12 +232,12 @@ class _FrozenSource:
 
 
 def _immutable_seals() -> int:
-    return fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
+    return F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK
 
 
 def _check_frozen_file(fd: int, count: int, *, private: bool = False) -> None:
     seals = _immutable_seals()
-    if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals:
+    if fcntl.fcntl(fd, F_GET_SEALS) & seals != seals:
         raise _Refused
     info = os.fstat(fd)  # after checking irreversible seals
     if not stat.S_ISREG(info.st_mode) or info.st_size != count:
@@ -378,7 +384,7 @@ def _stage_read(body: BinaryIO, count: int, deadline: float, fd: int) -> None:
         remaining -= len(chunk)
 
     _remaining(deadline)
-    fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _immutable_seals() | fcntl.F_SEAL_SEAL)
+    fcntl.fcntl(fd, F_ADD_SEALS, _immutable_seals() | F_SEAL_SEAL)
     os.lseek(fd, 0, os.SEEK_SET)
 
 

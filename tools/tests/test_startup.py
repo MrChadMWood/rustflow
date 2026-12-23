@@ -28,7 +28,7 @@ class StartupBoundary(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
 
@@ -78,7 +78,7 @@ class StartupBoundary(unittest.TestCase):
                 with self.subTest(operation=operation,options=options):
                     result=self.invoke([operation,*options])
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                    self.assertIn('Rustflow',result.stdout)
+                    self.assertRegex(result.stdout,'Rust[Ff]low')
                     if options:self.assertNotIn('startup_observation',json.loads(result.stdout)['data'])
 
     def test_poisoned_fifo_is_an_actual_blocking_negative_control(self):

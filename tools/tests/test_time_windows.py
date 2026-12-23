@@ -233,6 +233,7 @@ class TimeWindows(unittest.TestCase):
 class MonthlyWindowBoundaries(unittest.TestCase):
     setUpClass = classmethod(monthly.MonthlyCalendars.setUpClass.__func__)
     setUp = monthly.MonthlyCalendars.setUp
+    initialize_workspace = monthly.MonthlyCalendars.initialize_workspace
     native = monthly.MonthlyCalendars.native
     asset = monthly.MonthlyCalendars.asset
     seal = monthly.MonthlyCalendars.seal

@@ -4,17 +4,34 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import shutil
 import select
 import tempfile
 import time
 import unittest
 
+from current_cli import build_current_cli, build_current_lib_tests
 from historical_inputs import historical_executable, provisioned_path
 
 ROOT = Path(__file__).resolve().parents[2]
-FLOW = Path(os.environ.get("FLOW_BINARY", ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/flow"))
+FLOW = Path(os.environ["FLOW_BINARY"]) if os.environ.get("FLOW_BINARY") else None
+# Task bodies run in this interpreter, which imports the checkout's flow_sdk.
+INTERPRETER = Path(sys.executable)
 PROFILE = ROOT / "profiles/candidates/builder-linux-dx008.json"
+
+
+def setUpModule():
+    global FLOW
+    if FLOW is None:
+        # Optimized: the runs below stay inside the profile's task deadlines.
+        FLOW = build_current_cli(ROOT, release=True)
+
+
+def backup_store_tests():
+    """FLOW_BACKUP_STORE_TEST_BINARY, or the current flow-store unit-test executable."""
+    selected = os.environ.get("FLOW_BACKUP_STORE_TEST_BINARY")
+    return selected or build_current_lib_tests(ROOT, "flow-store")
 
 
 def file_state(root):
@@ -62,7 +79,7 @@ with DAG('backup') as workflow:
         self.command("init", "--workspace", workspace, *common,
                      "--intent", "command:r128:" + "1" * 32)
         self.command("run", source, "--workspace", workspace, *common,
-                     "--interpreter", ROOT / ".venv-dev/bin/python", "--trust-project",
+                     "--interpreter", INTERPRETER, "--trust-project",
                      "--intent", "command:r128:" + "2" * 32)
         copied = self.command("backup", "--workspace", workspace,
                               "--output", self.directory / "backup", *common)
@@ -99,13 +116,13 @@ with DAG('backup-file') as workflow:
         workspace = self.directory / "workspace"
         common = ["--profile", PROFILE, "--candidate-profile"]
         self.command("init", "--workspace", workspace, *common, "--intent", "command:r128:" + "1" * 32)
-        self.command("run", source, "--workspace", workspace, *common, "--interpreter", ROOT / ".venv-dev/bin/python", "--trust-project", "--intent", "command:r128:" + "2" * 32)
+        self.command("run", source, "--workspace", workspace, *common, "--interpreter", INTERPRETER, "--trust-project", "--intent", "command:r128:" + "2" * 32)
         self.command("backup", "--workspace", workspace, "--output", self.directory / "backup", *common)
         self.command("restore", "--input", self.directory / "backup", "--output", self.directory / "restored", *common)
         blobs = list((self.directory / "restored").glob("blob-*"))
         self.assertEqual([p.read_bytes() for p in blobs], [b'exact native file payload'])
         count = marker.read_bytes()
-        refused = subprocess.run([str(FLOW), "run", str(source), "--workspace", str(self.directory / "restored"), *map(str, common), "--interpreter", str(ROOT / ".venv-dev/bin/python"), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"], capture_output=True, text=True, timeout=10)
+        refused = subprocess.run([str(FLOW), "run", str(source), "--workspace", str(self.directory / "restored"), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"], capture_output=True, text=True, timeout=10)
         (self.directory / "inactive-refusal.json").write_text(json.dumps(dict(exit=refused.returncode, stdout=refused.stdout, stderr=refused.stderr)))
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout)["error"]["code"], "INACTIVE_WORKSPACE")
@@ -116,7 +133,7 @@ with DAG('backup-file') as workflow:
             for operation in ("inspect", "init", "run"):
                 argv = [str(FLOW), operation]
                 if operation == "run":
-                    argv += [str(source), "--interpreter", str(ROOT / ".venv-dev/bin/python"), "--trust-project"]
+                    argv += [str(source), "--interpreter", str(INTERPRETER), "--trust-project"]
                 argv += ["--workspace", str(path), *map(str, common), "--json"]
                 if operation != "inspect":
                     argv += ["--intent", "command:r128:" + "2" * 32]
@@ -147,7 +164,7 @@ with DAG('running-backup') as workflow:
         workspace = self.directory / "workspace"
         common = ["--profile", PROFILE, "--candidate-profile"]
         self.command("init", "--workspace", workspace, *common, "--intent", "command:r128:" + "1" * 32)
-        command = [str(FLOW), "run", str(source), "--workspace", str(workspace), *map(str, common), "--interpreter", str(ROOT / ".venv-dev/bin/python"), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
+        command = [str(FLOW), "run", str(source), "--workspace", str(workspace), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 5
@@ -189,7 +206,7 @@ with DAG('running-backup') as workflow:
         controls = []
         for case, path in wrapper_variants(self.directory / "restored", self.directory):
             before = file_state(path)
-            argv = [str(FLOW), "run", str(source), "--workspace", str(path), *map(str, common), "--interpreter", str(ROOT / ".venv-dev/bin/python"), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
+            argv = [str(FLOW), "run", str(source), "--workspace", str(path), *map(str, common), "--interpreter", str(INTERPRETER), "--trust-project", "--intent", "command:r128:" + "2" * 32, "--json"]
             run = subprocess.run(argv, capture_output=True, text=True, timeout=15)
             controls.append(dict(case=case, command=argv, exit=run.returncode, stdout=run.stdout, stderr=run.stderr, before=before, after=file_state(path)))
             (self.directory / "running-wrapper-controls.json").write_text(json.dumps(controls, indent=2))
@@ -204,7 +221,7 @@ with DAG('running-backup') as workflow:
         workspace = self.directory / "workspace"
         common = ["--profile", PROFILE, "--candidate-profile"]
         self.command("init", "--workspace", workspace, *common, "--intent", "command:r128:" + "1" * 32)
-        self.command("run", source, "--workspace", workspace, *common, "--interpreter", ROOT / ".venv-dev/bin/python", "--trust-project", "--intent", "command:r128:" + "2" * 32)
+        self.command("run", source, "--workspace", workspace, *common, "--interpreter", INTERPRETER, "--trust-project", "--intent", "command:r128:" + "2" * 32)
         self.command("backup", "--workspace", workspace, "--output", self.directory / "valid", *common)
         results = []
         for case in ("missing", "corrupt", "foreign", "truncated-metadata", "bad-seal", "early-inventory"):
@@ -269,7 +286,7 @@ with DAG('running-backup') as workflow:
         prepare(entry, [("tasks", module)], [], prepared, blueprint_registry=registry)
         workspace = self.directory / "workspace"
         self.command("init", "--workspace", workspace, *common, "--intent", "command:r128:" + "1" * 32)
-        self.command("run", prepared, "--workspace", workspace, *common, "--interpreter", ROOT / ".venv-dev/bin/python", "--trust-project", "--prepared-project", "--intent", "command:r128:" + "2" * 32)
+        self.command("run", prepared, "--workspace", workspace, *common, "--interpreter", INTERPRETER, "--trust-project", "--prepared-project", "--intent", "command:r128:" + "2" * 32)
         self.assertEqual(marker.read_text(), "call\ncall\n")
 
         self.command("backup", "--workspace", workspace, "--output", self.directory / "backup", *common)
@@ -298,7 +315,7 @@ with DAG('running-backup') as workflow:
         materialized, _, _, accepted, _ = fixture.bootstrap()
         candidate = fixture.native("asset", "prepare-publication", write=dict(expected_parent=accepted["event_id"], materializations=[materialized["record_id"]], removals=[]))["data"]
         environment = dict(os.environ, FLOW_BACKUP_RACE_SOURCE=str(fixture.workspace), FLOW_BACKUP_RACE_DESTINATION=str(self.directory / "backup"), FLOW_BACKUP_INIT_PROFILE=str(PROFILE), FLOW_BACKUP_RACE_CANDIDATE=candidate["candidate_id"])
-        command = [os.environ["FLOW_BACKUP_STORE_TEST_BINARY"], "--exact", "workspace::backup::tests::publication_race_fixture", "--ignored", "--nocapture"]
+        command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::publication_race_fixture", "--ignored", "--nocapture"]
         result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=20)
         (self.directory / "race-process.json").write_text(json.dumps(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -315,7 +332,7 @@ with DAG('running-backup') as workflow:
             root = self.directory / phase
             root.mkdir(mode=0o700)
             environment = dict(os.environ, FLOW_BACKUP_CRASH_ROOT=str(root), FLOW_BACKUP_CRASH_PHASE=phase)
-            command = [os.environ["FLOW_BACKUP_STORE_TEST_BINARY"], "--exact", "workspace::backup::tests::crash_fixture", "--ignored", "--nocapture"]
+            command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::crash_fixture", "--ignored", "--nocapture"]
             process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 deadline = time.monotonic() + 10

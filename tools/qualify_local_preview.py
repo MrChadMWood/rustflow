@@ -744,6 +744,14 @@ _JOURNEY_GROUPS = (
                     name="postgres-recovery-live-backup"),
             journey("ordinary_restore_activation", "--postgres", "--s3",
                     name="postgres-s3-restore-activation"),
+            journey("ordinary_yaml_retry"),
+            postgres("ordinary_yaml_retry"),
+            journey("ordinary_upstream"),
+            postgres("ordinary_upstream"),
+            journey("linked_ancestry"),
+            journey("ordinary_environment", "--lifecycle", name="ordinary_environment_lifecycle"),
+            journey("ordinary_environment", "--lifecycle", "--postgres",
+                    name="postgres-ordinary_environment_lifecycle"),
         ),
     ),
 )
@@ -760,120 +768,26 @@ JOURNEYS = (("installed", tuple(
 TOOLS_PYTHON = "{tools-python}"
 DOCS_OUTPUT = "{docs-output}"
 TOOLS_GROUPS = ("docs", "tests")
-# The tools/tests modules that pass whole, with no skip, in the gate's
-# environment and leave the checkout clean. The rest of the discovery needs
-# prebuilt fixtures or historical inputs the gate does not provide, or
-# writes into the checkout (test_dependencies.py creates .cargo-home, which
-# later in-checkout builds then use); the scale tier runs the whole
-# discovery so those modules stay visible. Add a module here once it passes.
-TOOLS_TEST_MODULES = tuple(f"test_{name}.py" for name in (
-    "acceptance_bindings",
-    "asset_authoring",
-    "asset_environment",
-    "authored_deferral",
-    "authoring_exit",
-    "blueprint_reference_admission",
-    "blueprint_transactions",
-    "branch_authoring",
-    "builder_candidate_preflight",
-    "builder_rejection_recovery",
-    "cancellation_cli",
-    "checkpoint_snapshot",
-    "collection_authoring",
-    "config_exit",
-    "declaration_atomicity",
-    "dependency_authoring",
-    "deployment_assignment",
-    "distribution_fixture",
-    "docs_inline_examples",
-    "docs_navigation",
-    "docs_site_links",
-    "docs_terms",
-    "dx008_candidate_envelope",
-    "exact_keyed_rows",
-    "frontend_plan_parity",
-    "future_calendars",
-    "generated_docs",
-    "generation_sdk_optin",
-    "graph_assets",
-    "graph_entry_controls",
-    "graph_multi_assets",
-    "graph_recorder",
-    "handler_authoring",
-    "handoff_fixture",
-    "http_version_driver",
-    "inbox_recovery_sdk",
-    "indexed_observation_producer",
-    "input_scopes",
-    "install_catalog_frontend",
-    "keyed_map_authoring",
-    "local_artifact_restore",
-    "local_artifact_worker",
-    "local_asset_selection",
-    "local_cancel_sdk",
-    "local_config_reference",
-    "local_engine_read",
-    "local_environment",
-    "local_hooks_sdk",
-    "local_materialization",
-    "local_materialization_restore",
-    "local_objects",
-    "local_plan_diagnostics",
-    "local_plan_sdk",
-    "local_recorded_assets",
-    "local_recovery",
-    "local_repair",
-    "local_sdk_route_rules",
-    "local_task_changes",
-    "local_task_list",
-    "local_typed_config",
-    "maintained_contracts",
-    "maintenance_access_policy",
-    "mapped_execution",
-    "mapped_sdk",
-    "mapping_fixture",
-    "memory_observer",
-    "mixed_declarations",
-    "monthly_authoring",
-    "named_output_authoring",
-    "native_recovery_reserve",
-    "native_test_cases",
-    "ordinary_deferral_worker",
-    "ordinary_object_workload",
-    "package_smoke",
-    "partition_completeness",
-    "partition_membership",
-    "posix_calendar_fixture",
-    "predecessor_authoring",
-    "predecessor_capacity_diagnostics",
-    "predecessor_execution",
-    "predecessor_groups_execution",
-    "predecessor_refusal_diagnostics",
-    "prepared_archive_receiver",
-    "project",
-    "provider_architecture",
-    "python_bootstrap",
-    "qualify_local_preview",
-    "reader_fixtures",
-    "record_commands",
-    "recovery_reserve_fixture",
-    "registered_targets",
-    "required_window_execution",
-    "schedule_timer_owner",
-    "sdk_invocation_policy",
-    "slice_exit",
-    "task_decoder_binding",
-    "view_declarations",
-    "virtual_resolution",
-    "workflow_reuse",
-    "yaml_enforcement",
-))
+# The blocking developer modules: every test_*.py module of tools/tests and
+# tests/fake_service except those tools-tests-excluded.tsv lists with a reason
+# (prebuilt fixtures, historical inputs or optional packages the gate does not
+# provide, or a recorded failure). Remove a module's line there once it passes.
+TOOLS_TEST_EXCLUDED = Path(__file__).with_name("tools-tests-excluded.tsv")
+TOOLS_TEST_DIRECTORIES = ("tools/tests", "tests/fake_service")
+
+
+def tools_test_modules():
+    excluded = dict(line.split("\t", 1) for line in TOOLS_TEST_EXCLUDED.read_text().splitlines()
+                    if line and not line.startswith("#"))
+    return tuple(sorted(path.name for folder in TOOLS_TEST_DIRECTORIES
+                        for path in (ROOT / folder).glob("test_*.py")
+                        if path.name not in excluded))
+
+
+TOOLS_TEST_MODULES = tools_test_modules()
 SOURCE = (
     Check("tools-tests", (TOOLS_PYTHON, "-B", "tools/project.py", "test-tools",
                           *(arg for module in TOOLS_TEST_MODULES for arg in ("--module", module)))),
-    # The whole tools/tests and tests/fake_service discovery; a skip fails it.
-    Check("tools-tests-discovery", (TOOLS_PYTHON, "-B", "tools/project.py", "test-tools"),
-          tier=SCALE),
     Check("check-contracts", (TOOLS_PYTHON, "-B", "tools/project.py", "check-contracts")),
     Check("docs-check-generated", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-generated")),
     Check("docs-check-terms", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-terms")),

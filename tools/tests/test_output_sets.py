@@ -33,7 +33,7 @@ class OutputSets(unittest.TestCase):
 
         def preserve():
             destination = (
-                ROOT / "evidence" / "worker-fixtures"
+                ROOT / "target" / "worker-fixtures"
                 / (self._testMethodName + "-" + root.name)
             )
             destination.parent.mkdir(parents=True, exist_ok=True)

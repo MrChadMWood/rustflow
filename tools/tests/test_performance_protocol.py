@@ -16,8 +16,6 @@ class PerformanceProtocol(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         environment = dict(os.environ)
-        if (ROOT/'.cargo-home').is_dir():
-            environment.setdefault('CARGO_HOME', str(ROOT/'.cargo-home'))
         result=subprocess.run(['cargo','build','--locked','--offline','-p','xtask'],cwd=ROOT,
             env=environment,capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)

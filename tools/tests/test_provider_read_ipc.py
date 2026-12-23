@@ -242,7 +242,7 @@ class ProviderReadIPCTest(unittest.TestCase):
                 os.fchmod(source.fileno(), 0o600)
                 source.write(self.data)
             fd = sealed.fileno()
-            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, ipc._immutable_seals())
+            fcntl.fcntl(fd, ipc.F_ADD_SEALS, ipc._immutable_seals())
             good = b"RFG2D" + self.version.encode()
             for frame, fds, size in (
                 (b"RFG2M", [fd], len(self.data)),

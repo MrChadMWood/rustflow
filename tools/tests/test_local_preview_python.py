@@ -591,7 +591,7 @@ class LocalCommands(unittest.TestCase):
         help_text = " ".join(output.getvalue().split())
         self.assertIn("--workers N", help_text)
         self.assertIn("--run-id RUN", help_text)
-        self.assertIn("(--db PATH | --postgres | --retained NAME)", help_text)
+        self.assertIn("[--db PATH] [--postgres] [--check] [--retained NAME]", help_text)
         self.assertIn(
             "--postgres and --artifact-root support built-in JSON v1 task objects.",
             help_text,

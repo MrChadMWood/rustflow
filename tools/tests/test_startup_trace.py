@@ -17,7 +17,7 @@ class StartupTraceBoundary(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
         spec=importlib.util.spec_from_file_location('rustflow_linux_startup_observer',ROOT/'benchmarks/startup/linux_trace.py')
@@ -60,7 +60,7 @@ class StartupTraceBoundary(unittest.TestCase):
         self.assertEqual(report['network_attempts'],0)
         self.assertEqual(report['task_creation_attempts'],0)
         self.assertEqual(report['protected_path_attempts'],0)
-        self.assertIn('Rustflow',report['stdout'])
+        self.assertIn('RustFlow',report['stdout'])
 
     def test_all_help_version_modes_have_no_heavy_syscall_entries(self):
         for operation in ('help','--help','version','--version'):

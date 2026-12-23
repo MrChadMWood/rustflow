@@ -3,7 +3,7 @@
 The planner accepts ``from flow_sdk.local import run`` (or any other public
 SDK name) and a call to it under ``if __name__ == "__main__":``, and never runs
 that block. A call outside the block is refused, because every worker imports
-the module. With ``RUSTFLOW_LOCAL_ENGINE`` naming a built ``flow-local``, the
+the module. With a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), the
 file runs as a program from another directory and the block runs once, in
 the caller only: no attempt imports the module as ``__main__``.
 """
@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from flow_sdk import local
+from local_plan_check import use_engine
 
 _ORDERS = textwrap.dedent('''\
     from csv import DictReader
@@ -121,10 +122,9 @@ class Planning(unittest.TestCase):
                 _plan(source)
 
 
-@unittest.skipUnless(os.environ.get("RUSTFLOW_LOCAL_ENGINE"), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class RunsItself(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(local, "_NATIVE", Path(os.environ["RUSTFLOW_LOCAL_ENGINE"])))
+        use_engine(self)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.code = self.directory / "code"
         self.work = self.directory / "work"

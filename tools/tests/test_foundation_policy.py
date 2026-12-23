@@ -27,9 +27,9 @@ def encode(value):
 
 class FoundationPolicy(unittest.TestCase):
     def setUp(self):
-        fixtures = ROOT / 'foundation-fixtures'
-        fixtures.mkdir(exist_ok=True)
-        self.root = Path(tempfile.mkdtemp(prefix=self._testMethodName + '-', dir=fixtures))
+        temporary = tempfile.TemporaryDirectory(prefix=self._testMethodName + '-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
         self.workspace = self.root / 'workspace'
         self.source = self.root / 'project.py'
         self.import_marker = self.root / 'imported'

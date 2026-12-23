@@ -150,8 +150,22 @@ impl SqliteStore {
         let text = target
             .to_str()
             .ok_or_else(|| corrupt("target path is not text"))?;
+        // The copy is as private as a fresh deployment: create it empty
+        // with owner-only access, which VACUUM INTO keeps.
+        let mut file = OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            file.mode(0o600);
+        }
+        file.open(target)
+            .map_err(|error| StoreError::Backend(Box::new(error)))?;
         // VACUUM INTO reads one snapshot; the copy's own row decides.
-        self.conn.execute("VACUUM INTO ?1", [text]).map_err(db)?;
+        if let Err(error) = self.conn.execute("VACUUM INTO ?1", [text]) {
+            let _ = std::fs::remove_file(target);
+            return Err(db(error));
+        }
         let copy = connect(target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let mode: String = copy
             .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))

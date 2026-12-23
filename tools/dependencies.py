@@ -23,6 +23,11 @@ import external_sources
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def cargo_home():
+    """The Cargo home whose registry cache holds the locked crates (offline)."""
+    return Path(os.environ.get('CARGO_HOME') or Path.home() / '.cargo')
+
+
 def sha(path):
     h = hashlib.sha256()
     with path.open('rb') as stream:
@@ -70,9 +75,8 @@ def verify_local_sources(report, policy, manifest):
     errors = incorporation_errors(report['packages'])
     if report['lock_sha256'] != sha(manifest.with_name('Cargo.lock')):
         errors.append('LOCK_CHANGED')
-    env = dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home'))
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--offline',
-        '--format-version', '1', '--manifest-path', str(manifest)], cwd=ROOT, env=env))
+        '--format-version', '1', '--manifest-path', str(manifest)], cwd=ROOT))
     nodes = {node['id']: node['features'] for node in metadata['resolve']['nodes']}
     packages = {}
     for item in metadata['packages']:
@@ -108,7 +112,7 @@ def verify_local_sources(report, policy, manifest):
             current /= part
             if current.is_symlink():
                 raise ValueError('SOURCE_SYMLINK: ' + name)
-        archive = ROOT / '.cargo-home/registry/cache' / base.parent.name / f'{name}-{version}.crate'
+        archive = cargo_home() / 'registry/cache' / base.parent.name / f'{name}-{version}.crate'
         if sha(archive) != package['sha256']:
             errors.append('SOURCE_ARCHIVE_CHANGED: ' + name)
             continue
@@ -144,10 +148,9 @@ def verify_local_sources(report, policy, manifest):
 
 
 def inventory(manifest, policy):
-    env = dict(os.environ, CARGO_HOME=str(ROOT / '.cargo-home'))
     command = ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
                '--manifest-path', str(manifest)]
-    metadata_raw = subprocess.check_output(command, cwd=ROOT, env=env)
+    metadata_raw = subprocess.check_output(command, cwd=ROOT)
     metadata = json.loads(metadata_raw)
     lock = tomllib.loads(manifest.with_name('Cargo.lock').read_text())
     checksums = {(p['name'], p['version']): p['checksum'] for p in lock['package'] if 'checksum' in p}
@@ -164,7 +167,7 @@ def inventory(manifest, policy):
             proof,archive=external_sources.inspect(local,ROOT)
             errors=external_sources.verify(package,local,ROOT)
             if errors:raise ValueError(repr(errors))
-        else:archive = ROOT / '.cargo-home/registry/cache' / base.parent.name / f'{name}-{version}.crate'
+        else:archive = cargo_home() / 'registry/cache' / base.parent.name / f'{name}-{version}.crate'
         digest = sha(archive)
         if digest != (proof['upstream_archive_sha256'] if local else checksums[(name, version)]):
             raise ValueError('Downloaded crate differs from lock: ' + name)

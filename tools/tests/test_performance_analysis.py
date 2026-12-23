@@ -17,7 +17,7 @@ class PerformanceAnalysis(unittest.TestCase):
     def setUpClass(cls):
         cls.observations=[]
         result=subprocess.run(['cargo','build','--locked','--offline','-p','xtask'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/xtask'
 

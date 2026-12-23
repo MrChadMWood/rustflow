@@ -194,7 +194,7 @@ class SupervisorTests(unittest.TestCase):
                         )
                         try:
                             os.write(fd, DATA)
-                            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, ipc._immutable_seals())
+                            fcntl.fcntl(fd, ipc.F_ADD_SEALS, ipc._immutable_seals())
                             reply = ipc.upload_once(
                                 caller,
                                 caller_roles,

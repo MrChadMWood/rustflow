@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -77,8 +78,13 @@ assert 'flow_sdk' not in sys.modules and 'flow_sdk.authoring' not in sys.modules
         self.assertEqual(self.marker.read_text(),'loaded')
 
     def test_shipped_observations_module_admission_and_changed_bytes_refusal(self):
-        sources = [('flow_sdk/' + path.name, path.read_bytes())
-                   for path in sorted((ROOT/'python/flow_sdk').glob('*.py'))]
+        # The modules the native handle ships, in its order (sdk_bundle.rs SOURCES).
+        shipped = (ROOT/'crates/flow-runtime/src/sdk_bundle.rs').read_text()
+        shipped = shipped[shipped.index('const SOURCES'):]
+        shipped = shipped[:shipped.index('];')]
+        sources = [(name, (ROOT/'python'/name).read_bytes())
+                   for name in re.findall(r'"(flow_sdk/\w+\.py)"', shipped)]
+        self.assertIn('flow_sdk/observations.py', [name for name, _ in sources])
         budget = json.loads((ROOT/'contracts/sdk-bundle-budget.json').read_text())['limits']
         value = manifest(sources)
         self.verify(value, sources, budget)

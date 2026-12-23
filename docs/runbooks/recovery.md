@@ -56,8 +56,9 @@ and the DSN selects it for `validate` and `activate`.
   (`RESTORE_ACTIVE`). A second deactivation is refused (`ENGINE_REJECTED`),
   and a wrong `--expect-incarnation` is refused by name
   (`ENGINE_RESTORE_INCARNATION`).
-- Copy copies metadata only. Validation verifies every retained value, the
-  selected slot and any unselected sibling, in the given store, and lists
+- Copy copies metadata only, into a new owner-only (`0600`) database like
+  a fresh deployment, so every read command opens it. Validation verifies
+  every retained value, the selected slot and any unselected sibling, in the given store, and lists
   each missing, corrupt or swapped object, and each damaged link, binding,
   receipt or output row, as a problem (exit 1). Activation is refused while
   there is a problem (`RESTORE_REFERENCE`).

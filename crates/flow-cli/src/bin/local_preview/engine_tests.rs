@@ -1542,6 +1542,49 @@ fn engine_ancestry_reads_accepted_data_edges_and_control_only_predecessors() {
             Err("ORDINARY_ANCESTRY_UNAVAILABLE")
         );
     }
+    // A copy whose stored edges no longer are the run's plan reports no
+    // ancestry: a dropped edge, or a DATA edge rebound to another parameter.
+    for (name, change) in [
+        ("dropped", "DELETE FROM edge WHERE task = 'b'"),
+        (
+            "rebound",
+            "UPDATE edge SET parameter = 'z' WHERE task = 'c' AND kind = 'data'",
+        ),
+    ] {
+        let copy = scratch.0.join(format!("{name}.sqlite3"));
+        std::fs::copy(&db, &copy).unwrap();
+        let wal = db.with_extension("sqlite3-wal");
+        if wal.exists() {
+            std::fs::copy(&wal, copy.with_extension("sqlite3-wal")).unwrap();
+        }
+        let store = flow_store::v2::SqliteStore::open(&copy).unwrap();
+        let tampered = store.connection();
+        // Bypass the immutability triggers only on this disposable copy.
+        let triggers: Vec<(String, String)> = tampered
+            .prepare(
+                "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'edge'",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        for (trigger, _) in &triggers {
+            tampered
+                .execute_batch(&format!("DROP TRIGGER \"{trigger}\""))
+                .unwrap();
+        }
+        tampered.execute_batch(change).unwrap();
+        for (_, sql) in &triggers {
+            tampered.execute_batch(sql).unwrap();
+        }
+        drop(store);
+        assert_eq!(
+            artifact::upstream(copy.as_os_str(), "c", &c),
+            Err("ORDINARY_ANCESTRY_UNAVAILABLE"),
+            "{name}"
+        );
+    }
 }
 
 /// `artifact-restore` refuses what it cannot put back without writing: an

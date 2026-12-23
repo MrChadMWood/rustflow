@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 import test_m7_generations as generations
+from current_cli import build_current_example
 from store_fixtures import database
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ BUILD = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target')
 
 class ColdNativePrefix(unittest.TestCase):
     def setUp(self):
-        parent = ROOT / 'evidence' / 'cost-controls'
+        parent = ROOT / 'target' / 'cost-controls'
         parent.mkdir(parents=True, exist_ok=True)
         self.fixture = Path(tempfile.mkdtemp(prefix=self._testMethodName + '-', dir=parent))
         shutil.copytree(ROOT / 'evidence/cold-baseline-fixture', self.fixture, dirs_exist_ok=True)
@@ -98,7 +99,7 @@ class FirstAllocation(generations.GenerationWorkers):
             self.assertEqual(len(rows), 1)
         request = self.root / 'cost-allocation.json'
         request.write_text(json.dumps({'command': self.command, 'seal_intent': rows[0][0]}))
-        allocated = subprocess.run([str(BUILD / 'debug/examples/m7_cost_allocate'),
+        allocated = subprocess.run([str(build_current_example(ROOT, 'flow-store', 'm7_cost_allocate')),
             str(self.workspace), str(self.profile), str(request)], capture_output=True, text=True, timeout=15)
         (self.root / 'cost-allocation-output.json').write_text(json.dumps({
             'returncode': allocated.returncode, 'stdout': allocated.stdout, 'stderr': allocated.stderr}, indent=2))

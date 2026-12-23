@@ -19,7 +19,7 @@ class PlanContext(unittest.TestCase):
         cls.observations = []
         build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-store','--example','plan_context',
             '--example','environment_registry','--example','qualification','--example','source_capture','--example','compile_approval','-p','flow-cli','--bin','flow'],
-            cwd=ROOT,env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
+            cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if build.returncode: raise AssertionError('Plan context inspector must build: '+build.stderr)
         target = ROOT/os.environ.get('CARGO_TARGET_DIR','target')
         cls.driver = target/'debug/examples/plan_context'

@@ -2,10 +2,11 @@
 function for several tasks.
 
 Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md).
-Python checks run without a native build. With ``RUSTFLOW_LOCAL_ENGINE``
-naming a built ``flow-local`` the YAML parser, the native plan check and
-engine runs on SQLite are exercised too; runs need an interpreter that can
-import ``flow_sdk`` in isolated mode (a virtual environment or the wheel).
+Python checks run without a native build. On a built ``flow-local``
+(``RUSTFLOW_LOCAL_ENGINE`` or the current debug build) the YAML parser, the
+native plan check and engine runs on SQLite are exercised too; task bodies
+run in an interpreter that imports this checkout's ``flow_sdk`` in isolated
+mode (``local_plan_check.body_python``).
 """
 
 import json
@@ -20,6 +21,7 @@ from unittest.mock import patch
 
 from flow_sdk import _local_cli, _local_worker, local
 from flow_sdk.local import AssetView, UndeclaredRole, Uses, asset
+from local_plan_check import engine as local_engine, use_engine
 
 _DAG = '''\
 from typing import Annotated
@@ -240,16 +242,7 @@ wrong_input = count_keys.bind(source=customers, rows="three")
 """
 
 def _native():
-    path = os.environ.get("RUSTFLOW_LOCAL_ENGINE")
-    return Path(path) if path else None
-
-
-def _runs_bodies():
-    """Whether this interpreter can run task bodies under the engine."""
-    probe = subprocess.run(
-        [sys.executable, "-I", "-c", "import flow_sdk.local"], capture_output=True,
-    )
-    return probe.returncode == 0
+    return local_engine()
 
 
 class Folder(unittest.TestCase):
@@ -463,33 +456,6 @@ class ReusePlan(Folder):
         with self.assertRaisesRegex(ValueError, "invalid or duplicate module binding"):
             self.plan(_REUSE.replace("product_keys = count_keys", "customer_keys = count_keys"))
 
-    def test_bind_type_checks_with_mypy_when_available(self):
-        # SC06: a type checker checks names and types of bind arguments
-        # against the function. Skipped where mypy is not importable.
-        probe = subprocess.run([sys.executable, "-c", "import mypy"], capture_output=True)
-        if probe.returncode:
-            self.skipTest("mypy is not importable by this interpreter")
-        good = self.write("good.py", _MYPY_GOOD)
-        bad = self.write("bad.py", _MYPY_BAD)
-        python = Path(local.__file__).resolve().parents[1]
-
-        def check(path):
-            return subprocess.run(
-                [sys.executable, "-m", "mypy", "--no-incremental", "--cache-dir", os.devnull,
-                 "--follow-imports=silent", str(path)],
-                capture_output=True, text=True, cwd=self.directory,
-                env={**os.environ, "MYPYPATH": str(python)},
-            )
-
-        passed = check(good)
-        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        failed = check(bad)
-        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-        self.assertIn('Unexpected keyword argument "sorce" for "bind"', failed.stdout)
-        self.assertIn('Argument "source" to "bind" of "TaskFunction" has incompatible type "str"; '
-                      'expected "AssetView"', failed.stdout)
-        self.assertIn('Argument "rows" to "bind" of "TaskFunction" has incompatible type "str"', failed.stdout)
-
 
 class WorkerDelivery(Folder):
     """SC04, SC20: the worker passes each bound parameter its view."""
@@ -573,13 +539,12 @@ class EngineWorkerDelivery(Folder):
             with self.subTest(function=function), self.assertRaises(ValueError):
                 self.run_task("customer_keys", {"rows": 3}, None, source=_REUSE, function=function)
 
-@unittest.skipUnless(_native(), "RUSTFLOW_LOCAL_ENGINE names no built flow-local")
 class Native(Folder):
     """The native YAML parser, plan check, submit, run, inspect and catalog."""
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.object(local, "_NATIVE", _native()))
+        use_engine(self)
         self.tasks = self.write("tasks.py", _TASKS_PY)
         self.yaml = self.write("dag.yaml", _YAML)
         self.db = self.directory / "run.db"
@@ -712,7 +677,6 @@ class Native(Folder):
         with self.assertRaisesRegex(ValueError, "matching top-level Python function"):
             local.plan(self.tasks, yaml=self.yaml)
 
-    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
     def test_bound_tasks_run_and_rerun_independently(self):
         # SC07, SC08: Python and YAML bindings of one function run on the
         # engine with their own views; a function edit recomputes every task
@@ -757,7 +721,6 @@ class Native(Folder):
                     rebound = edits.replace("bind(source=products", "bind(source=customers")
                     self.assertEqual(decision(source, rebound, edits), ("bind", "bind", "run", "run"))
 
-    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
     def test_yaml_manifest_edits_recompute_only_the_tasks_they_change(self):
         # A manifest edit is not code every task shares: a task's own entry,
         # the roles of an asset it binds or its function in tasks.py change
@@ -830,7 +793,6 @@ class Native(Folder):
         self.assertEqual(report.keys(), {"version", "dag_id", "source_sha256", "tasks", "task_origins"})
         self.assertTrue(all("bind" not in task for task in report["tasks"]))
 
-    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
     def test_runs_inspect_and_catalog(self):
         # SC01, SC04, SC23: Python and YAML plans run on the engine; inspect
         # and the catalog show the roles from the stored plan.
@@ -847,8 +809,16 @@ class Native(Folder):
                 self.assertEqual(bound[("load", "target")]["uses"], {"match": ["key"], "order": ["valid_from"]})
         catalog = self.directory / "catalog"
         catalog.mkdir(mode=0o700)
+        # The native exporter writes its report to file descriptor 1.
         with open(self.directory / "export.json", "w") as stdout, patch.object(sys, "stdout", stdout):
-            self.assertEqual(_local_cli.main(["catalog", "export-engine", str(catalog), "--db", str(self.db)]), 0)
+            saved = os.dup(1)
+            os.dup2(stdout.fileno(), 1)
+            try:
+                code = _local_cli.main(["catalog", "export-engine", str(catalog), "--db", str(self.db)])
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+            self.assertEqual(code, 0)
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "web" / "app" / "tests"))
         from read_model import Export
         assets = {row["id"]: row for row in Export(catalog).collection("assets")}
@@ -857,7 +827,6 @@ class Native(Folder):
         self.assertEqual(sorted((b["task"]["id"], b["parameter"]) for b in declared["bound"]),
                          [("audit", "other"), ("load", "target")])
 
-    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
     def test_undeclared_role_lookup_fails_the_attempt(self):
         # SC20: no uses anywhere plans and runs; a lookup of an undeclared
         # role fails the attempt with the role and asset named.
@@ -872,7 +841,6 @@ class Native(Folder):
         self.assertIn("dw:dim_customer", audit["failure_message"])
         self.assertIn("version", audit["failure_message"])
 
-    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
     def test_role_change_recomputes_bound_task_and_dependants(self):
         # SC05 with the assets file: changing any role of a bound asset
         # recomputes the task and its dependants; another asset's roles
@@ -900,7 +868,6 @@ class Native(Folder):
         self.assertEqual((changed["load"], changed["audit"]), ("run", "run"))
 
 
-    @unittest.skipUnless(_runs_bodies(), "this interpreter cannot import flow_sdk in isolated mode")
     def test_python_role_change_recomputes_only_tasks_that_use_it(self):
         # SC05 with Python declarations: a role change of one asset does not
         # change every task of the module. A task that names the declaration

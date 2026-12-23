@@ -55,7 +55,8 @@ class NamedOutputs(unittest.TestCase):
 
     def test_default_reference_alias_cannot_select_an_undeclared_named_port(self):
         text="from flow_sdk import DAG,task\n@task(output_name='answer')\ndef produce():return 7\n@task\ndef consume(value):return value\nwith DAG('alias') as workflow:\n    ref=produce()\n    ref.output_name='result'\n    consume(ref)\n"
-        result=self.run_source(text,expected=2);self.assertEqual(result['error']['code'],'UNKNOWN_OUTPUT_REFERENCE')
+        # The SDK refuses the unknown reference while authoring, before native admission.
+        result=self.run_source(text,expected=2);self.assertEqual(result['error']['code'],'INVALID_AUTHORING_DEFINITION')
 
     def test_named_output_replay_without_source_or_python_preserves_plan_and_values(self):
         data=self.run_source(self.source_text())['data'];self.source.unlink()

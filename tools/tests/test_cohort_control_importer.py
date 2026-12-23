@@ -50,7 +50,8 @@ class CohortImport(unittest.TestCase):
             self.assertEqual(provenance['schemas/records.schema.json']['adaptation_inputs'][name],hashlib.sha256((ROOT/name).read_bytes()).hexdigest())
         domains=json.loads((ROOT/'schemas/record-domains.json').read_bytes())
         self.assertEqual(len(domains['content_domains']),45);self.assertIn('discovery',domains['content_domains'])
-        old=json.loads(tool.adapted_records(self.raw, **RECIPE, **V2))
+        # The recipe plus the additive key-only declaration adaptation.
+        old=json.loads(tool.adapted_records(self.raw, **RECIPE, **V2, key_only_declarations=True))
         new=json.loads((ROOT/'schemas/records.schema.json').read_bytes())
         for key in ['Binding','KeyedExpansions','TaskDef']:
             self.assertEqual(new['$defs'][key],old['$defs'][key])

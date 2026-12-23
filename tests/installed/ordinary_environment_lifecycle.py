@@ -2,22 +2,23 @@
 
 Every graph runs through the ordinary installed `flow run`/`flow resume` on
 local SQLite, first from one venv and then, after that venv is retired, from a
-separately installed venv at another path. Tasks have deliberately different
-durations. One useful task runs well beyond the default 35 s claim lease, the
-5 s control-store exchange budget and the 30 s runner staging budget; it keeps
-its original attempt and fence while the native lease is renewed, and its
-trusted pickle result is staged and accepted afterwards. Python objects pass
-between tasks without manual serialization. The per-object `max_bytes` budget,
-an explicit absolute task deadline and the default lease/exchange/staging and
-task budgets are separate: each refusal names its own stage and leaves the
-other work accepted.
+separately installed venv at another path. Plain value plans run on the
+execution engine. Tasks have deliberately different durations. One useful
+task runs well beyond several 15 s engine leases and the 30 s runner staging
+budget; it keeps its original attempt and fence while the lease is renewed,
+and its trusted pickle result is stored and accepted afterwards. Python
+objects pass between tasks without manual serialization. The per-object
+`max_bytes` budget and an explicit absolute task deadline are separate: each
+failure names its own class (`output_codec`, `deadline`) and leaves the other
+work accepted; a deadline also caps every lease of its attempt.
 
 A 2,000-task fan/chain graph (fan-out, a reverse-named chain, and joins at the
 64-upstream per-task bound) runs to completion with exact join values, exact
 inspect and an idempotent resume. Plans above the configured or default
 limit, and an invalid limit, are refused before any state is written.
 
-A plan's separately configured budgets each end with their documented
+A plan's separately configured budgets (which keep it on the renewable
+preview route) each end with their documented
 outcome: a task over `task_ms` is killed and held (TASK_BUDGET_EXCEEDED), a
 renewal that cannot finish within `exchange_ms` holds the attempt
 (EXCHANGE_BUDGET_EXCEEDED), and object installation over `staging_ms` is an
@@ -39,10 +40,9 @@ from local_preview import command, require
 from ordinary_rerun import check_effects
 from ordinary_retry import install_sqlite_venv
 
-# Fixed product budgets of the unconfigured renewable SQLite route (see
-# docs/runbooks/local-limits.md, "Linux process and resource controls").
-LEASE_MS = 35_000
-EXCHANGE_MS = 5_000
+# The execution engine's attempt lease, renewed while a body runs, and the
+# unconfigured runner staging budget (docs/runbooks/local-limits.md).
+LEASE_MS = 15_000
 STAGING_MS = 30_000
 CONTROL_FRAME = 512 * 1024
 LARGE_TASKS = 2_000
@@ -164,30 +164,39 @@ def now_ms():
 
 
 def native(db):
-    """Durable attempts and acceptances (no renewable lease clocks)."""
+    """Durable attempts, acceptances, deadline pins and write scopes of the
+    engine deployment (no renewable lease clocks)."""
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         return (
             con.execute("SELECT task, id, epoch, state FROM attempt ORDER BY task").fetchall(),
-            con.execute("SELECT * FROM accepted ORDER BY task").fetchall(),
+            con.execute("SELECT task, epoch, attempt, status, outcome FROM acceptance "
+                        "ORDER BY task").fetchall(),
             con.execute("SELECT task, deadline_at_ms FROM invocation ORDER BY task").fetchall(),
-            con.execute("SELECT count(*) FROM declared_write").fetchone()[0],
+            con.execute("SELECT count(*) FROM invocation WHERE writes != '[]'").fetchone()[0],
         )
 
 
-def succeeded(db):
+def outcomes(db):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-        return dict(con.execute("SELECT task, succeeded FROM accepted"))
+        return dict(con.execute("SELECT task, status FROM acceptance"))
+
+
+def codecs(db):
+    """Codec descriptors of the stored plan, by contract digest."""
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        [document] = con.execute("SELECT document FROM plan").fetchone()
+    return {key: json.loads(value) for key, value in json.loads(document).get("codecs", {}).items()}
 
 
 def leases(db, task):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         return con.execute(
-            "SELECT id, epoch, state, deadline FROM attempt WHERE task = ?", (task,)
+            "SELECT id, epoch, state, lease_until_ms FROM attempt WHERE task = ?", (task,)
         ).fetchall()
 
 
 def blobs(cas):
-    return {path.name: path.read_bytes() for path in cas.glob("*/blob-*")}
+    return {path.name: path.read_bytes() for path in cas.glob("sha256/*/*")}
 
 
 def span(cwd, name):
@@ -195,27 +204,32 @@ def span(cwd, name):
     return (end - start) / 1e9
 
 
-def check_blob(row, codec_id, cas):
-    require(row.keys() == {"status", "worker", "object"} and row["status"] == "succeeded",
-            f"expected an accepted object: {row}")
-    ref = row["object"]["artifact"]
-    require(row["object"]["codec"]["id"] == codec_id, f"wrong codec: {row}")
-    digest = ref["blob_digest"].removeprefix("sha256:")
-    [blob] = cas.glob(f"*/blob-{digest}")
+def check_output(row, codec_id, descriptors, cas=None):
+    """An accepted value in its declared codec: external values are pinned
+    exactly by digest and size in the content-addressed store."""
+    require(row["state"] == "succeeded", f"expected an accepted value: {row}")
+    output = row["outputs"]["return"]
+    require(descriptors[output["codec_contract"]]["id"] == codec_id, f"wrong codec: {row}")
+    if cas is None:
+        require(output["representation"] == "inline", f"expected an inline value: {row}")
+        return output["size"]
+    require(output["representation"] == "external", f"expected an external value: {row}")
+    digest = output["digest"].removeprefix("sha256:")
+    blob = cas / "sha256" / digest[:2] / digest[2:]
     data = blob.read_bytes()
-    require(hashlib.sha256(data).hexdigest() == digest and str(len(data)) == ref["byte_count"],
-            "accepted reference does not pin the managed bytes")
-    return data
+    require(hashlib.sha256(data).hexdigest() == digest and len(data) == output["size"],
+            "accepted output does not pin the stored bytes")
+    return len(data)
 
 
 def observe_renewal(proc, db, task, entered):
-    """Follow one long attempt past its first lease; return distinct deadlines."""
+    """Follow one long attempt past its first lease; return distinct lease ends."""
     until = monotonic() + 30
     while not entered.exists():
         require(proc.poll() is None and monotonic() < until, f"{task} never started")
         sleep(0.02)
     [(attempt, epoch, state, first_end)] = leases(db, task)
-    require(epoch == 1 and state == "dispatch"
+    require(epoch == 1 and state == "running"
             and LEASE_MS - 10_000 < first_end - now_ms() <= LEASE_MS,
             f"{task}: did not observe the original {LEASE_MS} ms lease")
     seen = {first_end}
@@ -223,7 +237,7 @@ def observe_renewal(proc, db, task, entered):
         rows = leases(db, task)
         require(len(rows) == 1 and rows[0][:2] == (attempt, 1),
                 f"{task}: renewal replaced the attempt or fence: {rows}")
-        if rows[0][2] != "dispatch":
+        if rows[0][2] != "running":
             break
         seen.add(rows[0][3])
         require(rows[0][3] > now_ms() - 1_000, f"{task}: running attempt lost its lease")
@@ -258,46 +272,50 @@ def check_objects(root, installs):
     cas.mkdir(mode=0o700)
     source, db = cwd / "dag.py", cwd / "run.sqlite"
     source.write_text(OBJECTS, encoding="utf-8")
-    storage = ["--db", db, "--artifact-root", cas]
+    # Pickle values run code when read: the run trusts them explicitly.
+    storage = ["--db", db, "--artifact-root", cas, "--trust-codecs"]
     code, stdout, stderr, attempt, seen, elapsed = run_observed(
-        [flow_a, "run", source, *storage, "--workers", "2"], cwd, env_a, db, "long")
+        [flow_a, "run", source, *storage, "--slots", "2"], cwd, env_a, db, "long")
     require(code == 1, f"expected exit 1 for the size-limited task, got {code}: {stderr}")
     report = json.loads(stdout)
+    require(report["route"] == "engine", "plain object plan left the engine")
     tasks = report["tasks"]
     require(tasks.keys() == {"seed", "quick", "medium", "long", "oversized", "join"},
             "unexpected task report")
-    seed = check_blob(tasks["seed"], "json", cas)
-    require(len(seed) > CONTROL_FRAME, "seed object did not exceed the control frame")
-    check_blob(tasks["quick"], "pickle", cas)
-    long = check_blob(tasks["long"], "pickle", cas)
-    require(len(long) > CONTROL_FRAME, "long task object did not exceed the control frame")
-    require({k: tasks["medium"].get(k) for k in ("status", "value")}
-            == {"status": "succeeded", "value": 30000}, f"medium failed: {tasks['medium']}")
-    require({k: tasks["join"].get(k) for k in ("status", "value")}
-            == {"status": "succeeded", "value": 42}, f"join failed: {tasks['join']}")
-    # The per-object byte budget refuses at its own stage; no other task,
+    descriptors = codecs(db)
+    seed = check_output(tasks["seed"], "json", descriptors, cas)
+    require(seed > CONTROL_FRAME, "seed object did not exceed the control frame")
+    check_output(tasks["quick"], "pickle", descriptors)
+    long = check_output(tasks["long"], "pickle", descriptors, cas)
+    require(long > CONTROL_FRAME, "long task object did not exceed the control frame")
+    require({k: tasks["medium"].get(k) for k in ("state", "value")}
+            == {"state": "succeeded", "value": 30000}, f"medium failed: {tasks['medium']}")
+    require({k: tasks["join"].get(k) for k in ("state", "value")}
+            == {"state": "succeeded", "value": 42}, f"join failed: {tasks['join']}")
+    # The per-object byte budget fails at its own class; no other task,
     # deadline or lease is affected and nothing is accepted for it.
-    require(tasks["oversized"].keys() == {"status", "worker", "stage"}
-            and tasks["oversized"]["status"] == "failed"
-            and tasks["oversized"]["stage"] == "size_limit",
-            f"size budget did not refuse at its own stage: {tasks['oversized']}")
+    require(tasks["oversized"]["state"] == "failed"
+            and tasks["oversized"]["failure"] == "output_codec"
+            and "outputs" not in tasks["oversized"],
+            f"size budget did not fail at its own class: {tasks['oversized']}")
     durations = {name: span(cwd, name) for name in ("quick", "medium", "long")}
     require(durations["quick"] < 2 < durations["medium"] < 10
-            and durations["long"] * 1000 > LEASE_MS + EXCHANGE_MS
+            and durations["long"] * 1000 > 2 * LEASE_MS
             and durations["long"] * 1000 > STAGING_MS,
             f"task durations did not vary as authored: {durations}")
     attempts, accepted, pins, declared = native(db)
     require([(t, e, s) for t, _, e, s in attempts] == [
-        ("join", 1, "accepted"), ("long", 1, "accepted"), ("medium", 1, "accepted"),
-        ("oversized", 1, "accepted"), ("quick", 1, "accepted"), ("seed", 1, "accepted"),
+        ("join", 1, "succeeded"), ("long", 1, "succeeded"), ("medium", 1, "succeeded"),
+        ("oversized", 1, "failed"), ("quick", 1, "succeeded"), ("seed", 1, "succeeded"),
     ], f"unexpected attempt states: {attempts}")
-    # The size refusal is an accepted definitive failure, not a success.
-    require(succeeded(db) == {"join": 1, "long": 1, "medium": 1, "oversized": 0, "quick": 1,
-                              "seed": 1}, f"unexpected acceptance outcomes: {succeeded(db)}")
+    # The size failure is an accepted definitive failure, not a success.
+    require(outcomes(db) == {"join": "succeeded", "long": "succeeded", "medium": "succeeded",
+                             "oversized": "failed", "quick": "succeeded", "seed": "succeeded"},
+            f"unexpected acceptance outcomes: {outcomes(db)}")
     require(dict((t, i) for t, i, _, _ in attempts)["long"] == attempt,
             "long task was accepted under a different attempt than the renewed one")
     require(all(deadline is None for _, deadline in pins), "object tasks gained a deadline")
-    require(declared == 0, "ordinary object passing recorded asset coverage")
+    require(declared == 0, "ordinary object passing recorded a write scope")
     effects = dict.fromkeys(("seed", "quick", "medium", "long", "oversized", "join"), 1)
     check_effects(cwd, effects)
     stored = blobs(cas)
@@ -316,12 +334,12 @@ def check_objects(root, installs):
     inspected = command("source-free inspect", [flow_b, "inspect", "--db", db], cwd, env_b)
     require(json.loads(inspected) == report, "source-free inspection changed the report")
     return {"durations_s": {k: round(v, 2) for k, v in durations.items()},
-            "renewed_deadlines": len(seen), "elapsed_s": round(elapsed, 1),
-            "seed_bytes": len(seed), "long_bytes": len(long)}
+            "renewed_leases": len(seen), "elapsed_s": round(elapsed, 1),
+            "seed_bytes": seed, "long_bytes": long}
 
 
 def check_deadlines(root, installs):
-    """An absolute task deadline caps renewal and fails only its own task."""
+    """An absolute task deadline caps every lease and fails only its own task."""
     (flow_a, env_a), (flow_b, env_b), _ = installs
     cwd = root / "deadlines"
     cwd.mkdir()
@@ -331,32 +349,35 @@ def check_deadlines(root, installs):
     source.write_text(DEADLINES.replace("CAPPED_MS", str(capped)).replace("OVERRUN_MS", str(overrun)),
                       encoding="utf-8")
     code, stdout, stderr, attempt, seen, _ = run_observed(
-        [flow_a, "run", source, "--db", db, "--workers", "2"], cwd, env_a, db, "long_capped")
-    require(code == 2 and "local worker authority could not be confirmed" in stderr,
-            f"expected the held overrun to report unconfirmed authority: {code} {stderr}")
+        [flow_a, "run", source, "--db", db, "--slots", "2"], cwd, env_a, db, "long_capped")
+    # The overrun body is stopped at its deadline: an accepted failure.
+    require(code == 1, f"expected the overrun to fail its run: {code} {stderr}")
     tasks = json.loads(stdout)["tasks"]
-    require(tasks["overrun"] == {"status": "held"}, f"overrun was not held: {tasks}")
-    require({k: tasks["long_capped"].get(k) for k in ("status", "value")}
-            == {"status": "succeeded", "value": False}
-            and {k: tasks["quick"].get(k) for k in ("status", "value")}
-            == {"status": "succeeded", "value": 7}, f"deadline affected other work: {tasks}")
+    require(tasks["overrun"]["state"] == "failed" and tasks["overrun"]["failure"] == "deadline",
+            f"overrun did not fail at its deadline: {tasks}")
+    require({k: tasks["long_capped"].get(k) for k in ("state", "value")}
+            == {"state": "succeeded", "value": False}
+            and {k: tasks["quick"].get(k) for k in ("state", "value")}
+            == {"state": "succeeded", "value": 7}, f"deadline affected other work: {tasks}")
     require(max(seen) <= capped, "renewal extended a lease past the absolute task deadline")
-    require(span(cwd, "long_capped") * 1000 > LEASE_MS + EXCHANGE_MS,
+    [(_, _, _, overrun_lease)] = leases(db, "overrun")
+    require(overrun_lease <= overrun, "a lease outlived the overrun task's deadline")
+    require(span(cwd, "long_capped") * 1000 > 2 * LEASE_MS,
             "long task did not outlive the lease")
     attempts, accepted, pins, _ = native(db)
     require(pins == [("long_capped", capped), ("overrun", overrun), ("quick", None)],
             f"unexpected deadline pins: {pins}")
     require([(t, e, s) for t, _, e, s in attempts] == [
-        ("long_capped", 1, "accepted"), ("overrun", 1, "held"), ("quick", 1, "accepted"),
+        ("long_capped", 1, "succeeded"), ("overrun", 1, "failed"), ("quick", 1, "succeeded"),
     ], f"unexpected attempt states: {attempts}")
     retained = native(db)
+    # The overrun body started once and was stopped before it finished.
+    require(not (cwd / "overrun.span").exists(), "overrun body ran past its deadline")
     effects = {"long_capped": 1, "overrun": 1, "quick": 1}
     check_effects(cwd, effects)
-    inspected = json.loads(command("inspect held deadline", [flow_b, "inspect", "--db", db],
+    inspected = json.loads(command("inspect failed deadline", [flow_b, "inspect", "--db", db],
                                    cwd, env_b))
-    require(inspected["tasks"]["overrun"] == {"status": "held"}
-            and inspected["tasks"]["long_capped"] == tasks["long_capped"],
-            "inspection changed the deadline outcome")
+    require(inspected == json.loads(stdout), "inspection changed the deadline outcome")
     require(native(db) == retained, "inspection changed native state or reset a deadline")
     check_effects(cwd, effects)
 
@@ -372,14 +393,14 @@ def check_deadlines(root, installs):
         flow_b, "run", objects / "dag.py", "--db", object_db,
         "--artifact-root", objects / "cas",
     ], objects, env_b))
-    require(report["tasks"]["consumer"].get("value") == 1
-            and report["tasks"]["producer"]["object"]["codec"]["id"] == "json",
+    require(report["tasks"]["consumer"].get("value") == 1,
             f"object deadline graph did not pass its object: {report}")
+    check_output(report["tasks"]["producer"], "json", codecs(object_db))
     _, accepted, pins, _ = native(object_db)
     require(pins == [("consumer", None), ("producer", start + 600_000)],
             f"unexpected object deadline pins: {pins}")
     require(len(accepted) == 2, "object deadline graph did not accept both tasks")
-    return {"renewed_deadlines": len(seen), "cap_ms_after_start": capped - start}
+    return {"renewed_leases": len(seen), "cap_ms_after_start": capped - start}
 
 
 def large_source(total, budgets=None):
@@ -439,7 +460,8 @@ def check_large(label, run, inspect, resume, retained, total, expected, bound):
     elapsed = monotonic() - start
     tasks = report["tasks"]
     require(len(tasks) == total
-            and all(row["status"] == "succeeded" for row in tasks.values()),
+            and report["route"] == "engine"
+            and all(row["state"] == "succeeded" for row in tasks.values()),
             f"{label}: not every task succeeded")
     for name, value in expected.items():
         require(tasks[name]["value"] == value, f"{label}: wrong join value for {name}")
@@ -498,7 +520,7 @@ def check_scale(root, installs):
     measured = check_large(
         "sqlite large graph",
         lambda: long_command("large graph run", [flow, "run", source, *storage,
-                                                 "--workers", "2"], cwd, env),
+                                                 "--slots", "2"], cwd, env),
         lambda: long_command("large graph inspect", [flow, "inspect", *storage], cwd, env),
         lambda: long_command("large graph resume", [flow, "resume", source, *storage],
                              cwd, env),
@@ -721,13 +743,13 @@ def run_postgres(root, wheel, image):
 
         measured["scale"] = check_large(
             "postgres large graph",
-            lambda: call("large graph run", "run", source, "--postgres", "--workers", "2"),
+            lambda: call("large graph run", "run", source, "--postgres", "--slots", "2"),
             lambda: call("large graph inspect", "inspect", "--postgres"),
             lambda: call("large graph resume", "resume", source, "--postgres"),
-            lambda: journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v1.attempt"),
+            lambda: journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v2.attempt"),
             LARGE_TASKS, expected, SCALE_BOUND_SECONDS,
         )
-        require(journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v1.attempt")
+        require(journey.sql("scale", "SELECT count(*), max(epoch) FROM flow_native_v2.attempt")
                 .strip() == f"{LARGE_TASKS}|1", "postgres large graph: extra attempts")
 
         counter = iter(range(100))

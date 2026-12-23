@@ -80,7 +80,7 @@ class GenerationWorkers(declared.DeclaredExpansion):
     def setUp(self):
         super().setUp()
         def preserve():
-            destination = ROOT / 'evidence' / 'worker-fixtures' / (self._testMethodName + '-' + self.root.name)
+            destination = ROOT / 'target' / 'worker-fixtures' / (self._testMethodName + '-' + self.root.name)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(self.root, destination)
         self.addCleanup(preserve)

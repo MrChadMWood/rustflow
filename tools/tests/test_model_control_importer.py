@@ -65,7 +65,8 @@ class IndependentImporter(unittest.TestCase):
         domains=json.loads((ROOT/'schemas/record-domains.json').read_bytes())
         self.assertEqual(len(domains['content_domains']),45)
         self.assertEqual(len(domains['event_domains']),10)
-        old=json.loads(tool.adapted_records(self.raw, **RECIPE))
+        # The recipe plus the additive key-only declaration adaptation.
+        old=json.loads(tool.adapted_records(self.raw, **RECIPE, key_only_declarations=True))
         new=json.loads((ROOT/'schemas/records.schema.json').read_bytes())
         rules=new['$defs']['TaskDef']['properties']['control_rule']['enum']
         self.assertEqual(rules,old['$defs']['TaskDef']['properties']['control_rule']['enum'])
@@ -80,7 +81,7 @@ class IndependentImporter(unittest.TestCase):
         # CohortImport separately checks the current full-schema additions.
         new=json.loads(tool.adapted_records(self.raw, **RECIPE, workflow_expansion_generations=True))
         new['$defs']['KeyedExpansions']['properties']['format_version']={'const':1}
-        self.assertEqual(new,old)
+        self.assertEqual(new,json.loads(tool.adapted_records(self.raw, **RECIPE)))
         self.assertIn('discovery',domains['content_domains'])
 
     def test_old_and_new_recipes_are_recognized_but_unrelated_changes_are_not(self):

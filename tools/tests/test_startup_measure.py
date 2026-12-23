@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from current_cli import build_current_cli
+
 ROOT=Path(__file__).resolve().parents[2]
 
 
@@ -15,10 +17,10 @@ class StartupMeasurement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.observations=[]
-        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
-            env=dict(os.environ,CARGO_HOME=str(ROOT/'.cargo-home')),capture_output=True,text=True)
-        if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=Path(os.environ.get('RUSTFLOW_STARTUP_TEST_BINARY',str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'))).resolve(strict=True)
+        # Optimized: the harness refuses to hash an executable above 128 MiB,
+        # which an unoptimized flow exceeds.
+        selected=os.environ.get('RUSTFLOW_STARTUP_TEST_BINARY')
+        cls.binary=Path(selected).resolve(strict=True) if selected else build_current_cli(ROOT,release=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -41,7 +43,8 @@ class StartupMeasurement(unittest.TestCase):
 
     def test_real_native_pilot_retains_order_modes_and_cleanup_without_acceptance(self):
         module=self.module()
-        report=module.run(self.binary,self.root,iterations=2)
+        # Room for every sample's full stdout: the help text outgrew the default 64 KiB total.
+        report=module.run(self.binary,self.root,iterations=2,total_output_cap=16*16384)
         self.observations.append({'test':self.id(),**report})
         self.assertTrue(report['run_completed'],report)
         self.assertTrue(report['behavior_checks_passed'],report)

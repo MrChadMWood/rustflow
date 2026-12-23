@@ -35,6 +35,9 @@ INCLUDE = re.compile(r'\binclude(?:_str|_bytes)?\s*!\s*\(')
 LITERAL = re.compile(r'\s*"([^"\\]+)"\s*\)')
 PATH_MODULE = re.compile(r'#\s*\[\s*path\s*=')
 PATH_LITERAL = re.compile(r'\s*"([^"\\]+)"\s*\]')
+# include_*!(concat!(env!("CARGO_MANIFEST_DIR"), "/relative")): relative to the crate.
+MANIFEST_LITERAL = re.compile(
+    r'\s*concat\s*!\s*\(\s*env\s*!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"/([^"\\]+)"\s*,?\s*\)\s*\)')
 
 
 def digest(value):
@@ -313,11 +316,25 @@ def capture(root, names=None):
         references = [(match, LITERAL, bool(re.match(r'include\s*!', text[match.start():match.end()])))
                       for match in INCLUDE.finditer(text)]
         references += [(match, PATH_LITERAL, True) for match in PATH_MODULE.finditer(text)]
-        for match, syntax, code in references:
+        # A #[path = "dir"] inline module: nested #[path] attributes resolve
+        # inside that directory; its own `mod` children are ordinary Cargo code.
+        module_dirs = []
+        for match, syntax, code in sorted(references, key=lambda item: item[0].start()):
             literal = syntax.match(text, match.end())
-            if literal is None:
+            base = paths[name].parent
+            if syntax is PATH_LITERAL and literal is not None:
+                if (base / literal[1]).is_dir() and not (base / literal[1]).is_symlink():
+                    module_dirs.append(base / literal[1])
+                    continue
+                base = next((folder for folder in reversed(module_dirs)
+                             if (folder / literal[1]).is_file()), base)
+            if literal is None and syntax is LITERAL:
+                literal = MANIFEST_LITERAL.match(text, match.end())
+                base = next((parent for parent in paths[name].parents
+                             if (parent / 'Cargo.toml').is_file()), None) if literal else None
+            if literal is None or base is None:
                 raise ValueError('UNRESOLVED_EMBEDDED_INPUT:' + name)
-            candidate = paths[name].parent / literal[1]
+            candidate = base / literal[1]
             if any(parent.is_symlink() for parent in (candidate, *candidate.parents)):
                 raise ValueError('SYMLINK_EMBEDDED_INPUT:' + name)
             target = candidate.resolve()
