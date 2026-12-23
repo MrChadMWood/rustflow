@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import functools
 import hashlib
 from importlib.metadata import distribution
 import json
@@ -24,13 +25,19 @@ _SITE = Path(local.__file__).absolute().parents[1]
 _ENGINE = _SITE / "flow_sdk/_bin/flow-local"
 _FORMAT = 106
 _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
-# Every wake and retry delay is long enough that the command which records it
-# has returned before it elapses, even on a loaded gate host. A shorter delay
-# lets that command re-enter the checkpoint or retry itself and races the
-# observed state (see gate failures on a45f64a7 and 5ebe3792).
+# A wake or retry is a fixed delay after the commit that records it. The
+# command that records it re-enters the checkpoint or runs the retry itself
+# when the delay elapses before it returns (gate failures on a45f64a7 and
+# 5ebe3792). These delays make that rare; `early` makes it harmless: a case
+# whose step returned after the instant it had to precede starts again.
 _WAKE_MS = 6000
 _RETRY_MS = 4000
-_INDEPENDENT_RETRY_MS = 13000
+# An ordinary attempt's worker exchange stops this long before an absolute
+# cutoff, to leave time for acceptance (`LEASE_MARGIN_MS` in the runner).
+_ACCEPTANCE_MARGIN_MS = 5000
+# Each attempt is a complete check; this only bounds a machine that never
+# reaches the window at all.
+_ATTEMPTS = 10
 
 _FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -56,13 +63,89 @@ def console():
     return [sys.executable, "-IB", "-m", "flow_sdk._local_cli"]
 
 
+class Late(Exception):
+    """A step returned at or after the wake or retry it had to precede."""
+
+
+def rearmed(test):
+    """Run `test` again in a fresh directory while a step returns too late.
+
+    A step that returns before a wake or retry is due cannot have claimed
+    it, so the case's exact assertions apply. One that returns at or after
+    it may legitimately have claimed it; `early` raises `Late` before any
+    assertion reads that outcome, and the case starts again. Any other
+    failure fails at once.
+    """
+    @functools.wraps(test)
+    def run(self):
+        for attempt in range(1, _ATTEMPTS + 1):
+            try:
+                return test(self)
+            except Late as late:
+                print(f"{test.__name__}: attempt {attempt} re-armed: {late}",
+                      file=sys.stderr, flush=True)
+                self.fresh()
+        raise AssertionError(f"no attempt in {_ATTEMPTS} returned before its wake")
+    return run
+
+
 class OrdinaryDeferralLifecycle(unittest.TestCase):
     def setUp(self):
+        self.fresh()
+
+    def fresh(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.db, self.source, self.gate = (
             root / "native.sqlite", root / "tasks.py", root / "succeed"
         )
         self.manifest = None
+
+    def wake(self):
+        [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
+        return wake
+
+    def recorded(self, sql):
+        """The first recorded instant, or None before the store records one."""
+        try:
+            rows = self.read(sql)
+        except sqlite3.Error:
+            return None
+        return rows[0][0] if rows else None
+
+    def wake_due(self):
+        return self.recorded("SELECT eligible_at_ms FROM ordinary_deferral")
+
+    def retry_due(self):
+        return self.recorded(
+            "SELECT eligible_at_ms FROM preview_retry_failure ORDER BY eligible_at_ms"
+        )
+
+    def early(self, due, step):
+        """Raise Late unless `step` returned before `due` (Unix ms)."""
+        late = now_ms() - due
+        if late >= 0:
+            raise Late(f"{step} returned {late} ms after {due}")
+
+    @contextmanager
+    def before(self, due, step):
+        """Check that `step` returned before `due` ahead of its outcome.
+
+        `due` is an instant, or a callable that reads it once the step has
+        recorded it. A late step may have claimed the wake or retry itself,
+        so its exit, report or exception is not the case's to judge.
+        """
+        def check():
+            instant = due() if callable(due) else due
+            if instant is not None:
+                self.early(instant, step)
+        try:
+            yield
+        except Late:
+            raise
+        except Exception:
+            check()
+            raise
+        check()
 
     def author(self, *, delay=_WAKE_MS, budget=30000, mutate=lambda code: code):
         cutoff = now_ms() + budget
@@ -111,7 +194,7 @@ producers:
             self.source, yaml=self.manifest, allow_deferral=True,
         ))
 
-    def cli(self, verb, code, *, frame=None):
+    def cli(self, verb, code, *, frame=None, before=None):
         if frame is None:
             args = [
                 *console(), verb, *([] if verb == "inspect" else [self.source]),
@@ -123,11 +206,11 @@ producers:
                 args.extend(("--yaml", self.manifest))
         else:
             args = self.argv(verb)
-        result = subprocess.run(
-            args, input=frame, capture_output=True, timeout=12,
-            check=False,
-        )
-        self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+        with self.before(before, verb):
+            result = subprocess.run(
+                args, input=frame, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         if code == 2:
             self.assertEqual(result.stdout, b"")
             return result.stderr
@@ -161,14 +244,16 @@ producers:
             if trigger:
                 conn.execute(ddl)
 
-    def incomplete(self, call, *args):
-        with self.assertRaises(local.LocalRunIncomplete) as caught:
+    def incomplete(self, call, *args, before=None):
+        with self.before(before, call.__name__), \
+                self.assertRaises(local.LocalRunIncomplete) as caught:
             call(*args)
         return caught.exception.report["tasks"]
 
+    @rearmed
     def test_cli_sdk_reopen_independence_exact_pin_and_classified_retry(self):
         cutoff = self.author()
-        first = self.cli("run", 1)
+        first = self.cli("run", 1, before=self.wake_due)
         self.assertEqual(self.read("PRAGMA user_version"), [(_FORMAT,)])
         [(deferred_at, wake, checkpoint)] = self.read(
             "SELECT deferred_at_ms, eligible_at_ms, checkpoint FROM ordinary_deferral"
@@ -189,8 +274,10 @@ producers:
         retained = self.authority()
         self.assertEqual(self.cli("inspect", 0), first)
         self.assertEqual(local.inspect(self.db)["tasks"], first)
-        self.assertLess(now_ms(), wake, "early resume must exercise a future wake")
-        self.assertEqual(self.incomplete(local.resume, self.source, self.db), first)
+        # The early resume must start and return before the wake.
+        self.early(wake, "inspect")
+        early = self.incomplete(local.resume, self.source, self.db, before=wake)
+        self.assertEqual(early, first)
         self.assertEqual(self.authority(), retained)
         wait_for(wake)
         original = self.source.read_text(encoding="utf-8")
@@ -200,7 +287,7 @@ producers:
         self.assertEqual(self.authority(), before_mismatch)
         self.source.write_text(original, encoding="utf-8")
 
-        retry = self.incomplete(local.resume, self.source, self.db)
+        retry = self.incomplete(local.resume, self.source, self.db, before=self.retry_due)
         [(epoch, failed_at, retry_wake)] = self.read(
             "SELECT epoch, failed_at_ms, eligible_at_ms FROM preview_retry_failure"
         )
@@ -223,10 +310,11 @@ producers:
         self.assertEqual(self.read("SELECT eligible_at_ms, checkpoint FROM ordinary_deferral"),
                          [(wake, _CHECKPOINT)])
 
+    @rearmed
     def test_corrupt_missing_or_multiple_witnesses_refuse_before_work(self):
         self.author()
-        self.incomplete(local.run, self.source, self.db)
-        [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
+        self.incomplete(local.run, self.source, self.db, before=self.wake_due)
+        wake = self.wake()
         wait_for(wake)
         self.edit_retained(
             "INSERT INTO ordinary_deferral SELECT run, revision, 'z_independent', epoch,"
@@ -262,12 +350,13 @@ producers:
         self.cli("resume", 2)
         self.assertEqual(self.authority(), before)
 
+    @rearmed
     def test_changed_retry_wake_refuses_before_registration(self):
         self.author()
-        self.cli("run", 1)
-        [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
+        self.cli("run", 1, before=self.wake_due)
+        wake = self.wake()
         wait_for(wake)
-        self.cli("resume", 1)
+        self.cli("resume", 1, before=self.retry_due)
         [(retry_wake,)] = self.read("SELECT eligible_at_ms FROM preview_retry_failure")
         wait_for(retry_wake)
         self.edit_retained("UPDATE preview_retry_failure SET eligible_at_ms=eligible_at_ms+1")
@@ -276,14 +365,15 @@ producers:
         self.cli("resume", 2)
         self.assertEqual(self.authority(), before)
 
+    @rearmed
     def test_two_reopened_controllers_share_one_continuation(self):
         self.author(
             mutate=lambda text: "import time\n" + text.replace(
                 "    return 42", "    time.sleep(0.2)\n    return 42"
             ),
         )
-        self.cli("run", 1)
-        [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
+        self.cli("run", 1, before=self.wake_due)
+        wake = self.wake()
         self.gate.touch()
         wait_for(wake)
         with ThreadPoolExecutor(2) as peers:
@@ -294,11 +384,17 @@ producers:
                          [(1, "deferred"), (2, "accepted")])
         self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
 
+    @rearmed
     def test_cutoff_preserves_ended_deferral_without_dispatch(self):
-        # Leave room for the first process to report and stop while the
-        # continuation is still asleep, including on a loaded build host.
+        # The cutoff falls after the wake: the first process reports and
+        # stops while the continuation is still asleep, then nothing runs.
+        # Its ordinary siblings must finish before their exchanges stop
+        # short of the cutoff.
         cutoff = self.author(budget=2 * _WAKE_MS)
-        first = self.incomplete(local.run, self.source, self.db)
+        first = self.incomplete(
+            local.run, self.source, self.db,
+            before=lambda: min(filter(None, (self.wake_due(), cutoff - _ACCEPTANCE_MARGIN_MS))),
+        )
         self.assertEqual(first["poll"]["status"], "deferred")
         wait_for(cutoff)
         expired = {"status": "deadline_expired", "deadline_at_ms": cutoff}
@@ -308,19 +404,27 @@ producers:
                          [(1, "deferred")])
         self.assertEqual(self.read("SELECT task FROM accepted"), [("z_independent",)])
 
+    @rearmed
     def test_killed_controller_after_private_claim_is_held_not_replayed(self):
         self.check_lost_continuation(self.author)
 
+    @rearmed
     def test_yaml_killed_controller_after_private_claim_is_held_not_replayed(self):
         self.check_lost_continuation(self.author_yaml)
 
     def check_lost_continuation(self, author):
+        # The continuation body is held until its controller has been killed.
+        release = self.gate.with_name("release")
         cutoff = author(
             budget=20000,
-            mutate=lambda text: "import time\n" + text.replace("    return 42", "    time.sleep(4)\n    return 42"),
+            mutate=lambda text: "import time\n" + text.replace(
+                "    return 42",
+                f"    while not Path({str(release)!r}).exists():\n"
+                "        time.sleep(0.01)\n    return 42",
+            ),
         )
-        self.cli("run", 1)
-        [(wake,)] = self.read("SELECT eligible_at_ms FROM ordinary_deferral")
+        self.cli("run", 1, before=self.wake_due)
+        wake = self.wake()
         wait_for(wake)
         self.gate.touch()
         with subprocess.Popen(
@@ -330,10 +434,11 @@ producers:
             try:
                 runner.stdin.write(self.plan())
                 runner.stdin.close()
-                until = time.monotonic() + 15
                 while not self.read("SELECT 1 FROM attempt WHERE task='poll' AND epoch=2 AND state='dispatch'"):
-                    self.assertIsNone(runner.poll())
-                    self.assertLess(time.monotonic(), until)
+                    if runner.poll() is not None:
+                        # A resume that reached the cutoff first dispatches nothing.
+                        self.early(cutoff, "resume")
+                        self.fail(runner.communicate())
                     time.sleep(0.005)
                 [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
                 with self.assertRaises(local.LocalCommandError):
@@ -343,6 +448,8 @@ producers:
             finally:
                 if runner.poll() is None:
                     runner.kill()
+                # The orphaned body may now return; nothing accepts it.
+                release.touch()
         wait_for(cutoff)
         self.assertEqual(self.cli("inspect", 0)["poll"], {"status": "held"})
         resumed = self.cli("resume", 1)
@@ -355,19 +462,22 @@ producers:
         with self.assertRaises(local.LocalCommandError):
             local.recovery_deactivate(incarnation, self.db)
 
+    @rearmed
     def test_yaml_exact_pins_and_one_continuation(self):
         self.db = self.db.with_name("yaml.sqlite")
         self.author_yaml()
         self.gate.touch()
-        with self.assertRaises(local.LocalRunIncomplete) as initial:
+        with self.before(self.wake_due, "run"), \
+                self.assertRaises(local.LocalRunIncomplete) as initial:
             local.run(self.source, self.db, yaml=self.manifest)
         first = initial.exception.report["tasks"]
         journal = self.read("SELECT * FROM ordinary_deferral")
         original = self.read("SELECT epoch,id,state FROM attempt WHERE task='poll' ORDER BY epoch")
-        wake = first["poll"]["eligible_at_ms"]
+        wake = self.wake()
+        self.assertEqual(first["poll"]["eligible_at_ms"], wake)
         self.assertIs(first["z_independent"]["value"], False)
-        self.assertLess(now_ms(), wake)
-        self.assertEqual(self.cli("resume", 1), first)
+        early = self.cli("resume", 1, before=wake)
+        self.assertEqual(early, first)
         before = self.authority()
         for pinned in (self.source, self.manifest):
             exact = pinned.read_bytes()
@@ -546,7 +656,7 @@ producers:
             ["inspect", *sqlite, "--deferral"],
         ):
             with self.subTest(args=args):
-                result = subprocess.run([*console(), *args], capture_output=True, timeout=5)
+                result = subprocess.run([*console(), *args], capture_output=True)
                 self.assertEqual((result.returncode, result.stdout), (2, b""), result.stderr)
                 self.assertFalse(self.db.exists())
         for options in (
@@ -558,7 +668,7 @@ producers:
         # Handcrafted frames and an attempt stop flag cannot select the route.
         wrong = subprocess.run(
             [_ENGINE, "run", "--postgres", "--python", sys.executable, "--workers", "1"],
-            input=self.plan(), capture_output=True, timeout=5, check=False,
+            input=self.plan(), capture_output=True, check=False,
         )
         self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
         # A handcrafted frame whose declarations differ from the source (the
@@ -576,11 +686,12 @@ producers:
             local.run(self.source, self.db)
         self.assertFalse(self.db.exists())
 
+    @rearmed
     def test_missing_worker_refuses_execution_but_inspect_is_passive(self):
         self.author()
         worker = _SITE / "flow_sdk/_local_deferral_worker.py"
         hidden = worker.with_suffix(".hidden")
-        first = self.incomplete(local.run, self.source, self.db)
+        first = self.incomplete(local.run, self.source, self.db, before=self.wake_due)
         before = self.authority()
         worker.rename(hidden)
         try:
@@ -595,10 +706,11 @@ producers:
         finally:
             hidden.rename(worker)
 
+    @rearmed
     def test_waiting_cut_with_cutoff_restores_passively(self):
-        # The cut must still be waiting when run returns (see _WAKE_MS).
+        # The cut must still be waiting when run returns.
         self.author()
-        first = self.incomplete(local.run, self.source, self.db)
+        first = self.incomplete(local.run, self.source, self.db, before=self.wake_due)
         self.assertEqual(first["poll"]["status"], "deferred")
         before = self.authority()
         [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
@@ -618,9 +730,10 @@ producers:
         self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
         self.db = source_db
 
+    @rearmed
     def test_waiting_deferral_is_cancellable_and_cancelled_continuation_refuses_restore(self):
         self.author()
-        first = self.incomplete(local.run, self.source, self.db)
+        first = self.incomplete(local.run, self.source, self.db, before=self.wake_due)
         self.assertEqual(first["poll"]["status"], "deferred")
         [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
         wait_for(first["poll"]["eligible_at_ms"])
@@ -646,6 +759,7 @@ producers:
         self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
         self.assertEqual(self.authority(), before)
 
+    @rearmed
     def test_due_reentry_checks_worker_and_runs_with_a_compatible_interpreter(self):
         self.author(
             mutate=lambda text: text.replace(
@@ -659,7 +773,7 @@ producers:
         marker = self.db.with_name("substitution-ran")
         hook = _SITE / "substitution-test.pth"
         self.addCleanup(hook.unlink, missing_ok=True)
-        first = self.incomplete(local.run, self.source, self.db)
+        first = self.incomplete(local.run, self.source, self.db, before=self.wake_due)
         hook.write_text(f"import pathlib; pathlib.Path({str(marker)!r}).touch()\n")
         wait_for(first["poll"]["eligible_at_ms"])
         self.assertFalse(marker.exists())
@@ -671,7 +785,7 @@ producers:
                 local.resume(self.source, self.db, **{operand: sys.executable})
         refusal = subprocess.run(
             [*self.argv("resume"), "--python", sys.executable], input=frame, capture_output=True,
-            timeout=5, check=False,
+            check=False,
         )
         self.assertEqual((refusal.returncode, refusal.stdout), (2, b""))
 
@@ -694,7 +808,7 @@ producers:
         unusable = self.db.with_name("unusable-python")
         result = subprocess.run(
             self.argv("resume", python=unusable), input=frame,
-            capture_output=True, timeout=5, check=False,
+            capture_output=True, check=False,
         )
         self.assertEqual((result.returncode, result.stdout), (2, b""))
         worker = _SITE / "flow_sdk/_local_deferral_worker.py"
@@ -719,7 +833,7 @@ producers:
         alternate.chmod(0o700)
         result = subprocess.run(
             self.argv("resume", python=alternate), input=frame,
-            capture_output=True, timeout=5, check=True,
+            capture_output=True, check=True,
         )
         final = json.loads(result.stdout)["tasks"]
         self.assertEqual(final["poll"]["value"], 42)
