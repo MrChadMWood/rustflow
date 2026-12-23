@@ -168,7 +168,15 @@ impl fmt::Debug for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    // Display stays terse; the server's reason is the source for diagnostics.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Database(source) => Some(source),
+            _ => None,
+        }
+    }
+}
 
 /// Owns one dedicated synchronous session; use a separate session per worker.
 /// The caller configures authentication, transport and connection timeouts.

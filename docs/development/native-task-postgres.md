@@ -165,7 +165,9 @@ then withheld the following renewal's `COMMIT` response. An independent
 session observed the longer persisted deadline while the previous window was
 still live. The caller made no progress for a 650 ms observation interval
 with 200 ms connect, statement and lock timeouts; on fixture disconnect it
-returned a database error, not a rejection. A second claim was refused and
+returned a database error, not a rejection. Only that relayed caller has the
+short timeouts: the setup, observer and replacement sessions have none, since
+schema creation on a loaded host can outlast any short statement budget. A second claim was refused and
 the same fence later received a definitive stale rejection after native
 cancellation. The relay only injects the fault; it is not a production transport.
 This is negative evidence for the synchronous adapter, not a bound on the

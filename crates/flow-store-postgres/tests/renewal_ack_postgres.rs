@@ -52,6 +52,28 @@ fn relay_replies(
     }
 }
 
+/// Unwrap a store result, naming the server's reason (the error's source).
+trait Cause<T> {
+    fn cause(self) -> T;
+}
+
+impl<T> Cause<T> for Result<T, Error> {
+    #[track_caller]
+    fn cause(self) -> T {
+        let error = match self {
+            Ok(value) => return value,
+            Err(error) => error,
+        };
+        let mut message = error.to_string();
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            message = format!("{message}: {cause}");
+            source = cause.source();
+        }
+        panic!("{message}")
+    }
+}
+
 fn address() -> SocketAddr {
     // Use numeric loopback only; no DNS, TLS, or external service. The direct
     // observer and relayed control connection authenticate to the same DB.
@@ -63,14 +85,28 @@ fn address() -> SocketAddr {
     address
 }
 
-fn connect(addr: SocketAddr, db: &str) -> Client {
-    Config::new()
+fn config(addr: SocketAddr, db: &str) -> Config {
+    let mut config = Config::new();
+    config
         .host(&addr.ip().to_string())
         .port(addr.port())
         .user("postgres")
         .password("fixture-only")
         .dbname(db)
-        .ssl_mode(postgres::config::SslMode::Disable)
+        .ssl_mode(postgres::config::SslMode::Disable);
+    config
+}
+
+/// Setup, observer and replacement sessions. They carry no SQL timeouts: a
+/// loaded host can stretch schema creation past any short statement budget.
+fn connect(addr: SocketAddr, db: &str) -> Client {
+    config(addr, db).connect(NoTls).unwrap()
+}
+
+/// Only the relayed caller, whose stuck reply is the subject, runs with the
+/// short connect, statement and lock timeouts it must outlive.
+fn caller(addr: SocketAddr, db: &str) -> Client {
+    config(addr, db)
         .connect_timeout(Duration::from_millis(200))
         .options("-c statement_timeout=200 -c lock_timeout=200")
         .connect(NoTls)
@@ -95,18 +131,21 @@ fn task() -> Invocation {
 #[ignore = "requires a fresh disposable loopback PostgreSQL database"]
 fn committed_renewal_can_outlive_client_ack_budget() {
     let address = address();
-    let connect = |addr| connect(addr, "postgres");
+    let (connect, caller) = (
+        |addr| connect(addr, "postgres"),
+        |addr| caller(addr, "postgres"),
+    );
     let deployment = Deployment {
         namespace: "renewal-ack".into(),
         incarnation: "first".into(),
     };
     let mut admin = connect(address);
-    PostgresTasks::initialize(&mut admin, &deployment).unwrap();
-    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
+    PostgresTasks::initialize(&mut admin, &deployment).cause();
+    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).cause();
     let task = task();
-    work.submit(&task).unwrap();
-    let worker = work.register_worker("worker").unwrap();
-    let claim = work.claim(&task.id, &worker, 35_000).unwrap().unwrap();
+    work.submit(&task).cause();
+    let worker = work.register_worker("worker").cause();
+    let claim = work.claim(&task.id, &worker, 35_000).cause().unwrap();
 
     let listener = TcpListener::bind((address.ip(), 0)).unwrap();
     let proxy = listener.local_addr().unwrap();
@@ -123,13 +162,13 @@ fn committed_renewal_can_outlive_client_ack_budget() {
         let fence = &claim.fence;
         let expected = &deployment;
         scope.spawn(move || {
-            let mut control = PostgresTasks::attach(connect(proxy), expected.clone()).unwrap();
-            let ack = control.renew(fence, 40_000).unwrap();
+            let mut control = PostgresTasks::attach(caller(proxy), expected.clone()).cause();
+            let ack = control.renew(fence, 40_000).cause();
             returned.send(Ok(ack)).unwrap();
             armed.store(true, Ordering::Release);
             returned.send(control.renew(fence, 55_000)).unwrap();
         });
-        let positive_ack = wait_returned.recv_timeout(FIXTURE_LIMIT).unwrap().unwrap();
+        let positive_ack = wait_returned.recv_timeout(FIXTURE_LIMIT).unwrap().cause();
         assert!(positive_ack > claim.lease_until_ms);
         wait_held.recv_timeout(FIXTURE_LIMIT).unwrap();
         let (deadline, now): (i64, i64) = {
@@ -157,11 +196,8 @@ fn committed_renewal_can_outlive_client_ack_budget() {
     });
 
     // An ambiguous result did not release the attempt or permit another body.
-    assert!(work.claim(&task.id, &worker, 35_000).unwrap().is_none());
-    assert_eq!(
-        work.cancel(&task.id).unwrap(),
-        Cancellation::HeldForRecovery
-    );
+    assert!(work.claim(&task.id, &worker, 35_000).cause().is_none());
+    assert_eq!(work.cancel(&task.id).cause(), Cancellation::HeldForRecovery);
     // Contrast an acknowledged native rejection on a healthy session.
     assert!(matches!(
         work.renew(&claim.fence, 35_000),
@@ -173,17 +209,20 @@ fn committed_renewal_can_outlive_client_ack_budget() {
 #[ignore = "requires a fresh disposable loopback PostgreSQL database named acceptance_ack"]
 fn committed_acceptance_recovers_exact_original_after_reply_loss() {
     let address = address();
-    let connect = |addr| connect(addr, "acceptance_ack");
+    let (connect, caller) = (
+        |addr| connect(addr, "acceptance_ack"),
+        |addr| caller(addr, "acceptance_ack"),
+    );
     let deployment = Deployment {
         namespace: "workspace:r128:f0123456789abcdef0123456789abcde".into(),
         incarnation: "first".into(),
     };
-    PostgresTasks::initialize(&mut connect(address), &deployment).unwrap();
-    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
+    PostgresTasks::initialize(&mut connect(address), &deployment).cause();
+    let mut work = PostgresTasks::attach(connect(address), deployment.clone()).cause();
     let task = task();
-    work.submit(&task).unwrap();
-    let worker = work.register_worker("worker").unwrap();
-    let claim = work.claim(&task.id, &worker, 35_000).unwrap().unwrap();
+    work.submit(&task).cause();
+    let worker = work.register_worker("worker").cause();
+    let claim = work.claim(&task.id, &worker, 35_000).cause().unwrap();
     let result = |value| {
         ResultBundle::new(
             &deployment.namespace,
@@ -202,8 +241,8 @@ fn committed_acceptance_recovers_exact_original_after_reply_loss() {
         status: bundle.status(),
         outcome: bundle.outcome_digest(),
     };
-    assert_eq!(work.lookup(&request.commit).unwrap(), None);
-    assert!(work.pending_outcomes(8).unwrap().is_empty());
+    assert_eq!(work.lookup(&request.commit).cause(), None);
+    assert!(work.pending_outcomes(8).cause().is_empty());
 
     let listener = TcpListener::bind((address.ip(), 0)).unwrap();
     let proxy = listener.local_addr().unwrap();
@@ -219,7 +258,7 @@ fn committed_acceptance_recovers_exact_original_after_reply_loss() {
         });
         let (deployment, request, bundle) = (&deployment, &request, &bundle);
         scope.spawn(move || {
-            let mut control = PostgresTasks::attach(connect(proxy), deployment.clone()).unwrap();
+            let mut control = PostgresTasks::attach(caller(proxy), deployment.clone()).cause();
             armed.store(true, Ordering::Release);
             returned
                 .send(control.complete_bundle(request, bundle))
@@ -229,13 +268,13 @@ fn committed_acceptance_recovers_exact_original_after_reply_loss() {
         // nor ReadyForQuery reaches the caller. Read through a separate session
         // before disconnecting the original, not by replaying the mutation.
         wait_held.recv_timeout(FIXTURE_LIMIT).unwrap();
-        let original = work.lookup(&request.commit).unwrap().unwrap();
+        let original = work.lookup(&request.commit).cause().unwrap();
         assert_eq!(&original.completion, request);
         assert_eq!(
-            work.lookup_bundle(&request.commit).unwrap().as_ref(),
+            work.lookup_bundle(&request.commit).cause().as_ref(),
             Some(bundle)
         );
-        assert_eq!(work.pending_outcomes(8).unwrap(), [request.commit.as_str()]);
+        assert_eq!(work.pending_outcomes(8).cause(), [request.commit.as_str()]);
         assert!(matches!(
             wait_returned.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -249,20 +288,20 @@ fn committed_acceptance_recovers_exact_original_after_reply_loss() {
         original
     });
 
-    let mut replacement = PostgresTasks::attach(connect(address), deployment.clone()).unwrap();
-    let other = replacement.register_worker("replacement").unwrap();
+    let mut replacement = PostgresTasks::attach(connect(address), deployment.clone()).cause();
+    let other = replacement.register_worker("replacement").cause();
     assert!(
         replacement
             .claim(&task.id, &other, 60_000)
-            .unwrap()
+            .cause()
             .is_none()
     );
     assert_eq!(
-        replacement.lookup(&request.commit).unwrap(),
+        replacement.lookup(&request.commit).cause(),
         Some(original.clone())
     );
     assert_eq!(
-        replacement.complete_bundle(&request, &bundle).unwrap(),
+        replacement.complete_bundle(&request, &bundle).cause(),
         original
     );
     let changed = result(true);
@@ -287,8 +326,8 @@ fn committed_acceptance_recovers_exact_original_after_reply_loss() {
         Err(Error::Rejected(Rejection::Stale))
     ));
     assert_eq!(
-        replacement.lookup_bundle(&request.commit).unwrap(),
+        replacement.lookup_bundle(&request.commit).cause(),
         Some(bundle)
     );
-    assert_eq!(replacement.pending_outcomes(8).unwrap(), [request.commit]);
+    assert_eq!(replacement.pending_outcomes(8).cause(), [request.commit]);
 }
