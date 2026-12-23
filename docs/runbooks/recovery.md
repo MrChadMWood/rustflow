@@ -80,10 +80,15 @@ and the DSN selects it for `validate` and `activate`.
   validate and activate it under a fresh incarnation. Activation settles the
   copied live attempts as holds.
 
-A store that an old route wrote (for example by a first run pinned to a
-provisioned deployment with `--expect-incarnation`) stays on that route: the
+A store that holds an old route's plain run stays on that route: a SQLite
+file the old route opens, or a PostgreSQL database prepared with
+`provision-postgres` for a first run pinned with `--expect-incarnation`. The
 engine neither converts it nor creates a second deployment beside it, and
-the sections below apply.
+the sections below apply. A SQLite file that neither route opens (an unknown
+or damaged format) is refused by name with `ENGINE_STORE_FORMAT`. Other
+old-route deployments in PostgreSQL schema `flow_native_v1`, such as approved
+runs, hold no plain runs: a plain run in the same database deploys the engine
+beside them in schema `flow_native_v2`.
 
 ## Resume after runner loss
 

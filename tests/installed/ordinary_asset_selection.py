@@ -8,20 +8,44 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from local_preview import (
     FIXTURES, NO_VALUE, ROOT, SENTINELS, check_report, command, require,
 )
 from ordinary_cancel import check_ack
-from ordinary_multi_repair import offline
 from ordinary_postgres_artifact import check_effects
 from ordinary_postgres_rerun import facts as pg_facts
 from ordinary_repair import replace_once, snapshot as sqlite_snapshot
 from ordinary_resume import lose_runner
 from ordinary_rerun import check_plan, facts as sqlite_facts, install
 from postgres_preview import Journey
+
+
+@contextmanager
+def offline(parent, pg):
+    """Make the parent database unreachable while the linked target resumes."""
+    if pg:
+        pg.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS false")
+        try:
+            yield
+        finally:
+            pg.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS true")
+    else:
+        moved = [
+            (path, path.with_name(f"offline-{path.name}"))
+            for path in parent.parent.glob(f"{parent.name}*")
+        ]
+        for path, saved in moved:
+            path.rename(saved)
+        try:
+            yield
+            require(not list(parent.parent.glob(f"{parent.name}*")), "recreated parent")
+        finally:
+            for path, saved in moved:
+                saved.rename(path)
+
 
 SDK = """\
 import json

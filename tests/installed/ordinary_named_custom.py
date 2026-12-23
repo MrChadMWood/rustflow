@@ -327,8 +327,13 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
     before, before_probes = db_snapshot(db, ignore_empty_wal=True), probes()
     require(invoke("replay accepted graph", resume) == finished and probes() == before_probes,
             "exact replay decoded or repeated accepted work")
-    # The old route's recovery commands do not open an engine store.
-    invoke("old-route recovery status refused", [flow, "recovery-status", "--db", db], code=2)
+    # The older recovery verb runs `flow restore status` on an engine
+    # deployment and reports it without writing.
+    status = invoke("older recovery status runs engine restore status",
+                    [flow, "recovery-status", "--db", db])
+    require(status.keys() >= {"version", "namespace", "incarnation", "active", "route"}
+            and status["route"] == "engine" and status["active"] is True,
+            f"recovery-status did not report the engine deployment: {status}")
     backup = root / "label.backup"
     backup.write_bytes(b"false")
     invoke("old-route artifact restore refused",

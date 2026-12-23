@@ -131,8 +131,10 @@ def check_live(pg):
         try:
             wait_for((case.cwd / "overrun.effect").is_file, runner, "active overrun", 8)
             assert case.history()["attempts"]["overrun"]["state"] == "running"
-            # The old route's recovery verbs do not address an engine deployment.
-            assert not case.command("recovery-status", "--postgres", code=2)
+            # The older recovery verb runs `flow restore status` on the engine
+            # deployment: it reads the live deployment as active.
+            status = json.loads(case.command("recovery-status", "--postgres"))
+            assert status["route"] == "engine" and status["active"] is True, status
             stdout, _ = runner.communicate(timeout=25)
             assert runner.returncode == 1, runner.returncode
         finally:

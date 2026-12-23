@@ -11,8 +11,6 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
-from ordinary_postgres_rerun import facts as postgres_facts
-from ordinary_rerun import facts as sqlite_facts
 from postgres_preview import DSN, Journey
 
 TASKS = '''\
@@ -174,11 +172,6 @@ class Case:
             require(not list(self.cwd.glob("run.sqlite*")), "unexpected SQLite sidecar")
             return None
         return db_snapshot(self.db, ignore_empty_wal=True)
-
-    def facts(self):
-        if self.pg:
-            return postgres_facts(self.journey, self.pg)
-        return sqlite_facts(self.db)
 
 
 def check_plan(journey):
@@ -355,41 +348,46 @@ def check_rerun_changes(case, retained, report):
 
 
 def check_source_free_recovery(case, original, expected):
+    """The older recovery verbs run `flow restore` on the engine deployment."""
     def recovery(verb, *args):
-        return json.loads(
+        report = json.loads(
             case.cli(f"YAML recovery {verb}", f"recovery-{verb}", *case.storage, *args)
         )
+        require(report["version"] == 1 and report["route"] == "engine",
+                f"recovery-{verb} did not run engine restore: {report}")
+        return report
+
+    def deployment(report):
+        return {key: report[key] for key in ("namespace", "incarnation", "active")}
 
     # All processes from the original run have exited. Operate on the same
     # private store without either authoring file and without dispatching work.
+    before = case.snapshot()
     active = recovery("status")
-    identity, run, revision, receipts = case.facts()
-    require(active == {"version": 1, **identity, "active": True}, "wrong deployment")
-    require(receipts.keys() == {"empty", "flag", "number"}, "wrong success receipts")
+    require(active["active"] is True, f"wrong deployment: {active}")
+    require(case.snapshot() == before, "recovery status changed the store")
     old = active["incarnation"]
     pin = ("--expect-incarnation", old)
-    inactive = {**active, "active": False}
-    require(recovery("deactivate", *pin) == inactive, "YAML run is not inactive")
+    inactive = {**deployment(active), "active": False}
+    require(deployment(recovery("deactivate", *pin)) == inactive, "YAML run is not inactive")
     before = case.snapshot()
-    require(recovery("validate", *pin) == inactive, "inactive YAML run failed validation")
+    validated = recovery("validate", *pin)
+    require(deployment(validated) == inactive and validated["problems"] == []
+            and validated["cutoffs"] == [], f"inactive YAML run failed validation: {validated}")
     require(case.snapshot() == before, "recovery validation changed the store")
     activated = recovery("activate", *pin)
     new = activated["incarnation"]
     require(
         new != old
-        and activated == {**active, "incarnation": new}
-        and recovery("status") == activated,
+        and deployment(activated) == {**deployment(active), "incarnation": new}
+        and deployment(recovery("status")) == deployment(activated),
         "activation did not persist a fresh incarnation in the same namespace",
-    )
-    require(
-        case.facts() == ({**identity, "incarnation": new}, run, revision, receipts),
-        "recovery changed run, revision or successful predecessor receipts",
     )
     after = case.snapshot()
     recovered = case.cli("inspect recovered YAML run", "inspect", *case.storage)
     check_report(recovered, expected)
     require(
-        json.loads(recovered) == original,
+        json.loads(recovered)["tasks"] == original["tasks"],
         "recovery changed the retained task results or failure frontier",
     )
     require(case.snapshot() == after, "inspection changed the recovered store")
@@ -444,13 +442,11 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     require(case.snapshot() == retained, f"{name}: inspect changed store")
     require(effects() == wanted, f"{name}: inspect executed a body")
     if yaml and fail:
-        # Deployment recovery (incarnation deactivate/activate) belongs to the
-        # old stores; an engine deployment refuses it and is left unchanged.
-        before = case.snapshot()
-        case.cli("YAML recovery status", "recovery-status", *case.storage, code=2)
-        require(case.snapshot() == before, f"{name}: refused recovery changed the store")
+        # Deployment recovery (incarnation deactivate/activate) with the older
+        # verbs runs `flow restore` on the engine deployment, source-free.
+        check_source_free_recovery(case, json.loads(output), expected)
         require(effects() == wanted, f"{name}: recovery executed a body")
-        print("  Stored YAML: Python substitute refused; engine store refuses old recovery")
+        print("  Stored YAML: Python substitute refused; older recovery verbs restore the engine store")
 
 
 def main():

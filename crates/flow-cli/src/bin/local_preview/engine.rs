@@ -735,20 +735,25 @@ pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteSt
 }
 
 /// Whether the target holds an old route's deployment and no
-/// execution-engine deployment. Read only.
+/// execution-engine deployment. Read only. A SQLite file that neither the
+/// engine nor the old route opens (an unknown or damaged format) is not the
+/// old route's: the engine refuses it by name with `ENGINE_STORE_FORMAT`.
 fn old_route_store(target: &Target) -> Result<bool> {
     match target {
         Target::Sqlite(path) => Ok(path.exists()
             && matches!(
                 flow_store::v2::SqliteStore::open_read_only(path),
                 Err(StoreError::Format { .. })
-            )),
+            )
+            && flow_store::native_task::SqliteTaskStore::open_read_only(path).is_ok()),
         Target::Postgres(endpoint) => {
             let row = endpoint
                 .connect_engine(true)?
                 .query_one(
-                    "SELECT to_regnamespace('flow_native_v1') IS NOT NULL \
-                     AND to_regclass(quote_ident($1) || '.deployment') IS NULL",
+                    &format!(
+                        "SELECT {PROVISIONED} \
+                         AND to_regclass(quote_ident($1) || '.deployment') IS NULL"
+                    ),
                     &[&SCHEMA],
                 )
                 .map_err(|_| Error::Postgres)?;
@@ -756,6 +761,13 @@ fn old_route_store(target: &Target) -> Result<bool> {
         }
     }
 }
+
+/// Whether a PostgreSQL database was provisioned (`provision-postgres`) for
+/// the old route's pinned first plain run. Its plain runs and resumes are
+/// that route's. Another old-route deployment in schema `flow_native_v1`
+/// (for example approved runs) does not hold plain runs, and the engine
+/// deploys beside it in its own schema.
+const PROVISIONED: &str = "to_regclass('flow_native_v1.preprovisioned_json_v1') IS NOT NULL";
 
 pub fn open_postgres(
     endpoint: &SocketEndpoint,
@@ -771,16 +783,18 @@ pub fn open_postgres(
         Err(StoreError::Format { found })
             if create && found.starts_with("no execution deployment") =>
         {
-            // A database an old route deployed in is not given a second,
-            // execution-engine deployment beside it.
-            let old: bool = endpoint
+            // A database provisioned for the old route's pinned plain run is
+            // not given a second, execution-engine deployment beside it.
+            let provisioned: bool = endpoint
                 .connect_engine(false)?
-                .query_one("SELECT to_regnamespace('flow_native_v1') IS NOT NULL", &[])
+                .query_one(&format!("SELECT {PROVISIONED}"), &[])
                 .map_err(|_| Error::Postgres)?
                 .get(0);
-            if old {
+            if provisioned {
                 return Err(store_error(StoreError::Format {
-                    found: "an old-route deployment in PostgreSQL schema flow_native_v1".to_owned(),
+                    found: "a deployment that provision-postgres prepared for a pinned \
+                            first run (PostgreSQL schema flow_native_v1)"
+                        .to_owned(),
                 }));
             }
             match PostgresStore::initialize(endpoint.connect_engine(false)?, SCHEMA, NAMESPACE) {

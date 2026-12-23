@@ -22,12 +22,55 @@ import tempfile
 import time
 from pathlib import Path
 
-from local_preview import ROOT, require
+from local_preview import ROOT, command, require
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import install
-from ordinary_restore_activation import Backend, fence_probe
+from ordinary_restore_activation import Backend
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
+
+def fence_probe(backend, probe, source, target, active, workers, queued):
+    if not backend.pg:
+        output = command(
+            "native original-worker refusal on the activated SQLite copy",
+            [probe, "--ignored", "--exact", "--nocapture", "--test-threads=1",
+             "native_task::preview_recovery::tests::activated_sqlite_copy_refuses_original_workers"],
+            backend.root,
+            {
+                **backend.env,
+                "RUSTFLOW_TEST_I_SOURCE": str(source),
+                "RUSTFLOW_TEST_I_TARGET": str(target),
+                "RUSTFLOW_TEST_I_ORIGINAL": json.dumps(
+                    {"namespace": active["namespace"], "incarnation": active["incarnation"]}),
+                "RUSTFLOW_TEST_I_WORKERS": json.dumps(workers),
+                "RUSTFLOW_TEST_I_QUEUED": json.dumps(queued),
+            },
+        )
+        marker = "Original workers refused on activated SQLite copy:"
+        lines = [line for line in output.splitlines() if marker in line]
+        require(lines, "native SQLite probe did not run")
+        print(lines[0], flush=True)
+        return
+    env = backend.pg.flow_env(target)
+    output = backend.pg.command(
+        "native original-worker refusal on the activated copy",
+        [probe, "--ignored", "--exact", "--nocapture", "activated_object_copy_refuses_original_workers"],
+        env={
+            **backend.pg.env,
+            "RUSTFLOW_TEST_P21_TARGET": env["RUSTFLOW_POSTGRES_DSN"],
+            "RUSTFLOW_TEST_POSTGRES_SOCKET": str(backend.pg.socket_file),
+            "RUSTFLOW_TEST_P21_ORIGINAL": json.dumps(
+                {"namespace": active["namespace"], "incarnation": active["incarnation"]}),
+            "RUSTFLOW_TEST_P21_WORKERS": json.dumps(workers),
+            "RUSTFLOW_TEST_P21_QUEUED": json.dumps(queued),
+        },
+        timeout=30,
+    )
+    marker = "Original workers refused on activated JSON copy:"
+    lines = [line for line in output.splitlines() if marker in line]
+    require(lines, "native probe did not run")
+    print(lines[0], flush=True)
+
 
 SOURCE = """\
 from pathlib import Path

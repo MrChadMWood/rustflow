@@ -623,6 +623,50 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
 }
 
 #[test]
+fn a_plain_run_goes_to_the_old_route_only_for_a_store_the_old_route_opens() {
+    let scratch = Scratch::new("old-route");
+    let db = scratch.db();
+    let raw = frame(&CHAIN);
+    // A store the old route wrote is that route's to continue or refuse.
+    drop(flow_store::native_task::SqliteTaskStore::initialize(&db, "old").unwrap());
+    match dispatch(args(RUN, &db), raw.as_bytes(), None) {
+        Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, raw.as_bytes()),
+        _ => panic!("an old-route store did not go back to its route"),
+    }
+    // An engine deployment restamped with the old route's or an unknown
+    // format belongs to neither route: it stays with the engine, which
+    // refuses it by name (the installed deferral lifecycle checks the
+    // message; this build has no worker loop), and it is unchanged.
+    let engine = scratch.0.join("restamped.sqlite");
+    let store = flow_store::v2::SqliteStore::initialize(&engine, "other").unwrap();
+    for version in [70, 106, flow_store_api::schema::FORMAT + 1] {
+        store
+            .connection()
+            .execute_batch(&format!("PRAGMA user_version = {version};"))
+            .unwrap();
+        let before = std::fs::read(&engine).unwrap();
+        for verb in ["run", "resume"] {
+            let mut words = RUN.to_vec();
+            words[0] = verb;
+            assert!(
+                !matches!(
+                    dispatch(args(&words, &engine), raw.as_bytes(), None),
+                    Ok(Outcome::Legacy(_))
+                ),
+                "format {version}: {verb} went to the old route"
+            );
+            words.extend(["--slots", "0"]);
+            let message = failure(dispatch(args(&words, &engine), raw.as_bytes(), None));
+            assert!(
+                message.starts_with("ENGINE_STORE_FORMAT:"),
+                "{version}: {message}"
+            );
+        }
+        assert_eq!(std::fs::read(&engine).unwrap(), before);
+    }
+}
+
+#[test]
 fn an_old_format_store_is_refused_by_name_and_left_unchanged() {
     let scratch = Scratch::new("format");
     let db = scratch.db();

@@ -519,14 +519,37 @@ def check_postgres_refused(journey, db, invoke, source, snapshot):
         "refuse linked resume of a PostgreSQL all_done graph",
         "resume-linked", source, "--postgres", code=2, error=UNSUPPORTED,
     ).strip(), "linked resume refusal returned a report")
-    incarnation = journey.sql(db, "SELECT incarnation FROM flow_native_v2.deployment").strip()
-    for command in (("recovery-status",), ("recovery-deactivate", "--expect-incarnation", incarnation)):
-        require(not invoke(
-            "refuse passive restore of a PostgreSQL all_done graph",
-            *command, "--postgres", code=2, error="recovery",
-        ).strip(), "recovery refusal returned a report")
     require(journey.snapshot(target) == target_before, "linked refusal initialized its target")
     require(snapshot() == before, "unsupported operation changed retained state")
+    check_postgres_restore(journey, db, invoke, snapshot)
+
+
+def check_postgres_restore(journey, db, invoke, snapshot):
+    """The older recovery verbs run `flow restore` on the settled engine
+    deployment: the all_done graph is restored like any other settled cut."""
+    def recovery(verb, *args):
+        report = json.loads(invoke(f"recovery-{verb} of a PostgreSQL all_done graph",
+                                   f"recovery-{verb}", "--postgres", *args))
+        require(report["route"] == "engine", f"recovery-{verb} did not run engine restore: {report}")
+        return report
+
+    incarnation = journey.sql(db, "SELECT incarnation FROM flow_native_v2.deployment").strip()
+    before = snapshot()
+    status = recovery("status")
+    require(status["active"] is True and status["incarnation"] == incarnation,
+            f"wrong deployment status: {status}")
+    require(snapshot() == before, "recovery status changed retained state")
+    pin = ("--expect-incarnation", incarnation)
+    require(recovery("deactivate", *pin)["active"] is False, "deployment did not deactivate")
+    inactive = snapshot()
+    validated = recovery("validate", *pin)
+    require(validated["active"] is False and validated["problems"] == []
+            and validated["cutoffs"] == [], f"settled all_done cut did not validate: {validated}")
+    require(snapshot() == inactive, "recovery validation changed retained state")
+    activated = recovery("activate", *pin)
+    require(activated["active"] is True and activated["incarnation"] != incarnation
+            and activated["namespace"] == status["namespace"],
+            f"activation did not use a fresh incarnation: {activated}")
 
 
 def check_rerun_refused(journey, cwd, source_args, db, snapshot):
