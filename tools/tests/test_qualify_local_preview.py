@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import tempfile
 import threading
@@ -24,7 +25,7 @@ class QualificationTests(unittest.TestCase):
             SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
                             cargo_jobs=16, test_threads=4, reduced_priority=False,
                             tmp_dir=self.root, release=False, local_hij_browser=None,
-                            installed_supplements=False,
+                            installed_supplements=False, hij_jobs=3, native_jobs=4, publication=False,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
@@ -219,31 +220,38 @@ class QualificationTests(unittest.TestCase):
             ["installed"],
         )
         self.gate.args.pg_image = "postgres:18"
-        for minor, _ in qualify.PYTHON_LANES:
-            with self.subTest(minor=minor):
-                interpreter = f"/mock/python{minor}"
-                lane = self.root / f"python{minor}"
-                lane.mkdir()
-                wheel = lane / f"preview-cp{minor.replace('.', '')}.whl"
-                with patch.object(self.gate, "command") as command:
-                    self.assertTrue(self.gate.installed(interpreter, lane, wheel, self.cut))
-                self.assertEqual(
-                    [call.args for call in command.call_args_list
-                     if str(call.args[0][4]).endswith("/" + spec.args[0])],
-                    [(
-                        (
-                            interpreter, "-E", "-s", "-B",
-                            qualify.INSTALLED / spec.args[0], wheel,
-                            "--image", "postgres:18",
-                        ),
-                        lane / f"{spec.name}.log",
-                    )],
-                )
+        # A PostgreSQL store variant runs on 3.14 in the release gate and on
+        # both lanes in the full matrix.
+        for full in (False, True):
+            for minor, _ in qualify.PYTHON_LANES:
+                with self.subTest(minor=minor, full=full):
+                    self.gate.full_matrix = full
+                    interpreter = f"/mock/python{minor}"
+                    lane = self.root / f"full-{full}" / f"python{minor}"
+                    lane.mkdir(parents=True)
+                    wheel = lane / f"preview-cp{minor.replace('.', '')}.whl"
+                    with patch.object(self.gate, "command") as command:
+                        self.assertTrue(self.gate.installed(interpreter, lane, wheel, self.cut))
+                    self.assertEqual(
+                        [call.args for call in command.call_args_list
+                         if str(call.args[0][4]).endswith("/" + spec.args[0])],
+                        [(
+                            (
+                                interpreter, "-E", "-s", "-B",
+                                qualify.INSTALLED / spec.args[0], wheel,
+                                "--image", "postgres:18",
+                            ),
+                            lane / f"{spec.name}.log",
+                        )] if full or minor == "3.14" else [],
+                    )
 
     def test_native_consumers_pin_both_executables_from_the_same_wheel(self):
         lane = self.root / "python3.13"
         lane.mkdir()
         wheel = lane / "preview.whl"
+        # The full matrix runs every consumer on 3.13; the release gate only
+        # the one that stages the lane's Python.
+        self.gate.full_matrix = True
 
         def command(argv, log, *, capture=False):
             if capture:
@@ -283,6 +291,11 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
             self.assertEqual(engine.relative_to(flow.parents[1]),
                               Path("site-packages/flow_sdk/_bin/flow-local"))
+        self.assertEqual(
+            [spec.name for spec in qualify.lane_consumers("3.13", {qualify.BLOCKING}, False)],
+            ["wheel-installed-mapped-sensor"])
+        self.assertEqual(len(qualify.lane_consumers("3.14", {qualify.BLOCKING}, False)),
+                         len(check.call_args_list))
         _, spec, env = check.call_args_list[-1].args
         self.assertEqual(spec.args[-2:], ("--", "--exact"))
         python = Path(env["RF_MAPPED_SENSOR_INSTALLED_PYTHON"])
@@ -317,9 +330,14 @@ class QualificationTests(unittest.TestCase):
         self.gate.args.tier = qualify.SCALE
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         gate = qualify.Gate(self.gate.args, self.root, {})
-        self.assertEqual(sorted(gate.lane_steps("3.13")), [
-            "python3.13/daily_backfill_large_resume_4096", "python3.13/plan_100k_tasks",
+        self.assertEqual(sorted(gate.lane_steps("3.14")), [
+            "python3.14/daily_backfill_large_resume_4096", "python3.14/plan_100k_tasks",
         ])
+        # The scale runs are 3.14-only outside the full matrix.
+        self.assertEqual(gate.lane_steps("3.13"), [])
+        nightly = qualify.Gate(SimpleNamespace(**{**vars(self.gate.args), "tier": "nightly"}), self.root, {})
+        self.assertLessEqual({"python3.13/daily_backfill_large_resume_4096", "python3.13/plan_100k_tasks"},
+                             set(nightly.lane_steps("3.13")))
         gate.args.python313, gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
         with patch.object(gate, "command") as command, patch.object(gate, "check") as check:
             gate.lane_tail("3.13", "/mock/python313")
@@ -389,7 +407,7 @@ class QualificationTests(unittest.TestCase):
              if check == spec],
             ["installed"],
         )
-        lane = self.root / "postgres-scalar"
+        lane = self.root / "python3.14"
         lane.mkdir()
         wheel = lane / "preview.whl"
         with patch.object(self.gate, "command") as command:
@@ -656,6 +674,8 @@ class QualificationTests(unittest.TestCase):
                  if spec.tier == qualify.BLOCKING]
         first = qualify.longest_first(specs, qualify.recorded_durations())[0]
         ran = []
+        lane = self.root / "python3.14"
+        lane.mkdir()
 
         def fake(argv, log):
             ran.append(log.stem)
@@ -663,16 +683,16 @@ class QualificationTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(7, "mock")
 
         with patch.object(self.gate, "command", side_effect=fake):
-            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel", self.cut))
+            self.assertFalse(self.gate.installed("mock-cpython", lane, "wheel", self.cut))
         self.assertEqual(sorted(ran), sorted(spec.name for spec in specs))
         self.assertEqual(
             [name for name, _ in self.gate.outcomes.failed],
-            sorted([f"{self.root.name}/{first.name}", f"{self.root.name}/ordinary_deadline"],
-                   key=[f"{self.root.name}/{name}" for name in ran].index),
+            sorted([f"{lane.name}/{first.name}", f"{lane.name}/ordinary_deadline"],
+                   key=[f"{lane.name}/{name}" for name in ran].index),
         )
         self.assertEqual(self.gate.outcomes.blocked, [])
         self.assertIn("child exited with status 7", qualify.sys.stderr.getvalue())
-        durations = (self.root / "journey-durations.tsv").read_text().splitlines()
+        durations = (lane / "journey-durations.tsv").read_text().splitlines()
         self.assertEqual(len(durations), len(specs) + 1)
 
     def test_journeys_run_longest_first_across_the_configured_workers(self):
@@ -710,8 +730,10 @@ class QualificationTests(unittest.TestCase):
                     with lock:
                         active[0] -= 1
 
+                lane = self.root / f"jobs-{jobs}" / "python3.14"
+                lane.mkdir(parents=True)
                 with patch.object(self.gate, "command", side_effect=fake):
-                    self.assertTrue(self.gate.installed("mock", self.root, "wheel", self.cut))
+                    self.assertTrue(self.gate.installed("mock", lane, "wheel", self.cut))
                 self.assertEqual(peak[0], jobs)
                 # Workers take journeys in submission order.
                 self.assertEqual(sorted(started[:jobs]), sorted(spec.name for spec in order[:jobs]))
@@ -765,7 +787,7 @@ class QualificationTests(unittest.TestCase):
                         gate.outcomes.fail(f"python{minor}/ordinary_deadline", ValueError("journey failed"))
                     return True
 
-                def workspace(phase, check):
+                def workspace():
                     overlap.wait()
                     self.assertFalse(self.gate.native_done.is_set())
                     return [(1, 0, 0)]
@@ -782,7 +804,7 @@ class QualificationTests(unittest.TestCase):
                     patch.object(qualify, "workspace_summary"),
                     patch.object(self.gate, "build_wheels"),
                     patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
-                    patch.object(self.gate, "check", side_effect=workspace) as check,
+                    patch.object(self.gate, "workspace_regression", side_effect=workspace) as check,
                     patch.object(self.gate, "tail_native", return_value=("built", "fixture")),
                     patch.object(self.gate, "local_hij_lane", side_effect=tail) as hij,
                     patch.object(self.gate, "installed_supplements", side_effect=tail) as run_supplements,
@@ -793,7 +815,7 @@ class QualificationTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "failed or were blocked"):
                             self.gate.run(interpreters)
                         self.assertIn("FAILED python3.13/ordinary_deadline", qualify.sys.stdout.getvalue())
-                    check.assert_called_once_with("workspace", qualify.WORKSPACE)
+                    check.assert_called_once_with()
                     self.assertEqual(sorted(call.args[0] for call in hij.call_args_list), ["3.13", "3.14"])
                     self.assertEqual(run_supplements.call_count, 2 if supplements else 0)
                     self.assertTrue(all(not root.exists() for root in roots.values()))
@@ -808,19 +830,19 @@ class QualificationTests(unittest.TestCase):
             patch.object(qualify, "clean_cut"),
             patch.object(qualify, "workspace_summary"),
             patch.object(self.gate, "build_wheels", side_effect=subprocess.CalledProcessError(101, "cargo")),
-            patch.object(self.gate, "check", return_value=[(1, 0, 0)]) as check,
+            patch.object(self.gate, "workspace_regression", return_value=[(1, 0, 0)]) as check,
             patch.object(qualify.Gate, "wheel_lane") as lane,
             self.assertRaisesRegex(ValueError, "failed or were blocked"),
         ):
             self.gate.run(interpreters)
-        check.assert_called_once_with("workspace", qualify.WORKSPACE)
+        check.assert_called_once_with()
         lane.assert_not_called()
         self.assertEqual([name for name, _ in self.gate.outcomes.failed], ["wheels/build"])
         blocked = {name: cause for name, cause in self.gate.outcomes.blocked}
         self.assertEqual(set(blocked.values()), {"wheels/build"})
         self.assertIn("python3.13/ordinary_deadline", blocked)
         self.assertIn("python3.14/local-hij", blocked)
-        self.assertEqual(len(blocked), 2 * (len(self.gate.lane_steps("3.13")) + 1))
+        self.assertEqual(len(blocked), sum(len(self.gate.lane_steps(minor)) + 1 for minor, _ in interpreters))
 
     def test_local_hij_hashes_refuse_an_artifact_changed_after_the_maintained_lane(self):
         wheel = self.root / "preview.whl"
@@ -1244,6 +1266,268 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(sum("ordinary_named_ancestry_browser_test.py" in line for line in flat), 7)
         self.assertRegex(qualify.sys.stdout.getvalue(), r"python3.14/local-hij/hash-after passed")
         self.assertRegex(qualify.sys.stdout.getvalue(), r"python3.14/local-hij \(.*\) FAILED")
+
+    def hij_lane_fixture(self, minor):
+        lane = self.root / f"python{minor}"
+        lane.mkdir(exist_ok=True)
+        tag = minor.replace(".", "")
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp{tag}-none-linux_x86_64.whl"
+        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        wheel.write_bytes(b"wheel")
+        archive.write_bytes(b"source")
+        (lane / "SHA256SUMS").write_text(
+            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive)))
+        self.gate.args.local_hij_browser = Path("/mock/playwright")
+
+        def command(argv, log, *, capture=False, **kwargs):
+            if capture:
+                engine = argv[0].parents[1] / "site-packages/flow_sdk/_bin/flow-local"
+                engine.parent.mkdir(parents=True, exist_ok=True)
+                engine.touch()
+                return SimpleNamespace(stdout=f"{engine}\n")
+
+        return lane, command
+
+    def test_every_installed_check_has_one_explicit_interpreter_decision(self):
+        decisions = qualify.qualify_interpreters
+        journeys = [spec.name for _, checks in qualify.JOURNEYS for spec in checks]
+        self.assertEqual(sorted(journeys), sorted(decisions.JOURNEYS))
+        for _, checks in qualify.JOURNEYS:
+            for spec in checks:
+                self.assertIn(spec.interpreters, (decisions.BOTH, decisions.LATEST_ONLY), spec.name)
+        consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE,
+                                            *qualify.INSTALLED_HISTORY, qualify.INSTALLED_MAPPED_SENSOR)]
+        self.assertEqual(sorted(consumers), sorted(decisions.CONSUMERS))
+        self.assertEqual(set(decisions.SUPPLEMENTS),
+                         {"observation", "deferral-lifecycle", "paired-exact-resume"})
+        # Every H/I/J chain a lane defines has a decision, and every decision names a chain.
+        lane, command = self.hij_lane_fixture("3.14")
+        units = []
+        with (
+            patch.object(self.gate, "command", side_effect=command),
+            patch.object(self.gate, "hij_units", side_effect=lambda log, work, selected, current:
+                         units.extend(label for label, _ in selected)),
+        ):
+            self.gate.full_matrix = True
+            self.gate.local_hij_lane("3.14", "/mock/python314", ("fixture", "sidecar", "flow"))
+        self.assertEqual(sorted(units), sorted(decisions.HIJ))
+        # The release gate runs the reviewed SDK-facing subset on 3.13 and
+        # every journey on 3.14; the full matrix runs every journey on both.
+        sdk = {name for names in decisions.SDK_JOURNEYS.values() for name in names}
+        blocking = {qualify.BLOCKING}
+        self.assertEqual({spec.name for spec in qualify.lane_journeys("3.13", blocking, False)}, sdk)
+        everything = {spec.name for spec in qualify.lane_journeys("3.14", blocking, False)}
+        self.assertEqual(everything, {spec.name for _, checks in qualify.JOURNEYS for spec in checks
+                                      if spec.tier == qualify.BLOCKING})
+        self.assertEqual({spec.name for spec in qualify.lane_journeys("3.13", blocking, True)}, everything)
+        families = decisions.SDK_JOURNEYS
+        self.assertTrue(any("postgres" in name for name in families["one PostgreSQL journey"]))
+        self.assertEqual(families["one S3 journey"], ("ordinary_postgres_s3_objects",))
+        # An undecided check runs on every lane, never on none.
+        self.assertTrue(all(decisions.runs_on({}, "new-check", minor, False) for minor in decisions.BOTH))
+
+    def test_docs_name_every_check_excluded_from_the_313_release_lane(self):
+        text = (qualify.ROOT / "docs/development/build-and-test.md").read_text()
+        section = text.split("### Interpreter matrix", 1)[1].split("\n### ", 1)[0]
+        decisions = qualify.qualify_interpreters
+        excluded = [name for name, decision in decisions.JOURNEYS.items() if "3.13" not in decision.gate]
+        excluded += [name for name, lanes in decisions.CONSUMERS.items() if "3.13" not in lanes]
+        excluded += [name for name, decision in decisions.HIJ.items() if "3.13" not in decision.gate]
+        excluded += [name for name, decision in decisions.SUPPLEMENTS.items()
+                     if "3.13" not in decision.gate]
+        self.assertEqual([name for name in excluded if f"`{name}`" not in section], [])
+        for family in (*decisions.SDK_JOURNEYS, *decisions.LATEST_JOURNEYS):
+            self.assertIn(family, section)
+
+    def test_publication_and_nightly_run_the_full_interpreter_matrix(self):
+        def lanes(*argv):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), patch.object(subprocess, "run") as run:
+                self.assertEqual(qualify.main(["--dry-run", "--local-hij-browser", "/mock/playwright",
+                                               "--installed-supplements", *argv]), 0)
+                run.assert_not_called()
+            text = output.getvalue()
+            return {minor: (int(re.search(rf"^python{minor}: (\d+) journeys", text, re.M)[1]),
+                            int(re.search(rf"^python{minor}: local H/I/J .* then (\d+) chains", text, re.M)[1]))
+                    for minor in ("3.13", "3.14")}, text
+
+        release, text = lanes()
+        self.assertIn("interpreter matrix release (reviewed 3.13 subset)", text)
+        self.assertEqual(release["3.13"], (len(qualify.qualify_interpreters.JOURNEYS) and
+                                           sum(map(len, qualify.qualify_interpreters.SDK_JOURNEYS.values())),
+                                           len(qualify.qualify_interpreters.HIJ_SDK)))
+        publication, text = lanes("--publication")
+        self.assertIn("interpreter matrix full", text)
+        self.assertEqual(publication["3.13"][0], publication["3.14"][0])
+        self.assertEqual(publication["3.14"], release["3.14"])
+        self.assertEqual(publication["3.13"][1],
+                         release["3.14"][1] - len(qualify.qualify_interpreters.HIJ_LATEST))
+        nightly, _ = lanes("--tier", "nightly")
+        self.assertEqual(nightly["3.13"][0], nightly["3.14"][0])
+        self.assertGreater(nightly["3.14"][0], publication["3.14"][0])
+        with self.assertRaises(SystemExit):
+            qualify.main([self.cut, "--rehearse", "local_preview", "--publication"])
+
+    def test_postgres_groups_keep_dependency_chains_whole_and_balance_load(self):
+        checks = dict(qualify.NATIVE)["native-postgres"]
+        groups = qualify.postgres_groups(checks, 4, qualify.recorded_durations(), "native-postgres")
+        self.assertEqual(len(groups), 4)
+        self.assertEqual(sorted((spec.name for group in groups for spec in group)),
+                         sorted(spec.name for spec in checks))
+        home = {spec.name: index for index, group in enumerate(groups) for spec in group}
+        chained = 0
+        for later_index, later in enumerate(checks):
+            for earlier in checks[:later_index]:
+                if qualify.shares_state(earlier, later):
+                    chained += 1
+                    self.assertEqual(home[earlier.name], home[later.name], (earlier.name, later.name))
+        self.assertGreater(chained, 0)
+        for group in groups:
+            self.assertEqual(group, sorted(group, key=checks.index))
+        self.assertTrue(all(len(group) > len(checks) // 8 for group in groups))
+        restart = dict(qualify.NATIVE)["native-postgres-restart"]
+        self.assertEqual(qualify.postgres_groups(restart, 4, {}, "native-postgres-restart"), [list(restart)])
+        self.assertEqual(qualify.postgres_groups(checks, 1, {}, "native-postgres"), [list(checks)])
+
+    def test_workspace_harnesses_follow_the_cargo_build_and_package_layout(self):
+        root = Path("/src")
+        metadata = {"packages": [
+            {"name": "flow-cli", "version": "0.0.1-alpha.1", "manifest_path": "/src/crates/flow-cli/Cargo.toml"},
+            {"name": "flow-store", "version": "0.0.0", "manifest_path": "/src/crates/flow-store/Cargo.toml"},
+        ]}
+
+        def artifact(package, name, kind, source, test=True, executable="/t/deps/x"):
+            return json.dumps({
+                "reason": "compiler-artifact", "manifest_path": f"/src/crates/{package}/Cargo.toml",
+                "target": {"name": name, "kind": [kind], "src_path": f"/src/crates/{package}/{source}"},
+                "profile": {"test": test}, "executable": executable,
+            })
+
+        messages = "\n".join((
+            "Compiling noise",
+            artifact("flow-store", "flow_store", "lib", "src/lib.rs", test=False, executable=None),
+            artifact("flow-store", "flow_store", "lib", "src/lib.rs", executable="/t/deps/flow_store-1"),
+            artifact("flow-cli", "flow-local", "bin", "src/bin/flow-local.rs", executable="/t/deps/flow_local-2"),
+            artifact("flow-cli", "flow", "bin", "src/main.rs", test=False, executable="/t/debug/flow"),
+            artifact("flow-cli", "exclusion_release", "test", "tests/exclusion_release.rs",
+                     executable="/t/deps/exclusion_release-3"),
+            artifact("flow-store", "qualification", "example", "examples/qualification.rs",
+                     executable="/t/examples/qualification-4"),
+            json.dumps({"reason": "build-finished", "success": True}),
+        ))
+        harnesses = qualify.workspace_harnesses(messages, metadata)
+        self.assertEqual([harness.key for harness in harnesses], [
+            "flow-cli: tests/exclusion_release.rs", "flow-cli: unittests src/bin/flow-local.rs",
+            "flow-store: unittests examples/qualification.rs", "flow-store: unittests src/lib.rs",
+        ])
+        local = harnesses[1]
+        self.assertEqual((local.executable, local.cwd), (Path("/t/deps/flow_local-2"), root / "crates/flow-cli"))
+        self.assertEqual({key: local.env[key] for key in (
+            "CARGO_PKG_NAME", "CARGO_PKG_VERSION_PATCH", "CARGO_PKG_VERSION_PRE", "CARGO_CRATE_NAME")},
+            {"CARGO_PKG_NAME": "flow-cli", "CARGO_PKG_VERSION_PATCH": "1",
+             "CARGO_PKG_VERSION_PRE": "alpha.1", "CARGO_CRATE_NAME": "flow_local"})
+        self.assertIn("flow-store: unittests src/lib.rs", qualify.WORKSPACE_SHARDS)
+
+    def test_workspace_regression_shards_listed_tests_and_counts_each_harness_once(self):
+        target = self.root / "target"
+        harness = qualify.Harness("flow-store: unittests src/lib.rs", "unittests src/lib.rs",
+                                  Path("/t/flow_store"), self.root, {})
+        other = qualify.Harness("flow-cli: tests/a.rs", "tests/a.rs", Path("/t/a"), self.root, {})
+        runs = []
+
+        def command(argv, log, extra=None, capture=False):
+            stdout = {"metadata": '{"packages": []}', "--print": "/sysroot\n"}.get(argv[1], "")
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        def run(argv, **options):
+            if "--list" in argv:
+                return subprocess.CompletedProcess(argv, 0, "a: test\nb: test\nc: test\nd: bench\n", "")
+            runs.append(tuple(argv))
+            count = len(argv) - 2 if "--exact" in argv else 5
+            return subprocess.CompletedProcess(
+                argv, 0, f"running {count} tests\ntest result: ok. {count} passed; 0 failed; 1 ignored; "
+                         f"0 measured; 0 filtered out; finished in 0.01s\n", "")
+
+        self.gate.env = {"CARGO_TARGET_DIR": str(target)}
+        with (
+            patch.object(self.gate, "command", side_effect=command),
+            patch.object(qualify, "workspace_harnesses", return_value=[other, harness]),
+            patch.object(qualify.subprocess, "run", side_effect=run),
+        ):
+            self.gate.args.native_jobs = 2
+            reports = self.gate.workspace_regression()
+        self.assertEqual(reports, [(5, 0, 1), (3, 0, 2)])
+        self.assertCountEqual(runs, [("/t/a",), ("/t/flow_store", "--exact", "a", "c"),
+                                     ("/t/flow_store", "--exact", "b")])
+        log = (self.gate.out / "workspace-regression.log").read_text()
+        self.assertIn("     Running unittests src/lib.rs (/t/flow_store) shard 2 of 2\n", log)
+        self.assertEqual(len(qualify.cargo_test_reports(log, qualify.WORKSPACE)), 3)
+
+    def test_both_lanes_hij_chains_overlap_on_one_shared_pool_and_keep_whole_logs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        lock = threading.Condition()
+        active, peak, lanes_seen, overlapped = [0], [0], set(), [False]
+        running = {}
+        commands = []
+        lanes = {minor: self.hij_lane_fixture(minor)[0] for minor in ("3.13", "3.14")}
+        _, capture_command = self.hij_lane_fixture("3.14")
+
+        def command(argv, log, *, capture=False, **kwargs):
+            if capture:
+                return capture_command(argv, log, capture=capture)
+            if not callable(log):
+                # The install writes the lane log itself, before any chain.
+                self.assertEqual(log.name, "local-hij.log")
+                return None
+            log = log()
+            lane = log.parent
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+                lanes_seen.add(lane)
+                running[lane] = running.get(lane, 0) + 1
+                overlapped[0] |= sum(1 for count in running.values() if count) == 2
+                commands.append(log)
+                lock.notify_all()
+                # The first chains hold until the pool is full.
+                lock.wait_for(lambda: peak[0] >= 3, timeout=5)
+            qualify.time.sleep(0.02)
+            with log.open("a") as output:
+                output.write(f"ran {argv[0]}\n")
+            with lock:
+                active[0] -= 1
+                running[lane] -= 1
+
+        with (
+            ThreadPoolExecutor(max_workers=3) as pool,
+            patch.object(self.gate, "command", side_effect=command),
+            patch.object(self.gate, "check"),
+        ):
+            self.gate.hij_pool = pool
+            threads = [threading.Thread(target=self.gate.local_hij_lane,
+                                        args=(minor, f"/mock/python{minor}", ("fixture", "sidecar", "flow")))
+                       for minor in lanes]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(peak[0], 3)
+        self.assertEqual(len(lanes_seen), 2)
+        # The lanes' chains ran at the same time, no longer one lane after the other.
+        self.assertTrue(overlapped[0])
+        self.assertFalse(self.gate.outcomes)
+        # No chain wrote to the lane log directly: each chain's output is
+        # appended in one piece after its header.
+        self.assertTrue(all(log.name.startswith("unit-") for log in commands))
+        for minor, lane in lanes.items():
+            text = (lane / "local-hij.log").read_text()
+            blocks = text.split("=== local-hij chain ")[1:]
+            labels = [block.split(" ===", 1)[0] for block in blocks]
+            expected = [label for label in qualify.qualify_interpreters.HIJ
+                        if qualify.qualify_interpreters.runs_on(qualify.qualify_interpreters.HIJ, label, minor, False)]
+            self.assertEqual(sorted(labels), sorted(expected))
+            self.assertTrue(all("ran " in block or label == "installed-archive-roots"
+                                for label, block in zip(labels, blocks)))
 
     def test_outcome_summary_names_every_failure_and_blocked_step(self):
         outcomes = qualify.Outcomes()

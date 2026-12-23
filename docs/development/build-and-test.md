@@ -346,6 +346,54 @@ PG journeys use dedicated socket-only clusters/stores. Installed PostgreSQL
 journeys can overlap each other and the native PostgreSQL and MinIO phases;
 each owns its own cluster, socket, databases, and teardown.
 
+### Interpreter matrix
+
+Both wheels carry the same native library (`wheels/native-identity` checks the digest), so a second
+interpreter lane can only find a defect in what Python itself runs: the SDK, the worker and the
+console entry points. The release gate runs every installed check on CPython 3.14 and, on 3.13,
+the reviewed SDK-facing subset below. The `nightly` tier and `--publication` run the full matrix:
+every check on every lane it supports. Run `--publication` before any external publication.
+`tools/qualify_interpreters.py` holds one explicit decision for every installed journey,
+wheel-installed native consumer, local H/I/J chain and supplement; the `interpreters` field of a
+check carries it, and `tools/tests/test_qualify_local_preview.py` fails for a check without one
+and for an excluded check that this section does not name.
+
+Journey families on both lanes:
+
+- install, authoring and plan emission: the lane's pip installs the wheel and the lane's SDK imports task modules, decorates and emits the plan; a defect in import, introspection or emission differs by interpreter. `local_preview`, `control_dag`, `structural_columns`, `ordinary_definition_handoff`, `ordinary_asset_run`, `ordinary_capture_declaration`, `ordinary_familiar_tasks`, `tutorial_examples`, `guide_examples`.
+- values and codecs: values are encoded and decoded in the lane's Python (pickle, JSON, custom codecs, named outputs), so codec behaviour is interpreter-specific. `engine_values`, `ordinary_objects`, `ordinary_artifact`, `ordinary_named_outputs`, `ordinary_named_custom`.
+- typed config: typed configuration is parsed and validated by the SDK through the lane's typing and dataclass machinery. `ordinary_typed_config_cli`, `ordinary_typed_config_sdk`.
+- YAML: the SDK loads and resolves YAML definitions and fragments in the lane's Python. `ordinary_yaml`, `ordinary_yaml_json`, `asset_yaml_fragments`, `asset_yaml_materialization`.
+- hooks and resources: hooks and resources are Python callables and context managers run by the lane's worker. `ordinary_hooks`, `ordinary_resources`.
+- environment and relocation: the journey relocates the installed venv and checks the interpreter environment that tasks see. `ordinary_environment`.
+- worker protocol under retry, kill and resume: the Python worker speaks the native protocol; retry, cancellation, renewal, kill, hold, deadline, deferral and resume exercise its signal, subprocess and reconnect paths on each interpreter. `ordinary_retry`, `ordinary_retry_budget`, `ordinary_cancel`, `ordinary_resume`, `ordinary_renewal`, `ordinary_renewal_runner_loss`, `ordinary_hold`, `ordinary_deadline`, `fault-paused-worker`, `ordinary_durable_progress`, `ordinary_deferral`, `ordinary_provisional_yields`.
+- one PostgreSQL journey: `postgres_preview` checks that the lane's SDK and worker run against a PostgreSQL store; the other PostgreSQL variants repeat SDK journeys with a different native backend. `postgres_preview`.
+- one S3 journey: `ordinary_postgres_s3_objects` exchanges JSON, pickle and custom-codec objects through S3, the one path where the lane's codecs meet the object store. `ordinary_postgres_s3_objects`.
+
+Journey families on 3.14 only in the release gate (both lanes in the full matrix):
+
+- PostgreSQL store variants: the Python side is an SDK journey above; the variant changes only the native store. `postgres-ordinary_yaml`, `postgres-control_all_done`, `postgres-ordinary_object_schedule`, `postgres-ordinary_hooks`, `postgres-ordinary_resources`, `postgres-ordinary_provisional_yields`, `postgres-engine_values`, `postgres-ordinary_yaml_json`, `postgres-ordinary_familiar_tasks`, `postgres-ordinary_failure_reexecution`, `postgres-ordinary_hold`, `postgres-ordinary_retry`, `postgres-control_dag`, `postgres-structural_columns`, `postgres-ordinary_cancel`, `postgres-ordinary_resume`, `postgres-ordinary_asset_run`, `postgres-ordinary_durable_progress`, `postgres-ordinary_linked_json`, `postgres-scalar-renewal`, `postgres-renewable-lifetimes`, `postgres-named-acceptance-ack`, `yaml-postgres-checkpoint`, `yaml-postgres-retry-safe-loss`, `postgres-ready-sweep`, `yaml-postgres-ready-sweep`, `postgres-fault-paused-worker`, `postgres-fault-cancel-race`, `postgres-fault-run-cancel-race`, `postgres-fault-backend-loss`, `postgres-deferral-reentry`, `postgres-ordinary_claim_race`, `postgres-ordinary_shared_join`, `postgres-many_runs`, `ordinary_postgres_artifact`, `ordinary_postgres_json`, `ordinary_postgres_named_json`, `ordinary_postgres_named_recovery`, `ordinary_postgres_linked_json_recovery`, `ordinary_postgres_deferral`, `ordinary_postgres_retry_safe_loss`, `ordinary_postgres_deadline`, `ordinary_postgres_lifecycle`, `ordinary_postgres_rerun`, `ordinary_postgres_preprovision`, `ordinary_postgres_approved_runs`.
+- materialization: asset materialization is planned, staged and published by the native engine; task bodies are ordinary SDK tasks already covered. `ordinary_materialization`, `ordinary_materialization_dag`, `ordinary_gated_materialization`, `ordinary_multi_materialization`, `ordinary_mixed_materialization`, `ordinary_completed_empty`, `ordinary_subset_materialization`, `ordinary_two_scalar_materialization`, `ordinary_scalar_materialization`, `ordinary_scalar_batch_materialization`, `dependent_materialization`, `ordinary_artifact_input_materialization`, `ordinary_materialization_staging_retry`, `ordinary_materialization_artifact_restore`, `ordinary_asset_selection`, `ordinary_artifact_recompute`, `ordinary_artifact_restore`, `postgres-ordinary_materialization`, `postgres-ordinary_materialization_dag`, `postgres-ordinary_gated_materialization`, `postgres-ordinary_multi_materialization`, `postgres-ordinary_mixed_materialization`, `postgres-ordinary_completed_empty`, `postgres-ordinary_subset_materialization`, `postgres-ordinary_two_scalar_materialization`, `postgres-ordinary_scalar_materialization`, `postgres-ordinary_scalar_batch_materialization`, `postgres-dependent_materialization`, `postgres-ordinary_materialization_staging_retry`, `postgres-ordinary_materialization_artifact_restore`, `postgres-ordinary_asset_selection`.
+- capture, inbox and ordered delivery: capture, inbox and ordered delivery are native engine and store behaviour. `incremental_capture`, `ordinary_landing_schema`, `ordinary_capture_link`, `manual_orders_capture_recovery`, `protected_once_inbox`, `grouped_inbox_delivery`, `competing_target_writers`, `noop_merge_consumption`, `load_failure_pending`, `historical_capture_window`, `worked_case_sqlite`, `manual_policy_bypass`, `ordinary_postgres_capture`, `ordinary_postgres_ordered_inbox`, `grouped_postgres_inbox`, `ordinary_postgres_orders_merge`, `postgres-ordered-hold-restart`, `postgres-ordered-hold-paused`, `postgres-once-only-repeat-refusal`, `postgres-ordered-inbox-reconcile`, `postgres-ordered-inbox-mixed-schemas`, `postgres-ordered-empty-predicate`, `postgres-ordered-load-failure`, `postgres-ordered-correction`, `postgres-remote-destination`, `postgres-orders-merge-trigger-refusal`, `postgres-scheduled-orders-merge`, `postgres-worked-case-orders-merge`, `postgres-paged-ordered-merge-sensor`, `postgres-ordered-merge-sensor-race`.
+- schedules, sensors, windows and backfills: timers, sensors, windows and backfill campaigns are evaluated natively. `ordinary_daily_schedule`, `ordinary_monthly_window`, `project_d_mixed_partitions`, `ordinary_dynamic_membership`, `ordinary_all_mapping`, `ordinary_object_schedule`, `ordinary_sparse_region_window`, `daily_backfill_campaign`, `daily_backfill_stage_repair`, `daily_backfill_prior_day_policy`, `daily_backfill_registered_membership`, `daily_backfill_stage_restart`, `ordinary_sensor_atomic`, `ordinary-sensor-cursor-reset`, `ordinary-sensor-multiple-targets`, `ordinary-sensor-dispatch`, `ordinary-sensor-rounds`, `ordinary-sensor-exact-cut`.
+- recovery, restore, repair and rerun: recovery, restore and repair are native store and engine operations driven through the CLI. `ordinary_recovery`, `ordinary_restore_activation`, `ordinary_linked_json`, `ordinary_linked_resume`, `ordinary_repair`, `ordinary_rerun`, `ordinary_named_recovery`, `ordinary_named_slot_repair`, `ordinary_named_upstream`, `ordinary_multi_repair`, `ordinary_checkpoint_restore`, `ordinary_keyed_children`, `recovery-live-source`, `yaml-sqlite-linked-json`, `yaml-sqlite-retry-safe-loss`, `ordinary_deferral_reentry`, `ordinary_failure_reexecution`, `ordinary_named_fanout`, `postgres-ordinary_recovery`, `postgres-ordinary_restore_activation`, `postgres-ordinary_multi_repair`, `postgres-ordinary_checkpoint_restore`, `postgres-recovery-live-source`, `postgres-recovery-live-backup`, `postgres-s3-restore-activation`.
+- engine arbitration and fault boundaries: claim races, seals and joins are native arbitration; the worker-side fault journeys stay on both lanes. `fault-cancel-race`, `fault-run-cancel-race`, `ordinary_claim_race`, `ordinary_keyed_seal_loss`, `ordinary_shared_join`, `ordinary_tolerant_join`.
+- scale, limits and backend parity: scale and limits measure the native planner and store. `backend_parity`, `postgres-concurrent-kill`, `many_runs`, `plan_limit_boundary`, `plan_100k_tasks`, `daily_backfill_large_resume`, `daily_backfill_large_resume_4096`.
+- independent hosts and shared deployments: host emulation and shared deployment policy are native routing and fencing. `postgres-independent-hosts`, `postgres-automation-independent-hosts`, `shared_deployment_workers`, `shared_deployment_eligibility`, `shared_deployment_isolated_nodes`, `shared_deployment_control`, `shared_deployment_modes`.
+- native S3 observation route: the observation route is native S3 I/O. `s3-observation-route`.
+
+Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
+and runs on both lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in
+the release gate, on both lanes in the full matrix.
+
+Local H/I/J: the lane install always runs. `attested-catalog`, `inactive-attested-catalog`, `ordered-daily-policy`, `ordered-sensor-race` author captures or run daily tasks
+with the lane's SDK and run on both lanes. These native chains run on 3.14 in the release gate and
+on both lanes in the full matrix: `installed-archive-roots`, `sealed-json-capture`, `stopped-transitive-browser`, `workspace-sqlite-browser`, `observed-transform-browser`, `ordered-sparse-associated`, `two-ordered-consumers`, `two-ordered-pass-sensors`, `ordered-pass-correction`, `ordered-fail-correction`, `independent-destinations`, `ordinary-capture-consumers`, `independent-destinations-restored`, `ordered-hold-audit`, `ordered-detached`, `capture-recency`, `checked-ordered`, `checked-ordered-archive`, `postgres-history`, `postgres-operator-fixture`. These install the wheel into the 3.14
+Playwright interpreter or read 3.14-only fixtures and never run on 3.13: `asset-edges`, `postgres-pack-pages-browser`, `postgres-ordered-browser`, `postgres-ordered-browser-worked-case`, `workspace-postgres-browser`, `capture-ancestry-browser`, `retained-ancestry-browser`, `named-ancestry-browser`, `named-ancestry-browser--linked`, `named-ancestry-browser--inactive-linked`, `named-ancestry-browser--postgres`, `named-ancestry-browser--postgres--linked`, `named-ancestry-browser--postgres--inactive-linked`, `named-ancestry-browser--postgres--passive-copy`.
+
+Supplements: `observation` and `deferral-lifecycle` run unit modules under the lane's Python on
+both lanes; `paired-exact-resume` is a 3.14 fixture only.
+
 ### Native PostgreSQL phases
 
 The native PostgreSQL tests run on a disposable `postgres:16.4` server reachable
@@ -406,9 +454,22 @@ top-level harness totals. Format and Clippy use their exit statuses.
    All of them run, and any failure ends the gate in minutes, before a long phase
    starts.
 2. Then three things overlap:
-   - the **native track**: the focused native tests, the native PostgreSQL and
-     MinIO phases, and the all-target workspace regression, in that order, on
-     the cut's Cargo target;
+   - the **native track**, on the cut's Cargo target. The focused native
+     tests, the `native-postgres`, `native-postgres-restart` and `native-minio`
+     phases run at the same time, each on its own servers. `native-postgres`
+     is split across `--native-jobs` workers (`RUSTFLOW_QUALIFY_NATIVE_JOBS`,
+     default 4), each with its own server; a case stays on the worker of every
+     case whose databases it continues or restores, and fixture steps are
+     named `native-postgres/worker-N/...`. Then the all-target workspace
+     regression builds every test target once (`cargo test --workspace
+     --all-targets --no-run`, so features resolve exactly as before) and runs
+     each libtest harness as Cargo would, from its package directory with
+     Cargo's package variables, on `--native-jobs` processes, longest first.
+     The flow-store library harness (about 1,190 tests) is split by test name
+     into `--native-jobs` shards; its tests keep state thread-local, as
+     libtest's threads already require. Single-thread pins are unchanged. The
+     log keeps Cargo's `Running` blocks, adds one `harness ... elapsed_seconds`
+     line per run, and the totals count each harness once;
    - **one native build** for both lanes. `wheels/build` compiles the native
      library once and packages it into the 3.13 and 3.14 wheels.
      `wheels/native-identity` checks that both wheels carry the same native
@@ -418,7 +479,14 @@ top-level harness totals. Format and Clippy use their exit statuses.
      scratch, Cargo build directories, and fixture venvs and stores.
 3. Each lane's local H/I/J and supplements start when that lane's journeys
    finish and the native track is done. They reuse binaries built once on the
-   cut's Cargo target. Only one lane's H/I/J runs at a time.
+   cut's Cargo target; the chains read private copies of the sidecar and
+   recovery CLI. After the lane's install step, each chain is one unit on a
+   pool of `--hij-jobs` workers (`RUSTFLOW_QUALIFY_HIJ_JOBS`, default 3)
+   shared by both lanes, longest first, so the two lanes' H/I/J overlap.
+   Chains that run Cargo (archive roots, sealed JSON capture, PostgreSQL
+   history and the operator fixture) run one at a time, because they re-link
+   `target/debug/flow*`. Each chain writes its own log, appended whole to
+   `local-hij.log` under `=== local-hij chain <label> ===` when it ends.
 
 Keep `--tmp-dir` short enough for the per-lane directory and the fixture
 sockets.

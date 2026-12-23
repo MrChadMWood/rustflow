@@ -15,15 +15,16 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from email.parser import BytesParser
 from pathlib import Path
 
 if __package__:
-    from . import build_local_preview, native_postgres_cases
+    from . import build_local_preview, native_postgres_cases, qualify_interpreters
 else:
     import build_local_preview
     import native_postgres_cases
+    import qualify_interpreters
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
@@ -103,6 +104,16 @@ class Check:
     socket_dirs: tuple[str, ...] = ()
     dsns: tuple[tuple[str, str], ...] = ()
     fresh_server: bool = False
+    # The interpreter lanes that run an installed check in the release gate
+    # (tools/qualify_interpreters.py); empty for a native check or one not
+    # yet decided, which runs on every lane.
+    interpreters: tuple[str, ...] = field(default=(), compare=False)
+
+
+def decided(spec, table):
+    """``spec`` with its reviewed release-gate interpreter lanes, if it has a decision."""
+    decision = table.get(spec.name)
+    return replace(spec, interpreters=decision.gate) if decision else spec
 
 
 def words(command):
@@ -130,9 +141,10 @@ def cargo_test(
 # The daily, weekly, monthly and hourly catch-up cases run in each lane
 # through the ordinary_daily_schedule journey, which requires each of them
 # by name; only the timer cases it does not select run here.
+CONSUMERS = qualify_interpreters.CONSUMER_DECISIONS
 INSTALLED_TIMER = tuple(
-    cargo_test(case.rsplit("::", 1)[-1],
-               f"-p flow-cli --test schedule_operator {case} -- --ignored --exact")
+    decided(cargo_test(case.rsplit("::", 1)[-1],
+               f"-p flow-cli --test schedule_operator {case} -- --ignored --exact"), CONSUMERS)
     for case in (
         "wheel_installed_schedule_timer_restart",
         "wheel_installed_timer_launches_original_daily_root_once",
@@ -141,7 +153,8 @@ INSTALLED_TIMER = tuple(
     )
 )
 INSTALLED_CAPTURE = tuple(
-    cargo_test(case, f"-p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact")
+    decided(cargo_test(case, f"-p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact"),
+            CONSUMERS)
     for case in (
         "wheel_installed_sealed_json_capture_feeds_exact_inbox",
         "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
@@ -150,18 +163,18 @@ INSTALLED_CAPTURE = tuple(
 # R32-H: a native exporter or stock pack is killed at each link boundary;
 # the wheel-installed history commands resume without loss or duplicate rows.
 INSTALLED_HISTORY = tuple(
-    cargo_test(case, f"-p flow-store --lib {case} -- --ignored --test-threads=1")
+    decided(cargo_test(case, f"-p flow-store --lib {case} -- --ignored --test-threads=1"), CONSUMERS)
     for case in (
         "wheel_installed_history_resumes_after_link_loss",
         "wheel_installed_stock_pack_resumes_after_link_loss",
     )
 )
-INSTALLED_MAPPED_SENSOR = cargo_test(
+INSTALLED_MAPPED_SENSOR = decided(cargo_test(
     "wheel-installed-mapped-sensor",
     "-p flow-store --lib "
     "workspace::dependency_tests::sparse_port_planner_tests::"
     "sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut -- --exact",
-)
+), CONSUMERS)
 REHEARSAL_NATIVE = (
     Check("changed-crate-clippy", words(
         "cargo clippy -p flow-cli -p flow-store-postgres --all-targets --offline --locked -- -D warnings"
@@ -408,6 +421,10 @@ WORKSPACE = cargo_test(
     "--workspace --all-targets --no-fail-fast",
     allow_empty_harnesses=True,
 )
+# Workspace harnesses split by test name across --native-jobs processes.
+# Their tests keep per-test state thread-local, as libtest's own threads
+# already require; a harness with process-wide test state is never split.
+WORKSPACE_SHARDS = frozenset(("flow-store: unittests src/lib.rs",))
 
 
 def journey(script, *args, name=None, tier=BLOCKING):
@@ -732,7 +749,9 @@ _JOURNEY_GROUPS = (
 )
 
 
-JOURNEYS = (("installed", tuple(spec for _, specs in _JOURNEY_GROUPS for spec in specs)),)
+JOURNEYS = (("installed", tuple(
+    decided(spec, qualify_interpreters.JOURNEYS) for _, specs in _JOURNEY_GROUPS for spec in specs
+)),)
 
 # Contributor checks that need no wheel. They run on their own track beside
 # the native track. TOOLS_PYTHON is the interpreter of a contributor-tools
@@ -868,6 +887,8 @@ SOURCE = (
 # longest-first scheduling. A check missing from the table is scheduled first.
 JOURNEY_DURATIONS = Path(__file__).with_name("qualify_journey_durations.tsv")
 MAX_INSTALLED_JOBS = 8
+DEFAULT_HIJ_JOBS = 3
+DEFAULT_NATIVE_JOBS = 4
 _PRINT = threading.Lock()
 
 
@@ -918,6 +939,24 @@ def timed(name, failed=None):
 def tiers_of(args):
     """The tiers a gate, list or dry run selects; the release gate is blocking."""
     return TIERS[getattr(args, "tier", None) or BLOCKING]
+
+
+def full_matrix(args):
+    """Whether every check runs on every lane it supports: nightly and publication runs."""
+    return bool(getattr(args, "publication", False)) or getattr(args, "tier", None) == "nightly"
+
+
+def lane_journeys(minor, tiers, full):
+    return [spec for _, cases in JOURNEYS for spec in cases if spec.tier in tiers
+            and qualify_interpreters.runs_on(qualify_interpreters.JOURNEYS, spec.name, minor, full)]
+
+
+def lane_consumers(minor, tiers, full):
+    if BLOCKING not in tiers:
+        return []
+    return [spec for spec in (*INSTALLED_TIMER, *INSTALLED_CAPTURE, *INSTALLED_HISTORY,
+                              INSTALLED_MAPPED_SENSOR)
+            if qualify_interpreters.runs_on(CONSUMERS, spec.name, minor, full)]
 
 
 def recorded_durations(path=JOURNEY_DURATIONS):
@@ -1022,7 +1061,14 @@ class Gate:
         self.native_done = parent.native_done if parent else threading.Event()
         self.tail_lock = parent.tail_lock if parent else threading.Lock()
         self.tail_builds = parent.tail_builds if parent else {}
+        # One small pool runs the local H/I/J chains of both lanes.
+        self.hij_pool = parent.hij_pool if parent else None
+        self.hij_log_lock = parent.hij_log_lock if parent else threading.Lock()
+        # H/I/J chains that run Cargo re-link target/debug/flow*, which the
+        # Cargo tests of another such chain execute: they run one at a time.
+        self.hij_cargo_lock = parent.hij_cargo_lock if parent else threading.Lock()
         self.tiers = tiers_of(args)
+        self.full_matrix = full_matrix(args)
 
     def attempt(self, name, function, *args, **kwargs):
         """Run one step; record a failure and continue instead of raising."""
@@ -1066,6 +1112,8 @@ class Gate:
         timeout=None,
         cwd=None,
     ):
+        # A local H/I/J chain passes a callable: the log of the chain it runs in.
+        log = log() if callable(log) else log
         with log.open("a") as output:
             penalized = reduced and getattr(self.args, "reduced_priority", False)
             return subprocess.run(
@@ -1090,12 +1138,15 @@ class Gate:
             if is_cargo_test:
                 return cargo_test_reports(log.read_text(), spec)
 
-    def native_postgres(self, phase, checks, *, persistent=False, minio=False):
+    def native_postgres(self, phase, checks, *, persistent=False, minio=False, group=""):
         """Run one native PostgreSQL phase, continuing past independent failures.
 
         A case is blocked, not run, when a case it continues or restores from
-        did not pass, or after a failed server restart.
+        did not pass, or after a failed server restart. ``group`` names one
+        of several workers that split a phase, each on its own server; its
+        fixture steps are ``{phase}/{group}/...`` and its cases ``{phase}/{case}``.
         """
+        fixture_phase = f"{phase}/{group}" if group else phase
         # Reuse the installed preview's socket-only server lifecycle, without
         # installing a wheel. The server runs as this Unix user behind a 0700
         # socket directory, as the owned control tests require.
@@ -1115,7 +1166,7 @@ class Gate:
             fixture = Journey(root, shutil.which("docker"))
 
             def server():
-                with timed(f"{phase}/server-ready"):
+                with timed(f"{fixture_phase}/server-ready"):
                     stack.enter_context(fixture.server(
                         self.args.pg_image, expected_major=self.args.pg_major,
                         persistent=persistent, owner_private=True,
@@ -1133,7 +1184,7 @@ class Gate:
                     )
                     if db not in restored and db != "postgres" and not spec.fresh_server
                 ))
-                with timed(f"{phase}/database-setup"):
+                with timed(f"{fixture_phase}/database-setup"):
                     for start in range(0, len(databases), 16):
                         fixture.command("create databases", [
                             *fixture.docker, "exec", fixture.name, "psql", "-XAq", "-h", "/run/rustflow",
@@ -1143,8 +1194,8 @@ class Gate:
                             ),
                         ], timeout=120)
 
-            ok, _ = self.attempt(f"{phase}/fixture", server)
-            lost = None if ok else f"{phase}/fixture"
+            ok, _ = self.attempt(f"{fixture_phase}/fixture", server)
+            lost = None if ok else f"{fixture_phase}/fixture"
             base = {"RUSTFLOW_TEST_POSTGRES_SOCKET": str(fixture.socket_file)}
             # The S3 tests each create the same bucket: every case gets a fresh
             # versioned MinIO, except that a restore reads its source's objects.
@@ -1347,7 +1398,7 @@ class Gate:
             durations[spec.name] = time.monotonic() - start
             return ok
 
-        specs = [spec for _, cases in JOURNEYS for spec in cases if spec.tier in self.tiers]
+        specs = lane_journeys(lane.name.removeprefix("python"), self.tiers, self.full_matrix)
         ordered = longest_first(specs, recorded_durations())
         # Workers take journeys in submission order: longest-first list scheduling.
         with ThreadPoolExecutor(max_workers=self.args.installed_jobs) as pool:
@@ -1361,12 +1412,14 @@ class Gate:
 
     def installed_native_consumers(self, interpreter, lane, wheel):
         log = lane / "native-consumers-install.log"
-        checks = [
-            *((spec, "timer") for spec in INSTALLED_TIMER),
-            *((spec, "capture") for spec in INSTALLED_CAPTURE),
-            *((spec, "history") for spec in INSTALLED_HISTORY),
-            (INSTALLED_MAPPED_SENSOR, "mapped"),
-        ]
+        kinds = {
+            **dict.fromkeys(INSTALLED_TIMER, "timer"), **dict.fromkeys(INSTALLED_CAPTURE, "capture"),
+            **dict.fromkeys(INSTALLED_HISTORY, "history"), INSTALLED_MAPPED_SENSOR: "mapped",
+        }
+        checks = [(spec, kinds[spec])
+                  for spec in lane_consumers(lane.name.removeprefix("python"), self.tiers, self.full_matrix)]
+        if not checks:
+            return
         with tempfile.TemporaryDirectory(prefix="rf-native-consumers-", dir=self.args.tmp_dir) as scratch:
             venv = Path(scratch) / "venv"
 
@@ -1465,11 +1518,8 @@ class Gate:
         """Names a lane records when its wheel is unavailable."""
         lane = f"python{minor}"
         return [
-            *(f"{lane}/{spec.name}" for _, cases in JOURNEYS for spec in cases
-              if spec.tier in self.tiers),
-            *(f"{lane}/{lane}-{spec.name}" for spec in (
-                *INSTALLED_TIMER, *INSTALLED_CAPTURE, *INSTALLED_HISTORY, INSTALLED_MAPPED_SENSOR,
-            ) if BLOCKING in self.tiers),
+            *(f"{lane}/{spec.name}" for spec in lane_journeys(minor, self.tiers, self.full_matrix)),
+            *(f"{lane}/{lane}-{spec.name}" for spec in lane_consumers(minor, self.tiers, self.full_matrix)),
         ]
 
     def lane_hashes(self, minor, lane):
@@ -1626,6 +1676,19 @@ class Gate:
             ),
             "same-wheel H/I/J requires native executables from the cut-specific build",
         )
+        # Later Cargo commands of H/I/J chains (which now overlap) re-link
+        # target/debug/flow and the examples to their own feature variants;
+        # the chains read private copies of the binaries built here instead.
+        private = target / "hij-natives"
+        shutil.rmtree(private, ignore_errors=True)
+        private.mkdir()
+        copies = []
+        for binary in (sidecar, recovery_cli):
+            copy = private / binary.name
+            shutil.copy2(binary, copy)
+            require(sha256(copy) == sha256(binary), f"H/I/J native copy differs: {copy}")
+            copies.append(copy)
+        sidecar, recovery_cli = copies
         with log.open("a") as output:
             for binary in (fixture, sidecar, recovery_cli):
                 print(f"{sha256(binary)}  {binary}", file=output)
@@ -1643,7 +1706,13 @@ class Gate:
         return self.tail_builds[kind]
 
     def local_hij_lane(self, minor, interpreter, natives):
-        """Exact-wheel H/I/J for one lane. Independent chains continue past a failure."""
+        """Exact-wheel H/I/J for one lane. Independent chains continue past a failure.
+
+        After the install, each chain is one unit. The units of both lanes
+        share one pool of --hij-jobs workers, longest first; a chain's steps
+        stay in order, and its output is appended to the lane's local-hij.log
+        in one piece when it ends.
+        """
         fixture, sidecar, recovery_cli = natives
         browser = self.args.local_hij_browser
         catalog = ROOT / "web/catalog"
@@ -1658,6 +1727,10 @@ class Gate:
         ):
             work = Path(scratch)
             installed = {}
+            current = threading.local()
+
+            def logged():
+                return getattr(current, "log", None) or log
 
             def install():
                 verify_lane_hashes(wheel, archive, hashes)
@@ -1673,16 +1746,25 @@ class Gate:
             ready = self.chain(prefix, [("install", install)])
             cause = None if ready else f"{prefix}/install"
             python, flow, engine = (installed.get(key) for key in ("python", "flow", "engine"))
+            units = []
 
             def run(*argv, **options):
-                return lambda: self.command(argv, log, **options)
+                return lambda: self.command(argv, logged, **options)
 
-            def chain(*links):
-                return self.chain(prefix, links, cause)
+            def unit(label, function, cargo=False):
+                if cargo:
+                    def locked(function=function):
+                        with self.hij_cargo_lock:
+                            function()
+                    function = locked
+                units.append((label, function))
+
+            def chain(*links, cargo=False):
+                unit(links[0][0], lambda: self.chain(prefix, links, cause), cargo)
 
             def published(label, produce, *viewer):
                 # A browser check reads the catalog its producer just wrote.
-                return chain((label, produce), (f"{label}/browser", run(browser, "-B", *viewer)))
+                chain((label, produce), (f"{label}/browser", run(browser, "-B", *viewer)))
 
             spec = cargo_test(
                 f"{lane.name}-installed-archive-roots",
@@ -1691,8 +1773,10 @@ class Gate:
                 "root_inventory::wheel_installed_history_inspects_archive_roots "
                 "-- --ignored --exact --test-threads=1",
             )
-            chain((spec.name, lambda: self.check(prefix, spec, {"RF_M503_INSTALLED_FLOW": str(flow)}), False))
-            chain(*self.sealed_json_links(work / "sealed-json", flow, engine, browser, log))
+            unit("installed-archive-roots", lambda: self.chain(prefix, [(
+                spec.name, lambda: self.check(prefix, spec, {"RF_M503_INSTALLED_FLOW": str(flow)}), False,
+            )], cause), cargo=True)
+            chain(*self.sealed_json_links(work / "sealed-json", flow, engine, browser, logged), cargo=True)
             chain(("stopped-transitive-browser",
                    run(browser, "-B", catalog / "stopped_transitive_browser_test.py", flow)))
             chain(("workspace-sqlite-browser",
@@ -1752,19 +1836,21 @@ class Gate:
                     self.command(
                         (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
                          f"--{mode}-output", attested),
-                        log,
+                        logged,
                     )
 
                 published(mode, produce, catalog / "managed_native_browser_test.py", f"--{mode}", attested)
             env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
-            chain(("postgres-history", run("bash", INSTALLED / "postgres_history.sh", extra=env)))
+            chain(("postgres-history", run("bash", INSTALLED / "postgres_history.sh", extra=env)), cargo=True)
             chain(("postgres-operator-fixture",
-                   run("bash", catalog / "postgres_operator_fixture.sh", extra=env)))
-            if minor == "3.14":
+                   run("bash", catalog / "postgres_operator_fixture.sh", extra=env)), cargo=True)
+
+            def asset_edges():
                 asset_catalogs, missing = [], []
                 for label in ("asset-edge-first", "asset-edge-second"):
                     detached_path = lane / label
-                    if not chain((label, run(*ordered, "--cross-run-sensor-static", engine, detached_path))):
+                    if not self.chain(prefix, [(label, run(
+                            *ordered, "--cross-run-sensor-static", engine, detached_path))], cause):
                         missing.append(f"{prefix}/{label}")
                     asset_catalogs.append(detached_path / "catalog")
                 # The browser reads both catalogs.
@@ -1772,32 +1858,62 @@ class Gate:
                     browser, "-B", catalog / "native_consumption_browser_test.py",
                     "--published-asset-edges", *asset_catalogs,
                 ))], cause or ", ".join(missing))
-                for label, script, *flags in (
-                    ("postgres-pack-pages-browser", "postgres_pack_pages_browser_test.py"),
-                    ("postgres-ordered-browser", "postgres_ordered_browser_test.py"),
-                    ("postgres-ordered-browser-worked-case", "postgres_ordered_browser_test.py",
-                     "--worked-case"),
-                ):
-                    chain((label, run(browser, "-B", catalog / script, wheel, *flags)))
-                chain(("workspace-postgres-browser",
-                       run(browser, "-B", ROOT / "web/app/tests/workspace_postgres_test.py", wheel)))
-                chain(("capture-ancestry-browser",
-                       run(browser, "-B", catalog / "ordinary_capture_ancestry_browser_test.py", wheel)))
-                chain(("retained-ancestry-browser",
-                       run(browser, "-B", catalog / "retained_ancestry_browser_test.py", wheel)))
-                for flags in (
-                    (),
-                    ("--linked",),
-                    ("--inactive-linked",),
-                    ("--postgres",),
-                    ("--postgres", "--linked"),
-                    ("--postgres", "--inactive-linked"),
-                    ("--postgres", "--passive-copy"),
-                ):
-                    chain(("named-ancestry-browser" + "".join(flags),
-                           run(browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py",
-                               wheel, *flags)))
+
+            unit("asset-edges", asset_edges)
+            for label, script, *flags in (
+                ("postgres-pack-pages-browser", "postgres_pack_pages_browser_test.py"),
+                ("postgres-ordered-browser", "postgres_ordered_browser_test.py"),
+                ("postgres-ordered-browser-worked-case", "postgres_ordered_browser_test.py",
+                 "--worked-case"),
+            ):
+                chain((label, run(browser, "-B", catalog / script, wheel, *flags)))
+            chain(("workspace-postgres-browser",
+                   run(browser, "-B", ROOT / "web/app/tests/workspace_postgres_test.py", wheel)))
+            chain(("capture-ancestry-browser",
+                   run(browser, "-B", catalog / "ordinary_capture_ancestry_browser_test.py", wheel)))
+            chain(("retained-ancestry-browser",
+                   run(browser, "-B", catalog / "retained_ancestry_browser_test.py", wheel)))
+            for flags in (
+                (),
+                ("--linked",),
+                ("--inactive-linked",),
+                ("--postgres",),
+                ("--postgres", "--linked"),
+                ("--postgres", "--inactive-linked"),
+                ("--postgres", "--passive-copy"),
+            ):
+                chain(("named-ancestry-browser" + "".join(flags),
+                       run(browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py",
+                           wheel, *flags)))
+            selected = [(label, function) for label, function in units if qualify_interpreters.runs_on(
+                qualify_interpreters.HIJ, label, minor, self.full_matrix)]
+            self.hij_units(log, work, selected, current)
             self.step(f"{prefix}/hash-after", verify_lane_hashes, wheel, archive, hashes)
+
+    def hij_units(self, log, work, units, current):
+        """Run one lane's H/I/J units, longest first, on the shared pool (inline without one)."""
+        durations = recorded_durations()
+
+        def one(index, label, function):
+            private = work / f"unit-{index:02d}.log"
+            private.write_text("")
+            current.log = private
+            try:
+                function()
+            finally:
+                current.log = None
+                with self.hij_log_lock, log.open("a") as output:
+                    output.write(f"=== local-hij chain {label} ===\n{private.read_text()}")
+
+        ordered = sorted(enumerate(units), key=lambda item: -durations.get(
+            f"local-hij/{item[1][0]}", float("inf")))
+        if self.hij_pool is None:
+            for index, (label, function) in ordered:
+                one(index, label, function)
+            return
+        for future in [self.hij_pool.submit(one, index, label, function)
+                       for index, (label, function) in ordered]:
+            future.result()
 
     def observation_store_test(self):
         log = self.out / "observation-store-test-build.log"
@@ -1890,13 +2006,19 @@ class Gate:
                     json.loads(report["json"])
                     (lane / "paired-exact-resume.json").write_text(report["json"])
 
+                def wanted(name):
+                    return qualify_interpreters.runs_on(
+                        qualify_interpreters.SUPPLEMENTS, name, minor, self.full_matrix)
+
                 ready = self.chain(prefix, [("install", install)], cause)
                 needs = cause or (None if ready else f"{prefix}/install")
-                self.chain(prefix, [("observation", observation), ("observation-skips", observation_skips)],
-                           needs or (None if observation_fixture else
-                                     "installed-supplements/observation-fixture"))
-                self.chain(prefix, [("deferral-lifecycle", deferral)], needs)
-                if minor == "3.14":
+                if wanted("observation"):
+                    self.chain(prefix, [("observation", observation), ("observation-skips", observation_skips)],
+                               needs or (None if observation_fixture else
+                                         "installed-supplements/observation-fixture"))
+                if wanted("deferral-lifecycle"):
+                    self.chain(prefix, [("deferral-lifecycle", deferral)], needs)
+                if wanted("paired-exact-resume"):
                     self.chain(prefix, [("paired-exact-resume", paired),
                                         ("paired-exact-resume-evidence", paired_evidence)], cause)
         finally:
@@ -1906,7 +2028,8 @@ class Gate:
         """Run a lane's H/I/J and supplements once its journeys are done.
 
         They share the gate's Cargo target with the native track, so they wait
-        for it, and one lane's H/I/J at a time uses the binaries built there.
+        for it. The H/I/J natives are built there once, for both lanes; the
+        lanes' H/I/J chains then overlap on the shared --hij-jobs pool.
         """
         lane = f"python{minor}"
         wanted = [*(("local-hij",) if self.args.local_hij_browser else ()),
@@ -1925,10 +2048,10 @@ class Gate:
         if self.args.local_hij_browser:
             with self.tail_lock:
                 natives, name = self.tail_native("hij")
-                if natives is None:
-                    self.outcomes.block(f"{lane}/local-hij", name)
-                else:
-                    self.local_hij_lane(minor, interpreter, natives)
+            if natives is None:
+                self.outcomes.block(f"{lane}/local-hij", name)
+            else:
+                self.local_hij_lane(minor, interpreter, natives)
         if self.args.installed_supplements:
             with self.tail_lock:
                 fixture, _ = self.tail_native("observation")
@@ -1951,9 +2074,17 @@ class Gate:
     def native_track(self):
         """Native PostgreSQL/MinIO phases, focused checks and the workspace regression.
 
-        Runs alongside the wheel lanes on the gate's Cargo target.
+        Runs alongside the wheel lanes on the gate's Cargo target. The
+        PostgreSQL, restart and MinIO phases and the focused checks run at the
+        same time, each on its own servers; the native-postgres phase is split
+        across --native-jobs workers. The workspace regression follows them:
+        a Cargo build re-links target/debug/flow*, which its harnesses run, so
+        no other native Cargo command runs while they do. Before it, only
+        native-postgres builds flow-cli integration tests, all with one package
+        selection, and no other phase executes target/debug/flow*.
         """
         try:
+            phases = []
             for phase, checks in NATIVE:
                 checks = tuple(spec for spec in checks if spec.tier in self.tiers)
                 if phase == "native":
@@ -1961,23 +2092,131 @@ class Gate:
                         if spec.name not in LINT:
                             self.attempt(f"{phase}/{spec.name}", self.check, phase, spec)
                     continue
-                if not checks:
-                    continue
-                with timed(phase, failed=lambda phase=phase: self.outcomes.under(f"{phase}/")):
-                    if phase in POSTGRES_PHASES:
-                        persistent, minio = POSTGRES_PHASES[phase]
-                        self.native_postgres(phase, checks, persistent=persistent, minio=minio)
-                    else:
-                        for spec in checks:
-                            self.attempt(f"{phase}/{spec.name}", self.check, phase, spec)
+                if checks:
+                    phases.append((phase, checks))
+            with ThreadPoolExecutor(max_workers=max(1, len(phases))) as pool:
+                for future in [pool.submit(self.native_phase, phase, checks) for phase, checks in phases]:
+                    future.result()
             if WORKSPACE.tier in self.tiers:
-                ok, reports = self.attempt(
-                    f"workspace/{WORKSPACE.name}", self.check, "workspace", WORKSPACE,
-                )
+                ok, reports = self.attempt(f"workspace/{WORKSPACE.name}", self.workspace_regression)
                 if ok:
                     emit(workspace_summary(reports))
         finally:
             self.native_done.set()
+
+    def native_phase(self, phase, checks):
+        with timed(phase, failed=lambda: self.outcomes.under(f"{phase}/")):
+            if phase not in POSTGRES_PHASES:
+                for spec in checks:
+                    self.attempt(f"{phase}/{spec.name}", self.check, phase, spec)
+                return
+            persistent, minio = POSTGRES_PHASES[phase]
+            groups = postgres_groups(checks, self.args.native_jobs if phase == "native-postgres" else 1,
+                                     recorded_durations(), phase)
+            if len(groups) == 1:
+                self.native_postgres(phase, groups[0], persistent=persistent, minio=minio)
+                return
+            with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+                for future in [pool.submit(self.native_postgres, phase, group, persistent=persistent,
+                                           minio=minio, group=f"worker-{index}")
+                               for index, group in enumerate(groups, 1)]:
+                    future.result()
+
+    def workspace_regression(self):
+        """Build every workspace test target once, then run its harnesses on --native-jobs workers.
+
+        This is ``cargo test --workspace --all-targets --no-fail-fast``: the
+        same build, feature resolution and libtest harnesses, each run as
+        Cargo runs it (from its package directory, with Cargo's package
+        variables). The harnesses in WORKSPACE_SHARDS are split by test name
+        across processes. The log keeps Cargo's layout, one block per harness
+        run, and the totals count each harness once.
+        """
+        spec = WORKSPACE
+        log = self.out / f"{spec.name}.log"
+        env = {"CARGO_TERM_COLOR": "never"}
+        with timed(f"workspace/{spec.name} ({log})"):
+            log.write_text("")
+            metadata = json.loads(self.command(
+                ("cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"),
+                log, extra=env, capture=True,
+            ).stdout)
+            messages = self.command(
+                (*spec.args, "--no-run", "--message-format=json-render-diagnostics"),
+                log, extra=env, capture=True,
+            ).stdout
+            harnesses = workspace_harnesses(messages, metadata)
+            require(harnesses, "workspace-regression: the build produced no test harnesses")
+            sysroot = self.command(("rustc", "--print", "sysroot"), log, capture=True).stdout.strip()
+            target = Path(self.env["CARGO_TARGET_DIR"])
+            libraries = os.pathsep.join(filter(None, (
+                str(target / "debug/deps"), str(target / "debug"), f"{sysroot}/lib",
+                self.env.get("LD_LIBRARY_PATH", ""),
+            )))
+            runs = []
+            for harness in harnesses:
+                shards = self.args.native_jobs if harness.key in WORKSPACE_SHARDS else 1
+                if shards > 1:
+                    listed = subprocess.run(
+                        (harness.executable, "--list", "--format", "terse"), cwd=harness.cwd,
+                        env=self.env | harness.env | {"LD_LIBRARY_PATH": libraries},
+                        capture_output=True, text=True, check=True,
+                    ).stdout
+                    names = sorted(line.removesuffix(": test") for line in listed.splitlines()
+                                   if line.endswith(": test"))
+                    require(names, f"workspace-regression: {harness.display} lists no tests")
+                    parts = min(shards, len(names))
+                    for index in range(parts):
+                        runs.append((harness, ("--exact", *names[index::parts]),
+                                     f" shard {index + 1} of {parts}", parts))
+                else:
+                    runs.append((harness, (), "", 1))
+            # Longest first by recorded harness seconds; unrecorded harnesses are short.
+            durations = recorded_durations()
+            order = sorted(range(len(runs)), key=lambda index: (
+                -durations.get(f"workspace/{runs[index][0].key}", 0.0) / runs[index][3], index))
+            write = threading.Lock()
+            results = {}
+
+            def run(index):
+                harness, filters, label, _ = runs[index]
+                argv = (str(harness.executable), *filters)
+                penalized = getattr(self.args, "reduced_priority", False)
+                started = time.monotonic()
+                completed = subprocess.run(
+                    (*REDUCED, *argv) if penalized else argv, cwd=harness.cwd,
+                    env=self.env | env | harness.env | {"LD_LIBRARY_PATH": libraries},
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                )
+                block = (f"     Running {harness.display} ({harness.executable}){label}\n"
+                         f"{completed.stdout}")
+                elapsed = time.monotonic() - started
+                try:
+                    reports = cargo_test_reports(block, spec)
+                    require(completed.returncode == 0,
+                            f"{spec.name}: {harness.display}{label} exited with status {completed.returncode}")
+                    error = None
+                except ValueError as failure:
+                    reports, error = [], str(failure)
+                with write:
+                    with log.open("a") as output:
+                        output.write(block)
+                        output.write(f"     harness {harness.key}{label} elapsed_seconds={elapsed:.3f}\n")
+                    results[index] = (reports, error)
+
+            with ThreadPoolExecutor(max_workers=self.args.native_jobs) as pool:
+                for future in [pool.submit(run, index) for index in order]:
+                    future.result()
+            failures = [results[index][1] for index in range(len(runs)) if results[index][1]]
+            require(not failures, "; ".join(failures))
+            totals = {}
+            for index, (harness, *_) in enumerate(runs):
+                for passed, failed, ignored in results[index][0]:
+                    previous = totals.get(harness.key, (0, 0, 0))
+                    totals[harness.key] = (previous[0] + passed, previous[1] + failed, previous[2] + ignored)
+            reports = [totals[harness.key] for harness in harnesses]
+            require(any(passed for passed, _, _ in reports), f"{spec.name}: zero tests passed")
+            return reports
 
     def source_track(self):
         """Contributor checks that need no wheel, beside the native track.
@@ -2040,7 +2279,11 @@ class Gate:
         """
         self.lint()
         slots = threading.Semaphore(self.args.python_jobs)
-        with ThreadPoolExecutor(max_workers=2 + len(interpreters)) as pool:
+        with (
+            ThreadPoolExecutor(max_workers=self.args.hij_jobs) as hij_pool,
+            ThreadPoolExecutor(max_workers=2 + len(interpreters)) as pool,
+        ):
+            self.hij_pool = hij_pool
             native = pool.submit(self.native_track)
             source = pool.submit(self.source_track)
             built, _ = self.attempt("wheels/build", self.build_wheels, interpreters)
@@ -2143,6 +2386,8 @@ def inventory(installed_supplements=False, tier=None):
                 *((f"{spec.loopback}=loopback",) if spec.loopback else ()),
                 *((f"{spec.scratch}=private-dir",) if spec.scratch else ()),
                 *((f"tier={spec.tier}",) if spec.tier != BLOCKING else ()),
+                *((f"lanes={','.join(spec.interpreters)}",)
+                  if spec.interpreters and spec.interpreters != qualify_interpreters.BOTH else ()),
             ))
             print(
                 " ".join(filter(None, (f"{phase}/{spec.name}:", *spec.args, bindings)))
@@ -2167,7 +2412,10 @@ def dry_run(args):
         recorded = durations.get(spec.name)
         return "unrecorded" if recorded is None else f"{recorded:.0f}s"
 
-    print(f"dry run: tier {tier} ({', '.join(sorted(tiers))}); nothing is built or run")
+    full = full_matrix(args)
+    print(f"dry run: tier {tier} ({', '.join(sorted(tiers))}); "
+          f"interpreter matrix {'full' if full else 'release (reviewed 3.13 subset)'}; "
+          "nothing is built or run")
     print("lint:", *sorted(LINT))
     source = longest_first([spec for spec in SOURCE if spec.tier in tiers], durations)
     if source:
@@ -2179,23 +2427,26 @@ def dry_run(args):
     if WORKSPACE.tier in tiers:
         print(f"native track/workspace: {WORKSPACE.name}")
     print("wheels/build: one native build for every lane")
-    journeys = longest_first(
-        [spec for _, cases in JOURNEYS for spec in cases if spec.tier in tiers], durations,
-    )
     for minor, _ in PYTHON_LANES:
         lane = f"python{minor}"
-        print(f"{lane}: {len(journeys)} journeys longest first on {args.installed_jobs} workers:",
-              *(f"{spec.name}({seconds(spec)})" for spec in journeys))
-        if BLOCKING in tiers:
-            consumers = (*INSTALLED_TIMER, *INSTALLED_CAPTURE, *INSTALLED_HISTORY,
-                         INSTALLED_MAPPED_SENSOR)
+        journeys = longest_first(lane_journeys(minor, tiers, full), durations)
+        total = sum(durations.get(spec.name, 0.0) for spec in journeys)
+        print(f"{lane}: {len(journeys)} journeys ({total:.0f} recorded seconds) longest first on "
+              f"{args.installed_jobs} workers:", *(f"{spec.name}({seconds(spec)})" for spec in journeys))
+        consumers = lane_consumers(minor, tiers, full)
+        if consumers:
             print(f"{lane}: native consumers:", *(spec.name for spec in consumers))
-            tails = [*(("local-hij",) if args.local_hij_browser else ()),
-                     *(("supplements",) if args.installed_supplements else ())]
-            if tails:
-                print(f"{lane}: after its journeys and the native track:", *tails)
-    total = sum(durations.get(spec.name, 0.0) for spec in journeys)
-    print(f"recorded journey seconds per lane: {total:.0f}")
+        if BLOCKING in tiers:
+            if args.local_hij_browser:
+                chains = [label for label in qualify_interpreters.HIJ
+                          if qualify_interpreters.runs_on(qualify_interpreters.HIJ, label, minor, full)]
+                print(f"{lane}: local H/I/J after its journeys and the native track: install, then "
+                      f"{len(chains)} chains on the shared pool of {args.hij_jobs}:", *chains)
+            if args.installed_supplements:
+                supplements = [name for name in qualify_interpreters.SUPPLEMENTS
+                               if qualify_interpreters.runs_on(qualify_interpreters.SUPPLEMENTS, name,
+                                                               minor, full)]
+                print(f"{lane}: supplements after its local H/I/J:", *supplements)
 
 
 def shares_state(earlier, spec):
@@ -2203,6 +2454,79 @@ def shares_state(earlier, spec):
     written = {db for _, db in (*earlier.databases, *earlier.dsns)} - {"postgres"}
     read = {db for _, db in (*spec.databases, *spec.dsns)} | {spec.restore_from}
     return bool(written & read)
+
+
+def postgres_groups(checks, workers, durations, phase):
+    """Split a phase's checks into at most ``workers`` groups, each for its own server.
+
+    A check stays with every earlier check whose database it continues or
+    restores, so a group holds whole dependency chains in their original
+    order. A phase with a server restart stays whole. Chains are placed
+    longest first on the least-loaded group.
+    """
+    checks = list(checks)
+    if workers <= 1 or any(spec.restart for spec in checks):
+        return [checks]
+    chains = []
+    for spec in checks:
+        joined = [chain for chain in chains if any(shares_state(earlier, spec) for earlier in chain)]
+        chains = [chain for chain in chains if chain not in joined]
+        chains.append(sorted([*(item for chain in joined for item in chain), spec], key=checks.index))
+
+    def cost(chain):
+        return sum(durations.get(f"{phase}/{spec.name}", 5.0) for spec in chain)
+
+    groups = [[] for _ in range(min(workers, len(chains)))]
+    loads = [0.0] * len(groups)
+    for chain in sorted(chains, key=cost, reverse=True):
+        index = loads.index(min(loads))
+        groups[index].extend(chain)
+        loads[index] += cost(chain)
+    return [sorted(group, key=checks.index) for group in groups]
+
+
+@dataclass(frozen=True)
+class Harness:
+    """One test executable of the workspace build, as ``cargo test`` runs it."""
+    key: str
+    display: str
+    executable: Path
+    cwd: Path
+    env: dict
+
+
+def workspace_harnesses(messages, metadata):
+    """The test executables of a ``--no-run --message-format=json`` build, in Cargo's order."""
+    packages = {package["manifest_path"]: package for package in metadata["packages"]}
+    harnesses, seen = [], set()
+    for line in messages.splitlines():
+        if not line.startswith("{"):
+            continue
+        event = json.loads(line)
+        if (event.get("reason") != "compiler-artifact" or not event.get("executable")
+                or not event["profile"]["test"]):
+            continue
+        package = packages[event["manifest_path"]]
+        root = Path(event["manifest_path"]).parent
+        target = event["target"]
+        source = Path(target["src_path"]).relative_to(root)
+        display = str(source) if target["kind"] == ["test"] else f"unittests {source}"
+        key = f"{package['name']}: {display}"
+        if key in seen:
+            continue
+        seen.add(key)
+        version = package["version"]
+        core, _, pre = version.partition("-")
+        major, minor, patch = core.split(".")
+        harnesses.append(Harness(key, display, Path(event["executable"]), root, {
+            "CARGO": shutil.which("cargo") or "cargo",
+            "CARGO_MANIFEST_DIR": str(root), "CARGO_MANIFEST_PATH": event["manifest_path"],
+            "CARGO_PKG_NAME": package["name"], "CARGO_PKG_VERSION": version,
+            "CARGO_PKG_VERSION_MAJOR": major, "CARGO_PKG_VERSION_MINOR": minor,
+            "CARGO_PKG_VERSION_PATCH": patch, "CARGO_PKG_VERSION_PRE": pre,
+            "CARGO_CRATE_NAME": target["name"].replace("-", "_"), "CARGO_PRIMARY_PACKAGE": "1",
+        }))
+    return sorted(harnesses, key=lambda harness: harness.key)
 
 
 def postgres_rehearsal(selector):
@@ -2263,9 +2587,14 @@ def rehearse(args, env, spec):
         elif postgres:
             phase, checks = postgres
             record["checks"] = [check.name for check in checks]
-            persistent, minio = POSTGRES_PHASES[phase]
-            gate.native_postgres(phase, checks, persistent=persistent, minio=minio)
+            if args.rehearse == phase:
+                gate.native_phase(phase, checks)
+            else:
+                persistent, minio = POSTGRES_PHASES[phase]
+                gate.native_postgres(phase, checks, persistent=persistent, minio=minio)
             require(not gate.outcomes, gate.outcomes.summary())
+        elif spec is WORKSPACE:
+            emit(workspace_summary(gate.workspace_regression()))
         else:
             gate.check("rehearsal", spec)
         clean_cut(args.commit)
@@ -2460,6 +2789,11 @@ def main(argv=None):
              "--list without --tier prints every tier",
     )
     parser.add_argument(
+        "--publication", action="store_true",
+        help="run the full interpreter matrix: every check on every lane it supports, as the "
+             "nightly tier does (the release gate runs the reviewed 3.13 subset)",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true",
         help="print the steps the selected tier would start, in order, without building or running",
     )
@@ -2502,6 +2836,17 @@ def main(argv=None):
         help=f"journey workers per lane, 1 to {MAX_INSTALLED_JOBS} (default: 2)",
     )
     parser.add_argument(
+        "--native-jobs", type=int,
+        default=int(os.environ.get("RUSTFLOW_QUALIFY_NATIVE_JOBS", DEFAULT_NATIVE_JOBS)),
+        help=f"native track workers: PostgreSQL servers of the native-postgres phase and "
+             f"workspace harness processes, 1 to {MAX_INSTALLED_JOBS} (default: {DEFAULT_NATIVE_JOBS})",
+    )
+    parser.add_argument(
+        "--hij-jobs", type=int, default=int(os.environ.get("RUSTFLOW_QUALIFY_HIJ_JOBS", DEFAULT_HIJ_JOBS)),
+        help=f"local H/I/J chain workers shared by both lanes, 1 to {MAX_INSTALLED_JOBS} "
+             f"(default: {DEFAULT_HIJ_JOBS})",
+    )
+    parser.add_argument(
         "--cpus", type=int,
         default=int(os.environ.get("RUSTFLOW_QUALIFY_CPUS", max(1, len(os.sched_getaffinity(0)) // 2))),
         help="pin the gate and its children to this many CPUs (default: half of those available)",
@@ -2525,7 +2870,7 @@ def main(argv=None):
     installed_selectors = {spec.name: spec for _, specs in JOURNEYS for spec in specs}
     native_selectors = {spec.name: spec for spec in REHEARSAL_NATIVE} | {
         spec.name: spec for phase in POSTGRES_PHASES for spec in dict(NATIVE)[phase]
-    } | dict.fromkeys(POSTGRES_PHASES)
+    } | dict.fromkeys(POSTGRES_PHASES) | {WORKSPACE.name: WORKSPACE}
     selectors = installed_selectors | native_selectors
     parser.add_argument("--rehearse", choices=selectors, metavar="SELECTOR",
                         help="run one selector from --list; yields focused evidence only")
@@ -2549,6 +2894,8 @@ def main(argv=None):
     if args.dry_run:
         dry_run(args)
         return 0
+    if not 1 <= args.hij_jobs <= MAX_INSTALLED_JOBS or not 1 <= args.native_jobs <= MAX_INSTALLED_JOBS:
+        parser.error(f"--hij-jobs and --native-jobs must be 1 to {MAX_INSTALLED_JOBS}")
     if args.tier == SCALE and (args.local_hij_browser or args.installed_supplements):
         parser.error("local H/I/J and the supplements are blocking checks; use --tier nightly")
     soaked = []
@@ -2558,7 +2905,7 @@ def main(argv=None):
         if unknown or len(set(soaked)) != len(soaked):
             parser.error(f"--soak takes distinct installed journeys from --list: {', '.join(unknown)}")
         if (args.rehearse or args.release or args.local_hij_browser or args.installed_supplements
-                or args.tier):
+                or args.tier or args.publication):
             parser.error("a soak cannot be combined with a rehearsal or qualification options")
         if not args.wheel or not re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256 or ""):
             parser.error("a soak requires --wheel and its full --wheel-sha256")
@@ -2566,7 +2913,8 @@ def main(argv=None):
             parser.error(f"--soak-runs must be positive, --soak-load non-negative "
                          f"and --soak-jobs 1 to {MAX_INSTALLED_JOBS}")
     elif args.rehearse:
-        if args.release or args.local_hij_browser or args.installed_supplements or args.tier:
+        if (args.release or args.local_hij_browser or args.installed_supplements or args.tier
+                or args.publication):
             parser.error("a rehearsal cannot be combined with qualification options")
         if args.rehearse in installed_selectors:
             if not args.wheel or not re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256 or ""):
@@ -2654,7 +3002,9 @@ def main(argv=None):
             f"Exact cut: {args.commit}\nEvidence: {out}\n"
             f"Native build cache: {target}\n"
             f"Tier: {args.tier or BLOCKING}\n"
+            f"Interpreter matrix: {'full' if full_matrix(args) else 'release (reviewed 3.13 subset)'}\n"
             f"Python lane limit: {args.python_jobs}\nJourney workers per lane: {args.installed_jobs}\n"
+            f"Native track workers: {args.native_jobs}; local H/I/J workers: {args.hij_jobs}\n"
             f"Gate CPUs: {len(cpus)} ({cpu_ranges(cpus)}); "
             f"Cargo jobs: {args.cargo_jobs}; default test threads: {args.test_threads}; "
             f"reduced priority: {'on' if args.reduced_priority else 'off'}",
