@@ -17,17 +17,92 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from local_preview import ROOT, command, require
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import install
-from ordinary_restore_activation import Backend
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
+
+class Backend:
+    """SQLite files or databases on one private PostgreSQL server (old-route
+    checkpoint stores)."""
+
+    def __init__(self, root, flow, env, pg, minio=None):
+        self.root, self.flow, self.env, self.pg, self.minio = root, flow, env, pg, minio
+
+    def name(self, lane, role):
+        return f"{lane}_{role}" if self.pg else self.root / lane / f"{role}.sqlite"
+
+    def create(self, db):
+        if self.pg:
+            self.pg.sql("postgres", f"CREATE DATABASE {db}")
+
+    def storage(self, db):
+        return ["--postgres"] if self.pg else ["--db", db]
+
+    def run(self, label, args, cwd, db, *, code=0):
+        if self.pg:
+            return self.pg.command(label, args, cwd=cwd, env=self.pg.flow_env(db), code=code)
+        return command(label, args, cwd, self.env, code=code)
+
+    def rows(self, db, sql):
+        if self.pg:
+            out = self.pg.sql(db, sql)
+            return [tuple(line.split("|")) for line in out.splitlines() if line]
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            return [tuple("" if v is None else str(v) for v in row) for row in conn.execute(sql)]
+
+    def snapshot(self, db):
+        if self.pg:
+            return self.pg.snapshot(db)
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            with conn:
+                conn.execute("BEGIN")
+                return tuple(conn.iterdump())
+
+    def facts(self, db):
+        schema = "flow_native_v1." if self.pg else ""
+        worker_deployment = "w.deployment" if self.pg else "a.deployment"
+        return {
+            "workers": self.rows(db, f"SELECT incarnation, deployment, logical_id FROM {schema}worker ORDER BY 1"),
+            "attempts": self.rows(
+                db,
+                f"SELECT a.task, a.epoch, a.state, a.id, a.worker, {worker_deployment} "
+                f"FROM {schema}attempt a JOIN {schema}worker w ON w.incarnation = a.worker ORDER BY 1, 2",
+            ),
+            "receipts": self.rows(
+                db,
+                f"SELECT task, commit_id, {'outcome' if self.pg else 'digest'} "
+                f"FROM {schema}{'acceptance' if self.pg else 'accepted'} ORDER BY 1",
+            ),
+        }
+
+    def invocation(self, db, task):
+        schema = "flow_native_v1." if self.pg else ""
+        [(run, revision, name)] = self.rows(
+            db, f"SELECT run, revision, task FROM {schema}invocation WHERE task = '{task}'"
+        )
+        return {"run": run, "revision": revision, "task": name}
+
+    @contextmanager
+    def isolate(self, db):
+        # The activated copy must not depend on a reachable original database.
+        if not self.pg:
+            yield
+            return
+        self.pg.sql("postgres", f"ALTER DATABASE {db} WITH ALLOW_CONNECTIONS false")
+        try:
+            yield
+        finally:
+            self.pg.sql("postgres", f"ALTER DATABASE {db} WITH ALLOW_CONNECTIONS true")
+
 
 def fence_probe(backend, probe, source, target, active, workers, queued):
     if not backend.pg:
