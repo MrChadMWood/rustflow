@@ -1511,8 +1511,13 @@ class QualificationTests(unittest.TestCase):
                 overlapped[0] |= sum(1 for count in running.values() if count) == 2
                 commands.append(log)
                 lock.notify_all()
-                # The first chains hold until the pool is full.
-                lock.wait_for(lambda: peak[0] >= 3, timeout=5)
+                # Chains hold until the other lane has a chain running too,
+                # except the one that fills the pool: it runs through, so the
+                # pool keeps draining toward the other lane's chains instead
+                # of every worker waiting on a chain that has no worker.
+                # (The wait bound only turns a regression into a failure.)
+                if active[0] < 3:
+                    lock.wait_for(lambda: overlapped[0], timeout=60)
             qualify.time.sleep(0.02)
             with log.open("a") as output:
                 output.write(f"ran {argv[0]}\n")

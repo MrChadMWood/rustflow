@@ -43,9 +43,10 @@ SDK_JOURNEYS = {
         "ordinary_named_custom",
     ),
     "typed config": ("ordinary_typed_config_cli", "ordinary_typed_config_sdk"),
-    "YAML": ("ordinary_yaml", "ordinary_yaml_json", "asset_yaml_fragments", "asset_yaml_materialization"),
+    "YAML": ("ordinary_yaml", "ordinary_yaml_json", "asset_yaml_fragments", "asset_yaml_materialization",
+             "ordinary_yaml_retry"),
     "hooks and resources": ("ordinary_hooks", "ordinary_resources"),
-    "environment and relocation": ("ordinary_environment",),
+    "environment and relocation": ("ordinary_environment", "ordinary_environment_lifecycle"),
     "worker protocol under retry, kill and resume": (
         "ordinary_retry", "ordinary_retry_budget", "ordinary_cancel", "ordinary_resume",
         "ordinary_renewal", "ordinary_renewal_runner_loss", "ordinary_hold", "ordinary_deadline",
@@ -60,7 +61,8 @@ SDK_JOURNEYS = {
 # Python side is one of the SDK journeys above; what they add is native.
 LATEST_JOURNEYS = {
     "PostgreSQL store variants": (
-        "postgres-ordinary_yaml", "postgres-control_all_done", "postgres-ordinary_object_schedule",
+        "postgres-ordinary_yaml", "postgres-ordinary_yaml_retry", "postgres-ordinary_upstream",
+        "postgres-ordinary_environment_lifecycle", "postgres-control_all_done", "postgres-ordinary_object_schedule",
         "postgres-ordinary_hooks", "postgres-ordinary_resources", "postgres-ordinary_provisional_yields",
         "postgres-engine_values", "postgres-ordinary_yaml_json", "postgres-ordinary_familiar_tasks",
         "postgres-ordinary_failure_reexecution", "postgres-ordinary_hold", "postgres-ordinary_retry",
@@ -126,6 +128,7 @@ LATEST_JOURNEYS = {
         "postgres-ordinary_restore_activation", "postgres-ordinary_multi_repair",
         "postgres-ordinary_checkpoint_restore", "postgres-recovery-live-source",
         "postgres-recovery-live-backup", "postgres-s3-restore-activation",
+        "ordinary_upstream", "linked_ancestry",
     ),
     "engine arbitration and fault boundaries": (
         "fault-cancel-race", "fault-run-cancel-race", "ordinary_claim_race", "ordinary_keyed_seal_loss",
