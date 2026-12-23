@@ -13,8 +13,12 @@ from jsonschema import Draft202012Validator
 
 from source_journey import ROOT, build_journey_cli
 from test_environment_store import content_id
+from wall_clock_profile import wall_clock_incidental, write_wall_clock_profile
 
 
+# Proves exact schema publication and stale-evidence refusal, not elapsed time, so each workspace binds
+# its profile with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class ExactOutputSchema(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -34,7 +38,10 @@ class ExactOutputSchema(unittest.TestCase):
             self.root = Path(temporary.name)
         self.transcript = self.root / "transcript.jsonl"
         self.workspace = self.root / "workspace"
-        self.profile = ROOT / "profiles/candidates/builder-linux-dx008.json"
+        self.profile = write_wall_clock_profile(
+            ROOT / "profiles/candidates/builder-linux-dx008.json",
+            self.root / "wall-clock-profile.json",
+        )
         self.counter = 0
 
     def intent(self):

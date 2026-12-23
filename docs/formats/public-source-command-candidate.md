@@ -176,8 +176,11 @@ ACK, observed gate/worker death after parent loss and verified denied-network
 file DATA. Existing constructor/worker/frame/store tests remain required.
 
 Source journal/schema/build changes invalidate earlier candidate store/receipt
-bindings without migration or baseline reseal. No profile, per-case, worker, IPC
-or product deadline was raised. The outer developer batch is 900 seconds after
+bindings without migration or baseline reseal. No candidate profile, worker, IPC
+or product deadline was raised. The module's workspaces bind the builder
+candidate with only its wall-clock reader, task and owner lifetimes raised,
+because none of its oracles is elapsed time (see
+[build and test](../development/build-and-test.md)). The outer developer batch is 900 seconds after
 the prior 665 cases took 689.757 seconds and 13 source cases took 66.788 seconds.
 Full Q07/Q10/Q12/parity/closure/support/recovery and release remain open; LF-T008
 is still IN_PROGRESS pending task-exit evidence/review.

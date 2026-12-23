@@ -11,7 +11,12 @@ import time
 import hashlib
 from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
+# These tests prove command results, retention, replay, refusal and process
+# ownership, not elapsed time, so each workspace binds the candidate with only
+# its wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class SourceCli(unittest.TestCase):
     setUpClass = classmethod(build_journey_cli)
     argv = source_argv
@@ -560,7 +565,7 @@ ref=compile_definition(source,True,profile,workspace=workspace,native_executable
 result=run(dict(source=source,workspace=workspace,profile=profile,native_executable=native,candidate_profile=True,trust_project=True,command_id='command:r128:'+'c'*32))
 print(json.dumps(dict(definition=asdict(ref),result=result)))
 '''
-        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python'),str(self.source),str(self.workspace),str(PROFILE),str(self.flow)],capture_output=True,text=True,timeout=30)
+        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python'),str(self.source),str(self.workspace),str(self.profile),str(self.flow)],capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr);data=json.loads(result.stdout)
         self.assertEqual(data['definition']['definition_id'],data['result']['data']['definition_ref']['definition_id'])
         self.assertEqual(data['result']['outcomes']['execution'],'SUCCEEDED');self.assertEqual(self.marker.read_text(),'produce\nconsume\n')
@@ -618,7 +623,7 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
 
     def test_interpreter_byte_change_is_refused_with_unchanged_selection_and_profile(self):
         image=self.root/'selected-python';shutil.copyfile(sys.executable,image);image.chmod(0o700)
-        inputs={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (PROFILE,ROOT/'Cargo.lock',self.source)}
+        inputs={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (self.profile,ROOT/'Cargo.lock',self.source)}
         original=hashlib.sha256(image.read_bytes()).hexdigest()
         first=self.call(interpreter=str(image));self.assertEqual(json.loads(first.stdout)['error']['code'],'INTERPRETER_LOCATION_MISMATCH')
         with image.open('ab') as stream:stream.write(b'\x00rustflow-interpreter-byte-control\x00')

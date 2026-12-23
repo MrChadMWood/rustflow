@@ -14,11 +14,15 @@ import urllib.request
 
 import test_journey as fixtures
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 import test_python_file_workflow as file_fixtures
 
 ROOT = fixtures.ROOT
 
 
+# Proves effect keys, replay, permission and reconciliation, not elapsed time, so each workspace binds
+# its profile with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class NativeControls(unittest.TestCase):
     setUpClass = classmethod(fixtures.ExternalEffects.setUpClass.__func__)
     setUp = fixtures.ExternalEffects.setUp
@@ -142,7 +146,7 @@ with DAG('native_effect_controls') as workflow:
     def success(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
         value = json.loads(result.stdout)
-        self.assertEqual(value["outcome"]["execution"], "SUCCEEDED", value)
+        self.assertEqual(value["outcome"].get("execution"), "SUCCEEDED", value)
         return value
 
     def rows(self, tables):

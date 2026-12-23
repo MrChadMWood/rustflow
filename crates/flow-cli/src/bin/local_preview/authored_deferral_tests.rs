@@ -297,28 +297,43 @@ fn checkpoint_child_slower_than_pipe_budget_succeeds_within_lease() {
     assert!(started.elapsed() > PIPE_LIMIT);
 }
 
+/// A stalled child never finishes its pipe and never exits, so only two bounds
+/// can end the exchange: the pipe budget and the claimed lease. The pipe budget
+/// starts inside `send`, so the failure is never earlier than `PIPE_LIMIT`.
+/// Failing before the lease shows that the pipe budget, not the lease, ended
+/// the wait. The lease is 30 s past the budget, so this holds on a slow host
+/// without bounding how promptly the budget fires.
+fn assert_pipe_budget_ended(reply: Result<Vec<u8>>, elapsed: Duration) {
+    assert!(matches!(reply, Err(Error::Child)));
+    assert!(elapsed >= PIPE_LIMIT, "{elapsed:?}");
+    assert!(
+        elapsed < Duration::from_millis(u64::from(LEASE_MS)),
+        "{elapsed:?}"
+    );
+}
+
 #[test]
 fn stalled_reply_fails_within_its_pipe_budget() {
     // The first reply byte starts the reply budget; the lease is far away.
     let python = fake_python(
         "stalled-reply",
-        "/bin/cat >/dev/null\nprintf '{'\nexec /bin/sleep 30\n",
+        "/bin/cat >/dev/null\nprintf '{'\nexec /bin/sleep infinity\n",
     );
     let started = Instant::now();
     let reply = send(&python, b"{}", claimed());
+    let elapsed = started.elapsed();
     fs::remove_file(&python).unwrap();
-    assert!(matches!(reply, Err(Error::Child)));
-    assert!((PIPE_LIMIT..PIPE_LIMIT + Duration::from_secs(3)).contains(&started.elapsed()));
+    assert_pipe_budget_ended(reply, elapsed);
 }
 
 #[test]
 fn stalled_request_write_fails_within_its_pipe_budget() {
     // A child that never reads cannot accept a frame larger than the pipe.
-    let python = fake_python("stalled-request", "exec /bin/sleep 30\n");
+    let python = fake_python("stalled-request", "exec /bin/sleep infinity\n");
     let frame = vec![b' '; 1 << 20];
     let started = Instant::now();
     let reply = send(&python, &frame, claimed());
+    let elapsed = started.elapsed();
     fs::remove_file(&python).unwrap();
-    assert!(matches!(reply, Err(Error::Child)));
-    assert!((PIPE_LIMIT..PIPE_LIMIT + Duration::from_secs(3)).contains(&started.elapsed()));
+    assert_pipe_budget_ended(reply, elapsed);
 }

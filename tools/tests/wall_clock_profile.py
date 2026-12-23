@@ -1,0 +1,59 @@
+"""Candidate profiles for fixtures whose oracle is not elapsed time.
+
+The builder candidate bounds a reader at `reader_lifetime_ms` (1024 ms), a
+task at `task_deadline_ms` (3 s) and an owner at `invocation_deadline_ms`
+(10 s), all on the wall clock. These are that candidate's settings, not
+product semantics. A test that runs real `flow` commands and Python children to
+prove retention, replay, identity, refusal or rollback can spend them on a
+loaded host before its oracle is reached, and then fails with a false
+`ARTIFACT_DEADLINE`, `TASK_DEADLINE` or `INVOCATION_DEADLINE`.
+
+Such a test states the limits it needs: its fresh workspace binds the candidate
+with only these three wall-clock lifetimes raised to finite values, under a
+recomputed profile identity. Every work, byte, row, depth, worker, log and IPC
+limit is unchanged, and so is every other timing limit (handshake, grace stop,
+force reap). This mirrors the native `crate::test_profiles` fixture profile.
+A test whose subject is one of these deadlines keeps the candidate values and
+is never marked.
+"""
+import json
+from pathlib import Path
+
+from identity_reference import content_id
+
+# Same finite values as the native fixture profile (flow-store
+# `test_profiles`); the task deadline stays below the owner deadline, as the
+# execution policy requires.
+WALL_CLOCK_LIMITS = {
+    'reader_lifetime_ms': '300000',
+    'task_deadline_ms': '300000',
+    'invocation_deadline_ms': '900000',
+}
+
+
+def wall_clock_incidental(test):
+    """Mark a test (or TestCase class) whose oracle is not elapsed time."""
+    test.wall_clock_incidental = True
+    return test
+
+
+def is_wall_clock_incidental(case):
+    method = getattr(case, case._testMethodName, None)
+    return bool(getattr(case, 'wall_clock_incidental', False)
+                or getattr(method, 'wall_clock_incidental', False))
+
+
+def raise_wall_clock_limits(document):
+    """The profile document with only the wall-clock lifetimes raised."""
+    raised = {key: value for key, value in document.items() if key != 'profile_id'}
+    raised['limits'] = dict(document['limits'], **WALL_CLOCK_LIMITS)
+    raised['profile_id'] = content_id('profile', raised)
+    return raised
+
+
+def write_wall_clock_profile(candidate, destination):
+    """Write the raised profile of `candidate` to `destination` and return it."""
+    destination = Path(destination)
+    document = raise_wall_clock_limits(json.loads(Path(candidate).read_text()))
+    destination.write_text(json.dumps(document))
+    return destination

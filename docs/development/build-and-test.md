@@ -156,6 +156,28 @@ the active operation's clock sample, so they stay deterministic under load. Do
 not reach a fixture deadline by sleeping, and do not raise a lifetime to hide a
 test whose subject is the deadline itself.
 
+Developer modules that run real `flow` commands, native example drivers and
+Python children follow the same rule. The builder candidate's 1024 ms reader
+lifetime, 3 s task deadline and 10 s owner invocation deadline are that
+candidate's settings, and a loaded host can spend them on a two- or three-task
+run before the oracle under test is reached (`ARTIFACT_DEADLINE`,
+`TASK_DEADLINE`, `INVOCATION_DEADLINE`). A test or class whose oracle is not
+elapsed time is marked `@wall_clock_incidental` (`tools/tests/wall_clock_profile.py`);
+its fresh workspace binds its profile with only `reader_lifetime_ms`,
+`task_deadline_ms` and `invocation_deadline_ms` raised to finite values and a
+recomputed identity. Every work, byte, log, IPC, handshake and stop limit is
+unchanged. The shared setups (`source_journey.setup_workspace`,
+`TrustedBuilderFixture`, the prepared-project and blueprint profiles) honor the
+mark. Tests whose subject is a task, builder, segment or invocation deadline
+stay unmarked and keep the candidate values.
+
+A test of a deadline or budget must not assert that the failure arrived within
+a short fixed time a slow host can exceed. Make the child never respond, so
+the limit always fires; assert the lower bound and the failure. Where an upper
+bound is needed to show which limit fired, derive it from the next limit that
+could end the wait, as the authored-deferral pipe tests bound the pipe budget
+by the claimed lease.
+
 In the native backup-retention fixture, the inode/availability checks use a
 private, finite reader lifetime so SQLite page-copy time does not obscure
 those checks. The separate copied-cut deadline test crosses the unchanged

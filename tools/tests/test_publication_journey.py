@@ -16,8 +16,12 @@ import source_journey as fixture
 from test_environment_store import content_id
 from current_cli import build_current_example
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Proves publication authority, replay and refusal, not elapsed time, so each workspace binds
+# its profile with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class PublicationJourney(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -52,7 +56,7 @@ class PublicationJourney(unittest.TestCase):
 
     def setUp(self):
         fixture.setup_workspace(self)
-        self.profile = fixture.PROFILE
+        self.profile = getattr(self, "profile", fixture.PROFILE)
         self.counter = 100
         self.scope = dict(
             name=["production"], account_scope="local", resource_scope="demo"

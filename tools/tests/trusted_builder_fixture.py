@@ -9,6 +9,7 @@ import tempfile
 
 from current_cli import build_current_cli, build_current_example
 from store_fixtures import database
+from wall_clock_profile import is_wall_clock_incidental, write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
@@ -47,6 +48,8 @@ class TrustedBuilderFixture:
         self.temp = tempfile.TemporaryDirectory(prefix='trusted-builder-',dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', ROOT/'target')); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name); self.workspace = self.root/'workspace'
         self.profile=getattr(self, 'profile_path', PROFILE)
+        if is_wall_clock_incidental(self):
+            self.profile=write_wall_clock_profile(self.profile, self.root/'wall-clock-profile.json')
         self.source = self.root/'builder.py'; self.input = self.root/'input.json'
         self.import_marker = self.root/'imported'; self.task_marker = self.root/'task-ran'
         initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
