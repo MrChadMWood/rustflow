@@ -106,8 +106,8 @@ one. If both work, continue with the
 
 | Platform | Wheel tag | What is verified |
 | --- | --- | --- |
-| x86-64 Linux, glibc 2.28+ | `manylinux_2_28_x86_64` | The full test suite, and the tutorial on AlmaLinux 8 (glibc 2.28) |
-| ARM64 Linux, glibc 2.28+ | `manylinux_2_28_aarch64` | Build and static checks in the test suite; the tutorial under QEMU user-mode emulation on AlmaLinux 8 (glibc 2.28) and Debian 13 |
+| x86-64 Linux, glibc 2.28+ | `manylinux_2_28_x86_64` | The test suite: the release gate installs it on CPython 3.11 and 3.14, the full matrix also on 3.12 and 3.13; the tutorial on AlmaLinux 8 (glibc 2.28) with CPython 3.11, 3.13 and 3.14 |
+| ARM64 Linux, glibc 2.28+ | `manylinux_2_28_aarch64` | Build and static checks in the test suite for every CPython minor; the tutorial under QEMU user-mode emulation on AlmaLinux 8 (glibc 2.28) with CPython 3.11, 3.13 and 3.14, and on Debian 13 with CPython 3.14 |
 
 The build refuses to package an engine that needs a newer glibc symbol
 version, a library outside glibc, or the other architecture's loader. The
