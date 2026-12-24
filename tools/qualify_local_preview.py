@@ -1363,8 +1363,8 @@ class Gate:
             args.extend(("--wheel-sha256", wheel_digest))
             if script == "ordinary_keyed_seal_loss.py":
                 # GDB attaches to the shipped stripped engine and loads its
-                # symbols from the lane's debug file by build ID.
-                args.extend(("--native-debug", Path(lane) / build_local_preview.NATIVE_DEBUG))
+                # symbols from the debug file next to the wheel by build ID.
+                args.extend(("--native-debug", Path(wheel).parent / build_local_preview.NATIVE_DEBUG))
         elif script == HOST_LAB:
             pass
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):

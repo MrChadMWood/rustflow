@@ -235,6 +235,18 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(cache / "build"))
                 gate.return_value.run.assert_called_once()
 
+    def test_keyed_seal_loss_gdb_loads_the_debug_file_next_to_the_wheel(self):
+        spec = qualify.journey("ordinary_keyed_seal_loss")
+        lane = self.root / "python3.14"
+        lane.mkdir()
+        wheel = lane / "preview-cp314.whl"
+        with patch.object(self.gate, "command") as command:
+            self.gate.installed_check("/mock/python3.14", lane, wheel, "d" * 64, spec)
+        (argv,) = [call.args[0] for call in command.call_args_list if "--native-debug" in call.args[0]]
+        self.assertEqual(argv[argv.index("--native-debug") + 1], lane / qualify.build_local_preview.NATIVE_DEBUG)
+        self.assertEqual(argv[argv.index("--wheel-sha256") + 1], "d" * 64)
+        self.assertNotIn("--image", argv)
+
     def test_postgres_json_runs_once_per_interpreter(self):
         spec = qualify.journey("ordinary_postgres_json")
         self.assertEqual(
