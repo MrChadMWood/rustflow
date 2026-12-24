@@ -46,6 +46,13 @@ refused today.
   and run catalog that reads a stopped deployment.
 - **One-command install.** A prebuilt wheel published as a release download,
   so you no longer need to build from source.
+- **One command for a scheduled job.** A job that a scheduler starts can run
+  the same command every time: it continues the unfinished run of the
+  workflow if there is one and starts a new run only when there is not, so the
+  job needs no knowledge of what the last run left.
+- **Commodity Linux machines.** Wheels for x86-64 and ARM64 (aarch64) Linux,
+  including the hosts serverless and batch services provide, and CPython 3.11
+  or newer.
 
 ## After the first beta
 
