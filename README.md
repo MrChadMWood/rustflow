@@ -1,24 +1,27 @@
 # RustFlow
 
-**Run Python data workflows from short-lived processes. The state lives in the database, not in a service.**
+**Bring your own schedule and compute. RustFlow orchestrates the work inside it.**
 
-RustFlow keeps a workflow's state in a database: accepted results, pending and
-held tasks, and schedule decisions. Any process that can start `python` or
-`flow` can pick the workflow up, check what the last run left, run whatever is
-due or unfinished, and exit. Nothing stays running between runs.
+Most orchestrators bundle three things: a scheduler that decides when work
+starts, long-running servers where it executes, and the orchestration that
+decides what runs next. RustFlow is only the orchestration. A scheduler you
+already have provides the trigger and the machine: cron, a CI schedule, or a
+cloud scheduler that starts a serverless or batch job. RustFlow starts inside
+that compute, reads the workflow's state from its database, runs the tasks that
+are due or unfinished, and exits when the work is done.
 
-That suits work started by a scheduler you already have, such as cron, a CI
-schedule or a scheduled cloud batch job, as well as runs from a terminal. If a
-run stops because a job hit its time limit, a host was reclaimed or a task
-failed, the next run continues from the accepted results instead of fetching
-them again.
+Nothing stays running between runs, and a run needs no knowledge of what the
+last one left. If a run ends early because the job reached its time limit, the
+machine was reclaimed or a task failed, the next run continues from the
+accepted results instead of repeating them.
 
 - **Write plain Python functions.** Declare which task supplies a function
   argument. Your code returns values; RustFlow handles the handoff.
-- **Start with SQLite, share with PostgreSQL.** A local database file and
-  artifact directory are enough to try it. When runs start on different or
-  short-lived machines, point them at a PostgreSQL deployment and an
-  S3-compatible artifact store instead.
+- **Runs on the machine you are given.** RustFlow is a Python package with its
+  engine built in: no server, container or cluster to bring along. A local
+  SQLite file and artifact directory are enough to try it. When runs start on
+  different or short-lived machines, point them at a PostgreSQL deployment and
+  an S3-compatible artifact store so the state outlives each machine.
 - **See what happened after the runner exits.** Inspect successful results and
   pending, failed, or held tasks without importing the workflow. Resume
   eligible work using the original inputs. An uncertain attempt may stay held;

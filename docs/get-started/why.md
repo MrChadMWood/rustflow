@@ -7,17 +7,19 @@ report. Then it grows steps. When step four fails, you rerun the whole script,
 and steps one to three repeat work that already finished: another API call,
 another slow query, another download that might return different data.
 
-Orchestrators solve this, but most of them ask you to run a service first: a
-scheduler, a web server, a metadata database. The service then decides where
-and when work runs. That is a lot to operate when the work is already started
-by something else, such as cron, a CI schedule or a scheduled cloud batch job,
-on a host that exists only for that run.
+Orchestrators solve this, but most of them bundle three things: a scheduler
+that decides when work starts, long-running servers where it executes, and the
+orchestration that decides what runs next. You operate all three before the
+first task runs, even when something else already starts the work and provides
+the machine, such as cron, a CI schedule, or a cloud scheduler that starts a
+serverless or batch job.
 
 ## What RustFlow does
 
-RustFlow runs your Python functions as tasks and keeps each accepted result in
-a database. When a run stops, for any reason, `flow resume` continues from where
-it stopped. Finished tasks are not run again; their saved results are passed to
+RustFlow is only the orchestration. It starts inside the compute your scheduler
+provides, runs your Python functions as tasks, keeps each accepted result in a
+database, and exits. When a run stops, for any reason, the next run (or
+`flow resume`) continues from where it stopped. Finished tasks are not run again; their saved results are passed to
 the tasks that still need them.
 
 ```python title="orders.py"
@@ -52,11 +54,11 @@ from the rows already saved, even if `orders.csv` is gone by then. The
 
 What sets RustFlow apart:
 
-- **No service to start.** A Python script or the `flow` command, and a
-  database, are enough. Each run reads the stored state, does the work that is
-  due or unfinished, and exits; nothing keeps running between runs. A process
-  started by any scheduler can pick up the workflow without knowing in advance
-  what the last run left.
+- **Scheduling and compute stay yours.** Any scheduler can start a run, on
+  any machine that can run the `flow` command or a Python script. The run reads
+  the stored state, does the work that is due or unfinished, and exits; nothing
+  keeps running between runs, and a run needs no knowledge of what the last one
+  left.
 - **Finished results are kept exactly.** Each task's accepted result is stored
   once, with its identity. Resume, rerun and downstream tasks read that result;
   they do not recompute it.
@@ -72,8 +74,9 @@ What sets RustFlow apart:
 
 ## Who it suits
 
-- Data jobs that have outgrown a single script, on one machine or on
-  short-lived hosts started by a scheduler you already run.
+- Data jobs that have outgrown a single script, run on one machine or inside
+  short-lived serverless or batch compute that a scheduler you already use
+  starts.
 - Pipelines that call slow or rate-limited services, where repeating a finished
   step costs time or money.
 - Teams that want to review run state and history from plain files and a
