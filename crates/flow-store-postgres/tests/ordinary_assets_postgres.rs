@@ -581,8 +581,9 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
 
     // The workspace catalog source exports exactly the recorded coverage
     // and verdicts (the same projection the SQLite reader makes): object and
-    // scalar receipts carry none, the subset's unfilled key is absent, and
-    // the sealed (empty) input bindings are the DATA route.
+    // scalar receipts carry none, the subset's unfilled key is absent, each
+    // recorded materialization carries its authored key, and the sealed
+    // (empty) input bindings are the DATA route.
     let source = call(PostgresTasks::read_workspace_catalog_source(
         &mut connect(&fixture.url),
         store.deployment(),
@@ -593,7 +594,7 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         .partitions
         .iter()
         .map(|p| {
-            assert!(p.asset.is_none() && p.partition.is_none());
+            assert!(p.partition.is_none());
             assert!(p.version.is_some() && p.bytes.is_some());
             (
                 p.producer.task.as_str(),
@@ -603,6 +604,13 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         })
         .collect();
     exported.sort();
+    let mut keys: Vec<_> = source
+        .partitions
+        .iter()
+        .map(|p| p.asset.as_deref().unwrap())
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["ns:a", "ns:b", "ns:c"]);
     let mut recorded: Vec<_> = [("required", &required_commit), ("subset", &subset_commit)]
         .into_iter()
         .flat_map(|(task, commit)| {
@@ -625,6 +633,8 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         (required_commit.as_str(), "fail", "required")
     );
     assert_eq!(check.contract, required.checks()[0].contract);
+    assert_eq!(check.name.as_deref(), Some("a_nonempty"));
+    assert_eq!(check.severity, Some(CheckSeverity::Error));
     assert!(
         exported
             .iter()
