@@ -1107,7 +1107,6 @@ class QualificationTests(unittest.TestCase):
                             "native_sqlite": {"sqlite": native.decode()},
                             "native_debug": {"native": native.decode(),
                                              "sha256": hashlib.sha256(debug).hexdigest()},
-                            "native_unstripped_sha256": hashlib.sha256(b"unstripped " + native).hexdigest(),
                         }
                     ),
                 )
@@ -1127,6 +1126,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--lane"],
                          ["/mock/python311", "/mock/python314"])
         record = json.loads((self.root / "native.json").read_text())
+        self.assertEqual(record["native_debug_sha256"], hashlib.sha256(b"symbols of one native build").hexdigest())
         digest = qualify.hashlib.sha256(b"one native build").hexdigest()
         self.assertEqual(record["native_sha256"], digest)
         self.assertEqual({lane["native_sha256"] for lane in record["lanes"].values()}, {digest})

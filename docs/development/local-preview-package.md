@@ -100,8 +100,9 @@ the remaining symbol table into `flow-local.debug`
 unless the engine has no symbol table or debug sections, both files have the
 same machine and build ID, the debug link names the debug file with its CRC-32,
 and the debug file has a symbol table and no DWARF. The provenance records the binding as
-`native_debug` (file, SHA-256, size, build ID and CRC-32) together with the
-`native_unstripped_sha256` of the linked engine.
+`native_debug` (file, SHA-256, size, build ID and CRC-32). The linker's own
+output is not recorded: its DWARF holds build-host paths, so its digest
+differs between clean builds whose engine and debug file are identical.
 There is no prebuilt-binary override. A dirty checkout, absent preview modules,
 a missing target or cross tool, or an engine that fails the platform check does
 not produce an artifact. Use a trusted local toolchain, linker and build

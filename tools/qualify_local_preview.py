@@ -1534,17 +1534,14 @@ class Gate:
                         f"{wheel.name}: recorded SQLite build differs from the packaged engine")
                 natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
                                   "native_sha256": packaged, "native_platform": identity,
-                                  "native_sqlite": sqlite, "native_debug": symbols,
-                                  "native_unstripped_sha256": provenance["native_unstripped_sha256"]}
+                                  "native_sqlite": sqlite, "native_debug": symbols}
             digests = {lane["native_sha256"] for lane in natives.values()}
             require(len(digests) == 1, "lane wheels do not carry one native build")
-            pairs = {(lane["native_debug"]["sha256"], lane["native_unstripped_sha256"])
-                     for lane in natives.values()}
-            require(len(pairs) == 1, "lane wheels do not carry one debug file")
-            (debug_sha256, unstripped_sha256), = pairs
+            debugs = {lane["native_debug"]["sha256"] for lane in natives.values()}
+            require(len(debugs) == 1, "lane wheels do not carry one debug file")
             record.write_text(json.dumps(
                 {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "arch": arch,
-                 "native_debug_sha256": debug_sha256, "native_unstripped_sha256": unstripped_sha256,
+                 "native_debug_sha256": debugs.pop(),
                  "lanes": natives},
                 indent=2, sort_keys=True,
             ) + "\n")

@@ -436,8 +436,7 @@ class NativeBuild:
     """One linked engine: the bytes to ship and the symbols split from them."""
 
     binary: bytes  # fully stripped, with a .gnu_debuglink to ``debug``
-    debug: bytes  # ``objcopy --only-keep-debug``: symbol table and DWARF
-    unstripped_sha256: str  # the linker's output, before the split
+    debug: bytes  # ``objcopy --only-keep-debug`` of the DWARF-free engine: its symbol table
     manifests: set[Path]
 
 
@@ -464,7 +463,7 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     expected = Path(env["CARGO_TARGET_DIR"]) / target / PROFILE / "flow-local"
     if bins != [expected]:
         raise ValueError("Cargo output is not the dedicated flow-local binary")
-    unstripped = checked_binary(expected, arch)
+    checked_binary(expected, arch)
     debug = expected.with_name(SEMANTIC_YIELD_DEBUG if semantic_yield else NATIVE_DEBUG)
     symbols = expected.with_name("flow-local.symbols")
     stripped = expected.with_name("flow-local.packaged")
@@ -481,7 +480,7 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     subprocess.run([objcopy, "--only-keep-debug", str(symbols), str(debug)], cwd=source, env=env, check=True)
     subprocess.run([objcopy, "--strip-all", f"--add-gnu-debuglink={debug}", str(symbols), str(stripped)],
                    cwd=source, env=env, check=True)
-    return NativeBuild(checked_binary(stripped, arch), debug.read_bytes(), digest(unstripped),
+    return NativeBuild(checked_binary(stripped, arch), debug.read_bytes(),
                        {Path(msg["manifest_path"]) for msg in artifacts})
 
 
@@ -803,7 +802,7 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
             provenance = {
                 "commit": commit, "tree": tree, "cargo_lock_sha256": digest((source / "Cargo.lock").read_bytes()),
                 "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": PROFILE,
-                "native_debug": debug_binding, "native_unstripped_sha256": stock.unstripped_sha256,
+                "native_debug": debug_binding,
                 "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
                 "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
                 "native_sqlite": sqlite_build, "libc": libc, "cpython": cpython, "wheel_tag": tag,

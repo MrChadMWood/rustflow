@@ -606,8 +606,8 @@ top-level harness totals. Format and Clippy use their exit statuses.
      symbol versions match the `manylinux_2_28_x86_64` tag. It also checks
      that the fully stripped engine and the lane's `flow-local.debug` have one
      build ID, that the engine's debug link names the debug file with its
-     CRC-32, and that every lane has the same debug file and unstripped-engine
-     digests as its provenance. `native.json` records them. Each lane's
+     CRC-32, and that every lane has the same debug file digest as its
+     provenance. `native.json` records them. Each lane's
      `SHA256SUMS` covers its wheel, source archive and debug file, and the
      installed GDB journey that breaks on bundled SQLite symbols
      (`ordinary_keyed_seal_loss`) loads the debug file by build ID, so GDB

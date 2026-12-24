@@ -534,7 +534,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertEqual(source["native_debug"], preview.native_debug(native, debug))
             self.assertEqual(source["native_debug"]["sha256"], hashlib.sha256(debug).hexdigest())
             self.assertRegex(source["native_debug"]["build_id"], "^[0-9a-f]{40}$")
-            self.assertRegex(source["native_unstripped_sha256"], "^[0-9a-f]{64}$")
+            self.assertNotIn("native_unstripped_sha256", source)
             self.assertEqual(source["profile"], "dist")
             self.assertNotIn(b"rustflow-local-build-", debug)  # no build-host paths
             # The build ID is a SHA-1 of the file with the ID zeroed: stamping
@@ -707,7 +707,6 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     self.assertEqual((prov["commit"], prov["tree"], prov["wheel_tag"]), (commit, tree, tag))
                     self.assertEqual(prov["profile"], "dist")
                     self.assertEqual(prov["native_debug"], fixture_debug(None, b"symbols of " + native_bytes))
-                    self.assertEqual(prov["native_unstripped_sha256"], hashlib.sha256(native_bytes).hexdigest())
                     self.assertEqual((out / preview.NATIVE_DEBUG).read_bytes(), b"symbols of " + native_bytes)
                     self.assertEqual(prov["cargo"], "fixture cargo")
                     self.assertEqual(prov["rustc"], f"fixture rustc\nhost: {preview.TARGET}")
