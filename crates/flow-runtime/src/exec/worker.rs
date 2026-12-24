@@ -663,7 +663,13 @@ impl<S: Store> Worker<'_, S> {
             // Wait for a finished body, the next renewal or the poll bound.
             let mut wait = idle_wait.min(self.options.poll.max(MIN_IDLE));
             idle_wait = (idle_wait * 2).min(self.options.poll.max(MIN_IDLE));
-            if let Some(next) = self.running.values().map(|running| running.renew_at).min() {
+            if let Some(next) = self
+                .running
+                .values()
+                .filter(|running| !running.capped)
+                .map(|running| running.renew_at)
+                .min()
+            {
                 wait = wait.min(next.saturating_duration_since(Instant::now()));
             }
             if self.undecided() {
