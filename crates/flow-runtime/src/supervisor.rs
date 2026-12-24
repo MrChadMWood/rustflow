@@ -1152,8 +1152,23 @@ pub fn observe_death(process: &Value, timeout: Duration) -> Result<(), Error> {
         Err(error) => return Err(io_error(error)),
         Ok(_) => {}
     }
-    let handle = open_pid(pid)?;
-    let (_, start, _) = proc_stat(&pid.to_string())?;
+    // The process may be reaped after the /proc check, before the handle
+    // opens or before its stat is read. A pid can only be reused after the
+    // observed process is gone, so a vanished pid or an exited handle whose
+    // stat is unreadable is the observed death, not a lost identity.
+    let handle =
+        match Pid::from_raw(i32::try_from(pid).map_err(|_| Error("PROCESS_IDENTITY_LOST"))?) {
+            Some(raw) => match pidfd_open(raw, PidfdFlags::empty()) {
+                Err(rustix::io::Errno::SRCH) => return Ok(()),
+                opened => opened.map_err(|_| Error("PROCESS_IDENTITY_LOST"))?,
+            },
+            None => return Err(Error("PROCESS_IDENTITY_LOST")),
+        };
+    let start = match proc_stat(&pid.to_string()) {
+        Ok((_, start, _)) => start,
+        Err(_) if exited(&handle)? => return Ok(()),
+        Err(error) => return Err(error),
+    };
     if process["start_ticks"] != start {
         return Err(Error("PROCESS_IDENTITY_LOST"));
     }
