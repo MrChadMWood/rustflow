@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use super::outbox::{HistoryReservation, load_batch};
 use super::{CommandError, Connection, Deployment, OpenFlags, Result, SqliteTaskStore, valid_key};
+use crate::advisory_lock::Locked;
 use crate::native_history::{
     HistoryArchive, HistoryOutbox, MANAGED_MARKER as MARKER, PackedHistoryReferences,
     compaction::ordered_acks,
@@ -186,7 +187,7 @@ impl From<Stat> for Identity {
 struct DestinationLock {
     path: PathBuf,
     dir: File,
-    lock: File,
+    lock: Locked<File>,
 }
 
 impl DestinationLock {
@@ -208,7 +209,7 @@ impl DestinationLock {
         }
         .map_err(io_error)?;
         regular(fs::fstat(&lock).map_err(io_error)?)?;
-        lock.try_lock().map_err(io_error)?;
+        let lock = Locked::exclusive(lock).map_err(io_error)?;
         let guard = Self {
             path: path.into(),
             dir,
@@ -224,7 +225,7 @@ impl DestinationLock {
 
     fn verify(&self) -> Result<(Identity, Identity)> {
         let dest = Identity::from(dir_stat(&self.dir)?);
-        let lock = regular(fs::fstat(&self.lock).map_err(io_error)?)?;
+        let lock = regular(fs::fstat(&*self.lock).map_err(io_error)?)?;
         if lock.st_size != 0
             || dest != dir_stat(&open_directory(&self.path)?)?.into()
             || Identity::from(lock) != entry(&self.dir, LOCK)?.into()
@@ -532,7 +533,7 @@ fn enroll_format(
     let opened = OpenScope::open_format(paths, true, format)?;
     // Serialize against another destination enrolling the same archive,
     // and against an unscoped archive writer already using it.
-    opened.archive.try_lock().map_err(io_error)?;
+    let _archive = Locked::exclusive(&opened.archive).map_err(io_error)?;
     empty_except(&opened.guard.dir, &[LOCK.as_bytes()])?;
     empty_except(&opened.archive, &[])?;
     empty_except(&opened.control, &[])?;

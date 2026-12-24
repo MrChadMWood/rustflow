@@ -79,14 +79,21 @@ Keep `active.jsonl` in the registered directory, owned by you with mode
 buffer flush. For example, in the running producer:
 
 ```python
-from fcntl import LOCK_EX, flock
+from fcntl import LOCK_EX, LOCK_UN, flock
 
 with open(active_path, "ab") as stream:
     flock(stream, LOCK_EX)
-    stream.write(chunk)
-    stream.flush()
-# Close releases the lock; the producer can keep running.
+    try:
+        stream.write(chunk)
+        stream.flush()
+    finally:
+        flock(stream, LOCK_UN)
+# The producer can keep running.
 ```
+
+Unlock explicitly rather than relying on close. A child that another thread
+of the producer is spawning holds a copy of the descriptor until its `exec`.
+With close alone, that copy would keep the lock held.
 
 Take one snapshot at a time:
 

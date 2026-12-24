@@ -285,7 +285,11 @@ original locators and deployment before attempting another enrollment.
 The destination lock is `.rustflow-history.lock`. First-use creators open the
 existing inode on a race; managed reopen never creates it. Enrollment also
 locks the archive directory inode against other enrollments and unscoped
-writers. It creates and syncs three markers without replacement **before**
+writers. Every holder of these nonblocking `flock` locks unlocks its own
+open file description when it is dropped. A process that spawns children
+from other threads therefore never leaves a released lock held by a child
+that has not yet reached `exec`. Enrollment creates and syncs three markers
+without replacement **before**
 committing the binding: a native sibling named
 `.rustflow-history-<sha256 of native basename>.managed` and
 `.rustflow-history.managed` in both the destination and the archive.

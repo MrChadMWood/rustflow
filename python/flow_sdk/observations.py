@@ -318,23 +318,27 @@ def _snapshot_append_source(directory_fd, name):
     with os.fdopen(source_fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(source_fd).st_mode):
             raise ValueError("UNSAFE_OBSERVATION_SOURCE")
-        # Lock the pinned file, never its directory entry or a sidecar. Closing
-        # this descriptor releases the lock before immutable publication.
+        # Lock the pinned file, never its directory entry or a sidecar. Unlock
+        # explicitly before immutable publication: closing alone leaves the
+        # lock held while a child spawned by another thread keeps a copy.
         try:
             fcntl.flock(source_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("OBSERVATION_APPEND_BUSY") from None
-        before = os.fstat(source_fd)
-        if before.st_uid != uid or before.st_nlink != 1 or before.st_mode & 0o077:
-            raise ValueError("UNSAFE_OBSERVATION_SOURCE")
-        if before.st_size > _MAX_APPEND_SOURCE_BYTES:
-            raise ValueError("RESOURCE_LIMIT")
-        snapshot = stream.read(before.st_size)
-        after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-        if (len(snapshot) != before.st_size
-                or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
-            raise ValueError("OBSERVATION_APPEND_SOURCE_CHANGED")
+        try:
+            before = os.fstat(source_fd)
+            if before.st_uid != uid or before.st_nlink != 1 or before.st_mode & 0o077:
+                raise ValueError("UNSAFE_OBSERVATION_SOURCE")
+            if before.st_size > _MAX_APPEND_SOURCE_BYTES:
+                raise ValueError("RESOURCE_LIMIT")
+            snapshot = stream.read(before.st_size)
+            after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            if (len(snapshot) != before.st_size
+                    or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                raise ValueError("OBSERVATION_APPEND_SOURCE_CHANGED")
+        finally:
+            fcntl.flock(source_fd, fcntl.LOCK_UN)
     coordinates = [str(directory.st_dev), str(directory.st_ino), name, str(before.st_dev), str(before.st_ino)]
     return hashlib.sha256(_canonical(coordinates).encode()).hexdigest(), snapshot
 
@@ -428,7 +432,12 @@ def _indexed_owner(directory, registration, previous_head, maximum_bytes):
             os.fsync(fd)  # make the legacy exclusion directory durable before publication
             yield fd, registration_id, last, recheck
         finally:
-            os.close(owner)
+            try:
+                # Release on the description itself, even if a child spawned
+                # by another thread still holds a copy before its exec.
+                fcntl.flock(owner, fcntl.LOCK_UN)
+            finally:
+                os.close(owner)
     finally:
         os.close(fd)
 

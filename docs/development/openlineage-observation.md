@@ -85,7 +85,10 @@ Indexed publication holds one nonwaiting exclusive `flock` on an empty
 mode-`0700` directory named `.HEAD.owner` inside the private producer directory.
 Only the producer's effective user may own both directories. The marker stays
 in place for the generation; do not move, delete or replace it. A process exit
-releases the kernel lock. `OBSERVATION_PUBLICATION_BUSY` means another publisher
+releases the kernel lock; a normal return or error unlocks the descriptor
+explicitly first, so a child spawned by another thread of the publishing
+process cannot keep it held until that child's `exec`.
+`OBSERVATION_PUBLICATION_BUSY` means another publisher
 holds it; wait for that publisher to resolve its outcome before retrying.
 
 The marker uses the old exclusive-create name, so a legacy publisher cannot
@@ -121,7 +124,7 @@ its descriptor for that exact file through each append and buffer flush. The
 SDK makes one nonwaiting shared `flock` attempt on its opened descriptor.
 `OBSERVATION_APPEND_BUSY` publishes nothing; retry with the exact same previous
 head. The read and the existing pre/post checks remain bounded, and the reader
-closes the descriptor before publishing, so a cooperative writer can append
+unlocks and closes the descriptor before publishing, so a cooperative writer can append
 again while immutable publication proceeds. The lock is advisory: writers
 that do not participate must be paused during the snapshot.
 

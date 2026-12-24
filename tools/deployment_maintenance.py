@@ -197,7 +197,12 @@ class SqlEpochAdmission:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise AssignmentError("SQL admission transition in progress") from error
-            yield fd  # Closing the only directory FD releases the lock.
+            try:
+                yield fd
+            finally:
+                # Unlock the description, not only this FD: a child spawned
+                # by another thread may hold a copy until its exec.
+                fcntl.flock(fd, fcntl.LOCK_UN)
 
     def initialize(self):
         self._root.initialize()

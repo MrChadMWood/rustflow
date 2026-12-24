@@ -166,7 +166,7 @@ impl HistoryArchive {
     }
 
     #[cfg(target_os = "linux")]
-    fn unmanaged_writer(&self) -> io::Result<File> {
+    fn unmanaged_writer(&self) -> io::Result<crate::advisory_lock::Locked<File>> {
         // Open an independent description: concurrent calls on one archive
         // handle must not release each other's advisory locks.
         let dir: File = fs::openat(
@@ -176,8 +176,8 @@ impl HistoryArchive {
             Mode::empty(),
         )?
         .into();
-        dir.try_lock_shared().map_err(io::Error::from)?;
-        match fs::statat(&dir, MANAGED_MARKER, AtFlags::SYMLINK_NOFOLLOW) {
+        let dir = crate::advisory_lock::Locked::shared(dir).map_err(io::Error::from)?;
+        match fs::statat(&*dir, MANAGED_MARKER, AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => Ok(dir),
             Err(err) => Err(err.into()),
             Ok(_) => Err(io::Error::new(

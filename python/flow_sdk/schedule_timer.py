@@ -57,7 +57,12 @@ def _owner(directory: Path) -> Iterator[int]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as err:
             raise Refused("designation busy") from err
-        yield fd
+        try:
+            yield fd
+        finally:
+            # Release on the description itself, even if a child spawned by
+            # another thread still holds a copy before its exec.
+            fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _read(fd: int, name: str) -> tuple[os.stat_result, bytes]:
