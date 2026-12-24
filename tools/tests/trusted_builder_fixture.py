@@ -128,7 +128,7 @@ def build_definition(c):
 
     def runtime_task_pause(self, command, mode,restore_signals=True):
         path=self.root/'task-run.json'; path.write_text(json.dumps({'command':command,'interpreter':sys.executable}))
-        process=subprocess.Popen([str(self.task_driver),mode,str(self.workspace),str(PROFILE),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,restore_signals=restore_signals)
+        process=subprocess.Popen([str(self.task_driver),mode,str(self.workspace),str(getattr(self,"profile",PROFILE)),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,restore_signals=restore_signals)
         def cleanup():
             if process.poll() is None: process.kill()
             process.communicate(timeout=10)

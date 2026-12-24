@@ -6,10 +6,14 @@ from pathlib import Path
 import unittest
 from current_cli import build_current_example
 from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_workspace, source_argv
+from wall_clock_profile import wall_clock_incidental
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
 
 
+# Context and stop oracles. The stop latency bound is measured by the test,
+# not by a profile deadline, so raising the lifetimes leaves it intact.
+@wall_clock_incidental
 class RuntimeContextWorker(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -12,8 +12,12 @@ import unittest
 from source_journey import ROOT, build_journey_cli, call_source, source_argv
 import test_secret_worker as secrets
 import test_asset_authoring as assets
+from wall_clock_profile import wall_clock_incidental
 
 
+# Borrows SecretWorker's setUp, so it is marked itself. Failure testimony
+# oracles; none is elapsed time.
+@wall_clock_incidental
 class TaskFailureDiagnostics(unittest.TestCase):
     setUpClass = classmethod(build_journey_cli)
     setUp = secrets.SecretWorker.setUp

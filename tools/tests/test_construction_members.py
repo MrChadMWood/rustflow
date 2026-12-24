@@ -10,10 +10,13 @@ import unittest
 
 from source_journey import PROFILE, build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Compile membership oracles; none is elapsed time.
+@wall_clock_incidental
 class ConstructionMembers(unittest.TestCase):
     argv = source_argv
     call = call_source

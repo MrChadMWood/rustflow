@@ -14,11 +14,16 @@ import tempfile
 import time
 import unittest
 from store_fixtures import database
+from wall_clock_profile import (is_wall_clock_incidental, wall_clock_incidental, wall_clock_subject,
+                                 write_wall_clock_profile)
 
 ROOT=Path(__file__).resolve().parents[2]
 PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 
 
+# Output custody, refusal and replay oracles. The expired reader window and
+# the unreleased-stream task deadline are the wall-clock subjects.
+@wall_clock_incidental
 class ManagedOutput(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -39,7 +44,9 @@ class ManagedOutput(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='managed-output-',dir=ROOT/'target');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.workspace=self.root/'workspace';self.input=self.root/'input.json'
-        result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),'--candidate-profile',
+        self.profile=(write_wall_clock_profile(PROFILE,self.root/'wall-clock-profile.json')
+                      if is_wall_clock_incidental(self) else PROFILE)
+        result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile',
             '--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.producer=self.root/'producer.py';self.counter=self.root/'producer-count'
@@ -52,7 +59,7 @@ class ManagedOutput(unittest.TestCase):
         self.input.write_text(json.dumps(self.config))
 
     def paused(self,mode,restore_signals=True):
-        process=subprocess.Popen([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],
+        process=subprocess.Popen([str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,restore_signals=restore_signals)
         def cleanup():
             if process.poll() is None:process.kill()
@@ -62,7 +69,7 @@ class ManagedOutput(unittest.TestCase):
         return process,json.loads(line)
 
     def call(self,mode='run',env=None):
-        result=subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],env=env,
+        result=subprocess.run([str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)],env=env,
             capture_output=True,text=True,timeout=15)
         self.observations.append({'test':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
@@ -595,6 +602,7 @@ class ManagedOutput(unittest.TestCase):
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("UPDATE launches SET state='INTENT'")
         result=self.pending_report();self.assertIn('CORRUPT_STORE',result.stderr)
 
+    @wall_clock_subject
     def test_pending_inspection_does_not_renew_expired_reader_window(self):
         result=self.call('intent-only');self.assertEqual(result.returncode,0,result.stderr)
         self.input.write_text(json.dumps({'intent_id':self.config['output_intent_id']}))
@@ -715,6 +723,7 @@ class ManagedOutput(unittest.TestCase):
         for _,handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
         self.observations.append({'test':self.id(),'committed_receipt':result['receipt'],'all_observed_pidfds_dead':True})
 
+    @wall_clock_subject
     def test_unreleased_partial_stream_hits_native_deadline_without_output(self):
         process,_,handles,stage,before=self.stream_fixture(True)
         output,error=process.communicate(timeout=8)
@@ -1042,7 +1051,7 @@ class ManagedOutput(unittest.TestCase):
             self.assertEqual(connection.execute('SELECT count(*) FROM file_outputs WHERE terminal_sequence IS NOT NULL').fetchone()[0],0)
         self.assertEqual(len(list(self.workspace.glob('blob-*'))),1)
         process.kill();process.wait(timeout=5)
-        retry=subprocess.run([str(self.driver),'run',str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True,timeout=10)
+        retry=subprocess.run([str(self.driver),'run',str(self.workspace),str(self.profile),str(self.input)],capture_output=True,text=True,timeout=10)
         self.assertIn('OUTPUT_RECOVERY_REQUIRED',retry.stderr);self.assertEqual(self.counter.read_text(),'run\n')
         self.observations.append({'test':self.id(),'before_commit':ready,'owner_returncode':process.returncode,'retry_error':retry.stderr})
 
@@ -1194,7 +1203,7 @@ class ManagedOutput(unittest.TestCase):
 
     def test_lower_inherited_hard_limit_is_explicitly_unavailable_before_user_code(self):
         wrapper='import os,resource,sys; resource.setrlimit(resource.RLIMIT_FSIZE,(524288,524288)); os.execv(sys.argv[1],sys.argv[1:])'
-        result=subprocess.run([sys.executable,'-I','-S','-B','-c',wrapper,str(self.driver),'run',str(self.workspace),str(PROFILE),str(self.input)],
+        result=subprocess.run([sys.executable,'-I','-S','-B','-c',wrapper,str(self.driver),'run',str(self.workspace),str(self.profile),str(self.input)],
             capture_output=True,text=True,timeout=15)
         self.assertNotEqual(result.returncode,0);self.assertIn('FILE_SIZE_LIMIT_UNAVAILABLE',result.stderr)
         self.assertFalse(self.counter.exists());self.assertEqual((self.workspace/'artifact.stage.pending').stat().st_size,0)

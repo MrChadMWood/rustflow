@@ -16,8 +16,11 @@ import source_journey as fixtures
 from source_journey import call_source, setup_workspace, source_argv
 import test_runtime_context_worker as contexts
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Secret custody and refusal oracles; none is elapsed time.
+@wall_clock_incidental
 class SecretWorker(unittest.TestCase):
     setUpClass=classmethod(contexts.RuntimeContextWorker.setUpClass.__func__)
     call=call_source
@@ -163,7 +166,15 @@ with DAG('completed-crash-logs') as workflow:
         handles = []
         connection = None
         try:
-            connection, _ = listener.accept()  # real later-task admission, not a timer
+            # Real later-task admission, not a timer: wait for the worker's
+            # connection or for the run to end without one.
+            listener.settimeout(.05)
+            while connection is None:
+                try:
+                    connection, _ = listener.accept()
+                except TimeoutError:
+                    if process.poll() is not None:
+                        self.fail(b''.join(process.communicate()).decode(errors='replace'))
             connection.settimeout(5)
             with connection.makefile('rb') as message:
                 worker_namespace_pid = int(message.readline(128).strip())
@@ -429,8 +440,8 @@ with DAG('secrets') as workflow:
         self.source_for("import os,time\n    raw=credential.reveal_text().encode()\n    os.write(2,b'context '+raw[:-1])\n    Path("+repr(str(self.marker))+").write_text(Path('/proc/self/stat').read_text().split()[0])\n    time.sleep(10)")
         process=self.native_secret_task(spawn=True)
         try:
-            deadline=time.monotonic()+3
-            while not self.marker.exists() and time.monotonic()<deadline:
+            # The barrier is the marker; only the worker's own exit ends the wait.
+            while not self.marker.exists() and process.poll() is None:
                 time.sleep(.005)
             self.assertTrue(self.marker.exists(),'Owned worker did not reach pending-tail barrier')
             handle=os.pidfd_open(int(self.marker.read_text()))
