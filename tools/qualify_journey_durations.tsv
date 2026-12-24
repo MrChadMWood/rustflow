@@ -674,3 +674,5 @@ tools-tests/test_named_output_authoring.py	0.001
 tools-tests/test_docs_inline_examples.py	0.001
 tools-tests/test_authoring_exit.py	0.000
 tools-tests/test_dx008_candidate_envelope.py	0.000
+ordinary_scheduled_reentry	30.000
+postgres-ordinary_scheduled_reentry	30.000

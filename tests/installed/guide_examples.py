@@ -4,7 +4,7 @@ The sibling of `tutorial_examples.py` for the Guides tab. The `compare` and
 `why` journeys extract the single-file `orders.py` that `docs/compare.md` (its
 RustFlow tab) and `docs/get-started/why.md` show inline, require it to equal
 the first tutorial's file, and run it with `python orders.py` and the `flow`
-commands their prose names. A fresh venv installs only the wheel. The workflow files come from `examples/guides/`,
+command their prose names. A fresh venv installs only the wheel. The workflow files come from `examples/guides/`,
 which the guides include, and every command this journey runs as a reader
 would must appear verbatim in a shell block of its guide (a line continued
 with a backslash counts as one command). Every documented command must run
@@ -725,9 +725,12 @@ def resume(root, env):
     require(resumed["run"] == newer["run"], f"resume chose {resumed['run']}: {runs}")
     refused = flow(work, env, "inspect", "--db", "run.sqlite", code=2)
     require("--run-id" in refused.stderr, refused.stderr)
-    flow(work, env, "run", "dag.py", "--db", "run.sqlite")
-    refused = flow(work, env, "resume", "dag.py", "--db", "run.sqlite", code=2)
-    require("--run-id" in refused.stderr, refused.stderr)
+    # Nothing is unfinished: another run starts a new run, and a plain resume
+    # reports the newest one with nothing to do.
+    third = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite").stdout)
+    require(third["run"] not in {run["run"] for run in runs}, f"run reused: {third}")
+    idle = flow(work, env, "resume", "dag.py", "--db", "run.sqlite")
+    require(report(idle.stdout) == third, f"resume chose {idle.stdout}")
 
     call = 'flow_sdk.local.resume("dag.py", db="run.sqlite")'
     documents("resume.md", call)
@@ -1008,11 +1011,11 @@ def asset_roles(root, env):
     page.finish()
 
 
-def single_file(root, env, name, path, tab=None, *, also_run=False):
+def single_file(root, env, name, path, tab=None):
     """The inline ``orders.py`` of a page, run as shown: ``python orders.py``
-    prints the total and ``flow resume`` finishes a stopped run from the
-    saved rows after the CSV is gone. With ``also_run``, the page's prose
-    also names ``flow run``, which starts the same run from the shell."""
+    prints the total, and the ``flow run`` its prose names starts the same
+    run from the shell and, repeated, finishes a stopped run from the saved
+    rows after the CSV is gone."""
     files = page_files(path, tab)
     require(set(files) == {"orders.py"}, f"{path.name} files: {sorted(files)}")
     source = files["orders.py"]
@@ -1021,10 +1024,8 @@ def single_file(root, env, name, path, tab=None, *, also_run=False):
     shown = [text for info, text in page_blocks(path, tab) if info == "sh"]
     require(shown == ["python orders.py\n"], f"{path.name} commands: {shown}")
     prose = " ".join(path.read_text(encoding="utf-8").split())
-    resume_line = "flow resume orders.py --db orders.sqlite"
     run_line = "flow run orders.py --db orders.sqlite"
-    require(f"`{resume_line}`" in prose, f"{path.name} no longer shows {resume_line}")
-    require((f"`{run_line}`" in prose) == also_run, f"{path.name}: {run_line} shown: {not also_run}")
+    require(f"`{run_line}`" in prose, f"{path.name} no longer shows {run_line}")
 
     def prepare(suffix, text=source):
         work = new_dir(root, f"{name}-{suffix}")
@@ -1037,11 +1038,13 @@ def single_file(root, env, name, path, tab=None, *, also_run=False):
         require(value["tasks"]["paid_total"]["value"] == 4000, f"{what}: {value}")
 
     def resume(work):
-        """The resume the page's prose shows, with the source CSV gone."""
+        """The repeated run the page's prose shows, with the source CSV gone:
+        it continues the stopped run."""
         (work / "orders.csv").unlink()
-        result = shell(work, env, resume_line)
-        require(result.returncode == 0, f"resume: {result.stdout}{result.stderr}")
-        finished(report(result.stdout), "resume")
+        result = shell(work, env, run_line)
+        require(result.returncode == 0, f"continue: {result.stdout}{result.stderr}")
+        require("continued unfinished run" in result.stderr, f"continue: {result.stderr}")
+        finished(report(result.stdout), "continue")
 
     # The command as shown: the script runs the pipeline and prints the total.
     work = prepare("shown")
@@ -1049,7 +1052,6 @@ def single_file(root, env, name, path, tab=None, *, also_run=False):
     require(result.returncode == 0, f"python orders.py: {result.stderr}")
     require(result.stdout == "4000\n", f"paid total: {result.stdout!r}")
     finished(inspect(work, env, "orders.sqlite"), "inspect")
-    resume(work)
 
     # From another directory, `run(__file__)` still finds the file; the
     # database and the CSV are the caller's relative paths.
@@ -1072,16 +1074,15 @@ def single_file(root, env, name, path, tab=None, *, also_run=False):
                   {"read_orders": "succeeded", "paid_total": "ready"})
     resume(work)
 
-    if also_run:
-        work = prepare("flow-run")
-        result = shell(work, env, run_line)
-        require(result.returncode == 0, f"{run_line}: {result.stdout}{result.stderr}")
-        finished(report(result.stdout), run_line)
+    work = prepare("flow-run")
+    result = shell(work, env, run_line)
+    require(result.returncode == 0, f"{run_line}: {result.stdout}{result.stderr}")
+    finished(report(result.stdout), run_line)
 
 
 def compare(root, env):
     """The RustFlow tab of the compare page, extracted and run as shown."""
-    single_file(root, env, "compare", COMPARE, "RustFlow", also_run=True)
+    single_file(root, env, "compare", COMPARE, "RustFlow")
 
 
 def why(root, env):

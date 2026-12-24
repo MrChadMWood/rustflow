@@ -895,7 +895,11 @@ fn check_request(mut args: impl Iterator<Item = OsString>) -> Result<wire::rules
         let flag = flag.into_string().map_err(|_| Error::Usage)?;
         match flag.as_str() {
             "--postgres" => request.postgres = true,
-            "--include-downstream" | "--include-upstream" | "--dry-run" | "--trust-codecs" => {}
+            "--include-downstream"
+            | "--include-upstream"
+            | "--dry-run"
+            | "--trust-codecs"
+            | "--new-run" => {}
             "--db"
             | "--from-db"
             | "--python"

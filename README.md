@@ -10,9 +10,11 @@ cloud scheduler that starts a serverless or batch job. RustFlow starts inside
 that compute, reads the workflow's state from its database, runs the tasks that
 are due or unfinished, and exits when the work is done.
 
-Nothing stays running between runs. If a run ends early because the job
-reached its time limit, the machine was reclaimed or a task failed, `flow
-resume` continues it from the accepted results instead of repeating them.
+Nothing stays running between runs. The scheduled job repeats one command,
+`flow run`: if the last run ended early because the job reached its time
+limit or the machine was reclaimed, the command continues it from the
+accepted results instead of repeating them, and otherwise it starts the next
+run.
 
 - **Write plain Python functions.** Declare which task supplies a function
   argument. Your code returns values; RustFlow handles the handoff.
@@ -37,13 +39,14 @@ toolchain; a prebuilt wheel download is coming. The
 [install guide](docs/get-started/install.md) has the requirements, the build
 and install commands, and the checks.
 
-## Try it: summarize a CSV and resume without rereading it
+## Try it: summarize a CSV and continue without rereading it
 
 The [quickstart](docs/tutorials/first-workflow.md) walks through a small orders
 report in one Python file. One task reads a CSV and returns the rows. A second
 task takes those rows as a Python argument and totals the paid orders. Run the
 file with Python, then stop a run after the first task, move the CSV aside, and
-resume using the result already saved by RustFlow.
+repeat the command: it continues the run using the result already saved by
+RustFlow.
 
 Once the preview wheel is installed and the quickstart files are in place:
 
@@ -52,12 +55,12 @@ python orders.py
 flow run orders.py --db stopped.sqlite --max-attempts 1
 flow inspect --db stopped.sqlite
 mv orders.csv orders.csv.saved
-flow resume orders.py --db stopped.sqlite
+flow run orders.py --db stopped.sqlite
 ```
 
 The first command prints the total, **4,000 cents**. The second deliberately
-stops with the report task still pending, and the resumed report has the same
-total. No PostgreSQL, containers, or cloud
+stops with the report task still pending, and the last one continues that run
+to the same total. No PostgreSQL, containers, or cloud
 credentials are needed for this example.
 
 For a real public data source, [build a small World Bank ETL workflow](docs/tutorials/world-bank-etl.md):

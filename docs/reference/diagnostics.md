@@ -77,6 +77,7 @@ Most rows are combinations of features that the current release does not run tog
 | <code id="LOSS_POLICY_REQUEST_SCOPE">LOSS_<wbr>POLICY_<wbr>REQUEST_<wbr>SCOPE</code> | loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume | Run the plan without an artifact root, or remove loss_policy | Planned to be lifted |
 | <code id="ONCE_REQUEST_SCOPE">ONCE_<wbr>REQUEST_<wbr>SCOPE</code> | once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs | Run once-protected tasks without an artifact root | Planned to be lifted |
 | <code id="ENGINE_RUN_REQUIRED">ENGINE_<wbr>RUN_<wbr>REQUIRED</code> | a command without --run-id cannot choose among this deployment's runs | Name one with --run-id RUN (`flow runs list` lists them) | By design. a deployment holds many runs; a command without --run-id names none of them |
+| <code id="ENGINE_RUNS_UNFINISHED">ENGINE_<wbr>RUNS_<wbr>UNFINISHED</code> | a command without --run-id found several unfinished runs of this plan revision | Continue one with --run-id RUN, cancel the others with `flow cancel --run --run-id RUN`, or start another with `flow run --new-run` | By design. a plain run continues the one unfinished run of its plan revision; with several it cannot choose |
 
 ## Admitting the plan
 

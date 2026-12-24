@@ -453,6 +453,7 @@ def run(
     run_id=None,
     assets=None,
     trust_codecs=False,
+    new_run=False,
 )
 ```
 
@@ -479,7 +480,14 @@ working directory.
 A scalar plan runs on the execution engine: the SQLite file or
 PostgreSQL schema holds many runs, `workers` (or `slots`) is 1 to
 64 concurrent task bodies, retries settle inside the run, and the
-result is the engine run report. The rest of this description covers
+result is the engine run report. Without `run_id` the call is safe to
+repeat, for example from a scheduled job: it continues the one
+unfinished run of this plan revision (tasks that succeeded do not run
+again; held tasks stay held) and starts a new run only when there is
+none. Several unfinished runs refuse with `ENGINE_RUNS_UNFINISHED`.
+The report's `run` names the run this call started or continued.
+Pass `new_run=True` to start a new run regardless. The rest of this
+description covers
 plans that use a feature the execution engine does not run yet (an
 artifact root, object store, deferral and others).
 PostgreSQL requires a dedicated fresh local database configured in the
@@ -622,7 +630,16 @@ Like run, return a report on success or raise LocalRunIncomplete with
 ### submit
 
 ```python
-def submit(source, db=None, *, postgres=False, run_id=None, yaml=None, assets=None)
+def submit(
+    source,
+    db=None,
+    *,
+    postgres=False,
+    run_id=None,
+    yaml=None,
+    assets=None,
+    new_run=False,
+)
 ```
 
 Submit a scalar DAG to the execution engine without executing it.
@@ -630,8 +647,10 @@ Submit a scalar DAG to the execution engine without executing it.
 The plan must use only features the execution engine runs; otherwise
 PlanRefused or LocalCommandError names the features that it does not run
 yet. Many runs share one deployment: `run_id` names the run (the
-same name and plan replay the submission), and without it the engine
-generates one. Return the run report with every task's state.
+same name and plan replay the submission). Without it, as with `run`,
+the one unfinished run of this plan revision is reported unchanged, or
+a new run is admitted when there is none; `new_run=True` always
+admits a new run. Return the run report with every task's state.
 
 ### runs
 

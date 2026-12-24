@@ -417,12 +417,15 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
     assert_eq!(first["state"], "active");
     assert_eq!(first["tasks"]["a"]["state"], "ready");
     assert_eq!(first["tasks"]["b"]["state"], "waiting");
-    // Idempotent by run name; a generated name each time otherwise.
+    // Idempotent by run name; a generated name each time with --new-run.
     assert_eq!(
         reply(submit(&["--run", "nightly"])).0["revision"],
         first["revision"]
     );
-    let generated = reply(submit(&[])).0["run"].as_str().unwrap().to_owned();
+    let generated = reply(submit(&["--new-run"])).0["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_ne!(generated, "nightly");
 
     let (list, _) = reply(dispatch(args(&["runs", "list"], &db), &b""[..], None));
@@ -750,6 +753,212 @@ fn a_linked_executor_runs_branching_tolerant_joins_retries_and_resume() {
             .starts_with("ENGINE_RESUME_MISMATCH")
     );
     assert!(failure(resume("absent", &chain)).starts_with("ENGINE_RUN_NOT_FOUND"));
+}
+
+/// A plain `run` (no `--run`, no `--new-run`) is the one command a scheduled
+/// job repeats: it continues the one unfinished run of its plan revision,
+/// starts the next run when there is none, and refuses when there are
+/// several. `resume` chooses the same run and never starts one.
+#[test]
+fn a_plain_run_continues_the_one_unfinished_run_and_otherwise_starts_the_next() {
+    let scratch = Scratch::new("plain");
+    let db = scratch.db();
+    let chain = frame(&CHAIN);
+    let call = |extra: &[&str], plan: &str| {
+        let mut words = RUN.to_vec();
+        words.extend(extra);
+        dispatch(args(&words, &db), plan.as_bytes(), Some(&Scripted))
+    };
+    let resume = |extra: &[&str], plan: &str| {
+        let mut words = vec!["resume", "--python", "/usr/bin/python3"];
+        words.extend(extra);
+        dispatch(args(&words, &db), plan.as_bytes(), Some(&Scripted))
+    };
+    let revision = lower(&parse(&chain), None).unwrap().plan.revision();
+    let key = |n: u32| format!("run-{}-{n}", &revision["sha256:".len()..][..16]);
+
+    // Stopped after one attempt, then continued: `a` does not run again.
+    let (stopped, code) = reply(call(&["--max-attempts", "1"], &chain));
+    assert_eq!((stopped["run"].as_str(), code), (Some(key(1).as_str()), 1));
+    assert_eq!(stopped["action"], "started");
+    let (continued, code) = reply(call(&[], &chain));
+    assert_eq!(
+        (continued["run"].as_str(), code),
+        (Some(key(1).as_str()), 0)
+    );
+    assert_eq!(continued["action"], "continued");
+    assert_eq!(continued["state"], "succeeded");
+    assert_eq!(continued["tasks"]["a"]["attempts"], 1);
+    // Nothing is unfinished: the next plain run starts the next run, and a
+    // plain resume reports the newest run with nothing to do.
+    let (next, code) = reply(call(&[], &chain));
+    assert_eq!((next["run"].as_str(), code), (Some(key(2).as_str()), 0));
+    assert_eq!(next["action"], "started");
+    let (nothing, code) = reply(resume(&["--slots", "1"], &chain));
+    assert_eq!((nothing["run"].as_str(), code), (Some(key(2).as_str()), 0));
+    assert_eq!(nothing["action"], "none");
+    // A repeated request key whose run finished has nothing to do.
+    let (keyed, _) = reply(call(&["--run", "daily-1"], &chain));
+    assert_eq!(keyed["action"], "started");
+    let (again, code) = reply(call(&["--run", "daily-1"], &chain));
+    assert_eq!((again["action"].as_str(), code), (Some("none"), 0));
+    assert!(matches!(
+        call(&["--run", "daily-1", "--new-run"], &chain),
+        Err(Error::Usage)
+    ));
+
+    // A terminal failure is finished: the next plain run starts a new run.
+    let failing = frame(&[r#"{"name":"fail_a","inputs":{}}"#]);
+    let (failed, code) = reply(call(&[], &failing));
+    assert_eq!((failed["state"].as_str(), code), (Some("failed"), 1));
+    let (after_failure, _) = reply(call(&["--slots", "0"], &failing));
+    assert_eq!(after_failure["action"], "started");
+    assert_ne!(after_failure["run"], failed["run"]);
+    // A cancelled run is finished too, even with work left.
+    let submitted = after_failure["run"].as_str().unwrap().to_owned();
+    reply(dispatch(
+        args(&["cancel", "--run", &submitted], &db),
+        &b""[..],
+        None,
+    ));
+    let (after_cancel, _) = reply(call(&["--slots", "0"], &failing));
+    assert_eq!(after_cancel["action"], "started");
+    assert_ne!(after_cancel["run"].as_str(), Some(submitted.as_str()));
+    // A changed plan revision does not continue the other revision's
+    // unfinished run (it cannot): it starts its own.
+    let (other, _) = reply(call(&["--slots", "0"], &chain));
+    assert_eq!(other["action"], "started");
+    assert_eq!(other["run"].as_str(), Some(key(3).as_str()));
+
+    // Two unfinished runs of the revision: plain run and resume refuse,
+    // name both and write nothing.
+    let (extra, _) = reply(call(&["--new-run", "--slots", "0"], &chain));
+    let extra = extra["run"].as_str().unwrap().to_owned();
+    let before = std::fs::read(&db).unwrap();
+    for refused in [call(&[], &chain), resume(&["--slots", "1"], &chain)] {
+        let message = failure(refused);
+        assert!(message.starts_with("ENGINE_RUNS_UNFINISHED: "), "{message}");
+        assert!(
+            message.contains(&extra) && message.contains(&key(3)),
+            "{message}"
+        );
+        assert!(message.contains("--new-run"), "{message}");
+    }
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    // Cancelling one leaves the other as the one to continue.
+    reply(dispatch(
+        args(&["cancel", "--run", &extra], &db),
+        &b""[..],
+        None,
+    ));
+    let (only, _) = reply(call(&[], &chain));
+    assert_eq!(
+        (only["run"].as_str(), only["action"].as_str()),
+        (Some(key(3).as_str()), Some("continued"))
+    );
+}
+
+/// A held task keeps the run unfinished: a plain run moves the other work,
+/// reports the hold and starts no new run; the held task is never repeated.
+#[test]
+fn a_plain_run_continues_around_a_hold_and_never_repeats_it() {
+    use flow_model::native_task::Recovery;
+
+    let scratch = Scratch::new("plain-held");
+    let db = scratch.db();
+    let plan = frame(&[r#"{"name":"a","inputs":{}}"#, r#"{"name":"z","inputs":{}}"#]);
+    let call = |extra: &[&str]| {
+        let mut words = RUN.to_vec();
+        words.extend(extra);
+        dispatch(args(&words, &db), plan.as_bytes(), Some(&Scripted))
+    };
+    let (submitted, _) = reply(call(&["--slots", "0"]));
+    let run = submitted["run"].as_str().unwrap().to_owned();
+    {
+        let mut engine = Engine::open(open_sqlite(&db, false).unwrap()).unwrap();
+        let worker = engine.register_worker("lost", "host").unwrap();
+        let id = InvocationId {
+            run: run.clone(),
+            revision: submitted["revision"].as_str().unwrap().into(),
+            task: "a".into(),
+        };
+        engine
+            .claim(&worker, &Selector::only(&id), 1)
+            .unwrap()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(engine.recover_expired(&id).unwrap(), Recovery::Held);
+    }
+    let (continued, code) = reply(call(&[]));
+    assert_eq!(continued["run"].as_str(), Some(run.as_str()));
+    assert_eq!(
+        (
+            continued["action"].as_str(),
+            continued["state"].as_str(),
+            code
+        ),
+        (Some("continued"), Some("blocked"), 1)
+    );
+    assert_eq!(continued["tasks"]["z"]["state"], "succeeded");
+    assert_eq!(continued["tasks"]["a"]["state"], "held");
+    let (still, code) = reply(call(&[]));
+    assert_eq!(still["run"].as_str(), Some(run.as_str()));
+    assert_eq!(
+        (still["action"].as_str(), still["state"].as_str(), code),
+        (Some("none"), Some("blocked"), 1)
+    );
+    assert_eq!(still["tasks"]["a"]["attempts"], 1);
+    let (list, _) = reply(dispatch(args(&["runs", "list"], &db), &b""[..], None));
+    assert_eq!(list["runs"].as_array().unwrap().len(), 1);
+}
+
+/// Concurrent plain starts that read the same runs choose the same request
+/// key, so one admission wins and the other replays it.
+#[test]
+fn concurrent_plain_starts_choose_one_key() {
+    let scratch = Scratch::new("plain-race");
+    let db = scratch.db();
+    let lowered = lower(&parse(&frame(&CHAIN)), None).unwrap();
+    let revision = lowered.plan.revision();
+    let mut first = Engine::open(open_sqlite(&db, true).unwrap()).unwrap();
+    let mut second = Engine::open(open_sqlite(&db, true).unwrap()).unwrap();
+    let (Choice::Start(one), Choice::Start(two)) = (
+        choose_run(&mut first, &revision).unwrap(),
+        choose_run(&mut second, &revision).unwrap(),
+    ) else {
+        panic!("an empty deployment starts a run");
+    };
+    assert_eq!(one, two);
+    let request = flow_engine::RunRequest {
+        run: Some(one.clone()),
+        ..lowered.request.clone()
+    };
+    assert!(!first.submit(&lowered.plan, &request).unwrap().replayed);
+    assert!(second.submit(&lowered.plan, &request).unwrap().replayed);
+    // Whoever reads afterwards continues that run.
+    match choose_run(&mut second, &revision).unwrap() {
+        Choice::Continue(row) => assert_eq!(row.run, one),
+        other => panic!("expected a continuation, got {other:?}"),
+    }
+    // A key is never reused, whatever revision holds it.
+    let taken = |run: &str| RunRow {
+        run: run.into(),
+        revision: "sha256:other".into(),
+        parameters: String::new(),
+        created_at_ms: 0,
+        deadline_at_ms: None,
+        max_running: None,
+        tasks: 0,
+        sealed: true,
+        cancel_requested_at_ms: None,
+    };
+    assert_eq!(
+        plain_run_key(
+            &[taken("run-0123456789abcdef-1")],
+            "sha256:0123456789abcdef00"
+        ),
+        "run-0123456789abcdef-2"
+    );
 }
 
 /// The same surface over the PostgreSQL v2 store. The gate provides a fresh

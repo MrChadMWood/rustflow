@@ -1,11 +1,13 @@
 """Exercise several engine runs in one installed deployment (SQLite or PostgreSQL).
 
-Plain `flow run` submits a new run into the same deployment each time; the
-runs keep separate state, outputs and effects. Old command forms without
-`--run-id` refuse with ENGINE_RUN_REQUIRED once the choice is ambiguous, and
-name the run explicitly with it. `--tasks N` instead runs one plan of N
-independent tasks at the default limits and prints the elapsed time; at
-100,000 tasks that is the scale tier's endurance run.
+Plain `flow run` submits a new run into the same deployment each time the
+previous one has finished; the runs keep separate state, outputs and
+effects. Old command forms without `--run-id` refuse with ENGINE_RUN_REQUIRED
+once the choice is ambiguous, and name the run explicitly with it; a plain
+resume with nothing unfinished reports the newest run with nothing to do.
+`--tasks N` instead runs one plan of N independent tasks at the default
+limits and prints the elapsed time; at 100,000 tasks that is the scale tier's
+endurance run.
 
 `--limit-boundary` proves the plan-size limit cheaply on SQLite: a plan of
 exactly the default limit (100,000 tasks) is admitted without dispatch
@@ -126,7 +128,7 @@ def check_many(journey, postgres):
             require(report["state"] == "succeeded" and tasks["fail"]["value"] == seed + 1,
                     f"seed {seed}: expected success: {report}")
         reports[report["run"]] = report
-    require(len(reports) == 3, "each plain run must create a new run")
+    require(len(reports) == 3, "each plain run after a finished run must create a new run")
     require(all(effects(case, name) == 3 for name in ("root", "double", "fail")),
             "each task body must run once per run")
 
@@ -144,12 +146,17 @@ def check_many(journey, postgres):
     for label, argv in (
         ("inspect without --run-id", ("inspect",)),
         ("cancel without --run-id", ("cancel", "root")),
-        ("resume without --run-id", ("resume", "dag.py", "--workers", "1")),
     ):
         stderr_code = 2
         case.flow(label, *argv, code=stderr_code, error="ENGINE_RUN_REQUIRED")
+    # No run is unfinished: a plain resume reports the newest (the failed
+    # seed 3) with nothing to do.
+    newest = case.report("resume without --run-id", "resume", "dag.py", "--workers", "1",
+                         code=1)
+    require(newest == reports.get(newest["run"]) and newest["tasks"]["root"]["value"] == 3,
+            f"plain resume must report the newest run unchanged: {newest}")
     require(all(effects(case, name) == 3 for name in ("root", "double", "fail")),
-            "refused commands must not run task bodies")
+            "refused or idle commands must not run task bodies")
 
     # Resume of a settled run is idempotent; nothing that succeeded reruns.
     failed = next(run for run, report in reports.items() if report["state"] == "failed")

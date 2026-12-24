@@ -37,7 +37,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// PostgreSQL schema of the local execution deployment, beside the old schema (D1).
@@ -899,7 +899,8 @@ pub fn executor() -> Option<&'static dyn Executor> {
 
 /// Whether an execution command line asks for the engine explicitly.
 pub fn requested(args: &[OsString]) -> bool {
-    args.iter().any(|arg| arg == "--slots" || arg == "--run")
+    args.iter()
+        .any(|arg| arg == "--slots" || arg == "--run" || arg == "--new-run")
 }
 
 /// Commands this module owns outright, before any old-route parsing.
@@ -1190,12 +1191,8 @@ fn all_runs<S: Store>(engine: &mut Engine<S>) -> Result<Vec<RunRow>> {
 /// deployment whose runs it cannot choose between; lists the recent runs.
 fn ambiguous(rows: &[RunRow], what: &str) -> Error {
     let rule = wire::rules::run_required();
-    let mut recent: Vec<&RunRow> = rows.iter().collect();
-    recent.sort_by(|a, b| {
-        b.created_at_ms
-            .cmp(&a.created_at_ms)
-            .then_with(|| a.run.cmp(&b.run))
-    });
+    let mut recent: Vec<RunRow> = rows.to_vec();
+    newest_first(&mut recent);
     let mut listed = String::new();
     for row in recent.iter().take(LISTED_RUNS) {
         if listed.len() + row.run.len() > 280 {
@@ -1215,14 +1212,134 @@ fn ambiguous(rows: &[RunRow], what: &str) -> Error {
     ))
 }
 
-/// Whether a run still has work an engine resume can drive.
-fn resumable<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<bool> {
-    Ok(report_with(engine, run)?.json["state"] == "active")
+/// Whether a run has work left that a plain `run` or `resume` continues: it
+/// is not being cancelled, and its submission is unfinished or one of its
+/// invocations is waiting, ready, running, deferred, waiting to retry or
+/// held. Succeeded, failed (terminal) and cancelled runs are finished. Reads
+/// the run's per-state counts only.
+fn unfinished<S: Store>(engine: &mut Engine<S>, row: &RunRow) -> Result<bool> {
+    if row.cancel_requested_at_ms.is_some() {
+        return Ok(false);
+    }
+    if !row.sealed {
+        return Ok(true);
+    }
+    let Some(summary) = engine.run_summary(&row.run).map_err(engine_error)? else {
+        return Ok(false);
+    };
+    Ok(summary.states.iter().any(|(state, count)| {
+        *count > 0
+            && matches!(
+                state,
+                InvocationState::Waiting
+                    | InvocationState::Ready
+                    | InvocationState::Running
+                    | InvocationState::Deferred
+                    | InvocationState::RetryWait
+                    | InvocationState::Held
+            )
+    }))
+}
+
+/// Newest first, then by run key.
+fn newest_first(rows: &mut [RunRow]) {
+    rows.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| a.run.cmp(&b.run))
+    });
+}
+
+/// The runs of `revision` and which of them are unfinished (both newest
+/// first), from every run of the deployment.
+fn revision_runs<S: Store>(
+    engine: &mut Engine<S>,
+    rows: &[RunRow],
+    revision: &str,
+) -> Result<(Vec<RunRow>, Vec<RunRow>)> {
+    if rows.len() >= SELECTION_SCAN {
+        let rule = wire::rules::run_required();
+        return Err(Error::Engine(format!(
+            "{}: {}: the deployment holds at least {SELECTION_SCAN} runs; {} or start a              new run with --new-run",
+            rule.code, rule.message, rule.hint,
+        )));
+    }
+    let mut candidates: Vec<RunRow> = rows
+        .iter()
+        .filter(|row| row.revision == revision)
+        .cloned()
+        .collect();
+    newest_first(&mut candidates);
+    let mut open = Vec::new();
+    for row in &candidates {
+        if unfinished(engine, row)? {
+            open.push(row.clone());
+        }
+    }
+    Ok((candidates, open))
+}
+
+/// The coded refusal of a plain `run` or `resume` that finds several
+/// unfinished runs of its revision (newest first); lists them.
+fn several_unfinished(open: &[RunRow]) -> Error {
+    let rule = wire::rules::runs_unfinished();
+    let listed: Vec<&str> = open
+        .iter()
+        .take(LISTED_RUNS)
+        .map(|row| row.run.as_str())
+        .collect();
+    Error::Engine(format!(
+        "{}: {}: {} unfinished runs: {}{}; {}; nothing was written",
+        rule.code,
+        rule.message,
+        open.len(),
+        listed.join(", "),
+        if open.len() > LISTED_RUNS {
+            ", ..."
+        } else {
+            ""
+        },
+        rule.hint,
+    ))
+}
+
+/// The request key of the `n`th plain run of a plan revision: the same for
+/// every command that reads the same runs, so concurrent plain starts admit
+/// (and then replay) one run.
+fn plain_run_key(rows: &[RunRow], revision: &str) -> String {
+    let digest = revision.strip_prefix("sha256:").unwrap_or(revision);
+    let prefix = &digest[..digest.len().min(16)];
+    let taken: std::collections::BTreeSet<&str> = rows.iter().map(|row| row.run.as_str()).collect();
+    (1u64..)
+        .map(|n| format!("run-{prefix}-{n}"))
+        .find(|key| !taken.contains(key.as_str()))
+        .expect("an unused key")
+}
+
+/// What a plain `run` (no `--run-id`, no `--new-run`) does.
+#[derive(Debug, PartialEq, Eq)]
+enum Choice {
+    /// Continue the one unfinished run of the revision.
+    Continue(RunRow),
+    /// Admit a new run under this request key.
+    Start(String),
+}
+
+/// The plain `run` decision: continue the one unfinished run of `revision`,
+/// start one when there is none, refuse when there are several.
+fn choose_run<S: Store>(engine: &mut Engine<S>, revision: &str) -> Result<Choice> {
+    let rows = all_runs(engine)?;
+    let (_, mut open) = revision_runs(engine, &rows, revision)?;
+    match open.len() {
+        0 => Ok(Choice::Start(plain_run_key(&rows, revision))),
+        1 => Ok(Choice::Continue(open.remove(0))),
+        _ => Err(several_unfinished(&open)),
+    }
 }
 
 /// The one run an old command form without `--run` addresses: the only run
-/// of the deployment, or for `resume` the only resumable run of this plan
-/// revision (else its only run).
+/// of the deployment, or for `resume` the one unfinished run of this plan
+/// revision (else its newest run, which then has nothing to do).
 fn select_run<S: Store>(engine: &mut Engine<S>, revision: Option<&str>) -> Result<String> {
     let rows = all_runs(engine)?;
     let Some(revision) = revision else {
@@ -1234,43 +1351,18 @@ fn select_run<S: Store>(engine: &mut Engine<S>, revision: Option<&str>) -> Resul
             _ => Err(ambiguous(&rows, "in this deployment")),
         };
     };
-    let candidates: Vec<&RunRow> = rows.iter().filter(|row| row.revision == revision).collect();
-    if candidates.is_empty() {
-        return Err(Error::Engine(if rows.is_empty() {
+    let (candidates, open) = revision_runs(engine, &rows, revision)?;
+    match (open.as_slice(), candidates.first()) {
+        ([only], _) => Ok(only.run.clone()),
+        ([], Some(newest)) => Ok(newest.run.clone()),
+        ([], None) => Err(Error::Engine(if rows.is_empty() {
             "ENGINE_RUN_NOT_FOUND: this deployment holds no run; nothing was written".to_owned()
         } else {
             "ENGINE_RESUME_MISMATCH: no run of this deployment retains this plan revision; \
              resume a run with its exact plan, or submit a new run"
                 .to_owned()
-        }));
-    }
-    let mut active = Vec::new();
-    for row in &candidates {
-        if resumable(engine, &row.run)? {
-            active.push(row.run.clone());
-        }
-    }
-    match (active.as_slice(), candidates.as_slice()) {
-        ([only], _) => Ok(only.clone()),
-        ([], [only]) => Ok(only.run.clone()),
-        _ => {
-            let listed: Vec<RunRow> = if active.is_empty() {
-                candidates.into_iter().cloned().collect()
-            } else {
-                rows.iter()
-                    .filter(|row| active.contains(&row.run))
-                    .cloned()
-                    .collect()
-            };
-            Err(ambiguous(
-                &listed,
-                if active.is_empty() {
-                    "of this plan revision"
-                } else {
-                    "of this plan revision are resumable"
-                },
-            ))
-        }
+        })),
+        _ => Err(several_unfinished(&open)),
     }
 }
 
@@ -1305,6 +1397,8 @@ struct Options {
     slots: Option<usize>,
     stop_after_attempts: Option<u32>,
     run: Option<String>,
+    /// `run --new-run`: admit a new run under a generated key.
+    new_run: bool,
     task: Option<String>,
     worker: Option<String>,
     after: Option<String>,
@@ -1325,6 +1419,7 @@ fn parse_options(
         slots: None,
         stop_after_attempts: None,
         run: None,
+        new_run: false,
         task: None,
         worker: None,
         after: None,
@@ -1372,6 +1467,10 @@ fn parse_options(
         }
         if name == "--trust-codecs" {
             options.storage.trusted = true;
+            continue;
+        }
+        if name == "--new-run" {
+            options.new_run = true;
             continue;
         }
         let value = args
@@ -1453,6 +1552,7 @@ const EXECUTE_FLAGS: &[&str] = &[
     "--workers",
     "--max-attempts",
     "--run",
+    "--new-run",
     "--artifact-root",
     "--object-store",
     "--trust-codecs",
@@ -1462,8 +1562,19 @@ const EXECUTE_FLAGS: &[&str] = &[
 /// `flow-local runs list | run | resume | inspect --run | explain --run |
 /// cancel --run`, for the commands [`owns`] selected.
 pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
+    let run = args.first().is_some_and(|verb| verb == "run");
     match dispatch(args, stdin, executor())? {
-        Outcome::Reply(response, code) => {
+        Outcome::Reply(mut response, code) => {
+            // The report keeps the shape `inspect` prints; what a `run` did
+            // with an existing run is a note on stderr instead.
+            let action = response
+                .as_object_mut()
+                .and_then(|reply| reply.remove("action"));
+            let note = action
+                .as_ref()
+                .and_then(Value::as_str)
+                .filter(|_| run)
+                .and_then(|action| action_note(action, &response));
             // The store operation has committed: an undelivered reply is not
             // a rollback, so direct the operator to the retained state.
             write_response(&response).map_err(|_| {
@@ -1473,9 +1584,24 @@ pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
                         .to_owned(),
                 )
             })?;
+            if let Some(note) = note {
+                // Advisory: the reply has been delivered.
+                let _ = writeln!(io::stderr(), "flow-local: {note}");
+            }
             Ok(Outcome::Exit(code))
         }
         other => Ok(other),
+    }
+}
+
+/// The stderr note for a `run` that did not start its run: it continued an
+/// unfinished one, or found nothing it could move.
+fn action_note(action: &str, report: &Value) -> Option<String> {
+    let (run, state) = (report["run"].as_str()?, report["state"].as_str()?);
+    match action {
+        "continued" => Some(format!("continued unfinished run {run} (now {state})")),
+        "none" => Some(format!("nothing to do: run {run} is {state}")),
+        _ => None,
     }
 }
 
@@ -1711,10 +1837,12 @@ fn execute(
     // A resume of a settled or blocked run, or a replayed submission of one,
     // has no work: it reports without registering a worker, so it leaves
     // the deployment unchanged.
-    let mut settled = false;
-    let run = match mode {
+    let (run, started) = match mode {
         JobMode::Execute => {
-            let lowered = lower(&plan, options.run.as_deref())?;
+            if options.new_run && options.run.is_some() {
+                return Err(Error::Usage);
+            }
+            let mut lowered = lower(&plan, options.run.as_deref())?;
             // Refuse an invalid plan before a new deployment is created.
             let found = flow_engine::plan::validate(
                 &lowered.plan,
@@ -1724,21 +1852,41 @@ fn execute(
             if !found.is_empty() {
                 return Err(engine_error(flow_engine::Error::Invalid(found)));
             }
-            let submitted = with_engine!(&target, true, |engine| engine
-                .submit(&lowered.plan, &lowered.request)
-                .map_err(engine_error)?)?;
-            if submitted.replayed {
-                settled = !with_reader!(&target, |engine| {
-                    let state = report_with(engine, &submitted.run)?.json["state"].clone();
-                    state == "active" || state == "cancelling"
-                })?;
-            }
-            submitted.run
+            let revision = lowered.plan.revision();
+            with_engine!(&target, true, |engine| {
+                // A plain run continues the one unfinished run of this plan
+                // revision, or admits the next one under a key every
+                // concurrent plain run of the same state also chooses.
+                let sealed = match (&options.run, options.new_run) {
+                    (None, false) => match choose_run(engine, &revision)? {
+                        Choice::Continue(row) => {
+                            lowered.request.run = Some(row.run.clone());
+                            row.sealed.then_some(row.run)
+                        }
+                        Choice::Start(key) => {
+                            lowered.request.run = Some(key);
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+                match sealed {
+                    Some(run) => (run, false),
+                    // An unsealed run's submission is continued by the same
+                    // idempotent call that admits a new one.
+                    None => {
+                        let submitted = engine
+                            .submit(&lowered.plan, &lowered.request)
+                            .map_err(engine_error)?;
+                        (submitted.run, !submitted.replayed)
+                    }
+                }
+            })?
         }
         JobMode::Resume => {
             let run = match options.run.clone() {
                 Some(run) => run,
-                // The old form: the one resumable run of this plan revision.
+                // The old form: the one unfinished run of this plan revision.
                 None => {
                     let revision = lower(&plan, None)?.plan.revision();
                     with_reader!(&target, |engine| select_run(engine, Some(&revision))?)?
@@ -1769,17 +1917,17 @@ fn execute(
                     )));
                 }
             }
-            settled = !with_reader!(&target, |engine| {
-                let json = report_with(engine, &run)?.json;
-                // Ready work blocked only by input bytes recorded unavailable
-                // is resumed: the worker verifies them again first.
-                json["state"] == "active"
-                    || json["state"] == "cancelling"
-                    || json["counts"].get("ready").is_some()
-            })?;
-            run
+            (run, false)
         }
     };
+    let settled = !with_reader!(&target, |engine| {
+        let json = report_with(engine, &run)?.json;
+        // Ready work blocked only by input bytes recorded unavailable is
+        // resumed: the worker verifies them again first.
+        json["state"] == "active"
+            || json["state"] == "cancelling"
+            || json["counts"].get("ready").is_some()
+    })?;
     if let (Some(executor), true, false) = (linked, slots > 0, settled) {
         executor
             .run(&Job {
@@ -1794,8 +1942,19 @@ fn execute(
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }
-    let report = report(&target, &run)?;
+    let mut report = report(&target, &run)?;
     let code = u8::from(slots > 0 && !report.all_succeeded);
+    // What this command did with the run: admitted it, drove existing work,
+    // or found nothing it could move. [`command`] removes it from the
+    // written report and notes it on stderr.
+    report.json["action"] = if started {
+        "started"
+    } else if settled || slots == 0 {
+        "none"
+    } else {
+        "continued"
+    }
+    .into();
     Ok(Outcome::Reply(report.json, code))
 }
 

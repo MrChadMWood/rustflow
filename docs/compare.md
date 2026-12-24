@@ -6,7 +6,7 @@ come after the first beta (see the [roadmap](roadmap.md)).
 
 The pipeline is the one from the [first tutorial](tutorials/first-workflow.md):
 read `orders.csv`, then total the paid orders. RustFlow's tests run the
-RustFlow code on this page exactly as shown, including a resume from the
+RustFlow code on this page exactly as shown, including a continuation from the
 database it leaves. The other three are display snippets; RustFlow's tests do
 not run them, so check each tool's documentation before relying on them.
 
@@ -51,8 +51,8 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
     without running its `__main__` block, and workers import it as `orders`,
     so the block runs only in your process. The rows `read_orders` returns
     are saved with the run in `orders.sqlite`. From the shell, `flow run
-    orders.py --db orders.sqlite` starts the same run, and if a run stops
-    after `read_orders`, `flow resume orders.py --db orders.sqlite` finishes
+    orders.py --db orders.sqlite` runs the same file, and if a run stops
+    after `read_orders`, the same command continues it and finishes
     `paid_total` from the saved rows.
 
 === "Dagster"
@@ -168,7 +168,7 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
 | Unit you write | Task (function) | Asset or op | Task inside a flow | Task inside a DAG |
 | What runs it locally | The Python script, or the `flow` command, until the work stops | `dagster asset materialize` in one process, or `dagster dev` with the web UI | The Python script, with a temporary local API if no server is configured | `airflow dags test` with a metadata database, or a scheduler |
 | Where state lives | SQLite file or PostgreSQL | Dagster instance storage (`DAGSTER_HOME`) | Prefect API database | Airflow metadata database |
-| Continue after a crash | `flow resume`; finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
+| Continue after a crash | Repeat `flow run` (or `flow resume`); finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
 | Uncertain attempt | Held for an operator by default | Retried or failed by policy | Retried or failed by policy | Retried or failed by policy |
 | Look at past runs | `flow inspect` and a static catalog, no service | Web UI, CLI and Python API | Web UI, CLI and Python API | Web UI, CLI and REST API |
 

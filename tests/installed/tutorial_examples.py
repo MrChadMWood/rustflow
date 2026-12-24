@@ -185,7 +185,8 @@ def first_workflow(work, env):
     )
 
     page.run("mv orders.csv orders.csv.saved")
-    report = tasks(page.run("flow resume orders.py --db stopped.sqlite"))
+    # The same plain command continues the stopped run instead of starting one.
+    report = tasks(page.run("flow run orders.py --db stopped.sqlite"))
     status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
     require(report["paid_total"].get("value") == 4000, f"paid total: {report}")
 

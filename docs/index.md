@@ -70,7 +70,7 @@ machine with SQLite, without running a separate orchestration service.
 | See it beside Dagster, Prefect and Airflow | [Compare with other tools](compare.md) |
 | Build and install the wheel | [Install](get-started/install.md) |
 | Learn the words | [Concepts](get-started/concepts.md) |
-| Run, stop and resume a workflow | [Run and resume your first workflow](tutorials/first-workflow.md) |
+| Run, stop and continue a workflow | [Run and continue your first workflow](tutorials/first-workflow.md) |
 | Fetch public data and write a CSV | [Download World Bank data and write a CSV](tutorials/world-bank-etl.md) |
 | Declare a pipeline and its assets in YAML | [Build an asset pipeline in YAML](tutorials/yaml-assets.md) |
 

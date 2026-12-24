@@ -18,9 +18,10 @@ serverless or batch job.
 
 RustFlow is only the orchestration. It starts inside the compute your scheduler
 provides, runs your Python functions as tasks, keeps each accepted result in a
-database, and exits. When a run stops, for any reason, `flow resume` continues
-from where it stopped. Finished tasks are not run again; their saved results are passed to
-the tasks that still need them.
+database, and exits. Your scheduler repeats one command: when a run stopped,
+for any reason, the next `flow run` continues it from where it stopped, and
+otherwise it starts a new run. Finished tasks are not run again; their saved
+results are passed to the tasks that still need them.
 
 ```python title="orders.py"
 from csv import DictReader
@@ -48,8 +49,9 @@ python orders.py
 ```
 
 The script runs both tasks and prints the total. If a run stops after
-`read_orders`, `flow resume orders.py --db orders.sqlite` finishes the report
-from the rows already saved, even if `orders.csv` is gone by then. The
+`read_orders`, running the script again (or `flow run orders.py --db
+orders.sqlite`) finishes the report from the rows already saved, even if
+`orders.csv` is gone by then. The
 [first tutorial](../tutorials/first-workflow.md) walks through it.
 
 What sets RustFlow apart:

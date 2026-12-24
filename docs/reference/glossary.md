@@ -28,7 +28,7 @@ explains how they fit together.
 | Rerun | Run selected tasks again in a new run linked to the original, reusing the accepted results of the tasks not selected. |
 | Resume | Continue an existing run after its runner exited. Succeeded tasks do not run again. |
 | Retry | Another attempt of a failed task, only when the task opts in with `retry`. |
-| Run | One execution of a DAG against a store. A database holds many runs: each `flow run` starts one, `flow runs list` lists them, and `--run-id` names one. |
+| Run | One execution of a DAG against a store. A database holds many runs: `flow run` continues the unfinished run of its source or starts one, `flow run --new-run` always starts one, `flow runs list` lists them, and `--run-id` names one. |
 | Store | The database that holds run state: a SQLite file or PostgreSQL. |
 | Task | One Python function that RustFlow runs, declared with `@task` or in YAML. |
 | Worker | A process that claims and runs tasks. `flow worker` starts one for a shared deployment. |
