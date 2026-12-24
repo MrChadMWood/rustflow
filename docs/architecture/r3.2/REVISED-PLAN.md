@@ -413,6 +413,8 @@ The catalog should support asset search, partition coverage, latest and historic
 
 Use namespaced identity and explicit aliases when mapping OpenLineage datasets into RustFlow AssetKeys. A display-name collision must not merge unrelated databases or tables. Preserve distinct declared and observed edges where they disagree.
 
+An asset may reference an Open Data Contract Standard document; RustFlow records its identity and shows its description, ownership, schema and service-level text in the catalog and lineage. RustFlow does not enforce it.
+
 For an incremental merge, preserve exact selected landing versions and prior-target context. A target read and written by the operation is the same asset at different states; record temporal provenance rather than creating a cyclic task dependency. Do not imply that the latest delta rebuilt all target contents. Schema references, SQL/dialect or a transform reference, direct value lineage and indirect match/filter influences can reuse the existing versioned metadata model. Small structured merge details are optional, producer-supplied metadata. The worked case specifies the inexpensive path and its limits.
 
 ## 10. OpenLineage interoperability from storage
