@@ -221,6 +221,8 @@ struct Src<'a> {
     inputs: BTreeMap<usize, Vec<usize>>,
     consumers: BTreeMap<usize, Vec<usize>>,
     outputs: BTreeMap<usize, Vec<usize>>,
+    /// Publish each failed attempt's redacted message beside its class.
+    failure_messages: bool,
 }
 
 struct Run<'a> {
@@ -394,6 +396,7 @@ impl<'a> Src<'a> {
             inputs,
             consumers,
             outputs,
+            failure_messages: false,
         })
     }
 
@@ -408,10 +411,14 @@ impl<'a> Src<'a> {
             .map(|r| &self.s.receipts[r])
             .is_some_and(|r| r.attempt == a.id);
         let l = &a.lifecycle;
+        // The class always; the redacted message only when the export opts
+        // in, since failure text can quote the task's data.
         let error = match (&l.failure, self.attempt_status[k]) {
             (Some(text), "failed" | "unknown_effects") => {
-                let (class, message) = text.split_once(": ").unwrap_or((text.as_str(), ""));
-                json!({"class":class,"message":if message.is_empty() {Value::Null} else {json!(message)}})
+                use flow_model::native_lifecycle::{bound_failure, failure_class, failure_message};
+                let text = bound_failure(text);
+                json!({"class":failure_class(&text),
+                    "message":failure_message(&text).filter(|_| self.failure_messages)})
             }
             _ => Value::Null,
         };
@@ -640,6 +647,7 @@ fn project_into(
     mut files: Files,
     published_ms: Option<u64>,
     previous: Option<String>,
+    failure_messages: bool,
 ) -> Result<Projected, Error> {
     sources.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
     let namespace = validate_sources(&sources)?;
@@ -652,7 +660,12 @@ fn project_into(
     let window_from = i64::try_from(cut_ms).map_err(|_| INVALID)? - WINDOW_MS;
     let srcs = sources
         .iter()
-        .map(|s| Src::new(s, Some(window_from)))
+        .map(|s| {
+            Src::new(s, Some(window_from)).map(|mut src| {
+                src.failure_messages = failure_messages;
+                src
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut index = BTreeMap::<&str, Vec<IndexRow>>::new();
     let mut add_index = |collection: &'static str, reference: &Value, body: BodyId| {
@@ -1034,10 +1047,11 @@ fn project_into(
             let evaluator = src.invocation(&c.evaluator).ok_or(UNAVAILABLE)?;
             let row = json!({"type":"check_result",
                 "id":digest_id("check_result", &json!([inc, c.commit, c.contract, c.materialization]))?,
-                "asset":asset_ref(&asset),"check":c.contract,"partition_key":p.partition,
+                "asset":asset_ref(&asset),"check":c.name.as_deref().unwrap_or(&c.contract),
+                "partition_key":p.partition,
                 "materialization":{"type":"materialization","id":c.materialization},
                 "outcome":match c.verdict {"pass" => "passed", "fail" => "failed", _ => "unavailable"},
-                "verdict":c.verdict,"severity":null,
+                "verdict":c.verdict,"severity":c.severity,
                 "evaluated_at":at(src.accepted_at(evaluator))?,
                 "evaluator":invocation_ref(inc, &c.evaluator),"commit":c.commit,
                 "value":null,"detail":null});
@@ -1482,6 +1496,7 @@ fn project_into(
                 "lifecycle_instants":recorded(lifecycle),"worker_identity":recorded(lifecycle),
                 "placement":"not_exported","logs":"not_exported",
                 "resources":if lifecycle {"worker_reported"} else {"not_recorded"},"partition_failures":"not_evaluated",
+                "failure_messages":if failure_messages {"redacted"} else {"not_exported"},
                 "cross_source_order":"not_claimed","input_reads":"not_proven"},
             "collections":listed,"derived":derived}});
     let root_bytes = files.finish_value(&root)?;
@@ -1633,7 +1648,24 @@ pub(super) fn project(
     generation: &str,
     sources: Vec<CatalogWorkspaceSource>,
 ) -> Result<Projection, Error> {
-    let projected = project_into(generation, sources, Files::memory(generation), None, None)?;
+    project_with(generation, sources, false)
+}
+
+/// In-memory projection (tests), choosing whether failure messages are published.
+#[cfg(test)]
+pub(super) fn project_with(
+    generation: &str,
+    sources: Vec<CatalogWorkspaceSource>,
+    failure_messages: bool,
+) -> Result<Projection, Error> {
+    let projected = project_into(
+        generation,
+        sources,
+        Files::memory(generation),
+        None,
+        None,
+        failure_messages,
+    )?;
     let (files, bytes) = (projected.files.files, projected.files.bytes);
     Ok(Projection {
         root: projected.root,
@@ -1685,8 +1717,9 @@ pub(super) fn export(
     destination: &Path,
     dbs: &[OsString],
     installed: bool,
+    failure_messages: bool,
 ) -> Result<Value, Error> {
-    publish(destination, read_sources(dbs, installed)?)
+    publish(destination, read_sources(dbs, installed)?, failure_messages)
 }
 
 /// The generation the destination currently serves, if it is a read model.
@@ -1708,6 +1741,7 @@ fn previous_generation(destination: &Path) -> Option<String> {
 pub(super) fn publish(
     destination: &Path,
     sources: Vec<CatalogWorkspaceSource>,
+    failure_messages: bool,
 ) -> Result<Value, Error> {
     // Refuse inconsistent selections before touching the destination.
     {
@@ -1735,6 +1769,7 @@ pub(super) fn publish(
         Files::staged(&generation, stage),
         published_ms,
         previous,
+        failure_messages,
     )?;
     let reply = json!({"generation":generation,"schema":catalog::READ_SCHEMA,
         "cut":projected.root["data"]["cut"]["digest"],

@@ -153,6 +153,7 @@ LATEST_JOURNEYS = {
         "shared_deployment_control", "shared_deployment_modes",
     ),
     "native S3 observation route": ("s3-observation-route",),
+    "lineage and catalog exports": ("engine_lineage_export",),
 }
 
 # Wheel-installed native consumers: cargo tests that drive one lane's

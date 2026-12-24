@@ -254,6 +254,43 @@ pub fn redact_failure(class: &str, message: &str) -> String {
     cut
 }
 
+/// The class of a stored `Class: message` failure text: the part before the
+/// first `:`, when it is a class name as [`redact_failure`] writes one,
+/// otherwise `Error`. Never any part of the message.
+pub fn failure_class(text: &str) -> &str {
+    let class = text.split_once(':').map_or(text, |(class, _)| class);
+    if !class.is_empty()
+        && class.len() <= 128
+        && class
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+    {
+        class
+    } else {
+        "Error"
+    }
+}
+
+/// The message of a stored `Class: message` failure text, if it has one.
+pub fn failure_message(text: &str) -> Option<&str> {
+    text.split_once(':')
+        .map(|(_, message)| message.trim_start())
+        .filter(|message| !message.is_empty())
+}
+
+/// Failure text cut on a character boundary to `MAX_FAILURE_MESSAGE_BYTES`
+/// with the ` [truncated]` marker; text within the bound is unchanged.
+pub fn bound_failure(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.len() <= MAX_FAILURE_MESSAGE_BYTES {
+        return text.into();
+    }
+    let mut cut = truncate(text, MAX_FAILURE_MESSAGE_BYTES - TRUNCATED.len())
+        .trim_end()
+        .to_owned();
+    cut.push_str(TRUNCATED);
+    cut.into()
+}
+
 fn truncate(text: &str, limit: usize) -> &str {
     if text.len() <= limit {
         return text;
@@ -473,6 +510,30 @@ pub struct LifecycleSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_class_never_carries_the_message() {
+        let text = redact_failure("ValueError", "bad row {'ssn': '123-45-6789'}");
+        assert_eq!(failure_class(&text), "ValueError");
+        assert_eq!(
+            failure_message(&text),
+            Some("bad row {'ssn': '123-45-6789'}")
+        );
+        assert_eq!(failure_class("pkg.DbError"), "pkg.DbError");
+        assert_eq!(failure_message("pkg.DbError"), None);
+        for text in ["", "row 123-45-6789", "a b: c", ": no class"] {
+            assert_eq!(failure_class(text), "Error", "{text}");
+        }
+    }
+
+    #[test]
+    fn bound_failure_truncates_with_marker() {
+        assert_eq!(bound_failure("ValueError: short"), "ValueError: short");
+        let long = format!("ValueError: {}", "é".repeat(1000));
+        let cut = bound_failure(&long);
+        assert!(cut.len() <= MAX_FAILURE_MESSAGE_BYTES, "{}", cut.len());
+        assert!(cut.ends_with(TRUNCATED) && cut.starts_with("ValueError: é"));
+    }
 
     #[test]
     fn failure_text_is_single_line_bounded_and_redacted() {

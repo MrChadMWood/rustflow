@@ -58,6 +58,28 @@ impl Budget {
             limits: p.limits,
         })
     }
+    /// A budget for checking one event RustFlow itself emits (not an ingest
+    /// budget): one object of at most `object_bytes`, with work, memory and
+    /// node limits sized so that the object bound is the only one an event
+    /// of that size can reach.
+    pub fn for_emitted(object_bytes: usize) -> Self {
+        Self {
+            remaining: object_bytes.saturating_mul(2),
+            shared_work: None,
+            memory: object_bytes.saturating_mul(256).saturating_add(1 << 20),
+            staged: object_bytes,
+            descriptors: 0,
+            shared_resources: None,
+            resource_owner: None,
+            object_bytes,
+            limits: Limits {
+                bytes: object_bytes,
+                depth: 64,
+                nodes: object_bytes,
+                integer_digits: 64,
+            },
+        }
+    }
     pub fn with_shared_work(
         p: &OperationalProfile,
         meter: SharedMeter<usize>,

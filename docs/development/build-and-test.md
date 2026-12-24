@@ -509,6 +509,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - scale, limits and backend parity: scale and limits measure the native planner and store. `backend_parity`, `postgres-concurrent-kill`, `many_runs`, `plan_limit_boundary`, `plan_100k_tasks`, `daily_backfill_large_resume`, `daily_backfill_large_resume_4096`.
 - independent hosts and shared deployments: host emulation and shared deployment policy are native routing and fencing. `postgres-independent-hosts`, `postgres-automation-independent-hosts`, `shared_deployment_workers`, `shared_deployment_eligibility`, `shared_deployment_isolated_nodes`, `shared_deployment_control`, `shared_deployment_modes`.
 - native S3 observation route: the observation route is native S3 I/O. `s3-observation-route`.
+- lineage and catalog exports: the OpenLineage and catalog exporters are native readers of the store. `engine_lineage_export`.
 
 Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
 and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in

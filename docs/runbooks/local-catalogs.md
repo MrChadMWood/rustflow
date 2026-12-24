@@ -56,6 +56,29 @@ flow inspect --run-id etl --attempts --db runs.sqlite
 
 `history export-engine` resumes a batch whose acknowledgement was lost and
 can run while engines commit; OpenLineage events replay byte-identically.
+An event larger than the export's 64 KiB limit is listed under `skipped` in
+the reply instead of failing the export.
+
+### Choose whether failure messages leave the deployment
+
+A failure message can quote the data that failed, such as
+`ValueError: bad row {'ssn': '123-45-6789'}`; redaction removes recognized
+secrets, not arbitrary row values. By default the catalog and OpenLineage
+exports carry only the failure class: an attempt's `error` is
+`{"class":"ValueError","message":null}` and a `FAIL` event's `errorMessage`
+is `ValueError`. The catalog's coverage records this as
+`failure_messages: "not_exported"`. To publish the redacted message (at most
+1,024 bytes, cut with ` [truncated]`), opt in on the export:
+
+```sh
+flow catalog export-workspace "$SNAPSHOT" runs.sqlite --failure-messages
+flow catalog export-engine "$SNAPSHOT" --db runs.sqlite --failure-messages
+flow catalog openlineage-engine --db runs.sqlite --run-id etl --failure-messages
+```
+
+`flow catalog export-workspace-postgres` takes the same option. The catalog
+then records `failure_messages: "redacted"`. `flow inspect` reads the
+deployment directly and always shows the message.
 Commands and replies are in the repository's
 `docs/formats/local-preview-native.md` (engine read verbs).
 

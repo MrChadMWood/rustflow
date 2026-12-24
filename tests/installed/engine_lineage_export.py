@@ -1,0 +1,299 @@
+"""Export ordinary execution-engine runs as lineage and as a catalog, from an exact installed wheel.
+
+A fresh venv installs only the wheel. One SQLite deployment holds a
+three-input fan-in run and a run with descriptive task names whose failing
+task raises a 2,000-character `ValueError` quoting row data
+(`{'ssn': '123-45-6789'}`). The journey checks that:
+
+- `flow catalog openlineage-engine` exports each run and the whole
+  deployment, skips nothing, and every event validates against the pinned
+  official OpenLineage 2-0-2 `RunEvent`, `ParentRunFacet` 1-1-0 and
+  `ErrorMessageRunFacet` 1-0-1 schemas in `fixtures/openlineage/`
+  (fetched from https://openlineage.io/spec/, Apache-2.0; their SHA-256 is
+  pinned below);
+- by default the `FAIL` event's `errorMessage` and the static catalog's
+  attempt `error` carry only the failure class; with `--failure-messages` they
+  carry the redacted message, cut to 1,024 bytes with ` [truncated]`;
+- `flow inspect` still shows the message.
+
+The schema check is a small draft 2020-12 evaluator for the keywords those
+three schemas use, so no validator package is installed.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "web" / "app" / "tests"))
+from read_model import Export  # noqa: E402
+
+SCHEMAS = Path(__file__).resolve().with_name("fixtures") / "openlineage"
+PINNED = {
+    "OpenLineage-2-0-2.json": "69f68bee00b9beac88a87059c0102410e7bb05f3f43c46d02a0409831eceb0d2",
+    "ParentRunFacet-1-1-0.json": "8c35b1347582d71b880f35effc005fda0910e34a6a2bbbcb5f0e2ac3d717096c",
+    "ErrorMessageRunFacet-1-0-1.json": "b11b4ee8b0f99f6846264f87cad48390255c7ef142ce623216660c7097be0ea6",
+}
+SSN = "{'ssn': '123-45-6789'}"
+LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
+FAN_IN = """\
+from flow_sdk.local import task
+
+
+@task
+def extract_customers():
+    return 1
+
+
+@task
+def extract_orders():
+    return 2
+
+
+@task
+def extract_products():
+    return 3
+
+
+@task(inputs={"customers": "extract_customers", "orders": "extract_orders",
+              "products": "extract_products"})
+def build_sales_summary(customers, orders, products):
+    return customers + orders + products
+"""
+DESCRIPTIVE = f"""\
+from flow_sdk.local import task
+
+
+@task
+def extract_customer_orders_from_operational_db():
+    return [{{"id": 1, "amount": 10}}]
+
+
+@task(inputs={{"rows": "extract_customer_orders_from_operational_db"}})
+def {LONG}(rows):
+    raise ValueError("bad row " + {SSN!r} + " " + "rows " * 400)
+"""
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def flow(env, cwd, *args, code=0):
+    result = subprocess.run(["flow", *map(str, args)], cwd=cwd, env=env,
+                            capture_output=True, text=True, check=False)
+    require(result.returncode == code,
+            f"flow {' '.join(map(str, args))}: exit {result.returncode}, expected {code}\n"
+            f"stdout: {result.stdout[-2000:]}\nstderr: {result.stderr[-2000:]}")
+    return result.stdout
+
+
+def install(root, wheel, env):
+    venv = root / "venv"
+    subprocess.run([sys.executable, "-I", "-m", "venv", venv], env=env, check=True)
+    subprocess.run(
+        [venv / "bin/python", "-m", "pip", "--isolated", "--disable-pip-version-check",
+         "install", "--no-index", "--no-deps", wheel],
+        env=env, check=True, stdout=subprocess.DEVNULL,
+    )
+    env["PATH"] = os.pathsep.join((str(venv / "bin"), os.defpath))
+
+
+class Schemas:
+    """The draft 2020-12 keywords the pinned schemas use."""
+
+    TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+
+    def __init__(self):
+        self.docs = {}
+        for name, digest in PINNED.items():
+            raw = (SCHEMAS / name).read_bytes()
+            require(hashlib.sha256(raw).hexdigest() == digest, f"pinned schema changed: {name}")
+            doc = json.loads(raw)
+            self.docs[doc["$id"]] = doc
+
+    def resolve(self, url, base):
+        absolute, _, fragment = url.partition("#")
+        doc = self.docs[absolute] if absolute else base
+        node = doc
+        for part in filter(None, fragment.split("/")):
+            node = node[part]
+        return node, doc
+
+    def errors(self, value, url):
+        node, doc = self.resolve(url, None)
+        return list(self.check(value, node, doc, "$"))
+
+    def check(self, value, schema, doc, at):
+        if "$ref" in schema:
+            node, base = self.resolve(schema["$ref"], doc)
+            yield from self.check(value, node, base, at)
+        for sub in schema.get("allOf", ()):
+            yield from self.check(value, sub, doc, at)
+        if "anyOf" in schema and not any(
+                not list(self.check(value, s, doc, at)) for s in schema["anyOf"]):
+            yield f"{at}: matches no anyOf branch"
+        if "oneOf" in schema and sum(
+                not list(self.check(value, s, doc, at)) for s in schema["oneOf"]) != 1:
+            yield f"{at}: matches not exactly one oneOf branch"
+        if "not" in schema and not list(self.check(value, schema["not"], doc, at)):
+            yield f"{at}: matches a not schema"
+        kinds = schema.get("type")
+        if kinds is not None:
+            kinds = [kinds] if isinstance(kinds, str) else kinds
+            ok = any(self.is_type(value, kind) for kind in kinds)
+            if not ok:
+                yield f"{at}: not {kinds}"
+                return
+        if "enum" in schema and value not in schema["enum"]:
+            yield f"{at}: {value!r} not in {schema['enum']}"
+        if isinstance(value, str) and "format" in schema:
+            yield from self.format(value, schema["format"], at)
+        if isinstance(value, dict):
+            for key in schema.get("required", ()):
+                if key not in value:
+                    yield f"{at}: missing {key}"
+            properties = schema.get("properties", {})
+            for key, item in value.items():
+                if key in properties:
+                    yield from self.check(item, properties[key], doc, f"{at}.{key}")
+                elif isinstance(schema.get("additionalProperties"), dict):
+                    yield from self.check(item, schema["additionalProperties"], doc, f"{at}.{key}")
+                elif schema.get("additionalProperties") is False:
+                    yield f"{at}: unexpected {key}"
+        if isinstance(value, list) and "items" in schema:
+            for n, item in enumerate(value):
+                yield from self.check(item, schema["items"], doc, f"{at}[{n}]")
+
+    def is_type(self, value, kind):
+        if kind == "integer":
+            return isinstance(value, int) and not isinstance(value, bool)
+        if kind == "number":
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return isinstance(value, self.TYPES[kind]) and not (kind != "boolean" and isinstance(value, bool))
+
+    @staticmethod
+    def format(value, kind, at):
+        try:
+            if kind == "uuid":
+                uuid.UUID(value)
+                require(re.fullmatch(r"[0-9a-f-]{36}", value), "canonical")
+            elif kind == "date-time":
+                require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", value),
+                        "RFC 3339")
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+            elif kind == "uri":
+                require(urlsplit(value).scheme, "absolute")
+        except (ValueError, AssertionError):
+            yield f"{at}: {value!r} is not a {kind}"
+
+
+def lineage(env, work, *args):
+    export = json.loads(flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite", *args))
+    require(export["schema"] == "rustflow.openlineage-export/1", f"schema: {export['schema']}")
+    require(export["skipped"] == [], f"skipped events: {export['skipped']}")
+    return export["events"]
+
+
+def validate(schemas, events):
+    for event in events:
+        errors = schemas.errors(event, event["schemaURL"])
+        for name, facet in event["run"].get("facets", {}).items():
+            errors += [f"facet {name}: {e}" for e in schemas.errors(facet, facet["_schemaURL"])]
+        require(not errors, f"{event['eventType']} {event['job']['name']}: {errors}")
+
+
+def failed(events):
+    [event] = [e for e in events if e["eventType"] == "FAIL" and e["job"]["name"].endswith(LONG)]
+    return event["run"]["facets"]["errorMessage"]
+
+
+def attempt_error(directory):
+    export = Export(directory)
+    coverage = export.data["coverage"]["failure_messages"]
+    errors = [a["error"] for a in export.attempts() if a.get("error")]
+    require(len(errors) == 1, f"one failed attempt: {errors}")
+    return coverage, errors[0]
+
+
+def journey(work, env):
+    schemas = Schemas()
+    (work / "fan_in.py").write_text(FAN_IN, encoding="utf-8")
+    (work / "descriptive.py").write_text(DESCRIPTIVE, encoding="utf-8")
+    flow(env, work, "run", "fan_in.py", "--db", "runs.sqlite", "--run-id", "fan-in")
+    flow(env, work, "run", "descriptive.py", "--db", "runs.sqlite", "--run-id", "descriptive", code=1)
+
+    # Each run and the whole deployment export; every event is standard.
+    fan_in = lineage(env, work, "--run-id", "fan-in")
+    [summary] = [e for e in fan_in if e["eventType"] == "COMPLETE"
+                 and e["job"]["name"] == "fan-in.build_sales_summary"]
+    require(len(summary["inputs"]) == 3, f"fan-in inputs: {summary['inputs']}")
+    descriptive = lineage(env, work, "--run-id", "descriptive")
+    deployment = lineage(env, work)
+    require(len(deployment) == len(fan_in) + len(descriptive), "whole deployment holds both runs")
+    for events in (fan_in, descriptive, deployment):
+        validate(schemas, events)
+
+    # Only the failure class leaves the deployment by default.
+    default = failed(deployment)
+    require(default["message"] == "ValueError", f"default errorMessage: {default}")
+    opted = lineage(env, work, "--failure-messages")
+    validate(schemas, opted)
+    message = failed(opted)["message"]
+    require(message.startswith("ValueError: bad row") and message.endswith(" [truncated]")
+            and len(message.encode()) <= 1024, f"opted-in errorMessage: {len(message)} {message[:80]}")
+
+    # The static catalog follows the same policy.
+    (work / "catalog").mkdir(mode=0o700)
+    flow(env, work, "catalog", "export-engine", work / "catalog", "--db", "runs.sqlite")
+    coverage, error = attempt_error(work / "catalog")
+    require((coverage, error) == ("not_exported", {"class": "ValueError", "message": None}),
+            f"default catalog error: {coverage} {error}")
+    (work / "redacted").mkdir(mode=0o700)
+    flow(env, work, "catalog", "export-workspace", work / "redacted", "runs.sqlite", "--failure-messages")
+    coverage, error = attempt_error(work / "redacted")
+    require(coverage == "redacted" and error["class"] == "ValueError"
+            and error["message"].startswith("bad row") and SSN in error["message"],
+            f"opted-in catalog error: {coverage} {error}")
+
+    # The deployment itself still shows the message to its operator.
+    inspected = flow(env, work, "inspect", "--run-id", "descriptive", "--attempts", "--db", "runs.sqlite")
+    require(SSN in inspected, "flow inspect shows the failure message")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-engine-lineage-") as temporary:
+            root = Path(temporary).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+            install(root, wheel, env)
+            work = root / "work"
+            work.mkdir()
+            journey(work, env)
+    except (AssertionError, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"engine lineage export failed: {exc}", file=sys.stderr)
+        return 1
+    print("engine lineage export passed: fan-in, descriptive names, 2,000-character failure, "
+          "class-only default and opted-in redacted message")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

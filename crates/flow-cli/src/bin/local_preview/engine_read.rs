@@ -9,6 +9,10 @@
 //! __engine_read inspect --run RUN SOURCE            one run with every attempt
 //! ```
 //!
+//! `export-workspace` and `openlineage` publish the failure class of a
+//! failed attempt; `--failure-messages` adds its redacted message. `inspect`
+//! is local and always shows the redacted message.
+//!
 //! Every reader read is one snapshot; only `history` writes (its
 //! reservation and acknowledgement rows).
 use super::engine::SCHEMA;
@@ -26,13 +30,18 @@ use std::path::{Path, PathBuf};
 /// Deployment snapshots with their backend (`sqlite` or `postgres`).
 pub(crate) type Sources = [(Snapshot, &'static str)];
 
+/// Exported OpenLineage events and the events skipped as too large.
+pub(crate) type Lineage = (Vec<Value>, Vec<Value>);
+
 /// The presentation side, which lives with the catalog commands of the
 /// installed binary that links this reader.
 pub(crate) struct Exporters {
-    /// Publish one rustflow.read/2 generation from `(snapshot, backend)`s.
-    pub publish: fn(&Path, &Sources) -> Result<Value, Error>,
-    /// OpenLineage run events of one run, or of every run.
-    pub lineage: fn(&Snapshot, Option<&str>) -> Result<Vec<Value>, Error>,
+    /// Publish one rustflow.read/2 generation from `(snapshot, backend)`s,
+    /// with or without redacted failure messages.
+    pub publish: fn(&Path, &Sources, bool) -> Result<Value, Error>,
+    /// OpenLineage run events of one run, or of every run, with or without
+    /// redacted failure messages: `(events, skipped)`.
+    pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
 }
@@ -112,6 +121,7 @@ struct Args {
     operands: Vec<OsString>,
     run: Option<String>,
     limit: Option<u32>,
+    failure_messages: bool,
     sources: Vec<Source>,
 }
 
@@ -137,6 +147,7 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
                 out.sources.push(Source::Postgres);
             }
             Some("--run") if out.run.is_none() => out.run = Some(text(rest.next())?),
+            Some("--failure-messages") if !out.failure_messages => out.failure_messages = true,
             Some("--limit") if out.limit.is_none() => {
                 out.limit = Some(
                     text(rest.next())?
@@ -178,10 +189,10 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
                     opened.backend(),
                 ));
             }
-            (exporters.publish)(Path::new(destination), &snapshots)
+            (exporters.publish)(Path::new(destination), &snapshots, args.failure_messages)
         }
         (Some("history"), [archive]) => {
-            if args.run.is_some() {
+            if args.run.is_some() || args.failure_messages {
                 return Err(USAGE);
             }
             history(
@@ -201,13 +212,15 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
             if args.run.is_some() && snapshot.runs.is_empty() {
                 return Err(NOT_FOUND);
             }
-            let events = (exporters.lineage)(&snapshot, args.run.as_deref())?;
+            let (events, skipped) =
+                (exporters.lineage)(&snapshot, args.run.as_deref(), args.failure_messages)?;
             Ok(json!({"schema":"rustflow.openlineage-export/1",
-                "deployment":snapshot.deployment.incarnation,"events":events}))
+                "deployment":snapshot.deployment.incarnation,"events":events,
+                "skipped":skipped}))
         }
         (Some("inspect"), []) => {
             let run = args.run.as_deref().ok_or(USAGE)?;
-            if args.limit.is_some() {
+            if args.limit.is_some() || args.failure_messages {
                 return Err(USAGE);
             }
             let mut opened = open(single()?, false)?;
@@ -229,7 +242,11 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
     let [one] = args.sources.as_slice() else {
         return Err(USAGE);
     };
-    if args.run.is_some() || args.limit.is_some() || !args.operands.is_empty() {
+    if args.run.is_some()
+        || args.limit.is_some()
+        || args.failure_messages
+        || !args.operands.is_empty()
+    {
         return Err(USAGE);
     }
     let mut opened = open(one, false)?;

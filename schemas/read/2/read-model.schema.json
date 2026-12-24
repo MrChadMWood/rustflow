@@ -93,7 +93,7 @@
     "coverage_code": {
       "$ref": "#/$defs/snake",
       "x-open": true,
-      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only"]
+      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only", "redacted"]
     },
     "partition_state": {
       "$ref": "#/$defs/snake",

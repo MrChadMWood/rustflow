@@ -387,9 +387,9 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 
 | Command (`flow` spelling) | Reply |
 | --- | --- |
-| `export-workspace DIR SOURCE...` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)); up to eight SQLite sources |
+| `export-workspace DIR SOURCE... [--failure-messages]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)); up to eight SQLite sources |
 | `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
-| `openlineage [--run NAME]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, events:[...]}` |
+| `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}` |
 | `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
@@ -404,14 +404,27 @@ members and identity and acknowledged once, against the same manifest pin.
 publishes until nothing is pending.
 
 `openlineage` writes standard OpenLineage 2-0-2 run events: per attempt a
-`START` and, once its dispatch ended, `COMPLETE`, `FAIL` (with the redacted
-failure text as `errorMessage`) or `ABORT` (expired or held); the RustFlow run
+`START` and, once its dispatch ended, `COMPLETE`, `FAIL` or `ABORT` (expired
+or held); the RustFlow run
 is their `parent` with its own `START` and a terminal event once every
 invocation is terminal. Run IDs are derived from the deployment incarnation
 and native IDs, so the same store state replays byte-identical events.
 Named DATA inputs and accepted output slots are the datasets
-(`rustflow-output:INCARNATION`, `RUN/TASK/SLOT`). Each event passes the
-standard OpenLineage parser before it is written.
+(`rustflow-output:INCARNATION`, `RUN/TASK/SLOT`). A `FAIL` event's
+`errorMessage` carries only the failure class (`ValueError`) unless
+`--failure-messages` is given; then it carries the stored redacted failure
+text, cut to 1,024 bytes with a ` [truncated]` marker. A failure message can
+quote row data the redactor does not recognize, so the class-only default
+keeps it inside the deployment; `flow inspect` still shows the message.
+`export-workspace` treats each attempt's `error.message` the same way.
+
+Each event passes the standard OpenLineage parser before it is written,
+bounded by the export's own limit, `MAX_EVENT_BYTES` (64 KiB, in
+`crates/flow-cli/src/commands/catalog/engine_lineage.rs`): 64 DATA inputs and
+64 outputs with 128-byte names and a full failure message stay under a quarter
+of it. An event over the limit is not written; it is listed in `skipped` with
+its run, task, attempt, type, time and size, and the rest of the export
+succeeds.
 
 ## Limits
 

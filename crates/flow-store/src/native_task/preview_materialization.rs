@@ -49,6 +49,32 @@ pub use dag::{DependentScalarPlan, InstalledMaterializationGraphPlan, Materializ
 pub use staging::StoppedPreviewMaterialization;
 
 pub const RUN: &str = "local-materialization-v1";
+/// The authored key of a standalone single-output producer, which its
+/// hashed output coordinate and `preview_materialization_assets` (NULL on
+/// that route) do not retain. Installed by the first such submission, in
+/// its transaction; a store without it is read as before, without the key.
+pub(super) const KEY_SCHEMA: &str = "
+CREATE TABLE preview_materialization_key (
+    run TEXT NOT NULL CHECK (run = 'local-materialization-v1'),
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    asset TEXT NOT NULL CHECK (length(CAST(asset AS BLOB)) BETWEEN 1 AND 128),
+    PRIMARY KEY (run, revision, task)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER preview_materialization_key_no_update BEFORE UPDATE ON preview_materialization_key
+BEGIN SELECT RAISE(ABORT, 'materialization key is immutable'); END;
+CREATE TRIGGER preview_materialization_key_no_delete BEFORE DELETE ON preview_materialization_key
+BEGIN SELECT RAISE(ABORT, 'materialization key is immutable'); END;";
+
+/// Whether the store holds the [`KEY_SCHEMA`] extension.
+pub(super) fn has_key_table(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+            WHERE type = 'table' AND name = 'preview_materialization_key')",
+        [],
+        |row| row.get(0),
+    )?)
+}
 /// Declared assets of one materialized task.
 pub const MAX_OUTPUTS: usize = 4;
 /// Declared assets per ordinary `flow run` task (the plan's per-task bound).
@@ -221,6 +247,15 @@ impl PreviewMaterialization {
         };
         plan.mixed = Some((pin, contract));
         Ok(plan)
+    }
+
+    /// `(output coordinate, authored key)` of every output slot.
+    pub fn asset_labels(&self) -> AssetLabels {
+        self.slots
+            .iter()
+            .zip(&self.assets)
+            .map(|(slot, key)| (slot.coordinate.clone(), key.clone()))
+            .collect()
     }
 
     pub fn mixed_empty_asset(&self) -> Option<&str> {
@@ -883,6 +918,16 @@ impl SqliteTaskStore {
                 if updated != 1 {
                     return Err(CommandError::Format);
                 }
+            } else if dag.is_none() {
+                // The single-output route keeps its key beside the invocation.
+                if !has_key_table(tx)? {
+                    tx.execute_batch(KEY_SCHEMA)?;
+                }
+                tx.execute(
+                    "INSERT INTO preview_materialization_key (run, revision, task, asset)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id.run, id.revision, id.task, expected.asset()],
+                )?;
             }
             if let Some(dag) = &dag {
                 dag.submit(tx, deployment, &expected)?;
@@ -1135,6 +1180,57 @@ pub(super) fn mixed_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
 
 /// Asset keys of the retained materialization DAG producer, for a workspace
 /// catalog read in the caller's snapshot. `None` without a retained DAG.
+/// `(output coordinate, authored key)` of each output a producer retained.
+pub type AssetLabels = Vec<(String, String)>;
+
+/// The authored keys each standalone producer retained, as `(output
+/// coordinate, key)` per producer: the retained key list of a batch, subset,
+/// mixed or completed-empty producer, or the key of a single-output one.
+/// A producer whose key is not retained (an older single-output store, a
+/// single-asset graph producer) is absent.
+pub(super) fn catalog_standalone_keys(tx: &Connection) -> Result<Vec<(InvocationId, AssetLabels)>> {
+    let keyed = has_key_table(tx)?;
+    let mut stmt = tx.prepare(if keyed {
+        "SELECT i.run, i.revision, i.task,
+                coalesce(i.preview_materialization_assets, json_quote(k.asset)), k.asset IS NOT NULL
+         FROM invocation i LEFT JOIN preview_materialization_key k USING (run, revision, task)
+         WHERE i.run = ?1 ORDER BY i.run, i.revision, i.task"
+    } else {
+        "SELECT run, revision, task, preview_materialization_assets, 0
+         FROM invocation WHERE run = ?1 ORDER BY run, revision, task"
+    })?;
+    let mut rows = stmt.query([RUN])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = read_id(row)?;
+        let Some(raw) = row.get::<_, Option<String>>(3)? else {
+            continue;
+        };
+        let keys = if row.get::<_, bool>(4)? {
+            vec![serde_json::from_str::<String>(&raw).map_err(|_| CommandError::Format)?]
+        } else {
+            match serde_json::from_str(&raw).map_err(|_| CommandError::Format)? {
+                RetainedAssets::All(keys) => keys,
+                RetainedAssets::Subset(selection) => selection.declared_assets,
+                RetainedAssets::Mixed(pin) => {
+                    let mut keys = pin.declared_assets;
+                    keys.push(pin.empty_asset);
+                    keys
+                }
+                RetainedAssets::CompletedEmpty(asset) => vec![asset],
+            }
+        };
+        let mut labels = Vec::with_capacity(keys.len());
+        for key in keys {
+            let slot = PreviewMaterialization::slot(&id.task, &id.revision, &key)
+                .map_err(|_| CommandError::Format)?;
+            labels.push((slot.coordinate, key));
+        }
+        out.push((id, labels));
+    }
+    Ok(out)
+}
+
 pub(super) fn catalog_dag_assets(tx: &Connection) -> Result<Option<Vec<String>>> {
     Ok(dag::Graph::read(tx)?.map(|graph| graph.producer.assets.clone()))
 }

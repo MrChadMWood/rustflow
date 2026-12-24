@@ -31,6 +31,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "web" / "app" / "tests"))
+from read_model import Export  # noqa: E402
+
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
 EXAMPLES = ROOT / "examples/tutorials"
 TUTORIALS = ROOT / "docs/tutorials"
@@ -327,7 +330,34 @@ def yaml_assets(work, env):
     ))
     require(summary["sources"] == 2, f"catalog: {summary}")
     require((work / "catalog/index.html").is_file(), "catalog index.html")
+    authored_catalog(Export(work / "catalog"))
     page.finish()
+
+
+def search(export, query):
+    """Titles of the search documents with a term starting with `query`."""
+    shards = export.data["derived"]["search"]["shards"]
+    return sorted(
+        doc["title"]
+        for shard in shards if query.startswith(shard["prefix"]) or shard["prefix"].startswith(query)
+        for doc in export.body(shard["ref"])["data"]
+        if any(term.startswith(query) for term in doc["terms"]))
+
+
+def authored_catalog(export):
+    """The catalog names the YAML keys and check, not their content IDs."""
+    assets = {asset["key"]: asset for asset in export.collection("assets")}
+    for key in ("sales:totals/by_region", "sales:totals/all", "sales:raw/daily"):
+        require(key in assets, f"catalog asset {key}: {sorted(map(str, assets))}")
+    checks = export.related(assets["sales:totals/by_region"], "check_results")
+    require(
+        [(c["check"], c["severity"], c["verdict"]) for c in checks] == [("has_regions", "error", "pass")],
+        f"check results: {checks}",
+    )
+    require(assets["sales:totals/by_region"]["checks"] == ["has_regions"], "asset checks")
+    found = search(export, "sales")
+    for key in assets:
+        require(key in found, f"search sales: {found}")
 
 
 def main():

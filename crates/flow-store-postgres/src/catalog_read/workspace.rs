@@ -225,6 +225,19 @@ fn read_workspace_at(
         source
             .add_bundle(&receipt, &bundle)
             .map_err(|_| Error::Invariant)?;
+        // Authored keys and check names of an ordinary asset task.
+        if let Some(contract) = crate::ordinary_assets::read(tx, &receipt.invocation)? {
+            source
+                .add_asset_contract(&receipt.invocation, &contract)
+                .map_err(|_| Error::Invariant)?;
+        }
+    }
+    // Authored keys of a standalone or graph materialization.
+    if let Some((producer, labels)) = preview_materialization::catalog_asset_labels(tx, deployment)?
+    {
+        source
+            .add_asset_keys(&producer, &labels)
+            .map_err(|_| Error::Invariant)?;
     }
     let invalid = |_| Error::Invariant;
     let mut edges = Vec::new();

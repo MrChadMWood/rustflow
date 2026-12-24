@@ -22,11 +22,11 @@ use flow_store::{
             valid_preview_asset_key,
         },
         preview_materialization::{
-            DependentScalarPlan, InstalledMaterializationGraphPlan, MaterializationGraphPlan,
-            PreviewCompletedEmptyEvidence, PreviewMaterialization, PreviewMaterializationDag,
-            PreviewMaterializationReport, PreviewMaterializationSelection,
-            PreviewMixedOutputRecords, PreviewSuppliedInput, RetainedMaterializationDag,
-            preview_outputs, report_materializations,
+            AssetLabels, DependentScalarPlan, InstalledMaterializationGraphPlan,
+            MaterializationGraphPlan, PreviewCompletedEmptyEvidence, PreviewMaterialization,
+            PreviewMaterializationDag, PreviewMaterializationReport,
+            PreviewMaterializationSelection, PreviewMixedOutputRecords, PreviewSuppliedInput,
+            RetainedMaterializationDag, preview_outputs, report_materializations,
         },
     },
 };
@@ -612,6 +612,35 @@ pub(super) fn catalog_dag_reports(
         .map(|asset| inspect(tx, deployment, &graph, asset, true))
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
+}
+
+/// The producer of this deployment's retained materialization and the
+/// authored key of each of its output coordinates, in the workspace
+/// catalog's read-only snapshot. `None` when the database keeps no
+/// materialization route for it, or one this passive read does not serve.
+pub(super) fn catalog_asset_labels(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+) -> Result<Option<(InvocationId, AssetLabels)>, Error> {
+    if deployment.namespace != NAMESPACE || !has_marker(tx)? {
+        return Ok(None);
+    }
+    let marked = tx.query_opt(
+        "SELECT 1 FROM flow_native_v1.preview_materialization_v1 WHERE singleton AND incarnation = $1",
+        &[&deployment.incarnation],
+    )?;
+    if marked.is_none() {
+        return Ok(None);
+    }
+    local_preview::require_preview_server(tx)?;
+    match read_graph(tx, deployment) {
+        Ok(graph) => Ok(Some((
+            graph.producer.invocation.id,
+            graph.plan.asset_labels(),
+        ))),
+        Err(Error::Rejected(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn canonical_selection(selection: &PreviewMaterializationSelection) -> Result<String, Error> {

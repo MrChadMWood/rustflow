@@ -7,10 +7,19 @@
 //! from the deployment incarnation and the native IDs, so replaying the
 //! same snapshot produces byte-identical events and a consumer deduplicates
 //! a replay by (runId, eventType, eventTime). Named DATA inputs and accepted
-//! output slots are the datasets. Every event is checked by the same
-//! standard parser that ingests OpenLineage before it is returned.
+//! output slots are the datasets.
+//!
+//! Every event is checked by the same standard parser that ingests
+//! OpenLineage before it is returned, under [`MAX_EVENT_BYTES`]. The only
+//! free text is the failure: by default a `FAIL` event's `errorMessage`
+//! carries the failure class alone; with [`Options::failure_messages`] it
+//! carries the worker's redacted message, cut to
+//! `MAX_FAILURE_MESSAGE_BYTES` with a ` [truncated]` marker. An event that
+//! still exceeds the bound is not returned: it is listed in
+//! [`Export::skipped`] and every other event is exported.
 use super::workspace::instant;
 use flow_model::identity;
+use flow_model::native_lifecycle::{bound_failure, failure_class};
 use flow_model::native_task::OutcomeStatus;
 use flow_model::observation::{Budget, event::parse_standard};
 use flow_store_api::read::Snapshot;
@@ -23,6 +32,31 @@ const SCHEMA: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/
 const PARENT: &str =
     "https://openlineage.io/spec/facets/1-1-0/ParentRunFacet.json#/$defs/ParentRunFacet";
 const ERROR: &str = "https://openlineage.io/spec/facets/1-0-1/ErrorMessageRunFacet.json#/$defs/ErrorMessageRunFacet";
+
+/// Largest compact event the export emits, in bytes. Sized for emitted
+/// events, not ingested ones: a task attempt with 64 DATA inputs and
+/// outputs under 128-byte run, task and slot names, plus a bounded failure
+/// message, stays under a quarter of it. An event above it is skipped with
+/// reason `EVENT_TOO_LARGE`.
+pub(crate) const MAX_EVENT_BYTES: usize = 64 * 1024;
+
+/// What the export publishes beyond the default.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Options {
+    /// Carry the worker's redacted failure message in `errorMessage`
+    /// instead of the failure class alone.
+    pub failure_messages: bool,
+}
+
+/// The exported events, and the events left out with the reason.
+#[derive(Debug, Default)]
+pub(crate) struct Export {
+    pub events: Vec<Value>,
+    /// `{run, task, attempt, eventType, eventTime, bytes, reason}` per
+    /// skipped event, in event order; `task` and `attempt` are `null` for
+    /// a RustFlow run's own events.
+    pub skipped: Vec<Value>,
+}
 
 /// A UUID-shaped run ID (version 8, RFC 9562 variant) from native IDs.
 fn run_id(parts: &[&str]) -> String {
@@ -49,16 +83,38 @@ fn time(ms: i64) -> Result<String, flow_model::Error> {
     instant(u64::try_from(ms).map_err(|_| UNAVAILABLE)?).map_err(|_| UNAVAILABLE)
 }
 
+/// [`events`] as the installed reader calls it: `(events, skipped)`.
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn export(
+    snapshot: &Snapshot,
+    run: Option<&str>,
+    failure_messages: bool,
+) -> Result<(Vec<Value>, Vec<Value>), flow_model::Error> {
+    let export = events(snapshot, run, Options { failure_messages })?;
+    Ok((export.events, export.skipped))
+}
+
+/// The `errorMessage` text of a failed attempt: the failure class, or with
+/// `messages` the bounded redacted text (`Class: message`).
+fn error_message(text: Option<&str>, messages: bool) -> String {
+    match text {
+        Some(text) if messages => bound_failure(text).into_owned(),
+        Some(text) => failure_class(text).to_owned(),
+        None => "failed".into(),
+    }
+}
+
 /// The run events of one native run (or of every run in the snapshot when
 /// `run` is `None`), ordered by event time and then by a stable key.
 pub(crate) fn events(
     snapshot: &Snapshot,
     run: Option<&str>,
-) -> Result<Vec<Value>, flow_model::Error> {
+    options: Options,
+) -> Result<Export, flow_model::Error> {
     let inc = snapshot.deployment.incarnation.as_str();
     let namespace = format!("rustflow:{}", snapshot.deployment.namespace);
     let datasets = format!("rustflow-output:{inc}");
-    let mut out: Vec<(i64, String, Value)> = Vec::new();
+    let mut out: Vec<Pending> = Vec::new();
     for r in snapshot
         .runs
         .iter()
@@ -98,6 +154,7 @@ pub(crate) fn events(
                 parent_job.clone(),
                 none(),
             )?,
+            [json!(r.run), Value::Null, Value::Null],
         ));
         if r.sealed && invocations.iter().all(|i| i.state.is_terminal()) {
             let ended = snapshot
@@ -132,6 +189,7 @@ pub(crate) fn events(
                     parent_job.clone(),
                     none(),
                 )?,
+                [json!(r.run), Value::Null, Value::Null],
             ));
         }
         for i in &invocations {
@@ -178,6 +236,7 @@ pub(crate) fn events(
                         job.clone(),
                         (inputs.clone(), Value::Null),
                     )?,
+                    [json!(r.run), json!(task), json!(a.id)],
                 ));
                 let Some(ended) = a.ended_at_ms else {
                     continue;
@@ -205,13 +264,13 @@ pub(crate) fn events(
                     }
                     (AttemptState::Failed, _) => {
                         // The worker's redacted failure text, else the class.
-                        let message = serde_json::from_slice::<
+                        let text = serde_json::from_slice::<
                             flow_model::native_lifecycle::AttemptReport,
                         >(&a.report)
                         .ok()
                         .and_then(|r| r.failure_message)
-                        .or_else(|| a.failure_class.clone())
-                        .unwrap_or_else(|| "failed".into());
+                        .or_else(|| a.failure_class.clone());
+                        let message = error_message(text.as_deref(), options.failure_messages);
                         (
                             "FAIL",
                             Some((
@@ -235,27 +294,45 @@ pub(crate) fn events(
                         job.clone(),
                         (inputs.clone(), outputs),
                     )?,
+                    [json!(r.run), json!(task), json!(a.id)],
                 ));
             }
         }
     }
     out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let profile = flow_model::profile::parse(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../profiles/candidates/builder-linux.json"
-        )),
-        true,
-    )
-    .map_err(|_| UNAVAILABLE)?;
-    out.into_iter()
-        .map(|(_, _, event)| {
-            let bytes = serde_json::to_vec(&event).map_err(|_| UNAVAILABLE)?;
-            let mut budget = Budget::new(&profile).map_err(|_| UNAVAILABLE)?;
-            parse_standard(&bytes, &mut budget)?;
-            Ok(event)
-        })
-        .collect()
+    let mut export = Export::default();
+    for (_, _, event, at) in out {
+        admit(&mut export, event, at, MAX_EVENT_BYTES)?;
+    }
+    Ok(export)
+}
+
+/// An event before ordering: (event time, stable key, event, [run, task,
+/// attempt]).
+type Pending = (i64, String, Value, [Value; 3]);
+
+/// Validate one emitted event within `limit` bytes: a larger one is
+/// reported as skipped with its identity and size, never truncated.
+fn admit(
+    export: &mut Export,
+    event: Value,
+    at: [Value; 3],
+    limit: usize,
+) -> Result<(), flow_model::Error> {
+    let bytes = serde_json::to_vec(&event).map_err(|_| UNAVAILABLE)?;
+    let mut budget = Budget::for_emitted(limit);
+    match parse_standard(&bytes, &mut budget) {
+        Ok(_) => export.events.push(event),
+        Err(flow_model::Error("RESOURCE_LIMIT")) => {
+            let [run, task, attempt] = at;
+            export.skipped.push(json!({
+                "run":run,"task":task,"attempt":attempt,"eventType":event["eventType"],
+                "eventTime":event["eventTime"],"bytes":bytes.len(),
+                "reason":"EVENT_TOO_LARGE"}));
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -269,5 +346,38 @@ mod tests {
         assert_ne!(id, run_id(&["inc", "other"]));
         assert_eq!(id.len(), 36);
         assert_eq!(&id[14..15], "8");
+    }
+
+    #[test]
+    fn an_oversized_event_is_skipped_with_a_diagnostic() {
+        let mut export = Export::default();
+        let at = || [json!("etl"), json!("wide"), json!(1)];
+        let event = json!({"eventType":"COMPLETE","eventTime":"2026-11-29T00:00:00.000Z",
+            "run":{"runId":run_id(&["inc", "wide"])},"job":{"namespace":"n","name":"etl.wide"},
+            "producer":PRODUCER,"schemaURL":SCHEMA,
+            "inputs":(0..100).map(|n| json!({"namespace":"n","name":format!("input-{n:040}")}))
+                .collect::<Vec<_>>()});
+        admit(&mut export, event.clone(), at(), MAX_EVENT_BYTES).unwrap();
+        admit(&mut export, event, at(), 1024).unwrap();
+        assert_eq!(export.events.len(), 1);
+        let skipped = &export.skipped[0];
+        assert_eq!(
+            (&skipped["task"], &skipped["eventType"], &skipped["reason"]),
+            (
+                &json!("wide"),
+                &json!("COMPLETE"),
+                &json!("EVENT_TOO_LARGE")
+            )
+        );
+        assert!(skipped["bytes"].as_u64().unwrap() > 1024);
+    }
+
+    #[test]
+    fn failure_messages_are_class_only_unless_opted_in() {
+        let long = format!("ValueError: {{'ssn': '123-45-6789'}} {}", "x".repeat(2000));
+        assert_eq!(error_message(Some(&long), false), "ValueError");
+        let opted = error_message(Some(&long), true);
+        assert!(opted.len() <= 1024 && opted.ends_with(" [truncated]"));
+        assert_eq!(error_message(None, true), "failed");
     }
 }

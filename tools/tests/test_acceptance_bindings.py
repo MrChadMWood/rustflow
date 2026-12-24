@@ -445,8 +445,6 @@ UNBOUND_LANES = {
         'verify ambiguous ordinary body loss across installed CLI processes',
     'installed/control_dag':
         'verify static plans and required-success control edges in an installed wheel',
-    'installed/tutorial_examples':
-        "run the tutorials' documented commands against an exact installed wheel",
     'installed/guide_examples':
         "run the guides' documented commands against an exact installed wheel",
     'installed/ordinary_artifact_input_materialization':

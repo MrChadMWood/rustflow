@@ -140,12 +140,14 @@ fn main() -> std::process::ExitCode {
     } else if kind.as_deref().is_some_and(|verb| {
         verb == "__catalog_export_workspace_sqlite" || verb == "__catalog_export_workspace_postgres"
     }) {
-        // Destination, up to eight sources, and one operand to detect overflow.
-        1 + 8 + 1
+        // `--failure-messages`, destination, up to eight sources, and one
+        // operand to detect overflow.
+        1 + 1 + 8 + 1
     } else if kind.as_deref().is_some_and(|verb| verb == "__engine_read") {
         // Subcommand, two operands, up to eight `--db PATH` sources, two
-        // options, and one operand to detect overflow.
-        1 + 2 + 16 + 4 + 1
+        // options with values, `--failure-messages`, and one operand to
+        // detect overflow.
+        1 + 2 + 16 + 4 + 1 + 1
     } else if kind.as_deref().is_some_and(|verb| verb == "mapped") {
         // inspect-window, profile, database, window/graph/incarnation/exact pins,
         // publication flag and pin, plus one operand to detect a trailing argument.
@@ -218,7 +220,7 @@ fn engine_read(args: &[std::ffi::OsString]) -> Result<serde_json::Value, flow_mo
         args,
         &runner::engine_read::Exporters {
             publish: catalog::publish_engine_workspace,
-            lineage: catalog::engine_lineage::events,
+            lineage: catalog::engine_lineage::export,
             max_rows: catalog::engine_source::MAX_ROWS,
         },
     )

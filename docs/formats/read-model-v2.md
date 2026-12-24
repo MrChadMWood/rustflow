@@ -210,12 +210,27 @@ read sources: 0.36 GB at 20,000 runs and 0.71 GB at 100,000 runs with
 The exporter writes `null` rather than inventing: run `job` and
 `partition_key`, task groups, owners, code, declared inputs and outputs,
 worker pools, labels and admission, attempt placement explanations, check
-severity, automation specs, enabled state and due times, and evaluation
-instants. Lifecycle instants, attempt errors and resources come from the
+severity where the route did not retain the declaration, automation specs,
+enabled state and due times, and evaluation instants. Lifecycle instants,
+attempt errors and resources come from the
 native lifecycle records when the store has them; the root's
 `lifecycle_instants`, `worker_identity` and `resources` coverage codes say
 whether it did. Backfills, schema observations, observed lineage, archives
 and placement are not exported yet and carry their own coverage codes.
+
+An attempt's `error` is `{class, message}`. `message` is `null` unless the
+export was asked for failure messages (`--failure-messages`): a message can
+quote row data, so by default only the class leaves the deployment. The
+root's `failure_messages` coverage code is `not_exported` or `redacted`
+(the stored redacted text, at most 1,024 bytes).
+
+An asset task declared with `record_assets=True` (or YAML assets run with
+`flow run` or `flow materialize`) retains its authored keys, check names and
+severities: its assets carry `key` (for example `sales:totals/by_region`),
+and each `check_result` names the authored `check` and its `severity`
+(`error` or `warn`); a failed `warn` check counts as `warned` in the asset
+status and does not make it `check_failed`. Where a route retained no
+declaration, `check` is the check's contract ID and `severity` is `null`.
 
 ## Versioning
 

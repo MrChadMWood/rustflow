@@ -96,6 +96,18 @@ def _add_backend(parser, *, db_help, required=True,
     return backend
 
 
+def _add_failure_messages(parser):
+    parser.add_argument(
+        "--failure-messages", action="store_true",
+        help="also publish each failed attempt's redacted failure message "
+        "(by default only its failure class)",
+    )
+
+
+def _failure_messages(options):
+    return ["--failure-messages"] if options.failure_messages else []
+
+
 def _add_artifact_root(parser):
     parser.add_argument(
         "--artifact-root",
@@ -358,6 +370,7 @@ def build_parser():
     )
     export_workspace.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
+    _add_failure_messages(export_workspace)
     export_workspace_postgres = catalog_commands.add_parser(
         "export-workspace-postgres",
         help="publish every run of up to eight PostgreSQL deployments (execution-engine or "
@@ -368,6 +381,7 @@ def build_parser():
     export_workspace_postgres.add_argument(
         "profiles", metavar="PROFILE", nargs="+", help="owner-private reader profile of one deployment"
     )
+    _add_failure_messages(export_workspace_postgres)
     export_engine = catalog_commands.add_parser(
         "export-engine",
         help="publish every run of up to eight execution-engine deployments as one catalog",
@@ -382,6 +396,7 @@ def build_parser():
         "--postgres", action="store_true",
         help="the execution-engine deployment of RUSTFLOW_POSTGRES_DSN",
     )
+    _add_failure_messages(export_engine)
     openlineage_engine = catalog_commands.add_parser(
         "openlineage-engine",
         help="write execution-engine runs as replayable OpenLineage run events",
@@ -389,6 +404,7 @@ def build_parser():
     )
     _add_backend(openlineage_engine, db_help="existing execution-engine SQLite database")
     openlineage_engine.add_argument("--run-id", metavar="RUN", help="one execution-engine run")
+    _add_failure_messages(openlineage_engine)
     check_sqlite = catalog_commands.add_parser(
         "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
     )
@@ -1819,7 +1835,8 @@ def main(argv=None):
             if len(options.dbs) > 8:
                 export_workspace.error("select at most eight native SQLite databases")
             request = [
-                "__catalog_export_workspace_sqlite", os.path.abspath(options.directory),
+                "__catalog_export_workspace_sqlite", *_failure_messages(options),
+                os.path.abspath(options.directory),
                 *(os.path.abspath(db) for db in options.dbs),
             ], None
         elif options.command == "catalog" and options.operation == "export-engine":
@@ -1831,11 +1848,13 @@ def main(argv=None):
             )
             request = [
                 "__engine_read", "export-workspace", os.path.abspath(options.directory), *sources,
+                *_failure_messages(options),
             ], None
         elif options.command == "catalog" and options.operation == "openlineage-engine":
             request = [
                 "__engine_read", "openlineage",
                 *(["--run", options.run_id] if options.run_id is not None else []),
+                *_failure_messages(options),
                 *local._backend_args(
                     os.path.abspath(options.db) if options.db else None, options.postgres,
                 ),
@@ -1844,7 +1863,8 @@ def main(argv=None):
             if len(options.profiles) > 8:
                 export_workspace_postgres.error("select at most eight PostgreSQL reader profiles")
             request = [
-                "__catalog_export_workspace_postgres", os.path.abspath(options.directory),
+                "__catalog_export_workspace_postgres", *_failure_messages(options),
+                os.path.abspath(options.directory),
                 *(os.path.abspath(profile) for profile in options.profiles),
             ], None
         elif options.command == "catalog" and options.operation == "check-sqlite":

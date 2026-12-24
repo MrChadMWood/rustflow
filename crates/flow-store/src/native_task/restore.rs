@@ -312,6 +312,10 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
     if matches!(schema, NativeSchema::Configured) && super::keyed_children::present(conn)? {
         fresh.execute_batch(super::keyed_children::SCHEMA)?;
     }
+    // The standalone single-output key, installed by its first submission.
+    if super::preview_materialization::has_key_table(conn)? {
+        fresh.execute_batch(super::preview_materialization::KEY_SCHEMA)?;
+    }
     let mut reference = fresh.prepare(CATALOG)?;
     let mut stored = conn.prepare(CATALOG)?;
     let mut expected = reference.query([])?;

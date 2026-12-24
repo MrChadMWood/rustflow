@@ -111,3 +111,54 @@ fn workspace_catalog_labels_the_dependent_chain_and_binds_its_data_hops() {
         .unwrap();
     assert!(reader.read_workspace_catalog_source().is_err());
 }
+
+#[test]
+fn workspace_catalog_keeps_the_authored_key_of_a_single_output() {
+    let scratch = Scratch::new("preview-materialization-workspace-key");
+    let path = scratch.path().join("native");
+    let cas = storage(&scratch);
+    let plan = plan();
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    store.submit_preview_materialization(&plan).unwrap();
+    // The key is immutable and the extended schema still restores.
+    assert!(
+        store
+            .conn
+            .execute("UPDATE preview_materialization_key SET asset = 'x:y'", [])
+            .is_err()
+    );
+    assert!(
+        store
+            .conn
+            .execute("DELETE FROM preview_materialization_key", [])
+            .is_err()
+    );
+    super::super::super::restore::validate_schema(&store.conn).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let admission = store
+        .claim(&plan.invocation.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let reference = cas
+        .install(b"rows".as_slice(), MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let bundle = plan.bundle(reference).unwrap();
+    let completion = Completion {
+        fence: admission.fence,
+        commit: "single-receipt".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store
+        .complete_local_materializations(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let source = SqliteTaskStore::open_read_only(&path)
+        .unwrap()
+        .read_workspace_catalog_source()
+        .unwrap();
+    let [row] = source.partitions.as_slice() else {
+        panic!("one accepted materialization: {:?}", source.partitions)
+    };
+    assert_eq!(row.asset.as_deref(), Some(ASSET));
+    assert_eq!(row.commit, "single-receipt");
+}
