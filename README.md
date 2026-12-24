@@ -10,10 +10,9 @@ cloud scheduler that starts a serverless or batch job. RustFlow starts inside
 that compute, reads the workflow's state from its database, runs the tasks that
 are due or unfinished, and exits when the work is done.
 
-Nothing stays running between runs, and a run needs no knowledge of what the
-last one left. If a run ends early because the job reached its time limit, the
-machine was reclaimed or a task failed, the next run continues from the
-accepted results instead of repeating them.
+Nothing stays running between runs. If a run ends early because the job
+reached its time limit, the machine was reclaimed or a task failed, `flow
+resume` continues it from the accepted results instead of repeating them.
 
 - **Write plain Python functions.** Declare which task supplies a function
   argument. Your code returns values; RustFlow handles the handoff.
