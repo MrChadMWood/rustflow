@@ -91,7 +91,14 @@ def kill_at_seal(gdb, python, engine, symbols, directory, env, *, cut):
     args = json.loads(subprocess.check_output(
         [python, "-I", "-B", "-c", REQUEST], cwd=directory, env=env, timeout=15,
     ))
-    script = statement_breakpoint(SEAL_INSERT)
+    # The separate debug objfile GDB loaded for the engine (by build ID).
+    script = """python
+for objfile in gdb.objfiles():
+    if objfile.owner is not None:
+        print("rustflow debug objfile", objfile.owner.filename, objfile.filename)
+end
+"""
+    script += statement_breakpoint(SEAL_INSERT)
     script += f"run {shlex.join(args)} < {shlex.quote(str(frame))}\n"
     script += STEP
     if cut == "after-commit":
@@ -115,7 +122,9 @@ printf "rustflow inferior exited by SIGKILL\\n"
                           "-ex", "set confirm off", "-x", debugger, engine],
         directory, {**env, "LC_ALL": "C"},
     )
-    assert f"Reading symbols from {debug}..." in trace, trace
+    loaded = [line.split()[3:] for line in trace.splitlines() if line.startswith("rustflow debug objfile ")]
+    assert [[Path(name).resolve() for name in pair] for pair in loaded] == [
+        [Path(engine).resolve(), Path(debug).resolve()]], trace
     assert trace.count(f"{MARKER} {cut}") == 1, trace
     assert "terminated with signal SIGKILL" in trace, trace
     assert trace.count("rustflow inferior exited by SIGKILL") == 1, trace
