@@ -2705,11 +2705,28 @@ fn extended_retry_spends_pinned_budget_with_backoff() {
             .map(|row| (row.get(0), row.get(1), row.get(2)))
             .collect()
     };
-    let mut fences = Vec::new();
-    for (ordinal, delay) in [(1, 40), (2, 80)] {
-        let fence = call(store.claim(&exhaust.id, &worker, 60_000))
+    let database_now = |admin: &mut Client| -> i64 {
+        admin
+            .query_one(
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                &[],
+            )
             .unwrap()
-            .fence;
+            .get(0)
+    };
+    let mut fences = Vec::new();
+    // A claim that the host's load delayed past eligibility is the next
+    // attempt, not an early one; it is carried to the next round.
+    let mut pending = None;
+    for (ordinal, delay) in [(1, 40), (2, 80)] {
+        let fence = match pending.take() {
+            Some(fence) => fence,
+            None => {
+                call(store.claim(&exhaust.id, &worker, 60_000))
+                    .unwrap()
+                    .fence
+            }
+        };
         assert_eq!(fence.epoch, ordinal);
         assert!(call(store.record_preview_retry(&fence)));
         let eligible = match state(&call(store.local_preview_snapshot()), "exhaust") {
@@ -2717,21 +2734,29 @@ fn extended_retry_spends_pinned_budget_with_backoff() {
             _ => panic!("expected a waiting retry"),
         };
         // Early discovery and claim cannot spend the delay.
-        assert!(call(store.claim(&exhaust.id, &worker, 60_000)).is_none());
-        assert_eq!(audit(&mut admin, "exhaust").last().unwrap().2, delay);
-        let now: i64 = admin
-            .query_one(
-                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
-                &[],
-            )
-            .unwrap()
-            .get(0);
-        thread::sleep(Duration::from_millis((eligible - now + 5).max(0) as u64));
+        let early = call(store.claim(&exhaust.id, &worker, 60_000));
+        let after = database_now(&mut admin);
+        if after < eligible {
+            assert!(early.is_none());
+        }
+        assert_eq!(audit(&mut admin, "exhaust")[ordinal as usize - 1].2, delay);
+        match early {
+            Some(claimed) => pending = Some(claimed.fence),
+            None => {
+                let now = database_now(&mut admin);
+                thread::sleep(Duration::from_millis((eligible - now + 5).max(0) as u64));
+            }
+        }
         fences.push(fence);
     }
-    let last = call(store.claim(&exhaust.id, &worker, 60_000))
-        .unwrap()
-        .fence;
+    let last = match pending.take() {
+        Some(fence) => fence,
+        None => {
+            call(store.claim(&exhaust.id, &worker, 60_000))
+                .unwrap()
+                .fence
+        }
+    };
     assert_eq!(last.epoch, 3);
     // The budget is spent: the classified failure is terminal.
     assert!(!call(store.record_preview_retry(&last)));

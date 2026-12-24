@@ -445,8 +445,8 @@ that is enabled:
   regardless of the gate's `--pg-image`. It checks two deliberate execution
   stops and exact continuation; timings are diagnostic only.
 
-Put `--tmp-dir` on a local filesystem mounted with exec (see the
-[storage capabilities](../runbooks/storage.md#storage-capabilities)). Run
+Put `--tmp-dir` on a local filesystem mounted with exec; network, FUSE and
+FAT-family filesystems are refused. Run
 `--list --installed-supplements` to include these checks in the inventory.
 The option reuses the gate's wheels and checks both wheel and source-archive
 hashes against each lane's `SHA256SUMS` before and after its checks, including
