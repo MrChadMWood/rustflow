@@ -139,7 +139,9 @@ flow catalog export-workspace "$PWD/catalog" sales.sqlite snapshot.sqlite
 
 The command prints a summary with `"sources":2`. The `catalog` directory now
 holds a web app and the exported runs, tasks, assets, materializations and
-check results. Serve it on your own machine and open `http://127.0.0.1:8000/`:
+check results. Assets appear under their YAML keys (`sales:totals/by_region`,
+`sales:raw/daily`) and the check as `has_regions` with severity `error`, so
+searching for `sales` finds them. Serve it on your own machine and open `http://127.0.0.1:8000/`:
 
 ```sh
 python -m http.server --bind 127.0.0.1 --directory catalog 8000

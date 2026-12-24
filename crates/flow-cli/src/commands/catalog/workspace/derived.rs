@@ -74,7 +74,11 @@ pub(super) fn asset_status(facts: &AssetFacts) -> Value {
             latest.insert(check, c);
         }
     }
-    let failed_check = latest.values().find(|c| c["outcome"] == "failed");
+    // A failed `warn` check is reported as warned; it does not fail health.
+    let warned = |c: &&&Value| c["outcome"] == "failed" && c["severity"] == "warn";
+    let failed_check = latest
+        .values()
+        .find(|c| c["outcome"] == "failed" && !warned(c));
     let (health, reason) = if let Some((_, hold)) = open_hold {
         (
             "held",
@@ -114,7 +118,8 @@ pub(super) fn asset_status(facts: &AssetFacts) -> Value {
         .filter_map(|p| p["key"].as_str())
         .max();
     let passed = latest.values().filter(|c| c["outcome"] == "passed").count();
-    let failed = latest.values().filter(|c| c["outcome"] == "failed").count();
+    let warned = latest.values().filter(warned).count();
+    let failed = latest.values().filter(|c| c["outcome"] == "failed").count() - warned;
     json!({"asset":asset_ref(data["id"].as_str().unwrap_or_default()),"health":health,
         "reason":reason,"kind":data["kind"],"group":null,"owners":null,"tags":null,
         "description":null,"partitioned":partitioned,"producer":data["producer"],
@@ -123,7 +128,7 @@ pub(super) fn asset_status(facts: &AssetFacts) -> Value {
             .map(|p| json!({"key":p["key"],"state":p["state"]})).collect::<Vec<_>>(),
         "partition_counts":if partitioned == Some(true) {json!(counts)} else {Value::Null},
         "checks":if data["checks"].as_array().is_some_and(|c| !c.is_empty()) {
-            json!({"passed":passed,"failed":failed,"warned":0,"total":latest.len()})
+            json!({"passed":passed,"failed":failed,"warned":warned,"total":latest.len()})
         } else { Value::Null }})
 }
 
@@ -601,4 +606,44 @@ pub(super) fn project(
         json!({"id_index":id_index,"search":search,"facets":facets,"lineage":lineage,
         "rollups":rollups}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_warn_check_is_warned_not_check_failed() {
+        let check = |name: &str, outcome: &str, severity: Value| {
+            json!({"type":"check_result","id":format!("check_result:{name}"),"check":name,
+                "outcome":outcome,"severity":severity,"evaluated_at":"2026-12-01T00:00:00Z"})
+        };
+        let facts = |checks| AssetFacts {
+            data: json!({"id":"sales:daily","kind":"asset","checks":["fresh","rows"],
+                "partitioning":null,"producer":null}),
+            partitions: Vec::new(),
+            checks,
+            holds: Vec::new(),
+            materializations: 1,
+        };
+        let warned = asset_status(&facts(vec![
+            check("fresh", "failed", json!("warn")),
+            check("rows", "passed", json!("error")),
+        ]));
+        assert_eq!(warned["health"], "healthy");
+        assert_eq!(
+            warned["checks"],
+            json!({"passed":1,"failed":0,"warned":1,"total":2})
+        );
+        let failed = asset_status(&facts(vec![
+            check("fresh", "failed", json!("warn")),
+            check("rows", "failed", Value::Null),
+        ]));
+        assert_eq!(failed["health"], "check_failed");
+        assert_eq!(failed["reason"]["summary"], "rows");
+        assert_eq!(
+            failed["checks"],
+            json!({"passed":0,"failed":1,"warned":1,"total":2})
+        );
+    }
 }

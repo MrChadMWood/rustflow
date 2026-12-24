@@ -140,14 +140,17 @@ options:
 Publish every run of up to eight execution-engine or old-route SQLite databases as one catalog.
 
 ```text
-usage: flow catalog export-workspace [-h] DIRECTORY DB [DB ...]
+usage: flow catalog export-workspace [-h] [--failure-messages]
+                                     DIRECTORY DB [DB ...]
 
 positional arguments:
-  DIRECTORY   dedicated static directory
-  DB          owner-private native SQLite database
+  DIRECTORY           dedicated static directory
+  DB                  owner-private native SQLite database
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help          show this help message and exit
+  --failure-messages  also publish each failed attempt's redacted failure
+                      message (by default only its failure class)
 ```
 
 ## flow catalog export-workspace-postgres
@@ -155,15 +158,17 @@ options:
 Publish every run of up to eight PostgreSQL deployments (execution-engine or old-route, one reader profile each) as one catalog.
 
 ```text
-usage: flow catalog export-workspace-postgres [-h]
+usage: flow catalog export-workspace-postgres [-h] [--failure-messages]
                                               DIRECTORY PROFILE [PROFILE ...]
 
 positional arguments:
-  DIRECTORY   dedicated static directory
-  PROFILE     owner-private reader profile of one deployment
+  DIRECTORY           dedicated static directory
+  PROFILE             owner-private reader profile of one deployment
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help          show this help message and exit
+  --failure-messages  also publish each failed attempt's redacted failure
+                      message (by default only its failure class)
 ```
 
 ## flow catalog export-engine
@@ -171,15 +176,19 @@ options:
 Publish every run of up to eight execution-engine deployments as one catalog.
 
 ```text
-usage: flow catalog export-engine [-h] (--db PATH | --postgres) DIRECTORY
+usage: flow catalog export-engine [-h] (--db PATH | --postgres)
+                                  [--failure-messages]
+                                  DIRECTORY
 
 positional arguments:
-  DIRECTORY   dedicated static directory
+  DIRECTORY           dedicated static directory
 
 options:
-  -h, --help  show this help message and exit
-  --db PATH   execution-engine SQLite database (repeatable)
-  --postgres  the execution-engine deployment of RUSTFLOW_POSTGRES_DSN
+  -h, --help          show this help message and exit
+  --db PATH           execution-engine SQLite database (repeatable)
+  --postgres          the execution-engine deployment of RUSTFLOW_POSTGRES_DSN
+  --failure-messages  also publish each failed attempt's redacted failure
+                      message (by default only its failure class)
 ```
 
 ## flow catalog openlineage-engine
@@ -188,13 +197,15 @@ Write execution-engine runs as replayable OpenLineage run events.
 
 ```text
 usage: flow catalog openlineage-engine [-h] (--db PATH | --postgres)
-                                       [--run-id RUN]
+                                       [--run-id RUN] [--failure-messages]
 
 options:
-  -h, --help    show this help message and exit
-  --db PATH     existing execution-engine SQLite database
-  --postgres    PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --run-id RUN  one execution-engine run
+  -h, --help          show this help message and exit
+  --db PATH           existing execution-engine SQLite database
+  --postgres          PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --run-id RUN        one execution-engine run
+  --failure-messages  also publish each failed attempt's redacted failure
+                      message (by default only its failure class)
 ```
 
 ## flow catalog check-sqlite

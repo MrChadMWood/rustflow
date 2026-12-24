@@ -561,6 +561,8 @@ _JOURNEY_GROUPS = (
                     "ordinary_failure_reexecution",
                     # The tutorials' documented commands on their examples/ files.
                     "tutorial_examples",
+                    # Engine lineage and catalog exports of ordinary runs.
+                    "engine_lineage_export",
                     # The guides' documented commands on their examples/ files.
                     "guide_examples",
                 ),

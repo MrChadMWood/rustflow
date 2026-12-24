@@ -160,10 +160,14 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return invocation_detail::execute(keys);
     }
     #[cfg(target_os = "linux")]
-    if let [verb, destination, dbs @ ..] = args
+    if let [verb, rest @ ..] = args
         && verb == "export-workspace-sqlite"
     {
-        return workspace::export(Path::new(destination), dbs, false);
+        let (failure_messages, rest) = failure_messages(rest);
+        let [destination, dbs @ ..] = rest else {
+            return Err(Error("INVALID_ARGUMENTS"));
+        };
+        return workspace::export(Path::new(destination), dbs, false, failure_messages);
     }
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -335,8 +339,19 @@ fn refuse_engine_source(db: &Path) -> Result<(), Error> {
 pub(crate) fn publish_workspace_postgres(
     destination: &Path,
     sources: Vec<flow_store::native_task::CatalogWorkspaceSource>,
+    failure_messages: bool,
 ) -> Result<Value, Error> {
-    workspace::publish(destination, sources)
+    workspace::publish(destination, sources, failure_messages)
+}
+
+/// A leading `--failure-messages` of a workspace export: publish each
+/// failed attempt's redacted message beside its class (by default only the
+/// class is published).
+pub(crate) fn failure_messages(args: &[OsString]) -> (bool, &[OsString]) {
+    match args {
+        [flag, rest @ ..] if flag == "--failure-messages" => (true, rest),
+        _ => (false, args),
+    }
 }
 
 /// Installed entry point: one workspace catalog from execution-engine (v2)
@@ -346,12 +361,13 @@ pub(crate) fn publish_workspace_postgres(
 pub(crate) fn publish_engine_workspace(
     destination: &Path,
     snapshots: &[(flow_store_api::read::Snapshot, &'static str)],
+    failure_messages: bool,
 ) -> Result<Value, Error> {
     let sources = snapshots
         .iter()
         .map(|(snapshot, backend)| engine_source::source(snapshot, backend))
         .collect::<Result<Vec<_>, _>>()?;
-    workspace::publish(destination, sources)
+    workspace::publish(destination, sources, failure_messages)
 }
 
 /// Installed entry point: one multi-run workspace catalog from owner-private
@@ -359,10 +375,11 @@ pub(crate) fn publish_engine_workspace(
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn export_workspace_installed(args: &[OsString]) -> Result<Value, Error> {
+    let (failure_messages, args) = failure_messages(args);
     let [destination, dbs @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    workspace::export(Path::new(destination), dbs, true)
+    workspace::export(Path::new(destination), dbs, true, failure_messages)
 }
 
 fn export_sqlite(

@@ -172,6 +172,10 @@ fn an_engine_run_on_the_v2_store_projects_into_the_read_model() {
     let source = engine_source(&db);
     let incarnation = source.deployment.incarnation.clone();
     let projection = project("g1", vec![source]).unwrap();
+    assert_eq!(
+        projection.root["data"]["coverage"]["failure_messages"],
+        "not_exported"
+    );
     let status: BTreeMap<(String, String), String> = members(&projection, "invocations")
         .iter()
         .map(|i| {
@@ -233,6 +237,20 @@ fn an_engine_run_on_the_v2_store_projects_into_the_read_model() {
         .unwrap();
     assert_eq!(report["status"], "failed");
     assert_eq!(report["ended_as"], "accepted");
+    // The class only, unless the export opts in to redacted messages.
+    assert_eq!(
+        report["error"],
+        json!({"class":"ValueError","message":null})
+    );
+    let opted = project_with("g2", vec![engine_source(&db)], true).unwrap();
+    assert_eq!(
+        opted.root["data"]["coverage"]["failure_messages"],
+        "redacted"
+    );
+    let report = members(&opted, "attempts")
+        .into_iter()
+        .find(|a| a["invocation"]["task"] == "report")
+        .unwrap();
     assert_eq!(
         report["error"],
         json!({"class":"ValueError","message":"bad rows"})
@@ -266,7 +284,7 @@ fn an_engine_run_on_the_v2_store_projects_into_the_read_model() {
     // Published to a directory as the installed export does.
     let out = dir.0.join("export");
     fs::create_dir(&out).unwrap();
-    let reply = publish(&out, vec![engine_source(&db)]).unwrap();
+    let reply = publish(&out, vec![engine_source(&db)], false).unwrap();
     assert!(out.join("catalog-v1.json").is_file(), "{reply}");
 }
 
@@ -338,7 +356,7 @@ fn engine_workspace_fixture() {
     let dir = scratch("engine-fixture");
     let db = dir.0.join("engine.db");
     engine_run(&db);
-    publish(&output, vec![engine_source(&db)]).unwrap();
+    publish(&output, vec![engine_source(&db)], false).unwrap();
 }
 
 #[test]
@@ -354,11 +372,16 @@ fn an_engine_run_replays_as_identical_standard_openlineage_events() {
         .unwrap()
         .unwrap()
     };
+    use crate::commands::catalog::engine_lineage::{Options, events as lineage};
     let snapshot = read();
-    let events = crate::commands::catalog::engine_lineage::events(&snapshot, Some("etl")).unwrap();
+    let export = lineage(&snapshot, Some("etl"), Options::default()).unwrap();
+    assert!(export.skipped.is_empty());
+    let events = export.events;
     // Replaying the same store state gives the same bytes.
     assert_eq!(
-        crate::commands::catalog::engine_lineage::events(&read(), Some("etl")).unwrap(),
+        lineage(&read(), Some("etl"), Options::default())
+            .unwrap()
+            .events,
         events
     );
     let summary: Vec<(String, String)> = events
@@ -386,6 +409,24 @@ fn an_engine_run_replays_as_identical_standard_openlineage_events() {
     assert_eq!(count("etl.audit", "COMPLETE"), 1);
     assert_eq!(count("etl.report", "FAIL"), 1);
     let failed = events
+        .iter()
+        .find(|e| e["job"]["name"] == "etl.report" && e["eventType"] == "FAIL")
+        .unwrap();
+    // By default only the failure class leaves the deployment.
+    assert_eq!(
+        failed["run"]["facets"]["errorMessage"]["message"],
+        "ValueError"
+    );
+    let opted = lineage(
+        &snapshot,
+        Some("etl"),
+        Options {
+            failure_messages: true,
+        },
+    )
+    .unwrap()
+    .events;
+    let failed = opted
         .iter()
         .find(|e| e["job"]["name"] == "etl.report" && e["eventType"] == "FAIL")
         .unwrap();

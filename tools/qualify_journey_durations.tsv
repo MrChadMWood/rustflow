@@ -676,3 +676,4 @@ tools-tests/test_authoring_exit.py	0.000
 tools-tests/test_dx008_candidate_envelope.py	0.000
 ordinary_scheduled_reentry	7.941
 postgres-ordinary_scheduled_reentry	9.026
+engine_lineage_export	3.893

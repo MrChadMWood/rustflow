@@ -9,7 +9,9 @@
 //! settlement. Native table states are normalized here once per backend;
 //! the public lifecycle mapping belongs to the read-model projector.
 use super::*;
-use flow_model::result_bundle::{Coverage, NativeMaterialization, ProposedOutcome};
+use flow_model::result_bundle::{
+    AssetOutputContract, CheckSeverity, Coverage, NativeMaterialization, ProposedOutcome,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -240,6 +242,13 @@ pub struct CatalogWorkspaceCheck {
     pub materialization: String,
     /// `pass`, `fail`, `error` or `not_run`.
     pub verdict: &'static str,
+    /// The authored check name and severity, when the route retained the
+    /// declaration (an ordinary asset task). Absent from the evidence cut
+    /// when unknown, so a route without them keeps its cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<CheckSeverity>,
 }
 
 /// One retained edge between two accepted receipts of the same run.
@@ -561,6 +570,68 @@ impl CatalogWorkspaceSource {
         Ok(())
     }
 
+    /// Label the accepted outputs and checks of one ordinary asset task with
+    /// its retained declaration: each output's authored key (by its declared
+    /// coordinate) and each check's name and severity (by its contract on
+    /// that output). A label that contradicts one already known refuses;
+    /// an output or check the declaration does not name keeps its identity.
+    pub fn add_asset_contract(
+        &mut self,
+        producer: &InvocationId,
+        contract: &AssetOutputContract,
+    ) -> std::result::Result<(), flow_model::Error> {
+        let keys: Vec<_> = self
+            .partitions
+            .iter()
+            .filter(|r| &r.producer == producer)
+            .filter_map(|r| Some((r.coordinate.clone(), contract.key_of(&r.coordinate)?.into())))
+            .collect();
+        self.add_asset_keys(producer, &keys)?;
+        for check in self.checks.iter_mut().filter(|c| &c.evaluator == producer) {
+            let Some(coordinate) = self
+                .partitions
+                .iter()
+                .find(|r| r.materialization == check.materialization)
+                .map(|r| &r.coordinate)
+            else {
+                continue;
+            };
+            if let Some(declared) = contract
+                .checks()
+                .iter()
+                .find(|d| d.contract == check.contract && &d.coordinate == coordinate)
+            {
+                check.name = Some(declared.name.clone());
+                check.severity = Some(declared.severity);
+            }
+        }
+        Ok(())
+    }
+
+    /// Label the accepted outputs of one producer with the authored keys it
+    /// retained, as `(coordinate, key)`. A key that contradicts one already
+    /// known refuses; an output it does not name keeps its identity.
+    pub fn add_asset_keys(
+        &mut self,
+        producer: &InvocationId,
+        keys: &[(String, String)],
+    ) -> std::result::Result<(), flow_model::Error> {
+        for row in self
+            .partitions
+            .iter_mut()
+            .filter(|r| &r.producer == producer)
+        {
+            let Some((_, key)) = keys.iter().find(|(c, _)| *c == row.coordinate) else {
+                continue;
+            };
+            if row.asset.as_deref().is_some_and(|known| known != key) {
+                return Err(flow_model::Error("CATALOG_SELECTION_UNAVAILABLE"));
+            }
+            row.asset = Some(key.clone());
+        }
+        Ok(())
+    }
+
     /// Project accepted outputs and check proposals of one accepted bundle.
     pub fn add_bundle(
         &mut self,
@@ -631,6 +702,8 @@ impl CatalogWorkspaceSource {
                         Verdict::Error => "error",
                         Verdict::NotRun => "not_run",
                     },
+                    name: None,
+                    severity: None,
                 });
             }
         }
@@ -894,6 +967,18 @@ impl SqliteTaskStore {
             };
             source
                 .add_bundle(&receipt, &bundle)
+                .map_err(|_| CommandError::Format)?;
+            // Authored keys and check names of an ordinary asset task.
+            if let Some(contract) = ordinary_assets::read(tx, &receipt.invocation)? {
+                source
+                    .add_asset_contract(&receipt.invocation, &contract)
+                    .map_err(|_| CommandError::Format)?;
+            }
+        }
+        // Authored keys of a standalone materialization.
+        for (producer, keys) in preview_materialization::catalog_standalone_keys(tx)? {
+            source
+                .add_asset_keys(&producer, &keys)
                 .map_err(|_| CommandError::Format)?;
         }
         let mut edges = Vec::new();

@@ -355,6 +355,7 @@ impl WorkspaceProfile {
 /// (execution-engine or old-route), each read by its SELECT-only Unix-socket
 /// login in one snapshot, sealed as one workspace catalog generation.
 pub(crate) fn export_workspace(args: &[OsString]) -> Result<serde_json::Value, Error> {
+    let (failure_messages, args) = super::catalog::failure_messages(args);
     let [destination, profiles @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
@@ -365,7 +366,7 @@ pub(crate) fn export_workspace(args: &[OsString]) -> Result<serde_json::Value, E
         .iter()
         .map(|profile| WorkspaceProfile::read(Path::new(profile)))
         .collect::<Result<Vec<_>, _>>()?;
-    super::catalog::publish_workspace_postgres(Path::new(destination), sources)
+    super::catalog::publish_workspace_postgres(Path::new(destination), sources, failure_messages)
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {

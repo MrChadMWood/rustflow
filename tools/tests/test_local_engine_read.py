@@ -35,6 +35,26 @@ class EngineReadRequests(unittest.TestCase):
             ["__engine_read", "export-workspace", os.path.abspath("out"), "--postgres"],
         )
 
+    def test_failure_messages_are_an_explicit_opt_in(self):
+        self.assertEqual(
+            self.native_args(["catalog", "export-engine", "out", "--postgres", "--failure-messages"]),
+            ["__engine_read", "export-workspace", os.path.abspath("out"), "--postgres",
+             "--failure-messages"],
+        )
+        self.assertEqual(
+            self.native_args(["catalog", "openlineage-engine", "--db", "e.db", "--failure-messages"]),
+            ["__engine_read", "openlineage", "--failure-messages", "--db", os.path.abspath("e.db")],
+        )
+        self.assertEqual(
+            self.native_args(["catalog", "export-workspace", "out", "a.db", "--failure-messages"]),
+            ["__catalog_export_workspace_sqlite", "--failure-messages", os.path.abspath("out"),
+             os.path.abspath("a.db")],
+        )
+        self.assertEqual(
+            self.native_args(["catalog", "export-workspace-postgres", "out", "p.json"]),
+            ["__catalog_export_workspace_postgres", os.path.abspath("out"), os.path.abspath("p.json")],
+        )
+
     def test_history_openlineage_and_inspect(self):
         self.assertEqual(
             self.native_args(["history", "export-engine", "arch", "--db", "e.db", "--limit", "4"]),

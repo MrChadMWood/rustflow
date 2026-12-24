@@ -245,6 +245,8 @@ fn sources() -> Vec<CatalogWorkspaceSource> {
         contract: "contract:sha256:positive".into(),
         materialization: chain.partitions[0].materialization.clone(),
         verdict: "fail",
+        name: None,
+        severity: None,
     }];
     chain.edges = vec![
         edge("local-materialization-v1", "prepare", "record", "raw"),
@@ -1143,6 +1145,7 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
             Files::staged(&generation, stage),
             None,
             None,
+            false,
         )
     };
     assert!(refused.is_err());
@@ -1204,7 +1207,7 @@ fn workspace_schema_fixture() {
         .collect();
     let mut all = sources();
     all.push(source("cccc", wide));
-    publish(&output, all).unwrap();
+    publish(&output, all, false).unwrap();
 }
 
 /// Beta-scale measurement (design §10): `$SCALE_RUNS` runs of ten
@@ -1270,7 +1273,7 @@ fn workspace_scale_measurement() {
             .unwrap_or(0)
     };
     let sources_kib = status("VmRSS:");
-    let reply = publish(&output, vec![s]).unwrap();
+    let reply = publish(&output, vec![s], false).unwrap();
     let peak_kib = status("VmHWM:");
     eprintln!(
         "SCALE runs={runs} build_source={built:?} publish={:?} files={} bytes={} bodies={} uncompressed_bytes={} source_rss_kib={sources_kib} peak_rss_kib={peak_kib} publish_rss_above_sources_kib={}",

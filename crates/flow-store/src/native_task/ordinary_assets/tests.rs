@@ -399,6 +399,25 @@ fn asset_tasks_record_required_subset_and_checks_beside_object_passing() {
         .unwrap();
     assert_eq!(reserved, 4);
     assert!(!store.local_preview_has_work().unwrap());
+
+    // The workspace catalog carries each authored key, check name and
+    // severity, not only their content identities.
+    let source = SqliteTaskStore::open_read_only(&scratch.path().join("tasks.db"))
+        .unwrap()
+        .read_workspace_catalog_source()
+        .unwrap();
+    let mut keys: Vec<_> = source
+        .partitions
+        .iter()
+        .map(|p| p.asset.as_deref().unwrap())
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["ns:a", "ns:b", "ns:c"]);
+    let [check] = source.checks.as_slice() else {
+        panic!("one check: {:?}", source.checks)
+    };
+    assert_eq!(check.name.as_deref(), Some("a_nonempty"));
+    assert_eq!(check.severity, Some(CheckSeverity::Error));
 }
 
 #[test]
