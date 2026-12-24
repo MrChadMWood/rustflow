@@ -116,8 +116,9 @@ journeys run on x86-64 only. musl-based distributions, such as Alpine, are not
 supported.
 
 The store needs a local Linux filesystem, not a particular one. It has been
-verified on btrfs, tmpfs and container overlayfs on x86-64, and on tmpfs on
-ARM64 under emulation; ext4 and xfs are accepted but not yet verified. It
+verified on btrfs, ext4, tmpfs and container overlayfs on x86-64, and on tmpfs
+on ARM64 under emulation; xfs and other local filesystems are accepted but not
+yet verified. It
 refuses network filesystems (such as NFS and SMB), FUSE and FAT-family
 filesystems, where SQLite's write-ahead log or the store's file operations are
 not safe.

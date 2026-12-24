@@ -31,7 +31,7 @@ a local filesystem that provides:
 | btrfs | verified on x86-64: native store tests and the mapping, mixed-partition, dynamic-membership and S3-observation installed journeys |
 | tmpfs | verified on x86-64: native store tests and the same four installed journeys, with scratch on a container tmpfs; verified on ARM64: the mapping journey under QEMU user-mode emulation. Content lasts only as long as the mount |
 | overlayfs (container root) | verified on x86-64: the same four installed journeys in a container whose overlayfs root holds the store |
-| ext4 | admitted, not yet verified |
+| ext4 | verified on x86-64: the mapping, mixed-partition, dynamic-membership, scheduled re-entry and tutorial installed journeys with scratch on a loop-mounted ext4 image |
 | xfs, f2fs, zfs and other local filesystems | admitted, not verified |
 | NFS, SMB/CIFS, FUSE (sshfs, s3fs, gcsfuse, mountpoint-s3, fuse2fs), 9p, Ceph, AFS, Coda, NCP, Lustre, GPFS | refused: `UNSUPPORTED_FILESYSTEM` (CAS: `UNSUPPORTED_ARTIFACT_FILESYSTEM`) |
 | vfat, exFAT, NTFS | refused: no per-file owner, mode or link semantics |
