@@ -5,7 +5,10 @@
 
 #[cfg(target_os = "linux")]
 #[path = "../capture_batch.rs"]
-#[allow(dead_code, reason = "the schedule operator's capture orders need only the batch type")]
+#[allow(
+    dead_code,
+    reason = "the schedule operator's capture orders need only the batch type"
+)]
 mod capture_batch;
 #[cfg(target_os = "linux")]
 #[path = "../private_operator_config.rs"]
@@ -13,7 +16,10 @@ mod capture_batch;
 mod private_operator_config;
 #[cfg(target_os = "linux")]
 #[path = "../schedule_operator.rs"]
-#[allow(dead_code, reason = "the fixture uses only the retained admission and profile")]
+#[allow(
+    dead_code,
+    reason = "the fixture uses only the retained admission and profile"
+)]
 mod schedule_operator;
 #[cfg(target_os = "linux")]
 #[path = "local_preview/trigger_launch_wheel.rs"]
