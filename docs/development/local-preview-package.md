@@ -91,7 +91,10 @@ Plain `--release` builds and tests keep Cargo's defaults. See
 [engine profile](#engine-profile) for the measurements behind it. The link has a GNU build ID. The toolchain's
 `llvm-objcopy` then removes the DWARF sections (`--strip-debug`; zig's C
 runtime objects and the C and assembly dependencies record build-host paths
-there), copies the remaining symbol table into `flow-local.debug`
+there). The linker's build ID covered that DWARF, so the builder replaces it
+with the SHA-1 of the DWARF-free engine with the ID field zeroed, and two
+clean builds of one commit get the same build ID. `llvm-objcopy` then copies
+the remaining symbol table into `flow-local.debug`
 (`--only-keep-debug`) and writes the packaged engine with
 `--strip-all --add-gnu-debuglink=flow-local.debug`. The builder refuses the pair
 unless the engine has no symbol table or debug sections, both files have the

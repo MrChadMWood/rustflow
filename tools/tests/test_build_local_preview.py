@@ -537,6 +537,16 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertRegex(source["native_unstripped_sha256"], "^[0-9a-f]{64}$")
             self.assertEqual(source["profile"], "dist")
             self.assertNotIn(b"rustflow-local-build-", debug)  # no build-host paths
+            # The build ID is a SHA-1 of the file with the ID zeroed: stamping
+            # depends only on the content, so it is idempotent.
+            stamped = self.root / "stamped"
+            stamped.write_bytes(debug)
+            first = preview.stamp_build_id(stamped)
+            self.assertEqual(preview.elf_build_id(preview.elf_sections(stamped.read_bytes())), first)
+            self.assertEqual(preview.stamp_build_id(stamped), first)
+            with self.assertRaisesRegex(ValueError, "unreadable ELF|no GNU build ID"):
+                (self.root / "no-id").write_bytes(b"\x7fELF" + bytes(60))
+                preview.stamp_build_id(self.root / "no-id")
             for shipped, symbols, reason in ((native, debug + b"\0", "CRC-32"), (native, native, "CRC-32"),
                                              (debug, debug, "not fully stripped")):
                 with self.assertRaisesRegex(ValueError, reason):
@@ -663,6 +673,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                         mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                         mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                         mock.patch.object(preview, "native_debug", side_effect=fixture_debug), \
+                        mock.patch.object(preview, "stamp_build_id"), \
                         mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                         mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
                         mock.patch.object(preview, "native_notices", wraps=preview.native_notices) as notices:
@@ -802,6 +813,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                 mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                 mock.patch.object(preview, "native_debug", side_effect=fixture_debug), \
+                mock.patch.object(preview, "stamp_build_id"), \
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
             wheels = preview.build(repo, None, offline=True, jobs=16, lanes=lanes, arch=arch)

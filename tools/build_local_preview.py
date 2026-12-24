@@ -477,6 +477,7 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     # it is neither reproducible nor private. The debug file keeps the symbol
     # table, which is what the GDB oracles and offline symbolization need.
     subprocess.run([objcopy, "--strip-debug", str(expected), str(symbols)], cwd=source, env=env, check=True)
+    stamp_build_id(symbols)
     subprocess.run([objcopy, "--only-keep-debug", str(symbols), str(debug)], cwd=source, env=env, check=True)
     subprocess.run([objcopy, "--strip-all", f"--add-gnu-debuglink={debug}", str(symbols), str(stripped)],
                    cwd=source, env=env, check=True)
@@ -484,11 +485,12 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
                        {Path(msg["manifest_path"]) for msg in artifacts})
 
 
-def elf_sections(binary: bytes) -> dict[str, tuple[int, bytes]]:
+def elf_sections(binary: bytes, offsets: bool = False) -> dict[str, tuple[int, bytes]]:
     """An ELF64 LE file's named sections: name -> (sh_type, file bytes).
 
     ``SHT_NOBITS`` sections, which a debug file uses for every section it
-    does not keep, have no file bytes.
+    does not keep, have no file bytes. With ``offsets`` the value is
+    (sh_type, file bytes, file offset).
     """
     try:
         e_shoff = struct.unpack_from("<Q", binary, 40)[0]
@@ -503,7 +505,7 @@ def elf_sections(binary: bytes) -> dict[str, tuple[int, bytes]]:
             body = b"" if kind == 8 else binary[offset:offset + size]
             if label in sections or len(body) != (0 if kind == 8 else size):
                 raise ValueError(f"duplicate or truncated section {label!r}")
-            sections[label] = (kind, body)
+            sections[label] = (kind, body, offset) if offsets else (kind, body)
     except (struct.error, IndexError, UnicodeDecodeError) as error:
         raise ValueError(f"unreadable ELF section headers: {error}") from None
     return sections
@@ -521,14 +523,40 @@ def elf_build_id(sections: dict[str, tuple[int, bytes]]) -> str | None:
     return note[start:start + descsz].hex()
 
 
+def stamp_build_id(path: Path) -> str:
+    """Replace the linker's GNU build ID with one derived from the DWARF-free engine.
+
+    The linker hashes the whole output, DWARF included, and the DWARF of zig's
+    cached C runtime objects and of the C and assembly dependencies records
+    build-host directories. Two clean builds then differ only in the build ID
+    (and the debug link's CRC-32 that covers it). After ``--strip-debug`` the
+    ID is recomputed as the SHA-1 of the file with the ID zeroed, so it
+    depends only on the bytes that are shipped or kept in the debug file.
+    """
+    binary = bytearray(path.read_bytes())
+    kind, note, offset = elf_sections(bytes(binary), offsets=True).get(".note.gnu.build-id", (0, b"", 0))
+    if elf_build_id({".note.gnu.build-id": (kind, note)}) is None or len(note) < 12 + 4 + 20:
+        raise ValueError("the linked engine has no GNU build ID")
+    namesz, descsz, _ = struct.unpack_from("<III", note)
+    start = offset + 12 + (namesz + 3 & ~3)
+    if descsz != 20:
+        raise ValueError(f"unexpected GNU build ID size {descsz}")
+    binary[start:start + 20] = bytes(20)
+    build_id = hashlib.sha1(binary).digest()
+    binary[start:start + 20] = build_id
+    path.write_bytes(binary)
+    return build_id.hex()
+
+
 def native_debug(binary: bytes, debug: bytes, name: str = NATIVE_DEBUG) -> dict:
     """Check that ``binary`` is fully stripped and ``debug`` holds its symbols.
 
     The packaged engine must carry no symbol table or DWARF, a GNU build ID,
     and a ``.gnu_debuglink`` naming ``name`` with the debug file's CRC-32. The
     debug file must be an ELF for the same machine with the same build ID and
-    a symbol table, and no DWARF (which would record build-host paths). GDB checks the same build ID (or CRC) when it loads the
-    debug file for the shipped bytes, so a debugger attached to the installed
+    a symbol table, and no DWARF (which would record build-host paths). GDB
+    checks the same build ID (or CRC) when it loads the debug file for the
+    shipped bytes, so a debugger attached to the installed
     engine sees exactly these symbols. Returns the binding for provenance.
     """
     def fail(reason: str):
