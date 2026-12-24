@@ -10,7 +10,7 @@ use crate::rows::*;
 use crate::tx::*;
 use flow_model::native_task::{Fence, InvocationId};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitFault {
@@ -27,6 +27,8 @@ pub struct Controls {
     /// 0 none, 1 acknowledgement lost, 2 commit lost; consumed by the next write commit.
     commit_fault: Arc<AtomicU8>,
     lose_propagation: Arc<AtomicBool>,
+    /// Expiring-lease reads begun so far: an ordering hook for recovery.
+    expiry_scans: Arc<AtomicU64>,
 }
 
 impl Controls {
@@ -45,6 +47,13 @@ impl Controls {
     /// While set, propagation rows are silently not written.
     pub fn lose_propagation(&self, lose: bool) {
         self.lose_propagation.store(lose, Ordering::SeqCst);
+    }
+
+    /// How many expiring-lease reads any handle has begun. Recovery reads
+    /// them before it settles anything, so once this has grown by two, a
+    /// whole recovery step of that handle ran in between.
+    pub fn expiry_scans(&self) -> u64 {
+        self.expiry_scans.load(Ordering::SeqCst)
     }
 }
 
@@ -198,6 +207,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
     }
 
     fn load_expiring(&mut self, limit: u32) -> StoreResult<Vec<(InvocationId, i64)>> {
+        self.controls.expiry_scans.fetch_add(1, Ordering::SeqCst);
         self.inner.load_expiring(limit)
     }
 

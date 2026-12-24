@@ -182,7 +182,7 @@ itself produces:
 | `task` | the body raised or returned an unsupported value (child `failed`) | Yes |
 | `retryable` | the body asked for a retry (child `retryable`) | Yes |
 | `timeout` | the per-attempt timeout elapsed; the process group was killed | Yes |
-| `deadline` | the absolute deadline is about to pass; stopped 200 ms before it so the failure is recorded under a live lease. The kernel never retries this class | Yes |
+| `deadline` | the absolute deadline is about to pass; stopped 200 ms before it so the failure is normally recorded under a live lease. A report that reaches the store after the lease the deadline ended is still accepted, and the worker never recovers such an attempt of its own, so the outcome does not depend on scheduling. The kernel never retries this class | Yes |
 | `output_contract`, `output_too_large` | a success without a required slot, with an undeclared slot, or over the inline limit | Yes |
 | `child_protocol` | the child exited without a well-formed reply | Unknown |
 | `input_unavailable`, `program_unavailable`, `launch`, `checkpoint_unavailable` | the body never started | No |

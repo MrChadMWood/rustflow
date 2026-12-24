@@ -41,7 +41,10 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const IDLE_RECONCILE: Duration = Duration::from_secs(1);
 const MAX_RENEW_INTERVAL: Duration = Duration::from_secs(2);
 /// A body is stopped this long before its absolute deadline, so its failure
-/// is recorded while the lease, which never extends past the deadline, lives.
+/// is normally recorded while the lease, which never extends past the
+/// deadline, still lives. Correctness does not depend on it: the store also
+/// accepts the current fence's `deadline` failure after the lease the
+/// deadline ended, and this worker never recovers such an attempt itself.
 const DEADLINE_MARGIN: Duration = Duration::from_millis(200);
 /// A drain requested in the deployment is noticed within this interval.
 const DRAIN_CHECK: Duration = Duration::from_secs(1);
@@ -255,6 +258,12 @@ struct Running {
     /// The lease is live at least until this instant on the local clock.
     lease_until: Instant,
     lost: bool,
+    /// The invocation's absolute deadline, Unix milliseconds.
+    deadline_at_ms: Option<i64>,
+    /// The store lease ends exactly at the absolute deadline. A renewal
+    /// cannot extend it and is not attempted; the body is stopped at the
+    /// deadline and its `deadline` failure is reported by this worker.
+    capped: bool,
 }
 
 enum Completed {
@@ -826,6 +835,9 @@ impl<S: Store> Worker<'_, S> {
     fn control(&mut self) -> Result<bool, ExecError> {
         let mut changed = false;
         for id in busy(self.engine.expired(CONTROL_RECOVERIES))?.unwrap_or_default() {
+            if self.reports_deadline(&id) {
+                continue;
+            }
             match busy(self.engine.recover_expired(&id)) {
                 Ok(Some(Recovery::Ready)) => {
                     self.report.recovered_ready += 1;
@@ -847,13 +859,30 @@ impl<S: Store> Worker<'_, S> {
         Ok(changed)
     }
 
+    /// Whether this worker itself still reports the attempt of `id` whose
+    /// lease the absolute deadline ended: its body runs here under a lease
+    /// capped at the deadline and is stopped there, or its `deadline`
+    /// failure awaits a decided commit. Its lease ending proves nothing lost,
+    /// so its own control step leaves it to that report instead of holding
+    /// it; once the body returned anything else, the attempt is no longer
+    /// running here and the next step recovers it as usual.
+    fn reports_deadline(&self, id: &InvocationId) -> bool {
+        self.running
+            .values()
+            .any(|running| running.capped && !running.lost && &running.fence.invocation == id)
+            || self.pending.iter().any(|envelope| {
+                &envelope.fence.invocation == id
+                    && matches!(&envelope.status, Status::Failed { class, .. } if class == class::DEADLINE)
+            })
+    }
+
     fn renew_due(&mut self) -> Result<(), ExecError> {
         let now = Instant::now();
         let (lease, every) = (self.lease(), self.renew_every);
         let due: Vec<String> = self
             .running
             .iter()
-            .filter(|(_, running)| !running.lost && running.renew_at <= now)
+            .filter(|(_, running)| !running.lost && !running.capped && running.renew_at <= now)
             .map(|(attempt, _)| attempt.clone())
             .collect();
         for attempt in due {
@@ -862,8 +891,9 @@ impl<S: Store> Worker<'_, S> {
             let renewed = self.engine.renew(&fence, self.options.lease_ms);
             let running = self.running.get_mut(&attempt).expect("still running");
             match renewed {
-                Ok(_) => {
+                Ok(until_ms) => {
                     self.report.renewals += 1;
+                    running.capped = running.deadline_at_ms == Some(until_ms);
                     running.lease_until = before + lease;
                     running.renew_at = before + every;
                     running.stop.lease_until(running.lease_until);
@@ -908,6 +938,10 @@ impl<S: Store> Worker<'_, S> {
         };
         self.report.claimed += 1;
         let stop = self.stop_for(&admission, before)?;
+        let (deadline_at_ms, capped) = (
+            admission.deadline_at_ms,
+            admission.deadline_at_ms == Some(admission.lease_until_ms),
+        );
         let program = self.program(&admission.fence.invocation.revision)?;
         let inputs = self.inputs(&admission)?;
         let Admission {
@@ -929,6 +963,8 @@ impl<S: Store> Worker<'_, S> {
                 renew_at: before + self.renew_every,
                 lease_until: before + self.lease(),
                 lost: false,
+                deadline_at_ms,
+                capped,
             },
         );
         stop.lease_until(before + self.lease());

@@ -55,6 +55,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             "attempt_timeout_and_task_deadline_are_recorded_failures",
             bounds,
         ),
+        (
+            "a_deadline_stop_reported_after_the_store_passed_the_cutoff_is_a_deadline_failure",
+            late_deadline_report,
+        ),
         ("cancellation_reaches_a_running_body", cancellation),
         ("one_worker_serves_several_runs_and_plans", several_runs),
         ("renewal_keeps_the_lease_of_a_long_task", renewal),
@@ -476,6 +480,51 @@ fn bounds<D: Deployment>(h: &Harness<D>) {
             .as_deref()
             .is_some_and(|why| why.contains(class::DEADLINE)),
         "{late:?}"
+    );
+}
+
+/// The losing interleaving of a deadline stop under load. The lease is
+/// capped at the deadline, the body is stopped there, and the store clock
+/// passes the cutoff before the worker's report arrives; a whole recovery
+/// step of the worker runs in between. The outcome is still the `deadline`
+/// failure of that attempt, never a hold for a lost lease.
+fn late_deadline_report<D: Deployment>(h: &Harness<D>) {
+    let mut engine = h.engine();
+    let mut late = task("late");
+    late.deadline_at_ms = Some(engine.now_ms().unwrap() + 600);
+    let run = submit(&mut engine, &plan(vec![late, task("quick")]), "late-report");
+    let controls = h.controls.clone();
+    let programs = program(move |attempt, stop| {
+        if attempt.task() == "quick" {
+            return Outcome::value(b"1".to_vec());
+        }
+        let outcome = until_stopped(stop);
+        assert_eq!(outcome, Outcome::Stopped(StopReason::Deadline));
+        // The store clock passes the cutoff, which also ended the lease...
+        controls.advance(60_000);
+        // ...and the worker's own recovery step looks at the expired lease
+        // before this report: two scans begun means one whole step ran.
+        let scans = controls.expiry_scans();
+        while controls.expiry_scans() < scans + 2 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        outcome
+    });
+    let report = execute(&mut engine, &programs, &run.run, &options(2)).unwrap();
+    assert_eq!(report.status.state, RunState::Failed);
+    assert_eq!(
+        (report.status.counts.failed, report.status.counts.succeeded),
+        (1, 1)
+    );
+    assert_eq!((report.worker.lost, report.worker.rejected), (0, 0));
+    assert_eq!(
+        report.worker.recovered_held + report.worker.recovered_ready,
+        0
+    );
+    let late = row(&mut engine, &run, "late");
+    assert_eq!(
+        (late.state, late.epoch, late.failure.as_deref()),
+        (InvocationState::Failed, 1, Some(class::DEADLINE))
     );
 }
 

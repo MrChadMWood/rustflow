@@ -138,8 +138,10 @@ cannot be accepted. `flow inspect` reports `deadline_expired` with the original
 failure receipt, and required-success descendants stay blocked. A task that
 was already dispatched but has no accepted result stays held; the cutoff does
 not prove the absence of external effects. A result accepted before the cutoff
-remains accepted. The Linux worker exchange may stop earlier to leave time
-for acceptance, and its existing process-group limits still apply.
+remains accepted. A body the runner itself stops at the cutoff is a `deadline`
+failure even when that report reaches the store just after the cutoff: a busy
+machine does not turn it into a hold. The Linux worker exchange may stop earlier
+to leave time for acceptance, and its existing process-group limits still apply.
 
 An exact resume of a deadline-bearing plan with no ready tasks and no
 dispatches to finish or recover reports without registering workers,

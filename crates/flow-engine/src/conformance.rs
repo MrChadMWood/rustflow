@@ -161,6 +161,10 @@ fn core_cases<B: Backend>() -> Vec<Case<B>> {
         ("handles_pin_their_deployment_incarnation", incarnations),
         ("retry_schedule_and_budget_survive_restart", retry_timing),
         ("deadlines_bound_claims_leases_and_retries", deadlines),
+        (
+            "a_deadline_stop_reported_after_its_capped_lease_is_accepted",
+            deadline_stop_after_lease,
+        ),
         ("trigger_rules_decide_from_durable_outcomes", trigger_rules),
         (
             "lost_readiness_update_is_rebuilt_by_reconcile",
@@ -1333,6 +1337,103 @@ fn deadlines<B: Backend>(h: &mut Harness<B>) {
         .is_none()
     );
     assert_eq!(state(&mut e, &id(&run, "a")), InvocationState::Failed);
+}
+
+/// The deadline caps the lease, so the fenced worker's own report that it
+/// stopped its body at the cutoff can only arrive after the lease ended.
+/// Whether that report or the store clock comes first must not decide the
+/// outcome: until recovery settles the attempt the report is a `deadline`
+/// failure. Anything else after the lease is stale, a lease that ended
+/// before the deadline is a lost lease, and recovery that comes first still
+/// holds the unreported attempt.
+fn deadline_stop_after_lease<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let start = e.now_ms().unwrap();
+    let deadline = start + 10 * DELAY;
+    let names = [
+        "a-reported",
+        "b-late-success",
+        "c-recovered-first",
+        "d-lost-early",
+    ];
+    let tasks = names
+        .iter()
+        .map(|name| {
+            let mut capped = task(name);
+            capped.deadline_at_ms = Some(deadline);
+            capped
+        })
+        .collect();
+    let run = e.submit(&plan_of(tasks), &request("one-run")).unwrap();
+    let task_id = |name: &str| id(&run, name);
+    let mut admitted: Vec<Admission> = names[..3]
+        .iter()
+        .map(|name| {
+            e.claim(&worker, &Selector::only(&task_id(name)), MAX_LEASE_MS)
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    // A short lease that ends before the deadline is not capped by it.
+    let early = admit(&mut e, &worker, &task_id("d-lost-early"));
+    assert!(early.lease_until_ms < deadline);
+    assert!(admitted.iter().all(|a| a.lease_until_ms == deadline));
+
+    // The store clock passes the cutoff before any report arrives.
+    h.controls.advance(deadline - e.now_ms().unwrap());
+    let mut expired = e.expired(10).unwrap();
+    expired.sort_by(|a, b| a.task.cmp(&b.task));
+    assert_eq!(
+        expired,
+        names.iter().map(|name| task_id(name)).collect::<Vec<_>>()
+    );
+    rejected(e.renew(&admitted[0].fence, LEASE), Rejection::Stale);
+    rejected(
+        e.complete(&succeed(&admitted[1], "b-late")),
+        Rejection::Stale,
+    );
+    rejected(
+        e.complete(&fail(&admitted[1], "b-error", "error")),
+        Rejection::Stale,
+    );
+    rejected(
+        e.complete(&fail(&early, "d-deadline", decide::FAILURE_DEADLINE)),
+        Rejection::Stale,
+    );
+
+    // The fenced report of the deadline stop is accepted, and replays.
+    let reported = admitted.remove(0);
+    let stop = fail(&reported, "a-deadline", decide::FAILURE_DEADLINE);
+    let receipt = e.complete(&stop).unwrap();
+    assert_eq!(e.complete(&stop).unwrap(), receipt);
+    let accepted = row(&mut e, &task_id("a-reported"));
+    assert_eq!(
+        (accepted.state, accepted.failure.as_deref()),
+        (InvocationState::Failed, Some(decide::FAILURE_DEADLINE))
+    );
+    assert_eq!(
+        e.recover_expired(&task_id("a-reported")).unwrap(),
+        Recovery::NotExpired
+    );
+
+    // Recovery that comes first holds the attempt; a later report is stale.
+    let recovered = admitted.remove(1);
+    assert_eq!(
+        e.recover_expired(&task_id("c-recovered-first")).unwrap(),
+        Recovery::Held
+    );
+    rejected(
+        e.complete(&fail(&recovered, "c-deadline", decide::FAILURE_DEADLINE)),
+        Rejection::Stale,
+    );
+    assert_eq!(
+        state(&mut e, &task_id("c-recovered-first")),
+        InvocationState::Held
+    );
+    for name in ["b-late-success", "d-lost-early"] {
+        assert_eq!(e.recover_expired(&task_id(name)).unwrap(), Recovery::Held);
+    }
 }
 
 fn trigger_rules<B: Backend>(h: &mut Harness<B>) {

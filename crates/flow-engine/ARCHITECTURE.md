@@ -300,15 +300,19 @@ activation committed.
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
-  and a lease is capped at the deadline, so nothing is accepted after the deadline.
+  and a lease is capped at the deadline, so no result is accepted after the deadline.
+  The one exception is the current fence's own `deadline` failure for a lease that
+  ended exactly at the invocation's deadline: the worker stopped the body at the cutoff
+  the lease ended at, so that report is accepted until recovery settles the attempt.
+  Recovery that comes first still holds it.
 - **Replay is by commit id and whole content.** The identical envelope returns the stored
   receipt and writes nothing; the same commit id with any difference is `Conflict`.
 - **Retries count accepted failures** (`retries_used`), not dispatches. A lost attempt
   under `RetrySafe` does not spend retry budget. Jitter is derived from the failed
   attempt's id, so the chosen time is reproducible and stored once in `not_before_ms`. A
   retry that could only start at or after the deadline is not scheduled, and a failure
-  the worker reports with class `deadline` (it stopped the body at the deadline, shortly
-  before the lease ends there) is final whatever the policy says.
+  the worker reports with class `deadline` (it stopped the body at the deadline, where
+  the lease ends) is final whatever the policy says.
 - **Cancellation never relabels a dispatch.** Never dispatched: `cancelled`. Dispatched
   and unresolved, including a scheduled retry and a recovered `RetrySafe` task: `held`
   with the cancel flag. An outcome that already won stands.

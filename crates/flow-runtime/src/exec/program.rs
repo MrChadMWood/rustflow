@@ -262,14 +262,17 @@ impl Stop {
         }
         let now = Instant::now();
         let passed = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+        // The deadline outranks the local lease end: a body first polled
+        // after both is still stopped at its deadline, and the store decides
+        // whether that report is accepted. Its lease never outlives the
+        // deadline, so a lease that ended earlier stays a lost lease there.
+        if passed(self.0.deadline) {
+            return Some(StopReason::Deadline);
+        }
         if passed(self.lease_end()) {
             return Some(StopReason::LeaseLost);
         }
-        match (passed(self.0.deadline), passed(self.0.timeout)) {
-            (true, _) => Some(StopReason::Deadline),
-            (false, true) => Some(StopReason::Timeout),
-            (false, false) => None,
-        }
+        passed(self.0.timeout).then_some(StopReason::Timeout)
     }
 
     /// The earliest clock bound, so a waiting body need not poll faster than

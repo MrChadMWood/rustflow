@@ -671,6 +671,19 @@ fn live<'a>(
     pinned: &Deployment,
     fence: &Fence,
 ) -> Result<(&'a InvocationRow, &'a AttemptRow), Rejection> {
+    match current(ctx, pinned, fence)? {
+        (row, attempt) if attempt.lease_until_ms > ctx.now_ms => Ok((row, attempt)),
+        _ => Err(Rejection::Stale),
+    }
+}
+
+/// The running attempt of `fence` that no recovery has settled yet, whether
+/// or not its lease is still live.
+fn current<'a>(
+    ctx: &'a CompletionContext,
+    pinned: &Deployment,
+    fence: &Fence,
+) -> Result<(&'a InvocationRow, &'a AttemptRow), Rejection> {
     match (&ctx.invocation, &ctx.attempt) {
         (Some(row), Some(attempt))
             if &fence.deployment == pinned
@@ -680,12 +693,44 @@ fn live<'a>(
                 && attempt.deployment_incarnation == pinned.incarnation
                 && attempt.state == AttemptState::Running
                 && row.state == InvocationState::Running
-                && row.epoch == fence.epoch
-                && attempt.lease_until_ms > ctx.now_ms =>
+                && row.epoch == fence.epoch =>
         {
             Ok((row, attempt))
         }
         _ => Err(Rejection::Stale),
+    }
+}
+
+/// Invariant 1 for a completion. The absolute deadline caps every lease, so
+/// a fenced worker that stopped its body at the cutoff reports a lease that
+/// the cutoff itself ended. That one report, a `deadline` failure of the
+/// current fence whose lease ended exactly at the invocation's deadline, is
+/// still accepted until recovery settles the attempt: the outcome of a body
+/// its own worker stopped at the cutoff never depends on how quickly the
+/// report reached the store. Nothing else is accepted after the lease, and
+/// recovery of an unreported attempt still holds it.
+fn live_for_completion<'a>(
+    ctx: &'a CompletionContext,
+    pinned: &Deployment,
+    envelope: &Envelope,
+) -> Result<(&'a InvocationRow, &'a AttemptRow), Rejection> {
+    let stopped_at_deadline = matches!(
+        &envelope.status,
+        Status::Failed { class, .. } if class == FAILURE_DEADLINE
+    ) && envelope.outputs.is_empty();
+    match live(ctx, pinned, &envelope.fence) {
+        Err(Rejection::Stale) if stopped_at_deadline => {
+            match current(ctx, pinned, &envelope.fence)? {
+                (row, attempt)
+                    if row.deadline_at_ms == Some(attempt.lease_until_ms)
+                        && attempt.lease_until_ms <= ctx.now_ms =>
+                {
+                    Ok((row, attempt))
+                }
+                _ => Err(Rejection::Stale),
+            }
+        }
+        decided => decided,
     }
 }
 
@@ -831,7 +876,7 @@ pub fn decide_complete(
             Err(Rejection::Conflict.into())
         };
     }
-    let (row, attempt) = live(ctx, pinned, &envelope.fence)?;
+    let (row, attempt) = live_for_completion(ctx, pinned, envelope)?;
     let Ok(declared) = serde_json::from_str::<Vec<SlotContract>>(&row.output_slots) else {
         return Err(StoreError::Corrupt("stored output slots do not parse".into()).into());
     };
