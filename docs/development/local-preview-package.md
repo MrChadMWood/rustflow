@@ -22,6 +22,15 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
   weak symbols use it, because the loader refuses to start a binary that names
   a missing one. The result is recorded as `native_platform` in the wheel's
   `local-preview-source.json`.
+- The builder also reads the bundled SQLite compile-option table from the
+  packaged engine bytes of either platform and refuses the wheel unless its
+  functional options are exactly those in `contracts/sqlite-build.json`, the
+  same rule the engine applies at runtime before opening a workspace
+  (`UNVERIFIED_SQLITE_BUILD`). The C compiler that built the pinned source
+  (`COMPILER=`, gcc for developer `cargo test`, zig's clang for wheels) is
+  toolchain provenance: it must be reported once but is not compared. It is
+  recorded with the options as `native_sqlite`, and the gate re-derives both
+  from each lane's packaged engine.
 - The engine needs only glibc's `libc`, `libm`, `libpthread`, `libdl` and the
   loader. Without debug sections it keeps its symbol table, so backtraces are
   symbolized and the x86-64 GDB oracles can break on bundled SQLite symbols.

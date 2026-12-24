@@ -128,7 +128,13 @@ class NativeStore(unittest.TestCase):
         self.assertEqual(reopened['data']['candidate_output_count'], '0')
         self.assertIn('engine', reopened['data'])
         pinned = json.loads((ROOT / 'contracts/sqlite-build.json').read_text())
-        self.assertEqual(reopened['data']['engine'], {
+        engine = dict(reopened['data']['engine'])
+        # The C compiler is toolchain provenance, reported once beside the
+        # pinned functional identity rather than compared with it.
+        compiler = engine.pop('sqlite_provenance_options')
+        self.assertEqual(len(compiler), 1, compiler)
+        self.assertRegex(compiler[0], r'^COMPILER=\S+$')
+        self.assertEqual(engine, {
             field: pinned[field]
             for field in ('sqlite_version', 'sqlite_source_id', 'sqlite_compile_options')
         })

@@ -1516,8 +1516,15 @@ class Gate:
                 identity = build_local_preview.native_identity(native, arch)
                 require(provenance.get("native_platform") == identity,
                         f"{wheel.name}: recorded native platform differs from the packaged engine")
+                # The linked SQLite build the engine admits at runtime, read
+                # from the packaged bytes so a cross-built engine is checked too.
+                sqlite = build_local_preview.native_sqlite_build(native, json.loads(
+                    (ROOT / build_local_preview.SQLITE_CONTRACT).read_text()))
+                require(provenance.get("native_sqlite") == sqlite,
+                        f"{wheel.name}: recorded SQLite build differs from the packaged engine")
                 natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
-                                  "native_sha256": packaged, "native_platform": identity}
+                                  "native_sha256": packaged, "native_platform": identity,
+                                  "native_sqlite": sqlite}
             digests = {lane["native_sha256"] for lane in natives.values()}
             require(len(digests) == 1, "lane wheels do not carry one native build")
             record.write_text(json.dumps(

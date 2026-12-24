@@ -72,6 +72,7 @@ SEMANTIC_YIELD_FEATURE = "sqlite-semantic-yield-candidate"
 SEMANTIC_YIELD_MODULE = "_local_semantic_yield.py"
 SEMANTIC_YIELD_KIND = "private-semantic-yield-wheel"
 PREVIEW_INIT = "packaging/local-preview/__init__.py"
+SQLITE_CONTRACT = "contracts/sqlite-build.json"
 NOTICE_NAME = re.compile(r"(?:LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)(?:[-_.].*)?", re.I)
 REPO_NOTICES = (
     "LICENSE",
@@ -261,6 +262,102 @@ def native_identity(binary: bytes, arch: str) -> dict:
     return {"arch": target.arch, "elf_machine": target.elf_machine, "interpreter": target.interpreter,
             "needed": sorted(needed), "glibc_max": ".".join(map(str, floor)),
             "platform_tag": platform_tag(arch)}
+
+
+# ELF relocation types that store a load-relative pointer (x86_64, aarch64).
+_RELATIVE_RELOCATION = {62: 8, 183: 1027}
+_SQLITE_OPTION = re.compile(rb"[A-Z0-9_]+(?:=[\x20-\x7e]*)?")
+
+
+def native_sqlite_build(binary: bytes, contract: dict) -> dict:
+    """Statically read the packaged engine's SQLite compile-option table.
+
+    The engine refuses at runtime (``UNVERIFIED_SQLITE_BUILD``) unless its
+    linked SQLite reports the pinned version, source and exact functional
+    compile options. This applies the same rule to the packaged bytes of
+    either architecture without running them, so a toolchain that changes the
+    build identity is refused when the wheel is built rather than first seen by
+    an installed journey. SQLite's option table is a sorted array of string
+    pointers, each a load-relative relocation; it is found through its one
+    ``COMPILER=`` entry and read in both directions while entries stay
+    option-shaped and strictly sorted. Over- or under-reading can only produce
+    a list that differs from the contract, so the check fails closed. The
+    SQLite source itself is bound by the locked crate checksum; the engine
+    still verifies its version and source id at runtime. Returns the options
+    as the engine reports them, the compiler as provenance.
+    """
+    def fail(reason: str):
+        raise ValueError(f"native engine SQLite build is not the pinned build: {reason}")
+
+    try:
+        machine = struct.unpack_from("<H", binary, 18)[0]
+        e_shoff = struct.unpack_from("<Q", binary, 40)[0]
+        e_shentsize, e_shnum = struct.unpack_from("<HH", binary, 58)
+        sections = [struct.unpack_from("<IIQQQQIIQQ", binary, e_shoff + index * e_shentsize)
+                    for index in range(e_shnum)]
+    except struct.error:
+        fail("truncated ELF headers")
+    if machine not in _RELATIVE_RELOCATION:
+        fail(f"unsupported ELF machine {machine}")
+    if any(section[1] == 19 for section in sections):  # SHT_RELR is not read here
+        fail("packed relative relocations are not supported")
+    slots = {}
+    for section in sections:
+        if section[1] != 4:  # SHT_RELA
+            continue
+        _, _, _, _, offset, size, *_ = section
+        for entry in range(offset, min(offset + size, len(binary)) - 23, 24):
+            r_offset, r_info, addend = struct.unpack_from("<QQq", binary, entry)
+            if r_info & 0xFFFFFFFF == _RELATIVE_RELOCATION[machine]:
+                slots[r_offset] = addend
+    loaded = [(section[3], section[4], section[5]) for section in sections
+              if section[1] == 1 and section[3]]  # SHT_PROGBITS with an address
+
+    def string(address: int) -> bytes | None:
+        for start, offset, size in loaded:
+            if start <= address < start + size:
+                begin = offset + address - start
+                end = binary.find(b"\0", begin, offset + size)
+                return binary[begin:end] if end >= 0 else None
+        return None
+
+    def option(slot: int) -> bytes | None:
+        value = string(slots[slot]) if slot in slots else None
+        return value if value is not None and _SQLITE_OPTION.fullmatch(value) else None
+
+    anchors = [slot for slot in slots if (option(slot) or b"").startswith(b"COMPILER=")]
+    if len(anchors) != 1:
+        fail(f"expected one compile-option table, found {len(anchors)}")
+    low = high = anchors[0]
+    while (below := option(low - 8)) is not None and below < option(low):
+        low -= 8
+    while (above := option(high + 8)) is not None and above > option(high):
+        high += 8
+    observed = [option(slot).decode() for slot in range(low, high + 8, 8)]
+    provenance_names = contract["sqlite_provenance_options"]
+    provenance = [item for item in observed if item.split("=", 1)[0] in provenance_names]
+    functional = [item for item in observed if item not in provenance]
+    for name in provenance_names:
+        values = [item for item in provenance if item.split("=", 1)[0] == name]
+        if len(values) != 1 or len(values[0]) <= len(name) + 1:
+            fail(f"expected one {name} record, found {values}")
+    if functional != contract["sqlite_compile_options"]:
+        pinned = contract["sqlite_compile_options"]
+        fail(f"options added {sorted(set(functional) - set(pinned))}, missing "
+             f"{sorted(set(pinned) - set(functional))} or reordered")
+    return {"sqlite_compile_options": functional, "sqlite_provenance_options": provenance}
+
+
+def native_sqlite(binary: bytes, source: Path) -> dict | None:
+    """Check a packaged engine against the source cut's SQLite build contract.
+
+    The engine compiles the contract in (``include_str!``), so a cut without
+    one cannot link the store; only such a cut (a packaging fixture) skips.
+    """
+    contract = source / SQLITE_CONTRACT
+    if not contract.exists():
+        return None
+    return native_sqlite_build(binary, json.loads(contract.read_bytes()))
 
 
 def cargo_environment(private: Path) -> dict[str, str]:
@@ -535,12 +632,14 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
         tools = toolchain(source, env, arch)
         binary, manifests = cargo_build(source, env, offline, jobs, arch=arch, objcopy=tools["objcopy"])
         identity = native_identity(binary, arch)
+        sqlite_build = native_sqlite(binary, source)
         executables = (NATIVE,)
         payload = preview_payload(source, binary)
         if semantic_yield:
             sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, arch=arch,
                                                      objcopy=tools["objcopy"], semantic_yield=True)
             native_identity(sidecar, arch)
+            native_sqlite(sidecar, source)
             if binary == sidecar:
                 raise ValueError("the semantic yield sidecar must differ from the default binary")
             manifests |= sidecar_manifests
@@ -562,7 +661,7 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
                 "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": "release",
                 "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
                 "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
-                "libc": libc, "cpython": cpython, "wheel_tag": tag,
+                "native_sqlite": sqlite_build, "libc": libc, "cpython": cpython, "wheel_tag": tag,
                 "source_archive": archive_name, "source_archive_sha256": archive_sha256,
                 "registry_build_inputs": inventory,
             }

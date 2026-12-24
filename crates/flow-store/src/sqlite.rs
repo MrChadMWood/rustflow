@@ -21,9 +21,38 @@ pub struct BuildIdentity {
     pub compile_options: Vec<String>,
 }
 impl BuildIdentity {
+    /// The verified engine identity. Functional compile options are reported
+    /// in their observed order; toolchain provenance (the C compiler) is
+    /// reported beside them and is not part of the behavioural identity.
     pub fn as_json(&self) -> Value {
-        json!({"sqlite_version":self.version, "sqlite_source_id":self.source_id, "sqlite_compile_options":self.compile_options})
+        let (provenance, functional) = split_options(&self.compile_options, &provenance_names());
+        json!({"sqlite_version":self.version, "sqlite_source_id":self.source_id,
+            "sqlite_compile_options":functional, "sqlite_provenance_options":provenance})
     }
+}
+
+fn policy() -> Result<Value, Error> {
+    serde_json::from_str(include_str!("../../../contracts/sqlite-build.json"))
+        .map_err(|_| Error("UNVERIFIED_SQLITE_BUILD"))
+}
+
+fn provenance_names() -> Vec<String> {
+    policy()
+        .ok()
+        .and_then(|policy| serde_json::from_value(policy["sqlite_provenance_options"].clone()).ok())
+        .unwrap_or_default()
+}
+
+fn option_name(option: &str) -> &str {
+    option.split_once('=').map_or(option, |(name, _)| name)
+}
+
+/// Partition observed options into toolchain provenance and functional ones.
+fn split_options<'a>(options: &'a [String], provenance: &[String]) -> (Vec<&'a str>, Vec<&'a str>) {
+    options
+        .iter()
+        .map(String::as_str)
+        .partition(|option| provenance.iter().any(|name| name == option_name(option)))
 }
 
 pub(crate) fn error(error: rusqlite::Error) -> Error {
@@ -90,12 +119,33 @@ fn observe_build(connection: &Connection) -> Result<BuildIdentity, Error> {
     Ok(observed)
 }
 
+/// Admit only the pinned SQLite version, source and exact functional compile
+/// options. A provenance option (the C compiler that built the pinned source)
+/// must be reported exactly once with a value, but any toolchain is admitted:
+/// it records how the bytes were built, not what they do.
 pub fn verify_build(observed: &BuildIdentity) -> Result<(), Error> {
-    let policy: Value = serde_json::from_str(include_str!("../../../contracts/sqlite-build.json"))
-        .map_err(|_| Error("UNVERIFIED_SQLITE_BUILD"))?;
+    let policy = policy()?;
+    let provenance: Vec<String> =
+        serde_json::from_value(policy["sqlite_provenance_options"].clone())
+            .map_err(|_| Error("UNVERIFIED_SQLITE_BUILD"))?;
+    let (reported, functional) = split_options(&observed.compile_options, &provenance);
+    let pinned = policy["sqlite_compile_options"]
+        .as_array()
+        .ok_or(Error("UNVERIFIED_SQLITE_BUILD"))?;
+    let each_reported_once = provenance.iter().all(|name| {
+        let mut values = reported.iter().filter(|option| option_name(option) == name);
+        matches!((values.next(), values.next()), (Some(option), None)
+            if option.len() > name.len() + 1)
+    });
     if observed.version != policy["sqlite_version"]
         || observed.source_id != policy["sqlite_source_id"]
-        || json!(observed.compile_options) != policy["sqlite_compile_options"]
+        || pinned.iter().any(|option| {
+            option
+                .as_str()
+                .is_none_or(|option| provenance.iter().any(|name| name == option_name(option)))
+        })
+        || json!(functional) != Value::Array(pinned.clone())
+        || !each_reported_once
     {
         return Err(Error("UNVERIFIED_SQLITE_BUILD"));
     }

@@ -36,6 +36,8 @@ class QualificationTests(unittest.TestCase):
         # Synthetic natives are not ELF files; record what the build would.
         self.enterContext(patch.object(qualify.build_local_preview, "native_identity",
                                        side_effect=lambda native, arch: {"arch": arch, "native": native.decode()}))
+        self.enterContext(patch.object(qualify.build_local_preview, "native_sqlite_build",
+                                       side_effect=lambda native, contract: {"sqlite": native.decode()}))
 
     def test_inventory(self):
         with patch.object(
@@ -1076,6 +1078,7 @@ class QualificationTests(unittest.TestCase):
                             "source_archive_sha256": qualify.sha256(archive),
                             "native_sha256": qualify.hashlib.sha256(native).hexdigest(),
                             "native_platform": {"arch": arch, "native": native.decode()},
+                            "native_sqlite": {"sqlite": native.decode()},
                         }
                     ),
                 )
@@ -1141,6 +1144,16 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "command", side_effect=self.fake_build),
             patch.object(qualify.build_local_preview, "native_identity", return_value={"arch": "x86_64"}),
             self.assertRaisesRegex(ValueError, "recorded native platform differs"),
+        ):
+            self.gate.build_wheels(interpreters, "aarch64")
+        # The recorded SQLite build must be what the packaged engine links.
+        qualify.shutil.rmtree(self.root / "aarch64")
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=self.fake_build),
+            patch.object(qualify.build_local_preview, "native_sqlite_build",
+                         return_value={"sqlite": "another build"}),
+            self.assertRaisesRegex(ValueError, "recorded SQLite build differs"),
         ):
             self.gate.build_wheels(interpreters, "aarch64")
         # A wheel tagged for another platform is not this platform's wheel.

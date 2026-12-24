@@ -74,7 +74,11 @@ Their required behavioral corpora and physical qualifications remain pending.
 The fetched header reports SQLite 3.53.2, source
 `2026-06-03 19:12:13 d6e03d8c777cfa2d35e3b60d8ec3e0187f3e9f99d8e2ee9cac695fd6fcdf1a24`.
 The executable must query `sqlite_source_id()` and compile options and match
-this source; the rusqlite version alone cannot pass.
+this source; the rusqlite version alone cannot pass. Every functional compile
+option must match exactly and in order. The `COMPILER=` option is toolchain
+provenance: it must be present once, and any compiler building the pinned
+source with those options is admitted (gcc for developer builds, zig's clang
+for wheels).
 
 Primary source inspected: <https://sqlite.org/wal.html>, 2026-10-16. It identifies
 the WAL-reset fix in 3.51.3+ (and named older backports). This candidate is on

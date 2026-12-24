@@ -24,6 +24,7 @@ SOURCE = Path(__file__).resolve().parents[2]
 PROJECT = SOURCE / "packaging/local-preview"
 PROTECTED_CLIENT = SOURCE / "python/flow_sdk/_protected_recovery.py"
 INBOX_CLIENT = SOURCE / "python/flow_sdk/_inbox_resolution.py"
+FIXTURE_SQLITE = {"sqlite_compile_options": ["FIXTURE"], "sqlite_provenance_options": ["COMPILER=fixture"]}
 FIXTURE_TOOLS = {"zig": "fixture zig", "cargo_zigbuild": "fixture cargo-zigbuild", "objcopy": "fixture-objcopy"}
 
 
@@ -90,6 +91,37 @@ def elf(machine=62, interpreter="/lib64/ld-linux-x86-64.so.2", needed=("libc.so.
     return header + program + b"".join(blobs) + sections
 
 
+def option_table(options, machine=62, neighbours=(), relr=False):
+    """An ELF64 LE file holding a SQLite-style compile-option pointer table.
+
+    ``options`` become consecutive load-relative pointer slots; ``neighbours``
+    are further string pointers placed right after the table, as a linker may.
+    """
+    import struct
+
+    rodata, addresses = bytearray(b"\0"), []
+    for text in (*options, *neighbours):
+        addresses.append(0x1000 + len(rodata))
+        rodata.extend(text.encode() + b"\0")
+    relative = {62: 8, 183: 1027}[machine]
+    rela = b"".join(struct.pack("<QQq", 0x8000 + 8 * index, relative, address)
+                    for index, address in enumerate(addresses))
+    blobs = [bytes(rodata), rela]
+    offsets, cursor = [], 64
+    for blob in blobs:
+        offsets.append(cursor)
+        cursor += len(blob)
+    headers = [(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+               (0, 1, 2, 0x1000, offsets[0], len(blobs[0]), 0, 0, 1, 0),
+               (0, 4, 2, 0, offsets[1], len(blobs[1]), 0, 0, 8, 24)]
+    if relr:
+        headers.append((0, 19, 2, 0, offsets[1], 0, 0, 0, 8, 8))
+    sections = b"".join(struct.pack("<IIQQQQIIQQ", *header) for header in headers)
+    header = (b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 0,
+              cursor, 0, 64, 56, 0, 64, len(headers), 0))
+    return header + b"".join(blobs) + sections
+
+
 class LocalPreviewPackage(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -138,6 +170,40 @@ class LocalPreviewPackage(unittest.TestCase):
             self.assertEqual(preview.platform_tag("aarch64"), "manylinux_2_34_aarch64")
         with self.assertRaisesRegex(ValueError, "unsupported wheel platform riscv64"):
             preview.build(self.root, self.root / "out", offline=True, jobs=1, arch="riscv64")
+
+    def test_packaged_sqlite_options_match_the_contract_and_the_compiler_is_provenance(self):
+        contract = json.loads((SOURCE / preview.SQLITE_CONTRACT).read_text())
+        pinned = contract["sqlite_compile_options"]
+
+        def table(compiler, options=pinned, **kwargs):
+            return option_table(sorted([*options, *compiler]), **kwargs)
+
+        # The developer build (gcc) and the zig wheel build (clang) on either
+        # architecture both report the pinned functional options.
+        for compiler in ("COMPILER=gcc-15.3.0", "COMPILER=clang-22.1.8"):
+            for machine in (62, 183):
+                self.assertEqual(preview.native_sqlite_build(table([compiler], machine=machine), contract),
+                                 {"sqlite_compile_options": pinned, "sqlite_provenance_options": [compiler]})
+        # A linker may place another string table next to it; it is not read.
+        self.assertEqual(preview.native_sqlite_build(
+            table(["COMPILER=clang-22.1.8"], neighbours=("RESTRICT", "ABORT")), contract)["sqlite_compile_options"],
+            pinned)
+        refusals = {
+            "added": table(["COMPILER=clang-22.1.8"], [*pinned, "ENABLE_JSON1"]),
+            "changed": table(["COMPILER=clang-22.1.8"],
+                             ["THREADSAFE=2" if option == "THREADSAFE=1" else option for option in pinned]),
+            "missing": table(["COMPILER=clang-22.1.8"], [o for o in pinned if o != "ENABLE_STAT4"]),
+            "no compiler": table([]),
+            "empty compiler": table(["COMPILER="]),
+            "packed relocations": table(["COMPILER=clang-22.1.8"], relr=True),
+        }
+        for case, binary in refusals.items():
+            with self.subTest(case), self.assertRaisesRegex(ValueError, "not the pinned build"):
+                preview.native_sqlite_build(binary, contract)
+        # Two compile-option tables, so two compiler records.
+        twice = option_table(sorted([*pinned, "COMPILER=clang-22.1.8"]) + sorted([*pinned, "COMPILER=gcc-15.3.0"]))
+        with self.assertRaisesRegex(ValueError, "not the pinned build"):
+            preview.native_sqlite_build(twice, contract)
 
     def test_native_identity_matches_the_platform_tag(self):
         identity = preview.native_identity(elf(), "x86_64")
@@ -454,6 +520,8 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertEqual(source["native_platform"], identity)
             self.assertLessEqual(tuple(map(int, identity["glibc_max"].split("."))), preview.GLIBC_FLOOR)
             self.assertEqual(source["glibc_floor"], "2.28")
+            # The fixture links no store, so it carries no SQLite contract.
+            self.assertIsNone(source["native_sqlite"])
             record = list(csv.reader(io.StringIO(package.read(f"{info}/RECORD").decode())))
             self.assertEqual({name for name, _, _ in record}, set(package.namelist()))
             self.assertEqual(record[-1], [f"{info}/RECORD", "", ""])
@@ -566,6 +634,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 out = self.root / f"wheel-{minor}-{mode}"
                 with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.11", "glibc fixture")), \
                         mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
+                        mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                         mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                         mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                         mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
@@ -699,6 +768,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         with mock.patch.object(preview, "platform_policy", return_value=("host", ">=3.11", "glibc fixture")), \
                 mock.patch.object(preview, "interpreter_policy", side_effect=policy), \
                 mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
+                mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                 mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):

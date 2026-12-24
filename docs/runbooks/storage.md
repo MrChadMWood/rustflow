@@ -59,8 +59,11 @@ durability guarantee.
 
 ## Durable order and ownership
 
-1. Check exact linked SQLite source, version and compile options against
-   `contracts/sqlite-build.json` before creating a workspace or enabling WAL.
+1. Check exact linked SQLite source, version and functional compile options
+   against `contracts/sqlite-build.json` before creating a workspace or
+   enabling WAL. The options named in `sqlite_provenance_options` (the C
+   compiler) must be reported once but record only how the pinned source was
+   built; inspection reports them beside the functional options.
    Its bundled C digest matches the upstream 3.53.2 release containing the
    WAL-reset fix. A newer unreviewed version is not sufficient.
 2. Acquire the private root and OS-held `owner.lock`; verify filesystem/capacity.
