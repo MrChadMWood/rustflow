@@ -1,16 +1,24 @@
 # RustFlow
 
-**Run Python data workflows locally. Keep the work that already finished.**
+**Run Python data workflows from short-lived processes. The state lives in the database, not in a service.**
 
-RustFlow is for jobs that have outgrown a single script but don't need an
-always-running orchestration service. If an extract step has already accepted
-its result, you can stop the runner and come back later to finish the downstream
-work without fetching that result again.
+RustFlow keeps a workflow's state in a database: accepted results, pending and
+held tasks, and schedule decisions. Any process that can start `python` or
+`flow` can pick the workflow up, check what the last run left, run whatever is
+due or unfinished, and exit. Nothing stays running between runs.
+
+That suits work started by a scheduler you already have, such as cron, a CI
+schedule or a scheduled cloud batch job, as well as runs from a terminal. If a
+run stops because a job hit its time limit, a host was reclaimed or a task
+failed, the next run continues from the accepted results instead of fetching
+them again.
 
 - **Write plain Python functions.** Declare which task supplies a function
   argument. Your code returns values; RustFlow handles the handoff.
-- **Start with SQLite.** The local runner uses a persistent database and, for
-  managed objects, a local artifact directory. You don't need a server to try it.
+- **Start with SQLite, share with PostgreSQL.** A local database file and
+  artifact directory are enough to try it. When runs start on different or
+  short-lived machines, point them at a PostgreSQL deployment and an
+  S3-compatible artifact store instead.
 - **See what happened after the runner exits.** Inspect successful results and
   pending, failed, or held tasks without importing the workflow. Resume
   eligible work using the original inputs. An uncertain attempt may stay held;

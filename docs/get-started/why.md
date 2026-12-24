@@ -8,8 +8,10 @@ and steps one to three repeat work that already finished: another API call,
 another slow query, another download that might return different data.
 
 Orchestrators solve this, but most of them ask you to run a service first: a
-scheduler, a web server, a metadata database. For a job on one machine that is
-a lot of setup before the first task runs.
+scheduler, a web server, a metadata database. The service then decides where
+and when work runs. That is a lot to operate when the work is already started
+by something else, such as cron, a CI schedule or a scheduled cloud batch job,
+on a host that exists only for that run.
 
 ## What RustFlow does
 
@@ -50,9 +52,11 @@ from the rows already saved, even if `orders.csv` is gone by then. The
 
 What sets RustFlow apart:
 
-- **No service to start.** A Python script or the `flow` command, and a SQLite
-  file, are enough. The runner exits when the work is done or stopped;
-  nothing keeps running.
+- **No service to start.** A Python script or the `flow` command, and a
+  database, are enough. Each run reads the stored state, does the work that is
+  due or unfinished, and exits; nothing keeps running between runs. A process
+  started by any scheduler can pick up the workflow without knowing in advance
+  what the last run left.
 - **Finished results are kept exactly.** Each task's accepted result is stored
   once, with its identity. Resume, rerun and downstream tasks read that result;
   they do not recompute it.
@@ -68,7 +72,8 @@ What sets RustFlow apart:
 
 ## Who it suits
 
-- Data jobs on one machine that have outgrown a single script.
+- Data jobs that have outgrown a single script, on one machine or on
+  short-lived hosts started by a scheduler you already run.
 - Pipelines that call slow or rate-limited services, where repeating a finished
   step costs time or money.
 - Teams that want to review run state and history from plain files and a
@@ -85,8 +90,9 @@ need any of these today:
   and CPython 3.13 or 3.14.
 - **A one-line install.** You build the wheel from source; a prebuilt download
   is coming.
-- **A hosted UI or always-on scheduler.** Schedules exist, but something
-  outside RustFlow, such as cron or a systemd timer, wakes them.
+- **A hosted UI or always-on scheduler.** RustFlow does not run one by
+  design: schedules exist, and something outside RustFlow, such as cron, a
+  systemd timer or a scheduled job, wakes them.
 - **A large integration library.** Use your own Python code and packages inside
   tasks; there are no ready-made connectors.
 - **Every feature at once.** Some feature combinations are refused today. The
