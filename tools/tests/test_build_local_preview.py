@@ -24,6 +24,70 @@ SOURCE = Path(__file__).resolve().parents[2]
 PROJECT = SOURCE / "packaging/local-preview"
 PROTECTED_CLIENT = SOURCE / "python/flow_sdk/_protected_recovery.py"
 INBOX_CLIENT = SOURCE / "python/flow_sdk/_inbox_resolution.py"
+FIXTURE_TOOLS = {"zig": "fixture zig", "cargo_zigbuild": "fixture cargo-zigbuild", "objcopy": "fixture-objcopy"}
+
+
+def fixture_identity(binary, arch):
+    return {"arch": arch, "fixture": True}
+
+
+def objcopy(args, **kwargs):
+    """Stand in for ``llvm-objcopy --strip-debug IN OUT``: copy the bytes."""
+    assert args[:2] == ["fixture-objcopy", "--strip-debug"], args
+    shutil.copyfile(args[2], args[3])
+    shutil.copymode(args[2], args[3])
+    return subprocess.CompletedProcess(args, 0)
+
+
+def elf(machine=62, interpreter="/lib64/ld-linux-x86-64.so.2", needed=("libc.so.6",),
+        versions=(("libc.so.6", "GLIBC_2.17", 0),), symbols=(("write", 0, 2),)):
+    """A minimal ELF64 LE executable carrying only what native_identity reads.
+
+    ``versions`` is (library, version name, vna_flags); ``symbols`` is
+    (name, binding, version index) for undefined dynamic symbols, where the
+    index counts from 2 in ``versions`` order.
+    """
+    import struct
+
+    strings = bytearray(b"\0")
+
+    def name(text):
+        offset = len(strings)
+        strings.extend(text.encode() + b"\0")
+        return offset
+
+    dynamic = b"".join(struct.pack("<qQ", 1, name(lib)) for lib in needed) + struct.pack("<qQ", 0, 0)
+    libraries = list(dict.fromkeys(lib for lib, _, _ in versions))
+    verneed = bytearray()
+    index = 2
+    for position, library in enumerate(libraries):
+        entries = [(version, flags) for lib, version, flags in versions if lib == library]
+        following = 0 if position == len(libraries) - 1 else 16 + 16 * len(entries)
+        verneed += struct.pack("<HHIII", 1, len(entries), name(library), 16, following)
+        for number, (version, flags) in enumerate(entries):
+            last = number == len(entries) - 1
+            verneed += struct.pack("<IHHII", 0, flags, index, name(version), 0 if last else 16)
+            index += 1
+    dynsym = bytes(24) + b"".join(struct.pack("<IBBHQQ", name(sym), bind << 4 | 2, 0, 0, 0, 0)
+                                  for sym, bind, _ in symbols)
+    versym = struct.pack("<H", 0) + b"".join(struct.pack("<H", version) for _, _, version in symbols)
+    interp = interpreter.encode() + b"\0"
+    shstr = b"\0.dynstr\0.dynamic\0.dynsym\0.gnu.version\0.gnu.version_r\0.shstrtab\0"
+    blobs = [interp, bytes(strings), dynamic, dynsym, versym, bytes(verneed), shstr]
+    offsets, cursor = [], 64 + 56
+    for blob in blobs:
+        offsets.append(cursor)
+        cursor += len(blob)
+    shoff = cursor
+    # null, .dynstr(1), .dynamic(2), .dynsym(3), .gnu.version(4), .gnu.version_r(5), .shstrtab(6)
+    kinds = ((3, 0, 0), (6, 1, 0), (11, 1, 0), (0x6FFFFFFF, 3, 0), (0x6FFFFFFE, 1, len(libraries)), (3, 0, 0))
+    sections = bytes(64) + b"".join(
+        struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offsets[number + 1], len(blobs[number + 1]), link, info, 1, 0)
+        for number, (kind, link, info) in enumerate(kinds))
+    header = (b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64,
+              shoff, 0, 64, 56, 1, 64, 7, 6))
+    program = struct.pack("<IIQQQQQQ", 3, 4, offsets[0], 0, 0, len(interp), len(interp), 1)
+    return header + program + b"".join(blobs) + sections
 
 
 class LocalPreviewPackage(unittest.TestCase):
@@ -56,6 +120,59 @@ class LocalPreviewPackage(unittest.TestCase):
         binary.write_bytes(data)
         with self.assertRaisesRegex(ValueError, "Linux x86_64 ELF"):
             preview.checked_binary(binary)
+        self.assertEqual(preview.checked_binary(binary, "aarch64"), bytes(data))
+        data[18] = 62  # EM_X86_64
+        binary.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Linux aarch64 ELF"):
+            preview.checked_binary(binary, "aarch64")
+
+    def test_platform_tag_is_composed_independently_of_the_python_tag(self):
+        self.assertEqual(preview.platform_tag("x86_64"), "manylinux_2_28_x86_64")
+        self.assertEqual(preview.platform_tag("aarch64"), "manylinux_2_28_aarch64")
+        for python_tag in ("cp311", "cp314"):
+            for arch in preview.PLATFORMS:
+                self.assertEqual(preview.wheel_tag(python_tag, arch),
+                                 f"{python_tag}-none-{preview.platform_tag(arch)}")
+        self.assertEqual(preview.zig_target("aarch64"), "aarch64-unknown-linux-gnu.2.28")
+        with mock.patch.object(preview, "GLIBC_FLOOR", (2, 34)):
+            self.assertEqual(preview.platform_tag("aarch64"), "manylinux_2_34_aarch64")
+        with self.assertRaisesRegex(ValueError, "unsupported wheel platform riscv64"):
+            preview.build(self.root, self.root / "out", offline=True, jobs=1, arch="riscv64")
+
+    def test_native_identity_matches_the_platform_tag(self):
+        identity = preview.native_identity(elf(), "x86_64")
+        self.assertEqual(identity, {
+            "arch": "x86_64", "elf_machine": 62, "interpreter": "/lib64/ld-linux-x86-64.so.2",
+            "needed": ["libc.so.6"], "glibc_max": "2.17", "platform_tag": "manylinux_2_28_x86_64",
+        })
+        arm = dict(machine=183, interpreter="/lib/ld-linux-aarch64.so.1")
+        self.assertEqual(preview.native_identity(elf(**arm), "aarch64")["platform_tag"], "manylinux_2_28_aarch64")
+        # The highest needed version sets the floor.
+        two = (("libc.so.6", "GLIBC_2.17", 0), ("libc.so.6", "GLIBC_2.28", 0))
+        self.assertEqual(preview.native_identity(elf(versions=two), "x86_64")["glibc_max"], "2.28")
+        refusals = {
+            "ELF machine 183, expected 62": (elf(**arm), "x86_64"),
+            "dynamic loader": (elf(interpreter="/lib/ld-linux-aarch64.so.1"), "x86_64"),
+            r"links non-glibc libraries \['libgcc_s.so.1'\]": (elf(needed=("libc.so.6", "libgcc_s.so.1")), "x86_64"),
+            "needs version GCC_3.0 of libgcc_s.so.1": (
+                elf(versions=(("libc.so.6", "GLIBC_2.17", 0), ("libgcc_s.so.1", "GCC_3.0", 0))), "x86_64"),
+            "requires glibc .2, 34., above": (
+                elf(versions=(("libc.so.6", "GLIBC_2.17", 0), ("libc.so.6", "GLIBC_2.34", 0))), "x86_64"),
+            # The loader refuses a missing version even if only weak symbols
+            # use it (the host-linked 2.39 pidfd_spawnp case).
+            "requires glibc .2, 39., above": (
+                elf(versions=(("libc.so.6", "GLIBC_2.17", 0), ("libc.so.6", "GLIBC_2.39", 0)),
+                    symbols=(("write", 0, 2), ("pidfd_spawnp", 2, 3))), "x86_64"),
+            "strong symbol write is not versioned by glibc": (elf(symbols=(("write", 1, 1),)), "x86_64"),
+            "not an ELF64": (b"#!/bin/sh\n" + bytes(64), "x86_64"),
+        }
+        for reason, (binary, arch) in refusals.items():
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                preview.native_identity(binary, arch)
+        # Only a version entry the linker marked weak may exceed the floor.
+        weak = (("libc.so.6", "GLIBC_2.17", 0), ("libc.so.6", "GLIBC_2.39", 2))
+        self.assertEqual(preview.native_identity(
+            elf(versions=weak, symbols=(("write", 0, 2), ("pidfd_spawnp", 2, 3))), "x86_64")["glibc_max"], "2.17")
 
     def test_pep517_refuses_unsupported_modes_and_settings(self):
         hooks = runpy.run_path(str(PROJECT / "preview_backend.py"))
@@ -332,6 +449,11 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertEqual(source["wheel_tag"], tag)
             self.assertEqual(source["cargo_lock_sha256"], hashlib.sha256((repo / "Cargo.lock").read_bytes()).hexdigest())
             self.assertEqual(source["native_sha256"], hashlib.sha256(package.read(preview.NATIVE)).hexdigest())
+            # A real cargo-zigbuild link: the static platform check holds for its bytes.
+            identity = preview.native_identity(package.read(preview.NATIVE), "x86_64")
+            self.assertEqual(source["native_platform"], identity)
+            self.assertLessEqual(tuple(map(int, identity["glibc_max"].split("."))), preview.GLIBC_FLOOR)
+            self.assertEqual(source["glibc_floor"], "2.28")
             record = list(csv.reader(io.StringIO(package.read(f"{info}/RECORD").decode())))
             self.assertEqual({name for name, _, _ in record}, set(package.namelist()))
             self.assertEqual(record[-1], [f"{info}/RECORD", "", ""])
@@ -362,7 +484,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(preview.main(), 0)
                 self.assertEqual(build.call_args.kwargs,
-                                  {"offline": True, "jobs": None,
+                                  {"offline": True, "jobs": None, "arch": "x86_64",
                                    "semantic_yield": "--semantic-yield" in extra,
                                    "release": "--release" in extra})
         with mock.patch.object(sys, "argv", ["builder", "--out-dir", str(out), "--deferral72"]), \
@@ -416,9 +538,12 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 return subprocess.CompletedProcess(args, 0, stdout=f"fixture rustc\nhost: {preview.TARGET}\n")
             if args[:2] == ["cargo", "--version"]:
                 return subprocess.CompletedProcess(args, 0, stdout="fixture cargo\n")
+            if args[0] == "fixture-objcopy":
+                return objcopy(args, **kwargs)
             if args[0] != "cargo":
                 return run(args, **kwargs)
-            self.assertEqual(args[:2], ["cargo", "build"])
+            self.assertEqual(args[:2], ["cargo", "zigbuild"])
+            self.assertEqual(args[args.index("--target") + 1], "x86_64-unknown-linux-gnu.2.28")
             env, source = kwargs["env"], kwargs["cwd"]
             calls.append((args, source))
             exe = Path(env["CARGO_TARGET_DIR"]) / preview.TARGET / "release/flow-local"
@@ -437,9 +562,11 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         for minor, mode in ((13, "dev"), (14, "dev"), (13, "release"), (14, "release")):
             with self.subTest(minor=minor, mode=mode):
                 calls.clear()
-                tag = f"cp3{minor}-none-linux_x86_64"
+                tag = f"cp3{minor}-none-manylinux_2_28_x86_64"
                 out = self.root / f"wheel-{minor}-{mode}"
                 with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.13", "glibc fixture")), \
+                        mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
+                        mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                         mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                         mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
                         mock.patch.object(preview, "native_notices", wraps=preview.native_notices) as notices:
@@ -473,6 +600,9 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                     self.assertEqual(prov["profile"], "release")
                     self.assertEqual(prov["cargo"], "fixture cargo")
                     self.assertEqual(prov["rustc"], f"fixture rustc\nhost: {preview.TARGET}")
+                    self.assertEqual((prov["target"], prov["glibc_floor"], prov["zig"], prov["cargo_zigbuild"]),
+                                     (preview.TARGET, "2.28", "fixture zig", "fixture cargo-zigbuild"))
+                    self.assertEqual(prov["native_platform"], {"arch": "x86_64", "fixture": True})
                     self.assertEqual(prov["cargo_lock_sha256"], hashlib.sha256(lock.encode()).hexdigest())
                     self.assertEqual(prov["native_sha256"], hashlib.sha256(native_bytes).hexdigest())
                     self.assertEqual(prov["source_archive"], f"rustflow-source-{source_version}.tar.gz")
@@ -528,19 +658,25 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         preview.git(repo, "add", ".")
         preview.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
                     "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic source")
-        header = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\x3e\x00" + bytes(44)
         builds = []
         run = subprocess.run
+        arch = getattr(self, "lane_arch", "x86_64")
+        target = preview.PLATFORMS[arch].target
+        header = (b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00"
+                  + preview.PLATFORMS[arch].elf_machine.to_bytes(2, "little") + bytes(44))
 
         def fixture_run(args, **kwargs):
             if args[0] == "rustc":
                 return subprocess.CompletedProcess(args, 0, stdout=f"fixture rustc\nhost: {preview.TARGET}\n")
             if args[:2] == ["cargo", "--version"]:
                 return subprocess.CompletedProcess(args, 0, stdout="fixture cargo\n")
+            if args[0] == "fixture-objcopy":
+                return objcopy(args, **kwargs)
             if args[0] != "cargo":
                 return run(args, **kwargs)
             builds.append(args)
-            exe = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / preview.TARGET / "release/flow-local"
+            self.assertEqual(args[args.index("--target") + 1], f"{target}.2.28")
+            exe = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / target / "release/flow-local"
             exe.parent.mkdir(parents=True, exist_ok=True)
             # A second build would not reproduce these bytes.
             exe.write_bytes(header + f"build {len(builds)}".encode())
@@ -550,22 +686,32 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                       "target": {"name": "flow-local", "kind": ["bin"]}}
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(output))
 
-        policies = {"/py313": ("cp313-none-linux_x86_64", "3.13.15"),
-                    "/py314": ("cp314-none-linux_x86_64", "3.14.7")}
-        lanes = [(Path(interpreter), self.root / f"lane-{tag}") for interpreter, (tag, _) in policies.items()]
+        policies = {"/py313": ("3.13.15", "cp313"), "/py314": ("3.14.7", "cp314")}
+
+        def policy(path, lane_arch):
+            self.assertEqual(lane_arch, arch)
+            version, python_tag = policies[str(path)]
+            return preview.wheel_tag(python_tag, lane_arch), version
+
+        lanes = [(Path(interpreter), self.root / f"lane-{python_tag}")
+                 for interpreter, (_, python_tag) in policies.items()]
         with mock.patch.object(preview, "platform_policy", return_value=("host", ">=3.13", "glibc fixture")), \
-                mock.patch.object(preview, "interpreter_policy", side_effect=lambda path: policies[str(path)]), \
+                mock.patch.object(preview, "interpreter_policy", side_effect=policy), \
+                mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
+                mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
-            wheels = preview.build(repo, None, offline=True, jobs=16, lanes=lanes)
+            wheels = preview.build(repo, None, offline=True, jobs=16, lanes=lanes, arch=arch)
             with self.assertRaisesRegex(ValueError, "output already exists"):
-                preview.build(repo, None, offline=True, jobs=16, lanes=lanes)
+                preview.build(repo, None, offline=True, jobs=16, lanes=lanes, arch=arch)
             with self.assertRaisesRegex(ValueError, "its own interpreter minor"):
-                preview.build(repo, None, offline=True, jobs=16, lanes=[lanes[0], (lanes[0][0], self.root / "x")])
+                preview.build(repo, None, offline=True, jobs=16, lanes=[lanes[0], (lanes[0][0], self.root / "x")],
+                              arch=arch)
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0][builds[0].index("--jobs") + 1], "16")
         natives, archives = set(), set()
-        for wheel, (interpreter, out), (tag, cpython) in zip(wheels, lanes, policies.values(), strict=True):
+        for wheel, (interpreter, out), (cpython, python_tag) in zip(wheels, lanes, policies.values(), strict=True):
+            tag = f"{python_tag}-none-manylinux_2_28_{arch}"
             self.assertEqual(wheel.parent, out)
             self.assertTrue(wheel.name.endswith(f"-{tag}.whl"))
             with zipfile.ZipFile(wheel) as archive:
@@ -574,6 +720,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 native = archive.read(preview.NATIVE)
                 self.assertIn(f"\nTag: {tag}\n".encode(), archive.read(f"{info}/WHEEL"))
             self.assertEqual((prov["wheel_tag"], prov["cpython"]), (tag, cpython))
+            self.assertEqual((prov["target"], prov["native_platform"]), (target, {"arch": arch, "fixture": True}))
             self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
             source_archive = out / prov["source_archive"]
             self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
@@ -583,10 +730,16 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         self.assertEqual(natives, {header + b"build 1"})
         self.assertEqual(len(archives), 1)
 
+    def test_one_cross_built_native_build_is_packaged_into_every_aarch64_lane_wheel(self):
+        self.lane_arch = "aarch64"
+        self.test_one_native_build_is_packaged_into_every_lane_wheel()
+
     def test_lane_policy_reads_the_target_interpreter(self):
         tag, version = preview.interpreter_policy(Path(sys.executable))
-        self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-linux_x86_64")
+        self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-manylinux_2_28_x86_64")
         self.assertEqual(version, preview.platform.python_version())
+        tag, _ = preview.interpreter_policy(Path(sys.executable), "aarch64")
+        self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-manylinux_2_28_aarch64")
 
 
 if __name__ == "__main__":

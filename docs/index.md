@@ -8,7 +8,7 @@ finishes it without repeating the steps that already succeeded. Start on one
 machine with SQLite, without running a separate orchestration service.
 
 !!! note "Alpha Preview"
-    RustFlow is an Alpha Preview for evaluation on x86-64 Linux. Interfaces and
+    RustFlow is an Alpha Preview for evaluation on x86-64 and ARM64 Linux. Interfaces and
     stored formats can still change. The [roadmap](roadmap.md) says what works
     today and what the first beta adds.
 

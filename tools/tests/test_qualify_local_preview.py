@@ -33,6 +33,9 @@ class QualificationTests(unittest.TestCase):
         )
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        # Synthetic natives are not ELF files; record what the build would.
+        self.enterContext(patch.object(qualify.build_local_preview, "native_identity",
+                                       side_effect=lambda native, arch: {"arch": arch, "native": native.decode()}))
 
     def test_inventory(self):
         with patch.object(
@@ -692,7 +695,7 @@ class QualificationTests(unittest.TestCase):
     def test_lint_reports_every_cheap_failure_before_any_long_phase(self):
         lint = [spec for spec in dict(qualify.NATIVE)["native"] if spec.name in qualify.LINT]
         self.assertEqual([spec.name for spec in lint], [
-            "format", "clippy", "store-postgres-clippy",
+            "format", "clippy", "clippy-aarch64", "store-postgres-clippy",
         ])
         ran = []
 
@@ -935,13 +938,17 @@ class QualificationTests(unittest.TestCase):
 
     def test_failed_wheel_build_blocks_every_lane_step_but_not_the_native_track(self):
         interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+
+        def host_build_fails(interpreters, arch="x86_64"):
+            if arch == "x86_64":
+                raise subprocess.CalledProcessError(101, "cargo")
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         with (
             patch.object(qualify, "NATIVE", ()),
             patch.object(qualify, "SOURCE", ()),
             patch.object(qualify, "clean_cut"),
             patch.object(qualify, "workspace_summary"),
-            patch.object(self.gate, "build_wheels", side_effect=subprocess.CalledProcessError(101, "cargo")),
+            patch.object(self.gate, "build_wheels", side_effect=host_build_fails) as build,
             patch.object(self.gate, "workspace_regression", return_value=[(1, 0, 0)]) as check,
             patch.object(qualify.Gate, "wheel_lane") as lane,
             self.assertRaisesRegex(ValueError, "failed or were blocked"),
@@ -949,6 +956,8 @@ class QualificationTests(unittest.TestCase):
             self.gate.run(interpreters)
         check.assert_called_once_with()
         lane.assert_not_called()
+        # The cross-built wheels do not depend on the host wheels.
+        self.assertIn(((interpreters, "aarch64"),), [(c.args,) for c in build.call_args_list])
         self.assertEqual([name for name, _ in self.gate.outcomes.failed], ["wheels/build"])
         blocked = {name: cause for name, cause in self.gate.outcomes.blocked}
         self.assertEqual(set(blocked.values()), {"wheels/build"})
@@ -999,8 +1008,9 @@ class QualificationTests(unittest.TestCase):
         return [argv[index + 2] for index, arg in enumerate(argv) if arg == "--lane"]
 
     def fake_build(self, argv, log, native=b"one native build"):
+        arch = argv[argv.index("--arch") + 1] if "--arch" in argv else "x86_64"
         for lane in self.lanes_of(argv):
-            tag = f"cp{lane.name.removeprefix('python').replace('.', '')}-none-linux_x86_64"
+            tag = f"cp{lane.name.removeprefix('python').replace('.', '')}-none-manylinux_2_28_{arch}"
             archive = lane / f"rustflow-source-{self.cut}.tar.gz"
             archive.write_bytes(b"tracked source")
             wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-{tag}.whl"
@@ -1015,6 +1025,7 @@ class QualificationTests(unittest.TestCase):
                             "source_archive": archive.name,
                             "source_archive_sha256": qualify.sha256(archive),
                             "native_sha256": qualify.hashlib.sha256(native).hexdigest(),
+                            "native_platform": {"arch": arch, "native": native.decode()},
                         }
                     ),
                 )
@@ -1038,6 +1049,8 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(record["native_sha256"], digest)
         self.assertEqual({lane["native_sha256"] for lane in record["lanes"].values()}, {digest})
         self.assertEqual(set(record["lanes"]), {"3.13", "3.14"})
+        self.assertEqual(argv[argv.index("--arch") + 1], "x86_64")
+        self.assertEqual(record["arch"], "x86_64")
 
         def two_builds(argv, log):
             for lane in self.lanes_of(argv):
@@ -1051,6 +1064,44 @@ class QualificationTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "do not carry one native build"),
         ):
             self.gate.build_wheels(interpreters)
+
+    def test_cross_built_wheels_get_their_own_lanes_and_platform_checks(self):
+        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=self.fake_build) as command,
+        ):
+            self.gate.build_wheels(interpreters, "aarch64")
+        (call,) = command.call_args_list
+        argv = call.args[0]
+        self.assertEqual(argv[argv.index("--arch") + 1], "aarch64")
+        self.assertEqual(call.args[1], self.root / "wheels-build-aarch64.log")
+        self.assertEqual(self.lanes_of(argv), [self.root / "aarch64/python3.13", self.root / "aarch64/python3.14"])
+        self.assertFalse((self.root / "python3.13").exists())
+        record = json.loads((self.root / "native-aarch64.json").read_text())
+        self.assertEqual(record["arch"], "aarch64")
+        for minor, lane in record["lanes"].items():
+            self.assertTrue(lane["wheel"].endswith(f"-cp{minor.replace('.', '')}-none-manylinux_2_28_aarch64.whl"))
+            self.assertEqual(lane["native_platform"], {"arch": "aarch64", "native": "one native build"})
+
+        # The recorded platform must be what the packaged engine is.
+        qualify.shutil.rmtree(self.root / "aarch64")
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=self.fake_build),
+            patch.object(qualify.build_local_preview, "native_identity", return_value={"arch": "x86_64"}),
+            self.assertRaisesRegex(ValueError, "recorded native platform differs"),
+        ):
+            self.gate.build_wheels(interpreters, "aarch64")
+        # A wheel tagged for another platform is not this platform's wheel.
+        qualify.shutil.rmtree(self.root / "aarch64")
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=lambda argv, log: self.fake_build(
+                ["x86_64" if arg == "aarch64" else arg for arg in argv], log)),
+            self.assertRaisesRegex(ValueError, "does not match the exact cut and interpreter"),
+        ):
+            self.gate.build_wheels(interpreters, "aarch64")
 
     def test_hashes_retained_and_rechecked_on_installed_failure(self):
         def mutate(interpreter, lane, wheel, wheel_digest):
@@ -1076,7 +1127,7 @@ class QualificationTests(unittest.TestCase):
         observation_fixture = self.root / "flow_store-test"
         lane = self.root / "python3.14"
         lane.mkdir()
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-linux_x86_64.whl"
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-manylinux_2_28_x86_64.whl"
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
@@ -1171,7 +1222,7 @@ class QualificationTests(unittest.TestCase):
             (lane,) = self.lanes_of(argv)
             archive = lane / "rustflow-source-0.0.1-alpha.1.tar.gz"
             archive.write_bytes(b"tracked source")
-            wheel = lane / "rustflow_local_preview-0.0.1a1-cp313-none-linux_x86_64.whl"
+            wheel = lane / "rustflow_local_preview-0.0.1a1-cp313-none-manylinux_2_28_x86_64.whl"
             with zipfile.ZipFile(wheel, "w") as file:
                 file.writestr("preview.dist-info/METADATA",
                               "Requires-Python: >=3.13\nVersion: 0.0.1a2\n\n")
@@ -1336,7 +1387,7 @@ class QualificationTests(unittest.TestCase):
     def test_local_hij_blocks_a_browser_check_whose_producer_failed_and_runs_the_rest(self):
         lane = self.root / "python3.14"
         lane.mkdir()
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-linux_x86_64.whl"
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-manylinux_2_28_x86_64.whl"
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
@@ -1383,7 +1434,7 @@ class QualificationTests(unittest.TestCase):
         lane = self.root / f"python{minor}"
         lane.mkdir(exist_ok=True)
         tag = minor.replace(".", "")
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp{tag}-none-linux_x86_64.whl"
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp{tag}-none-manylinux_2_28_x86_64.whl"
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")

@@ -15,7 +15,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[2] / "web/catalog/install_frontend.py"
 COMMIT = "a" * 40
 VERSION = f"rustflow_local_preview-0.1.0.dev0+g{COMMIT}"
-TAG = "cp314-none-linux_x86_64"
+TAG = "cp314-none-manylinux_2_28_x86_64"
 FILES = {name: f"fixture {name}".encode() for name in ("index.html", "catalog.js", "source.js", "catalog.css")}
 
 
@@ -99,6 +99,16 @@ class InstallCatalogFrontend(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual(self.installed(), FILES)
         self.expect_refusal("destination already exists")
+        self.assertEqual(self.installed(), FILES)
+
+    def test_reads_the_aarch64_wheel_only_with_its_own_target(self):
+        tag = "cp314-none-manylinux_2_28_aarch64"
+        self.wheel = self.root / f"{VERSION}-{tag}.whl"
+        self.pin = self.make_wheel(wheel_tag=tag)
+        self.expect_refusal("stock wheel provenance mismatch")
+        self.pin = self.make_wheel(wheel_tag=tag, target="aarch64-unknown-linux-gnu")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result)
         self.assertEqual(self.installed(), FILES)
 
     def test_checks_trusted_wheel_anchor_before_using_provenance(self):

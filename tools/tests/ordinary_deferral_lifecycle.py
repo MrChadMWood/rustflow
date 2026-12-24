@@ -7,6 +7,7 @@ import hashlib
 from importlib.metadata import distribution
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import sqlite3
@@ -864,7 +865,7 @@ def verify_installed_wheel(wheel):
     if release:
         version = f"{release[1]}a{release[2]}"
         expected_archive = release[0]
-    tag = f"cp3{sys.version_info.minor}-none-linux_x86_64"
+    tag = f"cp3{sys.version_info.minor}-none-manylinux_2_28_{platform.machine()}"
     info = f"rustflow_local_preview-{version}.dist-info"
     direct = json.loads(dist.read_text("direct_url.json"))
     expected_hash = direct["archive_info"]["hashes"]["sha256"]

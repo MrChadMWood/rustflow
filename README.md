@@ -31,8 +31,8 @@ not yet.
 
 ## Install
 
-RustFlow is an **Alpha Preview for evaluation** on x86-64 Linux with glibc and
-CPython 3.13 or 3.14. Today you build the wheel from source with the pinned Rust
+RustFlow is an **Alpha Preview for evaluation** on x86-64 and ARM64 Linux with
+glibc 2.28 or newer and CPython 3.13 or 3.14. Today you build the wheel from source with the pinned Rust
 toolchain; a prebuilt wheel download is coming. The
 [install guide](docs/get-started/install.md) has the requirements, the build
 and install commands, and the checks.

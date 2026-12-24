@@ -114,8 +114,14 @@ subprocess entry point may be exercised by its owning parent test, not directly.
 
 ```sh
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo-zigbuild clippy --workspace --all-targets --locked \
+    --target aarch64-unknown-linux-gnu.2.28 -- -D warnings
 cargo test --workspace --all-targets --locked
 ```
+
+The second command lints the ARM64 wheel platform's cfgs; it needs the
+cross-linking tools in [install](../get-started/install.md) and, when only
+`python-zig` is installed, `CARGO_ZIGBUILD_ZIG_PATH=python-zig`.
 
 Run affected tests first and broader suites at an actual integration boundary.
 Exercise real SQLite and PostgreSQL admission and completion races; SQLite
@@ -426,7 +432,9 @@ checkout, see `docs/development/openlineage-observation.md`,
 Omit `--tmp-dir` to use the system temporary directory (normally honoring
 `TMPDIR`); use an existing short external path when socket path limits require it. Use a
 trusted Linux x86-64 host, a Python 3.11+ runner, GIL-enabled CPython
-3.13 and 3.14 with venv/pip and pidfds, cached offline Cargo inputs, and local
+3.13 and 3.14 with venv/pip and pidfds, cached offline Cargo inputs, the
+cross-linking tools and `aarch64-unknown-linux-gnu` target from
+[install](../get-started/install.md), and local
 Docker with preloaded `postgres:16.4` and
 `minio/minio:RELEASE.2024-08-17T01-24-54Z` images. No image pulls, prebuilt wheel,
 shared venv, live database DSN or existing object store are accepted. Installed
@@ -537,8 +545,8 @@ top-level harness totals. Format and Clippy use their exit statuses.
 1. Preflight checks each interpreter and, with `--local-hij-browser`, launches
    and closes headless Chromium through that Playwright interpreter, so a
    missing browser build fails in seconds, and installs the web app's locked
-   npm packages offline (its browser checks inject `axe-core`). Then format, workspace Clippy and
-   the feature/Clippy checks run first.
+   npm packages offline (its browser checks inject `axe-core`). Then format, workspace Clippy,
+   ARM64 workspace Clippy (`clippy-aarch64`) and the feature/Clippy checks run first.
    All of them run, and any failure ends the gate in minutes, before a long phase
    starts.
 2. Then three things overlap:
@@ -561,7 +569,15 @@ top-level harness totals. Format and Clippy use their exit statuses.
    - **one native build** for both lanes. `wheels/build` compiles the native
      library once and packages it into the 3.13 and 3.14 wheels.
      `wheels/native-identity` checks that both wheels carry the same native
-     digest, and `native.json` records it;
+     digest and that the engine's ELF machine, loader, libraries and glibc
+     symbol versions match the `manylinux_2_28_x86_64` tag, and `native.json`
+     records it;
+   - after that build, **one cross-built ARM64 native build**, beside the
+     native track and the lanes. `wheels/aarch64` packages it into a 3.13 and
+     a 3.14 `manylinux_2_28_aarch64` wheel under `<out>/aarch64/`, and
+     `wheels/native-identity-aarch64` applies the same checks and writes
+     `native-aarch64.json`. Nothing installs or runs these wheels on the
+     x86-64 gate host;
    - after that build, the **two interpreter lanes** (`--python-jobs 1`
      serializes them). Each lane has its own artifact directory, private
      scratch, Cargo build directories, and fixture venvs and stores.

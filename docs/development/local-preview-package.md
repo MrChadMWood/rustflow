@@ -10,28 +10,45 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
 
 ## Target floor and qualified preview
 
-- Native **x86-64 Linux with glibc**. Build and run on the same host, or on a
-  matching host with compatible native system libraries. This is a
-  `linux_x86_64` wheel, not `manylinux` or `musllinux`. The tag does not encode a
-  minimum glibc or other system library version; pip's acceptance alone does
-  not establish compatibility. No other architectures or OSes are covered.
+- **x86-64 and ARM64 (aarch64) Linux with glibc 2.28 or newer.** The builder
+  runs on x86-64 Linux and links either platform's engine with cargo-zigbuild
+  against glibc 2.28, so the result does not depend on the build host's glibc.
+  The platform part of the wheel tag is `manylinux_2_28_x86_64` or
+  `manylinux_2_28_aarch64`, composed independently of the CPython part
+  (`build_local_preview.wheel_tag`). Before packaging, the builder reads the
+  engine's ELF headers and refuses it unless the machine and dynamic loader
+  are the platform's, every `DT_NEEDED` library is part of glibc, and no needed
+  glibc symbol version is above 2.28. A needed version counts even when only
+  weak symbols use it, because the loader refuses to start a binary that names
+  a missing one. The result is recorded as `native_platform` in the wheel's
+  `local-preview-source.json`.
+- The engine needs only glibc's `libc`, `libm`, `libpthread`, `libdl` and the
+  loader. Without debug sections it keeps its symbol table, so backtraces are
+  symbolized and the x86-64 GDB oracles can break on bundled SQLite symbols.
+  Build paths are remapped, so one commit and toolchain build identical bytes.
+- The installed journeys run on x86-64. The ARM64 wheel is built and checked
+  statically in the gate (`wheels/aarch64`, `clippy-aarch64`); its runtime has
+  been checked only under QEMU user-mode emulation. musl Linux, macOS and
+  Windows are not covered.
 - The Python target minimum is **3.13** (`Requires-Python: >=3.13`). The
   qualified interpreter combinations are ordinary **GIL-enabled CPython
   3.13.15 and 3.14.7** with venv and pip on the Linux baseline above. Build with
   the same CPython minor version you intend to use for installation:
-  `cp313-none-linux_x86_64` or `cp314-none-linux_x86_64`, respectively. There is
+  `cp313-none-manylinux_2_28_x86_64` or `cp314-none-manylinux_2_28_x86_64`, respectively. There is
   no Python extension ABI dependency. Other implementations and free-threaded
   builds and newer minors are not qualified by this metadata floor.
-- The build requires Git, the repository's pinned Rust toolchain, a native C
-  toolchain/linker, and locked Cargo dependency sources. Installation does not
+- The build requires Git, the repository's pinned Rust toolchain with the
+  `llvm-tools` component (and the `aarch64-unknown-linux-gnu` target for ARM64),
+  cargo-zigbuild 0.25.1 with zig 0.17.1 (see [install](../get-started/install.md)),
+  a host C toolchain for Cargo build scripts, and locked Cargo dependency
+  sources. Installation does not
   require Cargo, a compiler, a source tree on `PYTHONPATH`, or third-party Python
   packages. The builder does not alter the contributor-tool `pyproject.toml` or
   `uv.lock`.
 
-For a distributable release, build and verify the executable against an explicit
-native platform baseline before labeling it portable. Neither local build entry
-point establishes a manylinux baseline. The process protocol does not need a
-Python extension or ABI3.
+The manylinux tag states the glibc floor that the static check enforces; the
+builder does not run `auditwheel`, and the wheel has no Python extension to
+repair. The process protocol does not need a Python extension or ABI3.
 
 ## Build and install
 
@@ -48,10 +65,13 @@ its private Cargo home with copies of the existing registry archive cache and
 index (from `$CARGO_HOME` or `~/.cargo`). It does not use the source checkout or a
 shared Cargo target, build directory, extracted crate source or Cargo config for
 the build. Each invocation takes a Git archive of the exact commit and builds
-`cargo build --locked -p flow-cli --bin flow-local --target x86_64-unknown-linux-gnu --release`
-in a disposable source directory. There is no prebuilt-binary override. A dirty
-checkout, absent preview modules or missing native target does not produce an
-artifact. Use a trusted local toolchain, linker and build environment.
+`cargo zigbuild --locked -p flow-cli --bin flow-local --target x86_64-unknown-linux-gnu.2.28 --release`
+(`aarch64-unknown-linux-gnu.2.28` with `--arch aarch64`) in a disposable source
+directory, then removes debug sections with the toolchain's `llvm-objcopy`.
+There is no prebuilt-binary override. A dirty checkout, absent preview modules,
+a missing target or cross tool, or an engine that fails the platform check does
+not produce an artifact. Use a trusted local toolchain, linker and build
+environment.
 
 From an unrelated directory, with the same CPython minor version:
 
