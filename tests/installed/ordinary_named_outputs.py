@@ -156,9 +156,10 @@ def check(root, flow, python, env, mode, *, yaml=False, mixed=False):
     failures = {
         "missing": "the task returns the named outputs ['left', 'right'] as a dict with exactly those keys",
         "extra": "the task returns the named outputs ['left', 'right'] as a dict with exactly those keys",
-        # Pickling a local lambda raises PicklingError on 3.14 and
-        # AttributeError ("Can't get local object") on 3.13.
-        "unencodable": ("PicklingError", "Can't get local object") if mixed
+        # Pickling a local lambda raises PicklingError on 3.14,
+        # AttributeError ("Can't get local object") on 3.13 and
+        # AttributeError ("Can't pickle local object") on 3.11 and 3.12.
+        "unencodable": ("PicklingError", "Can't get local object", "Can't pickle local object") if mixed
         else "TypeError: Object of type object is not JSON serializable",
         "over_budget": "ValueError: the encoded value exceeds the codec's max_bytes",
         "over_left_budget": "ValueError: the encoded value exceeds the codec's max_bytes",
