@@ -1,11 +1,12 @@
 """Which interpreter lanes run each installed check of the local-preview gate.
 
-Both lanes' wheels carry the same native binary, so a second lane can only
+Every lane's wheel carries the same native binary, so another lane can only
 find a defect in what Python itself runs: the SDK, the worker and the
-console entry points. The release gate therefore runs the full matrix on
-CPython 3.14 and, on CPython 3.13, only the reviewed SDK-facing checks
-below. The nightly tier and the publication gate (``--publication``) run
-every check on every lane it supports.
+console entry points. The release gate therefore runs two lanes: the full
+matrix on the newest supported CPython (3.14) and, on the oldest (3.11),
+only the reviewed SDK-facing checks below. The nightly tier and the
+publication gate (``--publication``) run every check on every supported
+lane, 3.11 through 3.14.
 
 Every installed journey, wheel-installed native consumer, local H/I/J
 chain and supplement has an explicit decision here. A check without one
@@ -16,8 +17,11 @@ docs/development/build-and-test.md ("Interpreter matrix").
 
 from dataclasses import dataclass
 
-OLDEST, LATEST = "3.13", "3.14"
-BOTH = (OLDEST, LATEST)
+# Every supported CPython minor, oldest first.
+SUPPORTED = ("3.11", "3.12", "3.13", "3.14")
+OLDEST, LATEST = SUPPORTED[0], SUPPORTED[-1]
+# The lanes of the release gate: the oldest and the newest supported minor.
+RELEASE_LANES = (OLDEST, LATEST)
 LATEST_ONLY = (LATEST,)
 
 
@@ -30,8 +34,8 @@ class Decision:
     family: str
 
 
-# Journeys whose outcome depends on the Python lane: they run on both lanes
-# in the release gate.
+# Journeys whose outcome depends on the Python lane: they run on both
+# release-gate lanes and on every lane of the full matrix.
 SDK_JOURNEYS = {
     "install, authoring and plan emission": (
         "local_preview", "control_dag", "structural_columns", "ordinary_definition_handoff",
@@ -57,8 +61,9 @@ SDK_JOURNEYS = {
     "one S3 journey": ("ordinary_postgres_s3_objects",),
 }
 
-# Journeys that run on 3.14 only in the release gate, by family. Their
-# Python side is one of the SDK journeys above; what they add is native.
+# Journeys that run on 3.14 only in the release gate and on every lane of
+# the full matrix, by family. Their Python side is one of the SDK journeys
+# above; what they add is native.
 LATEST_JOURNEYS = {
     "PostgreSQL store variants": (
         "postgres-ordinary_yaml", "postgres-ordinary_yaml_retry", "postgres-ordinary_upstream",
@@ -150,9 +155,9 @@ LATEST_JOURNEYS = {
 # installed flow, flow-local or Python.
 CONSUMERS = {
     # The mapped sensor stages the lane's installed Python and SDK.
-    "wheel-installed-mapped-sensor": BOTH,
+    "wheel-installed-mapped-sensor": RELEASE_LANES,
     # These drive only the installed CLI and engine, whose native binary is
-    # shared; every 3.13 journey already runs the lane's console entry point.
+    # shared; every oldest-lane journey already runs the lane's console entry point.
     "wheel_installed_schedule_timer_restart": LATEST_ONLY,
     "wheel_installed_timer_launches_original_daily_root_once": LATEST_ONLY,
     "wheel_installed_missed_tick_policy_across_fall_fold": LATEST_ONLY,
@@ -164,9 +169,9 @@ CONSUMERS = {
 }
 
 # Local H/I/J chains, by the label of their first step. The install step
-# always runs. "subset" chains run on 3.13 only in the full matrix; the
-# "3.14" chains install the lane wheel into the 3.14 Playwright interpreter
-# or read 3.14-only fixtures, so they never run on 3.13.
+# always runs. "native" chains run on the older lanes only in the full
+# matrix; the "3.14" chains install the lane wheel into the 3.14 Playwright
+# interpreter or read 3.14-only fixtures, so they never run on another lane.
 HIJ_SDK = (
     # incremental_capture.py authors and runs captures with the lane's SDK.
     "attested-catalog", "inactive-attested-catalog",
@@ -191,8 +196,8 @@ HIJ_LATEST = (
 )
 SUPPLEMENTS = {
     # Unit modules run under the lane's installed Python and SDK.
-    "observation": Decision(BOTH, BOTH, "SDK"),
-    "deferral-lifecycle": Decision(BOTH, BOTH, "SDK"),
+    "observation": Decision(RELEASE_LANES, SUPPORTED, "SDK"),
+    "deferral-lifecycle": Decision(RELEASE_LANES, SUPPORTED, "SDK"),
     "paired-exact-resume": Decision(LATEST_ONLY, LATEST_ONLY, "3.14"),
 }
 
@@ -208,8 +213,8 @@ def _table(groups, gate, full):
 
 
 def _journeys():
-    sdk = _table(SDK_JOURNEYS, BOTH, BOTH)
-    latest = _table(LATEST_JOURNEYS, LATEST_ONLY, BOTH)
+    sdk = _table(SDK_JOURNEYS, RELEASE_LANES, SUPPORTED)
+    latest = _table(LATEST_JOURNEYS, LATEST_ONLY, SUPPORTED)
     shared = sdk.keys() & latest.keys()
     if shared:
         raise ValueError(f"journeys with two interpreter decisions: {sorted(shared)}")
@@ -217,14 +222,20 @@ def _journeys():
 
 
 JOURNEYS = _journeys()
-CONSUMER_DECISIONS = {name: Decision(lanes, BOTH, "SDK" if lanes == BOTH else "native")
+CONSUMER_DECISIONS = {name: Decision(lanes, SUPPORTED, "SDK" if lanes == RELEASE_LANES else "native")
                       for name, lanes in CONSUMERS.items()}
-HIJ = (_table({"SDK": HIJ_SDK}, BOTH, BOTH) | _table({"native": HIJ_NATIVE}, LATEST_ONLY, BOTH)
+HIJ = (_table({"SDK": HIJ_SDK}, RELEASE_LANES, SUPPORTED)
+       | _table({"native": HIJ_NATIVE}, LATEST_ONLY, SUPPORTED)
        | _table({"3.14": HIJ_LATEST}, LATEST_ONLY, LATEST_ONLY))
 
 
+def run_lanes(full):
+    """The lanes a run uses: every supported minor in the full matrix, else the release lanes."""
+    return SUPPORTED if full else RELEASE_LANES
+
+
 def runs_on(table, name, minor, full):
-    """Whether a check runs on lane ``minor``. An undecided check runs on every lane."""
+    """Whether a check runs on lane ``minor``. An undecided check runs on every lane of the run."""
     decision = table.get(name)
     if decision is None:
         return True

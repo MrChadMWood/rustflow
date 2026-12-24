@@ -26,6 +26,11 @@ from contextlib import ExitStack
 from pathlib import Path
 
 DIST = "rustflow_local_preview"
+# Supported CPython minors. The wheel has no Python extension, so each lane's
+# wheel carries the same native bytes under its own cp3X tag.
+PYTHON_MINORS = (11, 12, 13, 14)
+REQUIRES_PYTHON = ">=3.11"
+SUPPORTED_PYTHON = "standard (GIL-enabled) CPython 3.11, 3.12, 3.13 or 3.14"
 TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
@@ -81,10 +86,10 @@ def platform_policy() -> tuple[str, str, str]:
         raise ValueError("preview builds require glibc Linux")
     minor = sys.version_info.minor
     if (platform.python_implementation() != "CPython" or sys.version_info.major != 3
-            or minor not in (13, 14) or sysconfig.get_config_var("Py_GIL_DISABLED")):
-        raise ValueError("preview builds require standard (GIL-enabled) CPython 3.13 or 3.14")
+            or minor not in PYTHON_MINORS or sysconfig.get_config_var("Py_GIL_DISABLED")):
+        raise ValueError(f"preview builds require {SUPPORTED_PYTHON}")
     # No Python extension/ABI dependency, but constrain the interpreter and platform.
-    return f"cp3{minor}-none-linux_x86_64", ">=3.13", libc
+    return f"cp3{minor}-none-linux_x86_64", REQUIRES_PYTHON, libc
 
 
 def digest(data: bytes) -> str:
@@ -248,8 +253,8 @@ def interpreter_policy(interpreter: Path) -> tuple[str, str]:
     probe = subprocess.run([str(interpreter), "-I", "-c", INTERPRETER_PROBE],
                            stdout=subprocess.PIPE, text=True, check=True)
     implementation, (major, minor), version, free_threaded = json.loads(probe.stdout)
-    if implementation != "CPython" or major != 3 or minor not in (13, 14) or free_threaded:
-        raise ValueError(f"{interpreter}: preview wheels require standard (GIL-enabled) CPython 3.13 or 3.14")
+    if implementation != "CPython" or major != 3 or minor not in PYTHON_MINORS or free_threaded:
+        raise ValueError(f"{interpreter}: preview wheels require {SUPPORTED_PYTHON}")
     return f"cp3{minor}-none-linux_x86_64", version
 
 

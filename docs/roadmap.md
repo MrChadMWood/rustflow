@@ -19,6 +19,7 @@ ships when it works end to end in the installed package.
   groups and worker eligibility.
 - Inspection of runs, plans and limits without importing your workflow code,
   and a static catalog that works with RustFlow stopped.
+- CPython 3.11, 3.12, 3.13 and 3.14 on x86-64 Linux with glibc.
 
 The [command-line](reference/cli/index.md) and
 [Python SDK](reference/python-sdk.md) references list the exact interface, and
@@ -51,8 +52,7 @@ refused today.
   workflow if there is one and starts a new run only when there is not, so the
   job needs no knowledge of what the last run left.
 - **Commodity Linux machines.** Wheels for x86-64 and ARM64 (aarch64) Linux,
-  including the hosts serverless and batch services provide, and CPython 3.11
-  or newer.
+  including the hosts serverless and batch services provide.
 
 ## After the first beta
 

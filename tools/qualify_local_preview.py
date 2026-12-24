@@ -863,9 +863,20 @@ def tiers_of(args):
     return TIERS[getattr(args, "tier", None) or BLOCKING]
 
 
+RELEASE_MATRIX = (f"release (reviewed {qualify_interpreters.OLDEST} subset, "
+                  f"all of {qualify_interpreters.LATEST})")
+
+
 def full_matrix(args):
     """Whether every check runs on every lane it supports: nightly and publication runs."""
     return bool(getattr(args, "publication", False)) or getattr(args, "tier", None) == "nightly"
+
+
+def python_lanes(args):
+    """The (minor, argument) lanes of a run: every supported minor in the full matrix,
+    otherwise the release gate's oldest and newest."""
+    selected = qualify_interpreters.run_lanes(full_matrix(args))
+    return tuple(lane for lane in PYTHON_LANES if lane[0] in selected)
 
 
 def lane_journeys(minor, tiers, full):
@@ -1502,7 +1513,7 @@ class Gate:
                 metadata = BytesParser().parsebytes(
                     package.read(record.rsplit("/", 1)[0] + "/METADATA")
                 )
-            require(metadata.get_all("Requires-Python") == [">=3.13"],
+            require(metadata.get_all("Requires-Python") == [build_local_preview.REQUIRES_PYTHON],
                     "wheel metadata does not declare the Python target floor")
             if release:
                 require(metadata.get_all("Version") == [release[1]],
@@ -2425,7 +2436,7 @@ def inventory(installed_supplements=False, tier=None):
                 *((f"{spec.scratch}=private-dir",) if spec.scratch else ()),
                 *((f"tier={spec.tier}",) if spec.tier != BLOCKING else ()),
                 *((f"lanes={','.join(spec.interpreters)}",)
-                  if spec.interpreters and spec.interpreters != qualify_interpreters.BOTH else ()),
+                  if spec.interpreters and spec.interpreters != qualify_interpreters.RELEASE_LANES else ()),
             ))
             print(
                 " ".join(filter(None, (f"{phase}/{spec.name}:", *spec.args, bindings)))
@@ -2433,9 +2444,16 @@ def inventory(installed_supplements=False, tier=None):
     if BLOCKING not in tiers:
         return
     if installed_supplements:
-        print("installed-supplements/observation (3.13, 3.14):", *OBSERVATION_MODULES)
-        print("installed-supplements/deferral-lifecycle (3.13, 3.14):", DEFERRAL_LIFECYCLE)
-        print("installed-supplements/paired-exact-resume (3.14):", PAIRED_RESUME, *PAIRED_RESUME_ARGS)
+        def lanes(name):
+            decision = qualify_interpreters.SUPPLEMENTS[name]
+            full = ", ".join(decision.full)
+            return full if decision.gate == decision.full else f"{full}; release gate {', '.join(decision.gate)}"
+
+        print(f"installed-supplements/observation ({lanes('observation')}):", *OBSERVATION_MODULES)
+        print(f"installed-supplements/deferral-lifecycle ({lanes('deferral-lifecycle')}):",
+              DEFERRAL_LIFECYCLE)
+        print(f"installed-supplements/paired-exact-resume ({lanes('paired-exact-resume')}):",
+              PAIRED_RESUME, *PAIRED_RESUME_ARGS)
     for spec in REHEARSAL_NATIVE:
         print(f"rehearsal/{spec.name}:", *spec.args)
 
@@ -2452,7 +2470,7 @@ def dry_run(args):
 
     full = full_matrix(args)
     print(f"dry run: tier {tier} ({', '.join(sorted(tiers))}); "
-          f"interpreter matrix {'full' if full else 'release (reviewed 3.13 subset)'}; "
+          f"interpreter matrix {'full' if full else RELEASE_MATRIX}; "
           "nothing is built or run")
     print("lint:", *sorted(LINT))
     source = longest_first([spec for spec in SOURCE if spec.tier in tiers], durations)
@@ -2484,7 +2502,7 @@ def dry_run(args):
               f"{args.native_jobs} processes; split into {args.native_jobs} shards:",
               *sorted(WORKSPACE_SHARDS))
     print("wheels/build: one native build for every lane")
-    for minor, _ in PYTHON_LANES:
+    for minor, _ in python_lanes(args):
         lane = f"python{minor}"
         journeys = longest_first(lane_journeys(minor, tiers, full), durations)
         total = sum(durations.get(spec.name, 0.0) for spec in journeys)
@@ -2795,8 +2813,12 @@ def preflight(args, env):
             DEFERRAL_LIFECYCLE, PAIRED_RESUME,
         ):
             require((ROOT / path).is_file(), f"cut lacks installed supplement: {path}")
-    interpreters = tuple((minor, getattr(args, key)) for minor, key in PYTHON_LANES)
-    for minor, interpreter in interpreters:
+    interpreters = tuple((minor, getattr(args, key)) for minor, key in python_lanes(args))
+    checked = list(interpreters)
+    if BLOCKING in tiers_of(args) and "3.13" not in dict(interpreters):
+        # The source track's contributor-tools environment (pyproject.toml).
+        checked.append(("3.13", args.python313))
+    for minor, interpreter in checked:
         require(
             interpreter and Path(interpreter).is_absolute(),
             f"provide an absolute CPython {minor} executable",
@@ -2859,7 +2881,8 @@ def main(argv=None):
     parser.add_argument(
         "--publication", action="store_true",
         help="run the full interpreter matrix: every check on every lane it supports, as the "
-             "nightly tier does (the release gate runs the reviewed 3.13 subset)",
+             "nightly tier does (the release gate runs the reviewed subset on the oldest "
+             "supported CPython and every check on the newest)",
     )
     parser.add_argument(
         "--dry-run", action="store_true",
@@ -2879,8 +2902,15 @@ def main(argv=None):
         type=Path,
         help="short, existing external fixture scratch path (default: system temp directory)",
     )
-    parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"))
-    parser.add_argument("--python314", default=shutil.which("python3.14"))
+    parser.add_argument("--python311", default=os.environ.get("RUSTFLOW_QUALIFY_PY311"),
+                        help="CPython 3.11: the oldest lane (release gate and full matrix)")
+    parser.add_argument("--python312", default=os.environ.get("RUSTFLOW_QUALIFY_PY312"),
+                        help="CPython 3.12: a full-matrix lane (nightly and --publication)")
+    parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"),
+                        help="CPython 3.13: a full-matrix lane and the contributor-tools environment "
+                             "of the source track")
+    parser.add_argument("--python314", default=shutil.which("python3.14"),
+                        help="CPython 3.14: the newest lane (release gate and full matrix)")
     parser.add_argument(
         "--local-hij-browser", type=Path,
         help="also run exact-wheel local H/I/J with a provisioned CPython 3.14 Playwright interpreter",
@@ -2894,8 +2924,9 @@ def main(argv=None):
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE, help="cached PostgreSQL fixture image")
     parser.add_argument("--pg-major", type=int, default=POSTGRES_MAJOR, help="required server major")
     parser.add_argument(
-        "--python-jobs", choices=(1, 2), type=int, default=2,
-        help="number of Python interpreter lanes to run concurrently (default: 2)",
+        "--python-jobs", choices=range(1, len(PYTHON_LANES) + 1), type=int, default=2,
+        help="number of Python interpreter lanes to run concurrently (default: 2, the release "
+             "gate's lanes)",
     )
     parser.add_argument(
         "--installed-jobs",
@@ -3078,7 +3109,7 @@ def main(argv=None):
             f"Exact cut: {args.commit}\nEvidence: {out}\n"
             f"Native build cache: {target}\n"
             f"Tier: {args.tier or BLOCKING}\n"
-            f"Interpreter matrix: {'full' if full_matrix(args) else 'release (reviewed 3.13 subset)'}\n"
+            f"Interpreter matrix: {'full' if full_matrix(args) else RELEASE_MATRIX}\n"
             f"Python lane limit: {args.python_jobs}\nJourney workers per lane: {args.installed_jobs}\n"
             f"Native track workers: {args.native_jobs}; local H/I/J workers: {args.hij_jobs}; "
             f"developer-module shards: {args.tools_jobs}\n"

@@ -325,7 +325,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             })
             self.assertIn(f"Tag: {tag}\n".encode(), package.read(f"{info}/WHEEL"))
             self.assertEqual(package.read(f"{info}/licenses/LICENSE"), b"fixture license\n")
-            self.assertIn(b"\nRequires-Python: >=3.13\n", package.read(f"{info}/METADATA"))
+            self.assertIn(b"\nRequires-Python: >=3.11\n", package.read(f"{info}/METADATA"))
             source = json.loads(package.read(f"{info}/local-preview-source.json"))
             self.assertEqual(source["commit"], preview.git(repo, "rev-parse", "HEAD"))
             self.assertEqual(source["tree"], preview.git(repo, "rev-parse", "HEAD^{tree}"))
@@ -434,12 +434,12 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             install_tag, _, _ = preview.platform_policy()
         except (OSError, ValueError):
             install_tag = None
-        for minor, mode in ((13, "dev"), (14, "dev"), (13, "release"), (14, "release")):
+        for minor, mode in ((11, "dev"), (14, "dev"), (11, "release"), (14, "release")):
             with self.subTest(minor=minor, mode=mode):
                 calls.clear()
                 tag = f"cp3{minor}-none-linux_x86_64"
                 out = self.root / f"wheel-{minor}-{mode}"
-                with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.13", "glibc fixture")), \
+                with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.11", "glibc fixture")), \
                         mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                         mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
                         mock.patch.object(preview, "native_notices", wraps=preview.native_notices) as notices:
@@ -550,10 +550,12 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                       "target": {"name": "flow-local", "kind": ["bin"]}}
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(output))
 
-        policies = {"/py313": ("cp313-none-linux_x86_64", "3.13.15"),
+        policies = {"/py311": ("cp311-none-linux_x86_64", "3.11.16"),
+                    "/py312": ("cp312-none-linux_x86_64", "3.12.14"),
+                    "/py313": ("cp313-none-linux_x86_64", "3.13.15"),
                     "/py314": ("cp314-none-linux_x86_64", "3.14.7")}
         lanes = [(Path(interpreter), self.root / f"lane-{tag}") for interpreter, (tag, _) in policies.items()]
-        with mock.patch.object(preview, "platform_policy", return_value=("host", ">=3.13", "glibc fixture")), \
+        with mock.patch.object(preview, "platform_policy", return_value=("host", ">=3.11", "glibc fixture")), \
                 mock.patch.object(preview, "interpreter_policy", side_effect=lambda path: policies[str(path)]), \
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
@@ -587,6 +589,23 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         tag, version = preview.interpreter_policy(Path(sys.executable))
         self.assertEqual(tag, f"cp3{sys.version_info.minor}-none-linux_x86_64")
         self.assertEqual(version, preview.platform.python_version())
+
+    def test_lane_policy_accepts_every_supported_minor_and_nothing_else(self):
+        def probe(implementation, minor, free_threaded=False):
+            stdout = json.dumps([implementation, [3, minor], f"3.{minor}.0", free_threaded])
+            return mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess((), 0, stdout))
+
+        for minor in (11, 12, 13, 14):
+            with self.subTest(minor=minor), probe("CPython", minor):
+                self.assertEqual(preview.interpreter_policy(Path("/py")),
+                                 (f"cp3{minor}-none-linux_x86_64", f"3.{minor}.0"))
+        for implementation, minor, free_threaded in (("CPython", 10, False), ("CPython", 15, False),
+                                                     ("CPython", 14, True), ("PyPy", 11, False)):
+            with self.subTest(implementation=implementation, minor=minor, free_threaded=free_threaded), \
+                    probe(implementation, minor, free_threaded), \
+                    self.assertRaisesRegex(ValueError, "CPython 3.11, 3.12, 3.13 or 3.14"):
+                preview.interpreter_policy(Path("/py"))
+        self.assertEqual(preview.REQUIRES_PYTHON, ">=3.11")
 
 
 if __name__ == "__main__":

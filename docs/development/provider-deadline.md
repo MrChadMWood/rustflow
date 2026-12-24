@@ -334,7 +334,7 @@ interpreter is independent of the task interpreter. CPython 3.14.7 passed the
 coordinator's 41 Python regressions and this fixture's local run. The cached
 CPython 3.13.15 exposes pidfd/memfd creation but lacks `F_GET_SEALS`,
 `F_ADD_SEALS`, and the required `F_SEAL_*` constants. There is no compatibility
-workaround or change to the Python 3.13+ task support direction.
+workaround or change to the Python 3.11+ task support direction.
 
 From this checkout, with the helper packages provisioned offline under the
 isolated target (the local run copied the packages from the wheel cache):

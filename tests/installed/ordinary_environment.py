@@ -380,7 +380,7 @@ def main():
                    else "local SQLite, separate venvs at different paths")
         print("tested versions (this run only): " + json.dumps(versions, sort_keys=True)
               + f"; one host, {backend}", flush=True)
-        print("support direction (not a test result): CPython 3.13+ and PostgreSQL 16+",
+        print("support direction (not a test result): CPython 3.11+ and PostgreSQL 16+",
               flush=True)
         suffix = " (PostgreSQL)" if args.postgres else ""
         print(f"PASS installed environment lifecycle{suffix}: {wheel}")

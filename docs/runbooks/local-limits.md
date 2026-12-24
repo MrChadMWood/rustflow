@@ -26,7 +26,7 @@ publication or approval command is involved.
 
 ### Tested versions and support direction
 
-The support direction for the initial release is CPython 3.13 or newer and
+The support direction for the initial release is CPython 3.11 or newer and
 PostgreSQL 16 or newer, with unmodified dependencies. That direction
 is not a list of tested configurations. The installed object journeys were last exercised on one Linux x86-64 host
 (glibc 2.43) with CPython 3.14.7 (producers and runners) and CPython 3.13.5 (a

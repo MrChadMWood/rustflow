@@ -15,13 +15,16 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
   `linux_x86_64` wheel, not `manylinux` or `musllinux`. The tag does not encode a
   minimum glibc or other system library version; pip's acceptance alone does
   not establish compatibility. No other architectures or OSes are covered.
-- The Python target minimum is **3.13** (`Requires-Python: >=3.13`). The
-  qualified interpreter combinations are ordinary **GIL-enabled CPython
-  3.13.15 and 3.14.7** with venv and pip on the Linux baseline above. Build with
-  the same CPython minor version you intend to use for installation:
-  `cp313-none-linux_x86_64` or `cp314-none-linux_x86_64`, respectively. There is
-  no Python extension ABI dependency. Other implementations and free-threaded
-  builds and newer minors are not qualified by this metadata floor.
+- The Python target minimum is **3.11** (`Requires-Python: >=3.11`). The
+  supported minors are ordinary **GIL-enabled CPython 3.11, 3.12, 3.13 and
+  3.14** with venv and pip on the Linux baseline above (the gate's lanes are
+  described in [build and test](build-and-test.md#interpreter-matrix)). Build
+  with the same CPython minor version you intend to use for installation: the
+  wheel is tagged `cp311`, `cp312`, `cp313` or `cp314` with `-none-` and the
+  platform. There is no Python extension, so no ABI dependency: one native build
+  is packaged under each minor's tag, and the per-minor tag keeps pip from
+  installing a wheel on a minor no lane has run. Other implementations,
+  free-threaded builds and newer minors are not covered by this floor.
 - The build requires Git, the repository's pinned Rust toolchain, a native C
   toolchain/linker, and locked Cargo dependency sources. Installation does not
   require Cargo, a compiler, a source tree on `PYTHONPATH`, or third-party Python

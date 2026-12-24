@@ -32,7 +32,7 @@ class ProposalSink:
 
 
 def main():
-    assert sys.implementation.name == "cpython" and sys.version_info >= (3, 13)
+    assert sys.implementation.name == "cpython" and sys.version_info >= (3, 11)
     assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
     mode, checkout = sys.argv[1:]
     checkout = Path(checkout).resolve(strict=True)

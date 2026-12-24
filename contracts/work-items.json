@@ -332,7 +332,7 @@
         "Capture useful environment identity for diagnosis/reuse without rejecting benign path/host changes; changed serialization/input contracts still require validation.",
         "State actual process-tree/resource controls per platform and keep optional reproducibility locks/images separate from basic execution.",
         "Separately provisioned compatible workers access retained object/checkpoint bytes through configured shared PostgreSQL and versioned S3, without the producer’s private paths or exact interpreter-tree admission.",
-        "Support ordinary unmodified dependencies under the Python 3.13+ and PostgreSQL 16+ direction; distinguish required correctness capabilities, optional accelerators and actually tested versions from development locks/fixture patch versions. Describe actual process isolation/resource controls without requiring private interpreter/database forks or claiming a sandbox or universal physical stop."
+        "Support ordinary unmodified dependencies under the Python 3.11+ and PostgreSQL 16+ direction; distinguish required correctness capabilities, optional accelerators and actually tested versions from development locks/fixture patch versions. Describe actual process isolation/resource controls without requiring private interpreter/database forks or claiming a sandbox or universal physical stop."
       ],
       "acceptance_ids": [
         "R32-A",

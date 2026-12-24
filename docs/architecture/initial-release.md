@@ -121,7 +121,7 @@ execution and storage-access compatibility before dispatch when known, and
 report load failures without running the consumer body. The shared installed
 journey uses PostgreSQL and reachable versioned storage, including S3, with
 workers that cannot read the producer's private filesystem. Same-host tests
-are incremental evidence only. Python 3.13 and PostgreSQL 16 are target floors;
+are incremental evidence only. Python 3.11 and PostgreSQL 16 are target floors;
 record separately the versions and isolation actually qualified.
 
 Python and YAML lower codec choices to the same model. Named outputs, resource
@@ -157,7 +157,7 @@ initial-release behavior, not implemented support or a test result. Keep the
 imported r3.2 packet unchanged.
 
 Support ordinary, unmodified dependencies and external systems, retaining the
-Python 3.13+ and PostgreSQL 16+ support direction. Separate required correctness
+Python 3.11+ and PostgreSQL 16+ support direction. Separate required correctness
 capabilities, optional accelerators and actually tested versions/configurations.
 Development locks and benchmark fixtures do not impose exact runtime versions.
 Do not require a private interpreter/database fork, mandatory database extension

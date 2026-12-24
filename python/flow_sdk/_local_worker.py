@@ -344,7 +344,7 @@ def _admitted_request(message, stages, *, descriptor_mode):
         or not _identifier(pin["qualname"])
         or sys.implementation.name != "cpython"
         or pin["python"] != list(sys.version_info[:2])
-        or sys.version_info < (3, 13)
+        or sys.version_info < (3, 11)
     ):
         raise ValueError("admitted selector or environment mismatch")
     inputs = message["inputs"]

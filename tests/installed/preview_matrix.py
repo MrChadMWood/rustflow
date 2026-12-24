@@ -2,7 +2,8 @@
 
 import os
 
-PYTHON_LANES = (("3.13", "python313"), ("3.14", "python314"))
+# Every supported CPython minor, oldest first, with its gate argument.
+PYTHON_LANES = (("3.11", "python311"), ("3.12", "python312"), ("3.13", "python313"), ("3.14", "python314"))
 POSTGRES_IMAGE = "postgres:16.4"
 POSTGRES_MAJOR = 16
 

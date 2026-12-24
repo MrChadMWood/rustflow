@@ -112,6 +112,8 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(qualify.main(["--list", "--installed-supplements"]), 0)
         self.assertIn("installed-supplements/paired-exact-resume (3.14):",
                       qualify.sys.stdout.getvalue())
+        self.assertIn("installed-supplements/observation (3.11, 3.12, 3.13, 3.14; release gate 3.11, 3.14):",
+                      qualify.sys.stdout.getvalue())
 
     def test_installed_rehearsal_records_fixture_and_wheel_without_qualification(self):
         wheel = self.root / "retained.whl"
@@ -233,7 +235,7 @@ class QualificationTests(unittest.TestCase):
         )
         self.gate.args.pg_image = "postgres:18"
         # A PostgreSQL store variant runs on 3.14 in the release gate and on
-        # both lanes in the full matrix.
+        # every lane in the full matrix.
         for full in (False, True):
             for minor, _ in qualify.PYTHON_LANES:
                 with self.subTest(minor=minor, full=full):
@@ -258,10 +260,10 @@ class QualificationTests(unittest.TestCase):
                     )
 
     def test_native_consumers_pin_both_executables_from_the_same_wheel(self):
-        lane = self.root / "python3.13"
+        lane = self.root / "python3.11"
         lane.mkdir()
         wheel = lane / "preview.whl"
-        # The full matrix runs every consumer on 3.13; the release gate only
+        # The full matrix runs every consumer on 3.11; the release gate only
         # the one that stages the lane's Python.
         self.gate.full_matrix = True
 
@@ -276,7 +278,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "command", side_effect=command),
             patch.object(self.gate, "check") as check,
         ):
-            self.gate.installed_native_consumers("/mock/python3.13", lane, wheel)
+            self.gate.installed_native_consumers("/mock/python3.11", lane, wheel)
 
         self.assertEqual(
             [call.args[1].name for call in check.call_args_list],
@@ -304,7 +306,7 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(engine.relative_to(flow.parents[1]),
                               Path("site-packages/flow_sdk/_bin/flow-local"))
         self.assertEqual(
-            [spec.name for spec in qualify.lane_consumers("3.13", {qualify.BLOCKING}, False)],
+            [spec.name for spec in qualify.lane_consumers("3.11", {qualify.BLOCKING}, False)],
             ["wheel-installed-mapped-sensor"])
         self.assertEqual(len(qualify.lane_consumers("3.14", {qualify.BLOCKING}, False)),
                          len(check.call_args_list))
@@ -365,13 +367,13 @@ class QualificationTests(unittest.TestCase):
             "python3.14/daily_backfill_large_resume_4096", "python3.14/plan_100k_tasks",
         ])
         # The scale runs are 3.14-only outside the full matrix.
-        self.assertEqual(gate.lane_steps("3.13"), [])
+        self.assertEqual(gate.lane_steps("3.11"), [])
         nightly = qualify.Gate(SimpleNamespace(**{**vars(self.gate.args), "tier": "nightly"}), self.root, {})
-        self.assertLessEqual({"python3.13/daily_backfill_large_resume_4096", "python3.13/plan_100k_tasks"},
-                             set(nightly.lane_steps("3.13")))
-        gate.args.python313, gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
+        self.assertLessEqual({"python3.11/daily_backfill_large_resume_4096", "python3.11/plan_100k_tasks"},
+                             set(nightly.lane_steps("3.11")))
+        gate.args.python311, gate.args.python314 = "/mock/python311", "/usr/bin/python3.14"
         with patch.object(gate, "command") as command, patch.object(gate, "check") as check:
-            gate.lane_tail("3.13", "/mock/python313")
+            gate.lane_tail("3.11", "/mock/python311")
             command.assert_not_called()
             gate.source_track()
         # The scale tier has no source check: the developer modules block.
@@ -598,7 +600,8 @@ class QualificationTests(unittest.TestCase):
 
     def test_preflight_launches_headless_chromium_before_any_long_phase(self):
         self.gate.args.local_hij_browser = Path("/mock/playwright")
-        self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/mock/python314"
+        self.gate.args.python311, self.gate.args.python314 = "/mock/python311", "/mock/python314"
+        self.gate.args.python313 = "/mock/python313"
         calls = []
 
         def run(argv, **_):
@@ -621,9 +624,45 @@ class QualificationTests(unittest.TestCase):
         self.assertIn("browser.close()", probe[3])
         compile(probe[3], "<browser probe>", "exec")
 
+    def test_preflight_checks_the_lanes_of_the_matrix_and_the_tools_interpreter(self):
+        for minor in ("3.11", "3.12", "3.13", "3.14"):
+            setattr(self.gate.args, f"python{minor.replace('.', '')}", f"/mock/python{minor}")
+
+        def preflight(**overrides):
+            calls = []
+            args = SimpleNamespace(**{**vars(self.gate.args), **overrides})
+            with (
+                patch.object(qualify, "INSTALLED", self.root),
+                patch.object(qualify, "clean_cut"),
+                patch.object(qualify, "JOURNEYS", ()),
+                patch.object(qualify.Path, "is_file", return_value=True),
+                patch.object(subprocess, "run",
+                             side_effect=lambda argv, **_: calls.append(list(argv))),
+            ):
+                lanes = qualify.preflight(args, {})
+            return lanes, [argv[0] for argv in calls if argv[1:2] == ["-VV"]]
+
+        # The release gate runs the oldest and newest lanes; the source track's
+        # contributor tools need CPython 3.13 as well.
+        lanes, probed = preflight()
+        self.assertEqual(lanes, (("3.11", "/mock/python3.11"), ("3.14", "/mock/python3.14")))
+        self.assertEqual(probed, ["/mock/python3.11", "/mock/python3.14", "/mock/python3.13"])
+        every = tuple((minor, f"/mock/python{minor}") for minor in ("3.11", "3.12", "3.13", "3.14"))
+        for overrides in ({"publication": True}, {"tier": "nightly"}):
+            with self.subTest(**overrides):
+                lanes, probed = preflight(**overrides)
+                self.assertEqual(lanes, every)
+                self.assertEqual(probed, [path for _, path in every])
+        # The scale tier has no source track.
+        lanes, probed = preflight(tier=qualify.SCALE)
+        self.assertEqual(probed, ["/mock/python3.11", "/mock/python3.14"])
+        with self.assertRaisesRegex(ValueError, "absolute CPython 3.11"):
+            preflight(python311=None)
+
     def test_preflight_installs_locked_web_app_packages_offline_after_the_browser_probe(self):
         self.gate.args.local_hij_browser = Path("/mock/playwright")
-        self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/mock/python314"
+        self.gate.args.python311, self.gate.args.python314 = "/mock/python311", "/mock/python314"
+        self.gate.args.python313 = "/mock/python313"
         calls = []
 
         def run(argv, **options):
@@ -867,9 +906,9 @@ class QualificationTests(unittest.TestCase):
             preflight.assert_not_called()
 
     def test_native_track_overlaps_isolated_lanes_and_every_tail_runs_after_failures(self):
-        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        interpreters = (("3.11", "/mock/python311"), ("3.14", "/mock/python314"))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
-        for failing_minor, supplements in ((None, False), (None, True), ("3.13", True)):
+        for failing_minor, supplements in ((None, False), (None, True), ("3.11", True)):
             with self.subTest(failing_minor=failing_minor, supplements=supplements):
                 self.gate.outcomes = qualify.Outcomes()
                 self.gate.native_done = threading.Event()
@@ -894,7 +933,7 @@ class QualificationTests(unittest.TestCase):
                     self.assertIs(gate.outcomes, self.gate.outcomes)
                     roots[minor] = scratch
                     overlap.wait()
-                    self.assertNotEqual(roots["3.13"], roots["3.14"])
+                    self.assertNotEqual(roots["3.11"], roots["3.14"])
                     if minor == failing_minor:
                         gate.outcomes.fail(f"python{minor}/ordinary_deadline", ValueError("journey failed"))
                     return True
@@ -926,15 +965,15 @@ class QualificationTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "failed or were blocked"):
                             self.gate.run(interpreters)
-                        self.assertIn("FAILED python3.13/ordinary_deadline", qualify.sys.stdout.getvalue())
+                        self.assertIn("FAILED python3.11/ordinary_deadline", qualify.sys.stdout.getvalue())
                     check.assert_called_once_with()
-                    self.assertEqual(sorted(call.args[0] for call in hij.call_args_list), ["3.13", "3.14"])
+                    self.assertEqual(sorted(call.args[0] for call in hij.call_args_list), ["3.11", "3.14"])
                     self.assertEqual(run_supplements.call_count, 2 if supplements else 0)
                     self.assertTrue(all(not root.exists() for root in roots.values()))
                     self.assertEqual(self.gate.env["TMPDIR"], str(self.root))
 
     def test_failed_wheel_build_blocks_every_lane_step_but_not_the_native_track(self):
-        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        interpreters = (("3.11", "/mock/python311"), ("3.14", "/mock/python314"))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         with (
             patch.object(qualify, "NATIVE", ()),
@@ -952,7 +991,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual([name for name, _ in self.gate.outcomes.failed], ["wheels/build"])
         blocked = {name: cause for name, cause in self.gate.outcomes.blocked}
         self.assertEqual(set(blocked.values()), {"wheels/build"})
-        self.assertIn("python3.13/ordinary_deadline", blocked)
+        self.assertIn("python3.11/ordinary_deadline", blocked)
         self.assertIn("python3.14/local-hij", blocked)
         self.assertEqual(len(blocked), sum(len(self.gate.lane_steps(minor)) + 1 for minor, _ in interpreters))
 
@@ -1005,7 +1044,7 @@ class QualificationTests(unittest.TestCase):
             archive.write_bytes(b"tracked source")
             wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-{tag}.whl"
             with zipfile.ZipFile(wheel, "w") as file:
-                file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.13\n\n")
+                file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.11\n\n")
                 file.writestr(qualify.build_local_preview.NATIVE, native)
                 file.writestr(
                     "preview.dist-info/local-preview-source.json",
@@ -1020,7 +1059,7 @@ class QualificationTests(unittest.TestCase):
                 )
 
     def test_one_native_build_is_packaged_into_both_lane_wheels(self):
-        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        interpreters = (("3.11", "/mock/python311"), ("3.14", "/mock/python314"))
         with (
             patch.object(qualify, "clean_cut"),
             patch.object(self.gate, "command", side_effect=self.fake_build) as command,
@@ -1030,20 +1069,20 @@ class QualificationTests(unittest.TestCase):
         argv = call.args[0]
         self.assertEqual(argv[0], "/mock/python314")
         self.assertEqual(argv[argv.index("--jobs") + 1], "16")
-        self.assertEqual(self.lanes_of(argv), [self.root / "python3.13", self.root / "python3.14"])
+        self.assertEqual(self.lanes_of(argv), [self.root / "python3.11", self.root / "python3.14"])
         self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--lane"],
-                         ["/mock/python313", "/mock/python314"])
+                         ["/mock/python311", "/mock/python314"])
         record = json.loads((self.root / "native.json").read_text())
         digest = qualify.hashlib.sha256(b"one native build").hexdigest()
         self.assertEqual(record["native_sha256"], digest)
         self.assertEqual({lane["native_sha256"] for lane in record["lanes"].values()}, {digest})
-        self.assertEqual(set(record["lanes"]), {"3.13", "3.14"})
+        self.assertEqual(set(record["lanes"]), {"3.11", "3.14"})
 
         def two_builds(argv, log):
             for lane in self.lanes_of(argv):
                 self.fake_build([*argv[:3], "--lane", "python", lane], log, native=lane.name.encode())
 
-        for lane in ("python3.13", "python3.14"):
+        for lane in ("python3.11", "python3.14"):
             qualify.shutil.rmtree(self.root / lane)
         with (
             patch.object(qualify, "clean_cut"),
@@ -1065,11 +1104,11 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "installed", side_effect=mutate),
             patch.object(self.gate, "installed_native_consumers") as consumers,
         ):
-            self.gate.build_wheels((("3.13", "/mock/cpython"),))
-            self.assertFalse(self.gate.wheel_lane("3.13", "/mock/cpython"))
+            self.gate.build_wheels((("3.11", "/mock/cpython"),))
+            self.assertFalse(self.gate.wheel_lane("3.11", "/mock/cpython"))
         consumers.assert_called_once()
         (failure,) = self.gate.outcomes.failed
-        self.assertEqual(failure[0], "python3.13/hash-after")
+        self.assertEqual(failure[0], "python3.11/hash-after")
         self.assertIn("artifact changed", failure[1])
 
     def test_supplements_keep_child_and_evidence_failures_distinct_and_recheck_hashes(self):
@@ -1171,10 +1210,10 @@ class QualificationTests(unittest.TestCase):
             (lane,) = self.lanes_of(argv)
             archive = lane / "rustflow-source-0.0.1-alpha.1.tar.gz"
             archive.write_bytes(b"tracked source")
-            wheel = lane / "rustflow_local_preview-0.0.1a1-cp313-none-linux_x86_64.whl"
+            wheel = lane / "rustflow_local_preview-0.0.1a1-cp311-none-linux_x86_64.whl"
             with zipfile.ZipFile(wheel, "w") as file:
                 file.writestr("preview.dist-info/METADATA",
-                              "Requires-Python: >=3.13\nVersion: 0.0.1a2\n\n")
+                              "Requires-Python: >=3.11\nVersion: 0.0.1a2\n\n")
                 file.writestr("preview.dist-info/local-preview-source.json", "{}")
 
         with (
@@ -1185,14 +1224,14 @@ class QualificationTests(unittest.TestCase):
         ):
             # Without a native payload the shared-build identity check refuses first.
             with self.assertRaises(KeyError):
-                self.gate.build_wheels((("3.13", "/mock/cpython"),))
-            self.assertFalse(self.gate.wheel_lane("3.13", "/mock/cpython"))
+                self.gate.build_wheels((("3.11", "/mock/cpython"),))
+            self.assertFalse(self.gate.wheel_lane("3.11", "/mock/cpython"))
         (failure,) = self.gate.outcomes.failed
-        self.assertEqual(failure[0], "python3.13/hash-before")
+        self.assertEqual(failure[0], "python3.11/hash-before")
         self.assertIn("Python release version", failure[1])
         # Nothing runs on an unverified wheel; every lane step is reported blocked.
-        self.assertEqual({cause for _, cause in self.gate.outcomes.blocked}, {"python3.13/hash-before"})
-        self.assertEqual(len(self.gate.outcomes.blocked), len(self.gate.lane_steps("3.13")))
+        self.assertEqual({cause for _, cause in self.gate.outcomes.blocked}, {"python3.11/hash-before"})
+        self.assertEqual(len(self.gate.outcomes.blocked), len(self.gate.lane_steps("3.11")))
 
     def fake_server(self, events):
         class Journey:
@@ -1406,7 +1445,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(sorted(journeys), sorted(decisions.JOURNEYS))
         for _, checks in qualify.JOURNEYS:
             for spec in checks:
-                self.assertIn(spec.interpreters, (decisions.BOTH, decisions.LATEST_ONLY), spec.name)
+                self.assertIn(spec.interpreters, (decisions.RELEASE_LANES, decisions.LATEST_ONLY), spec.name)
         consumers = [spec.name for spec in (*qualify.INSTALLED_TIMER, *qualify.INSTALLED_CAPTURE,
                                             *qualify.INSTALLED_HISTORY, qualify.INSTALLED_MAPPED_SENSOR)]
         self.assertEqual(sorted(consumers), sorted(decisions.CONSUMERS))
@@ -1423,30 +1462,38 @@ class QualificationTests(unittest.TestCase):
             self.gate.full_matrix = True
             self.gate.local_hij_lane("3.14", "/mock/python314", ("fixture", "sidecar", "flow"))
         self.assertEqual(sorted(units), sorted(decisions.HIJ))
-        # The release gate runs the reviewed SDK-facing subset on 3.13 and
-        # every journey on 3.14; the full matrix runs every journey on both.
+        # The release gate runs the reviewed SDK-facing subset on 3.11 and
+        # every journey on 3.14; the full matrix runs every journey on every
+        # supported lane.
         sdk = {name for names in decisions.SDK_JOURNEYS.values() for name in names}
         blocking = {qualify.BLOCKING}
-        self.assertEqual({spec.name for spec in qualify.lane_journeys("3.13", blocking, False)}, sdk)
+        self.assertEqual({spec.name for spec in qualify.lane_journeys("3.11", blocking, False)}, sdk)
         everything = {spec.name for spec in qualify.lane_journeys("3.14", blocking, False)}
         self.assertEqual(everything, {spec.name for _, checks in qualify.JOURNEYS for spec in checks
                                       if spec.tier == qualify.BLOCKING})
-        self.assertEqual({spec.name for spec in qualify.lane_journeys("3.13", blocking, True)}, everything)
+        for minor in decisions.SUPPORTED:
+            self.assertEqual({spec.name for spec in qualify.lane_journeys(minor, blocking, True)}, everything)
+        self.assertEqual(decisions.SUPPORTED, ("3.11", "3.12", "3.13", "3.14"))
+        self.assertEqual(decisions.RELEASE_LANES, ("3.11", "3.14"))
+        self.assertEqual(tuple(minor for minor, _ in qualify.PYTHON_LANES), decisions.SUPPORTED)
+        self.assertEqual({key for _, key in qualify.PYTHON_LANES},
+                         {f"python{minor.replace('.', '')}" for minor in decisions.SUPPORTED})
         families = decisions.SDK_JOURNEYS
         self.assertTrue(any("postgres" in name for name in families["one PostgreSQL journey"]))
         self.assertEqual(families["one S3 journey"], ("ordinary_postgres_s3_objects",))
         # An undecided check runs on every lane, never on none.
-        self.assertTrue(all(decisions.runs_on({}, "new-check", minor, False) for minor in decisions.BOTH))
+        self.assertTrue(all(decisions.runs_on({}, "new-check", minor, full)
+                            for full in (False, True) for minor in decisions.run_lanes(full)))
 
-    def test_docs_name_every_check_excluded_from_the_313_release_lane(self):
+    def test_docs_name_every_check_excluded_from_the_oldest_release_lane(self):
         text = (qualify.ROOT / "docs/development/build-and-test.md").read_text()
         section = text.split("### Interpreter matrix", 1)[1].split("\n### ", 1)[0]
         decisions = qualify.qualify_interpreters
-        excluded = [name for name, decision in decisions.JOURNEYS.items() if "3.13" not in decision.gate]
-        excluded += [name for name, lanes in decisions.CONSUMERS.items() if "3.13" not in lanes]
-        excluded += [name for name, decision in decisions.HIJ.items() if "3.13" not in decision.gate]
+        excluded = [name for name, decision in decisions.JOURNEYS.items() if decisions.OLDEST not in decision.gate]
+        excluded += [name for name, lanes in decisions.CONSUMERS.items() if decisions.OLDEST not in lanes]
+        excluded += [name for name, decision in decisions.HIJ.items() if decisions.OLDEST not in decision.gate]
         excluded += [name for name, decision in decisions.SUPPLEMENTS.items()
-                     if "3.13" not in decision.gate]
+                     if decisions.OLDEST not in decision.gate]
         self.assertEqual([name for name in excluded if f"`{name}`" not in section], [])
         for family in (*decisions.SDK_JOURNEYS, *decisions.LATEST_JOURNEYS):
             self.assertIn(family, section)
@@ -1461,21 +1508,26 @@ class QualificationTests(unittest.TestCase):
             text = output.getvalue()
             return {minor: (int(re.search(rf"^python{minor}: (\d+) journeys", text, re.M)[1]),
                             int(re.search(rf"^python{minor}: local H/I/J .* then (\d+) chains", text, re.M)[1]))
-                    for minor in ("3.13", "3.14")}, text
+                    for minor in qualify.qualify_interpreters.SUPPORTED
+                    if re.search(rf"^python{minor}: ", text, re.M)}, text
 
         release, text = lanes()
-        self.assertIn("interpreter matrix release (reviewed 3.13 subset)", text)
-        self.assertEqual(release["3.13"], (len(qualify.qualify_interpreters.JOURNEYS) and
+        self.assertIn("interpreter matrix release (reviewed 3.11 subset, all of 3.14)", text)
+        self.assertEqual(sorted(release), ["3.11", "3.14"])
+        self.assertEqual(release["3.11"], (len(qualify.qualify_interpreters.JOURNEYS) and
                                            sum(map(len, qualify.qualify_interpreters.SDK_JOURNEYS.values())),
                                            len(qualify.qualify_interpreters.HIJ_SDK)))
         publication, text = lanes("--publication")
         self.assertIn("interpreter matrix full", text)
-        self.assertEqual(publication["3.13"][0], publication["3.14"][0])
+        self.assertEqual(sorted(publication), ["3.11", "3.12", "3.13", "3.14"])
+        for minor in ("3.12", "3.13"):
+            self.assertEqual(publication[minor], publication["3.11"])
+        self.assertEqual(publication["3.11"][0], publication["3.14"][0])
         self.assertEqual(publication["3.14"], release["3.14"])
-        self.assertEqual(publication["3.13"][1],
+        self.assertEqual(publication["3.11"][1],
                          release["3.14"][1] - len(qualify.qualify_interpreters.HIJ_LATEST))
         nightly, _ = lanes("--tier", "nightly")
-        self.assertEqual(nightly["3.13"][0], nightly["3.14"][0])
+        self.assertEqual(nightly["3.11"][0], nightly["3.14"][0])
         self.assertGreater(nightly["3.14"][0], publication["3.14"][0])
         with self.assertRaises(SystemExit):
             qualify.main([self.cut, "--rehearse", "local_preview", "--publication"])
@@ -1589,7 +1641,7 @@ class QualificationTests(unittest.TestCase):
         active, peak, lanes_seen, overlapped = [0], [0], set(), [False]
         running = {}
         commands = []
-        lanes = {minor: self.hij_lane_fixture(minor)[0] for minor in ("3.13", "3.14")}
+        lanes = {minor: self.hij_lane_fixture(minor)[0] for minor in ("3.11", "3.14")}
         _, capture_command = self.hij_lane_fixture("3.14")
 
         class CargoLock:
@@ -1675,14 +1727,14 @@ class QualificationTests(unittest.TestCase):
     def test_outcome_summary_names_every_failure_and_blocked_step(self):
         outcomes = qualify.Outcomes()
         self.assertFalse(outcomes)
-        outcomes.fail("python3.13/a", subprocess.CalledProcessError(7, "x"))
+        outcomes.fail("python3.11/a", subprocess.CalledProcessError(7, "x"))
         outcomes.fail("native-postgres/b", ValueError("bad"))
         outcomes.block("native-postgres/c", "native-postgres/b")
         self.assertTrue(outcomes)
         self.assertEqual(outcomes.under("native-postgres/"), ["native-postgres/b", "native-postgres/c"])
         self.assertEqual(outcomes.summary().splitlines(), [
             "qualification summary: 2 failed, 1 blocked",
-            "  FAILED python3.13/a: child exited with status 7",
+            "  FAILED python3.11/a: child exited with status 7",
             "  FAILED native-postgres/b: ValueError: bad",
             "  BLOCKED native-postgres/c (needs native-postgres/b)",
         ])

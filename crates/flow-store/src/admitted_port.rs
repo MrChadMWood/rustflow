@@ -597,7 +597,7 @@ fn portable_python_requirement(environment: &Value) -> Option<(u8, u8)> {
         .split('-')
         .next()?;
     let minor: u8 = tag.strip_prefix('3')?.parse().ok()?;
-    (minor >= 13 && tag == format!("3{minor}")).then_some((3, minor))
+    (minor >= 11 && tag == format!("3{minor}")).then_some((3, minor))
 }
 
 fn require_execute_unit<'a>(
@@ -643,4 +643,47 @@ fn require_execute_unit<'a>(
         return Err(Error("PORT_ADMITTED_PLAN_MISMATCH"));
     }
     plan["record_id"].as_str().ok_or(Error("CORRUPT_STORE"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::portable_python_requirement;
+    use serde_json::json;
+
+    #[test]
+    fn portable_python_requirement_accepts_every_supported_minor() {
+        let environment = |abi: &str| {
+            json!({
+                "closure_status": "OPAQUE_NONCACHEABLE",
+                "editable_source_ids": [],
+                "relevant_context_fields": [],
+                "preparation": {"tag": "map", "entries": {}},
+                "dependency_files": [
+                    {"path": "builtin:flow_sdk/bundle-v1", "role": "TRUSTED_BOOTSTRAP"},
+                    {"path": "builtin:rustflow_worker/task.py", "role": "TRUSTED_TASK_EXECUTOR"},
+                ],
+                "abi": abi,
+            })
+        };
+        for minor in 11..=14u8 {
+            assert_eq!(
+                portable_python_requirement(&environment(&format!(
+                    "cpython-3{minor}-x86_64-linux-gnu"
+                ))),
+                Some((3, minor))
+            );
+        }
+        for abi in [
+            "cpython-310-x86_64-linux-gnu",
+            "cpython-39-x86_64-linux-gnu",
+            "cpython-3011-x86_64-linux-gnu",
+            "pypy-311-x86_64-linux-gnu",
+        ] {
+            assert_eq!(
+                portable_python_requirement(&environment(abi)),
+                None,
+                "{abi}"
+            );
+        }
+    }
 }

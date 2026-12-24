@@ -9,8 +9,8 @@ releases, is coming.
 ## Requirements
 
 - x86-64 Linux with glibc.
-- A standard, GIL-enabled CPython 3.13 or 3.14 with `venv` and `pip`. Install
-  the wheel into the same Python minor version it was built for.
+- A standard, GIL-enabled CPython 3.11, 3.12, 3.13 or 3.14 with `venv` and
+  `pip`. Install the wheel into the same Python minor version it was built for.
 - To build the wheel: Git, the Rust toolchain pinned in `rust-toolchain.toml`
   (with `rustup`, it is selected automatically), a C toolchain and linker, and
   network access to the locked Cargo dependencies, or a filled Cargo cache.
@@ -25,8 +25,8 @@ SQLite is built into the wheel. PostgreSQL is optional; to use it, see
 
 ## Build the wheel from source
 
-The commands use `python3.14`. Use `python3.13` throughout if that is your
-interpreter.
+The commands use `python3.14`. Use `python3.11`, `python3.12` or `python3.13`
+throughout if that is your interpreter.
 
 ```sh
 git clone https://github.com/MrChadMWood/rustflow.git
@@ -37,8 +37,8 @@ wheel=$(find "$build_dir" -maxdepth 1 -name '*.whl' -print)
 ```
 
 The script builds from the committed source of the checkout and writes one
-wheel, named like `rustflow_local_preview-VERSION-cp314-none-linux_x86_64.whl`,
-into `$build_dir`, next to an archive of the exact source it built. The
+wheel, named like `rustflow_local_preview-VERSION-cp314-none-linux_x86_64.whl`
+(`cp311`, `cp312` or `cp313` for the other interpreters), into `$build_dir`, next to an archive of the exact source it built. The
 checkout must be clean, without uncommitted or untracked files.
 
 The build compiles the native engine in release mode. With `--jobs 4` and the
