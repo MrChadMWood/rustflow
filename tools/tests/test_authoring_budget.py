@@ -19,6 +19,7 @@ from flow_sdk._locations import CallLocations  # noqa: E402
 from test_environment_store import content_id  # noqa: E402
 from source_journey import PROFILE, build_journey_cli, call_source, setup_workspace, source_argv  # noqa: E402
 from store_fixtures import database  # noqa: E402
+from wall_clock_profile import is_wall_clock_incidental, raise_wall_clock_limits, wall_clock_incidental  # noqa: E402
 
 
 @task
@@ -256,6 +257,9 @@ class AuthoringBudget(unittest.TestCase):
         self.assertEqual(manifest, before)
 
 
+# Graph-budget oracles; none is elapsed time. The selected profile is derived
+# here, so the raise applies to it as well (compile spends the builder deadline).
+@wall_clock_incidental
 class NativeAuthoringBudget(unittest.TestCase):
     argv = source_argv
     call = call_source
@@ -270,6 +274,8 @@ class NativeAuthoringBudget(unittest.TestCase):
         selected.pop("profile_id")
         selected["limits"].update(graph_nodes="2", graph_edges="0")
         selected["profile_id"] = content_id("profile", selected)
+        if is_wall_clock_incidental(self):
+            selected = raise_wall_clock_limits(selected)
         self.profile = self.root / "selected.json"
         self.profile.write_text(json.dumps(selected))
         self.workspace = self.root / "selected-workspace"

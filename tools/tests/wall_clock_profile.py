@@ -14,7 +14,11 @@ recomputed profile identity. Every work, byte, row, depth, worker, log and IPC
 limit is unchanged, and so is every other timing limit (handshake, grace stop,
 force reap). This mirrors the native `crate::test_profiles` fixture profile.
 A test whose subject is one of these deadlines keeps the candidate values and
-is never marked.
+is never marked; in a marked class it is marked `wall_clock_subject`. A test
+that derives its own profile from the candidate applies
+`raise_wall_clock_limits` to that document when it is marked, so the builder
+(`BUILDER_DEADLINE`, bounded by the task and owner deadlines), task and owner
+lifetimes are raised there too.
 """
 import json
 from pathlib import Path
@@ -37,10 +41,22 @@ def wall_clock_incidental(test):
     return test
 
 
+def wall_clock_subject(test):
+    """Mark a test method whose subject is a wall-clock deadline.
+
+    It keeps the candidate lifetimes even inside a `wall_clock_incidental`
+    class.
+    """
+    test.wall_clock_incidental = False
+    return test
+
+
 def is_wall_clock_incidental(case):
     method = getattr(case, case._testMethodName, None)
-    return bool(getattr(case, 'wall_clock_incidental', False)
-                or getattr(method, 'wall_clock_incidental', False))
+    marked = getattr(method, 'wall_clock_incidental', None)
+    if marked is not None:
+        return marked
+    return bool(getattr(case, 'wall_clock_incidental', False))
 
 
 def raise_wall_clock_limits(document):

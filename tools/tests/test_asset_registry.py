@@ -14,8 +14,11 @@ from current_cli import build_current_example
 from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
 from test_environment_store import content_id
+from wall_clock_profile import wall_clock_incidental
 
 
+# Registry, mapping, inspection and check oracles; none is elapsed time.
+@wall_clock_incidental
 class AssetRegistry(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,8 +44,9 @@ class AssetRegistry(unittest.TestCase):
                 stream.write("\n")
 
     def setUp(self):
-        setup_workspace(self)
         self.profile = fixture.PROFILE
+        setup_workspace(self)
+        self.base_profile = self.profile
         self.next_intent = 100
         self.scope = dict(
             name=["production"], account_scope="local", resource_scope="orders"
@@ -135,7 +139,7 @@ class AssetRegistry(unittest.TestCase):
             return result
 
     def response_profile(self, cap, *, document_bytes=None):
-        profile = json.loads(fixture.PROFILE.read_text())
+        profile = json.loads(Path(self.base_profile).read_text())
         del profile["profile_id"]
         profile["limits"]["query_bytes"] = str(cap)
         if document_bytes is not None:
@@ -206,7 +210,7 @@ class AssetRegistry(unittest.TestCase):
     def test_mapping_response_cap_is_independent_of_internal_partition_record_size(self):
         self.response_profile(1024)
         reader_profile = self.profile
-        self.profile = fixture.PROFILE
+        self.profile = self.base_profile
         source_record = self.seal("partition_space", dict(
             axes=["hour"], members=[{"hour": {"tag": "text", "value": f"h{n:02}"}} for n in range(24)]
         ))

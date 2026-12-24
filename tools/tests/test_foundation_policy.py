@@ -11,6 +11,7 @@ import unittest
 
 from store_fixtures import database
 from test_source_finalization_repeat import SourceFinalizationRepeat
+from wall_clock_profile import is_wall_clock_incidental, wall_clock_incidental, write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / os.environ.get('FOUNDATION_BUILD', os.environ.get('CARGO_TARGET_DIR', 'target'))
@@ -18,6 +19,7 @@ PROFILE = ROOT / 'profiles/candidates/builder-linux.json'
 POLICY = dict(version=2, clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
               recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3',
               overall_deadline_ms='30000', segment_deadline_ms='9000')
+WALL_CLOCK_POLICY = dict(overall_deadline_ms='2700000', segment_deadline_ms='900000')
 INTENT = 'command:r128:' + 'b' * 32
 
 
@@ -37,8 +39,16 @@ class FoundationPolicy(unittest.TestCase):
         self.flow = BUILD / 'debug/flow'
         self.calls = []
         self.addCleanup(lambda: (self.root / 'calls.json').write_text(json.dumps(self.calls, indent=2) + '\n'))
+        # Policy validation cases compare against the candidate's owner
+        # deadline, so only the executing cases below are marked.
+        self.profile, self.policy = PROFILE, POLICY
+        if is_wall_clock_incidental(self):
+            self.profile = write_wall_clock_profile(PROFILE, self.root / 'wall-clock-profile.json')
+            # The policy's own segment and overall deadlines are wall-clock
+            # lifetimes too; raise them within the raised owner deadline.
+            self.policy = dict(POLICY, **WALL_CLOCK_POLICY)
         self.invoke([str(self.flow), 'init', '--workspace', str(self.workspace),
-                     '--profile', str(PROFILE), '--candidate-profile',
+                     '--profile', str(self.profile), '--candidate-profile',
                      '--intent', 'command:r128:' + 'a' * 32, '--json'], expected=0)
         self.source.write_text('''from pathlib import Path
 from flow_sdk import DAG, task
@@ -59,13 +69,13 @@ with DAG('foundation_policy') as workflow:
         # change; use the existing helper rather than fabricate authority records.
         SourceFinalizationRepeat.enable_source_recovery(self, invocation=True)
         self.policy_path = self.root / 'policy-private-name.json'
-        self.policy_path.write_bytes(encode(POLICY))
+        self.policy_path.write_bytes(encode(self.policy))
 
     def argv(self, operation='run', trust=True, policy=True):
         args = [str(self.flow), operation]
         if operation != 'inspect':
             args += [str(self.source), '--interpreter', sys.executable]
-        args += ['--workspace', str(self.workspace), '--profile', str(PROFILE),
+        args += ['--workspace', str(self.workspace), '--profile', str(self.profile),
                  '--candidate-profile', '--intent', INTENT, '--json']
         if operation != 'inspect' and trust:
             args += ['--trust-project']
@@ -75,7 +85,7 @@ with DAG('foundation_policy') as workflow:
 
     def invoke(self, args, expected=None):
         def inputs():
-            paths = [PROFILE, self.source]
+            paths = [self.profile, self.source]
             if '--invocation-policy-file' in args:
                 # Bind exactly the bounded consumed prefix for an oversize
                 # policy. Never open a FIFO or follow a symlink in the witness.
@@ -130,10 +140,11 @@ with DAG('foundation_policy') as workflow:
         self.assertFalse(self.marker.exists())
         return result
 
+    @wall_clock_incidental
     def test_cli_policy_runs_workers_and_replays_content_not_filename_without_source(self):
         first = self.invoke(self.argv(), expected=0)
         data = json.loads(first.stdout)['data']
-        self.assertEqual(data['command']['arguments']['invocation_policy'], POLICY)
+        self.assertEqual(data['command']['arguments']['invocation_policy'], self.policy)
         self.assertNotIn(str(self.policy_path), json.dumps(data))
         self.assertEqual(data['workflow']['execution'], 'SUCCEEDED')
         self.assertEqual(data['workflow']['tasks']['second']['outputs']['result']['result']['payload']['value'],
@@ -142,9 +153,9 @@ with DAG('foundation_policy') as workflow:
         with database(self.workspace / 'metadata.sqlite') as c:
             parent = json.loads(c.execute("SELECT canonical_body FROM facts WHERE kind='SOURCE_COMMAND_INTENDED'").fetchone()[0])
             child = json.loads(c.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0])
-            self.assertEqual(child['command']['arguments']['invocation_policy'], POLICY)
+            self.assertEqual(child['command']['arguments']['invocation_policy'], self.policy)
             self.assertEqual(child['invocation_budget'], parent['invocation_budget'])
-            self.assertEqual(parent['invocation_budget']['policy'], POLICY)
+            self.assertEqual(parent['invocation_budget']['policy'], self.policy)
             self.assertEqual(child['invocation_origin']['source_command_id'], INTENT)
             self.assertEqual(child['invocation_origin']['budget_digest'], 'sha256:' + hashlib.sha256(encode(parent['invocation_budget'])).hexdigest())
             self.assertEqual(child['invocation_origin']['source_sequence'], parent['committed_sequence'])
@@ -154,12 +165,12 @@ with DAG('foundation_policy') as workflow:
         self.source.unlink()
         before = self.state()
         self.policy_path = self.root / 'same-content-different-private-filename.json'
-        self.policy_path.write_text(json.dumps(POLICY, indent=4) + '\n')
+        self.policy_path.write_text(json.dumps(self.policy, indent=4) + '\n')
         replay = self.invoke(self.argv(), expected=0)
         self.assertEqual(json.loads(replay.stdout)['data'], data)
         self.assertEqual(self.state(), before)
         cap = int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes'])
-        policy_bytes = encode(POLICY)
+        policy_bytes = encode(self.policy)
         self.policy_path.write_bytes(policy_bytes + b' ' * (cap - len(policy_bytes)))
         exact = self.invoke(self.argv(), expected=0)
         self.assertEqual(json.loads(exact.stdout)['data'], data)
@@ -169,7 +180,7 @@ with DAG('foundation_policy') as workflow:
         one_over = self.invoke(self.argv())
         self.assertEqual(json.loads(one_over.stdout)['error']['code'], 'RESOURCE_LIMIT')
         self.assertEqual(self.state(), before)
-        changed = dict(POLICY, overall_deadline_ms='30001')
+        changed = dict(self.policy, overall_deadline_ms=str(int(self.policy['overall_deadline_ms']) + 1))
         self.policy_path.write_bytes(encode(changed))
         conflict = self.invoke(self.argv())
         self.assertEqual(json.loads(conflict.stdout)['error']['code'], 'INTENT_COLLISION')
@@ -179,6 +190,7 @@ with DAG('foundation_policy') as workflow:
         self.assertEqual(json.loads(inspected.stdout)['data'], data)
         self.assertEqual(self.state(), before)
 
+    @wall_clock_incidental
     def test_format1_no_policy_preserves_omission_and_default_execution(self):
         result = self.invoke(self.argv(policy=False), expected=0)
         data = json.loads(result.stdout)['data']

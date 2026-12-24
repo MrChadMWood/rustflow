@@ -11,8 +11,12 @@ import unittest
 import test_asset_registry as assets
 from store_fixtures import database
 from test_environment_store import content_id
+from wall_clock_profile import wall_clock_incidental
 
 
+# Borrows AssetRegistry's setUp, so it is marked itself. Verdict, replay and
+# refusal oracles; none is elapsed time.
+@wall_clock_incidental
 class NativeChecks(unittest.TestCase):
     setUpClass = classmethod(assets.AssetRegistry.setUpClass.__func__)
     setUp = assets.AssetRegistry.setUp

@@ -26,8 +26,8 @@ class SecretWorker(unittest.TestCase):
     runtime_task_pause=contexts.RuntimeContextWorker.runtime_task_pause
 
     def setUp(self):
-        setup_workspace(self)
         self.profile=fixtures.PROFILE
+        setup_workspace(self)
         self.secret='native-secret-'+secrets.token_hex(32)
         self.environment=dict(os.environ,RUSTFLOW_TEST_CREDENTIAL=self.secret)
         self.grants=[('credential','account-a','RUSTFLOW_TEST_CREDENTIAL')]

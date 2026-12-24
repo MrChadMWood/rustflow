@@ -17,7 +17,7 @@ class RuntimeContextWorker(unittest.TestCase):
         cls.task_driver = build_current_example(ROOT, 'flow-runtime', 'task_context')
 
     def setUp(self):
-        setup_workspace(self);self.profile=PROFILE
+        self.profile=PROFILE;setup_workspace(self)
     argv=source_argv
     call=call_source
     task_context=TrustedBuilderFixture.task_context

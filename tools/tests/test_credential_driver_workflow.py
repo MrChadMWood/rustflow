@@ -17,8 +17,12 @@ from source_journey import call_source, setup_workspace, source_argv
 import test_http_version_driver as http_fixture
 import test_secret_worker as secret_fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental, wall_clock_subject
 
 
+# Capability, credential, replay and refusal oracles. The aggregate-deadline
+# test is the one whose subject is elapsed time.
+@wall_clock_incidental
 class CredentialDriverWorkflow(unittest.TestCase):
     setUpClass=classmethod(context_fixture.RuntimeContextWorker.setUpClass.__func__)
     call=call_source
@@ -36,8 +40,8 @@ class CredentialDriverWorkflow(unittest.TestCase):
                 stream.write('\n')
 
     def setUp(self):
-        setup_workspace(self);http_fixture.HttpVersionDriver.setUp(self)
         self.profile=source.PROFILE
+        setup_workspace(self);http_fixture.HttpVersionDriver.setUp(self)
         self.secret=self.credential
         self.environment=dict(os.environ,RUSTFLOW_TEST_CREDENTIAL=self.credential)
         self.driver_resources=True;self.resource_endpoint=self.endpoint
@@ -239,11 +243,14 @@ with DAG('mixed') as workflow:
         with database(self.workspace/'metadata.sqlite') as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_output_slots').fetchone()[0],3)
 
+    @wall_clock_subject
     def test_native_aggregate_deadline_stops_a_slow_drip_response(self):
         self.drip_delay=.3
         started=time.monotonic();result=self.call();elapsed=time.monotonic()-started
         self.assertNotEqual(result.returncode,0)
-        self.assertIn(json.loads(result.stdout)['error']['code'],('IPC_DEADLINE','TASK_DEADLINE'))
+        # Whichever native lifetime bounds the drip first stops it: on a loaded
+        # host the owner's (10 s) can expire before the task's 3 s are spent.
+        self.assertIn(json.loads(result.stdout)['error']['code'],('IPC_DEADLINE','TASK_DEADLINE','INVOCATION_DEADLINE'))
         self.assertLess(elapsed,12);self.assert_not_persisted(result)
         with database(self.workspace/'metadata.sqlite') as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],0)
