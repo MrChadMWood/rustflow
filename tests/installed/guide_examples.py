@@ -387,42 +387,48 @@ def retry(root, env):
     # body is stopped at the cutoff; a cutoff that passes with no runner is
     # recorded by the next resume.
     documents("retry.md", "@task(deadline_at_ms=1_800_000_000_000)")
-    work = new_dir(root, "retry-deadline")
-    soon = int(time.time() * 1000) + 3000
-    (work / "dag.py").write_text(textwrap.dedent(f"""\
-        import time
+    def deadline(work):
+        soon = int(time.time() * 1000) + 3000
+        (work / "dag.py").write_text(textwrap.dedent(f"""\
+            import time
 
-        from flow_sdk.local import task
-
-
-        @task(deadline_at_ms=1_800_000_000_000)
-        def finish():
-            return 42
+            from flow_sdk.local import task
 
 
-        @task(deadline_at_ms=1_000_000_000_000)
-        def late():
-            return 1
+            @task(deadline_at_ms=1_800_000_000_000)
+            def finish():
+                return 42
 
 
-        @task(inputs={{"value": "late"}})
-        def after_late(value):
-            return value
+            @task(deadline_at_ms=1_000_000_000_000)
+            def late():
+                return 1
 
 
-        @task(deadline_at_ms={soon})
-        def slow():
-            time.sleep(10)
-            return 1
-    """))
-    value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--workers", "2",
-                        code=1).stdout)
-    expect_states(value, {"finish": "succeeded", "late": "failed",
-                          "after_late": "upstream_failed", "slow": "failed"})
-    require(value["tasks"]["late"]["failure"] == "deadline"
-            and value["tasks"]["late"]["attempts"] == 0, f"{value}")
-    require(value["tasks"]["slow"]["failure"] == "deadline"
-            and value["tasks"]["slow"]["attempts"] == 1, f"{value}")
+            @task(inputs={{"value": "late"}})
+            def after_late(value):
+                return value
+
+
+            @task(deadline_at_ms={soon})
+            def slow():
+                time.sleep(10)
+                return 1
+        """))
+        value = report(flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--workers", "2",
+                            code=1).stdout)
+        if value["tasks"]["slow"]["attempts"] == 0:
+            # The cutoff passed before a worker claimed `slow`, so the running
+            # body was never reached; start again with a fresh cutoff.
+            raise Late(f"slow was not claimed before its cutoff {soon}")
+        expect_states(value, {"finish": "succeeded", "late": "failed",
+                              "after_late": "upstream_failed", "slow": "failed"})
+        require(value["tasks"]["late"]["failure"] == "deadline"
+                and value["tasks"]["late"]["attempts"] == 0, f"{value}")
+        require(value["tasks"]["slow"]["failure"] == "deadline"
+                and value["tasks"]["slow"]["attempts"] == 1, f"{value}")
+
+    rearmed(root, "retry-deadline", deadline)
     work = new_dir(root, "retry-deadline-passive")
     soon = int(time.time() * 1000) + 2000
     (work / "dag.py").write_text(textwrap.dedent(f"""\
