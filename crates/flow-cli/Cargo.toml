@@ -21,6 +21,11 @@ name = "flow-observation-reader"
 path = "src/bin/flow-observation-reader.rs"
 required-features = ["operator-observation-reader"]
 
+# Private test fixture; never packaged (the wheel builds only flow-local).
+[[bin]]
+name = "flow-daily-root-fixture"
+path = "src/bin/flow-daily-root-fixture.rs"
+
 [[bin]]
 name = "flow-scheduled-batch-provisioner"
 path = "src/bin/flow-scheduled-batch-provisioner.rs"

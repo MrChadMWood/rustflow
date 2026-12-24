@@ -603,8 +603,15 @@ top-level harness totals. Format and Clippy use their exit statuses.
      release gate; 3.11, 3.12, 3.13 and 3.14 in the full matrix).
      `wheels/native-identity` checks that every wheel carries the same native
      digest and that the engine's ELF machine, loader, libraries and glibc
-     symbol versions match the `manylinux_2_28_x86_64` tag, and `native.json`
-     records it;
+     symbol versions match the `manylinux_2_28_x86_64` tag. It also checks
+     that the fully stripped engine and the lane's `flow-local.debug` have one
+     build ID, that the engine's debug link names the debug file with its
+     CRC-32, and that every lane has the same debug file digest as its
+     provenance. `native.json` records them. Each lane's
+     `SHA256SUMS` covers its wheel, source archive and debug file, and the
+     installed GDB journey that breaks on bundled SQLite symbols
+     (`ordinary_keyed_seal_loss`) loads the debug file by build ID, so GDB
+     attaches to the exact installed bytes;
    - after that build, **one cross-built ARM64 native build**, beside the
      native track and the lanes. `wheels/aarch64` packages it into a
      `manylinux_2_28_aarch64` wheel for every lane the run has (3.11 and 3.14

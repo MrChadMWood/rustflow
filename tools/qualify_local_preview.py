@@ -1361,6 +1361,10 @@ class Gate:
         if script in ("ordinary_postgres_preprovision.py", "ordinary_keyed_seal_loss.py"):
             # This journey is pinned to the measured stock 16.4 fixture.
             args.extend(("--wheel-sha256", wheel_digest))
+            if script == "ordinary_keyed_seal_loss.py":
+                # GDB attaches to the shipped stripped engine and loads its
+                # symbols from the debug file next to the wheel by build ID.
+                args.extend(("--native-debug", Path(wheel).parent / build_local_preview.NATIVE_DEBUG))
         elif script == HOST_LAB:
             pass
         elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.", "backend_parity.")):
@@ -1511,6 +1515,12 @@ class Gate:
                 packaged = hashlib.sha256(native).hexdigest()
                 require(provenance["native_sha256"] == packaged,
                         f"{wheel.name}: native provenance differs from its payload")
+                # The shipped engine is fully stripped; its symbols are the
+                # debug file next to the wheel, bound by build ID and debuglink.
+                debug = native_debug_artifact(wheel.parent)
+                symbols = build_local_preview.native_debug(native, debug.read_bytes())
+                require(provenance.get("native_debug") == symbols,
+                        f"{wheel.name}: recorded debug file differs from the one next to the wheel")
                 # The ELF machine, loader, libraries and glibc symbol versions
                 # must match the wheel's platform tag, whatever the build says.
                 identity = build_local_preview.native_identity(native, arch)
@@ -1524,11 +1534,14 @@ class Gate:
                         f"{wheel.name}: recorded SQLite build differs from the packaged engine")
                 natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
                                   "native_sha256": packaged, "native_platform": identity,
-                                  "native_sqlite": sqlite}
+                                  "native_sqlite": sqlite, "native_debug": symbols}
             digests = {lane["native_sha256"] for lane in natives.values()}
             require(len(digests) == 1, "lane wheels do not carry one native build")
+            debugs = {lane["native_debug"]["sha256"] for lane in natives.values()}
+            require(len(debugs) == 1, "lane wheels do not carry one debug file")
             record.write_text(json.dumps(
                 {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "arch": arch,
+                 "native_debug_sha256": debugs.pop(),
                  "lanes": natives},
                 indent=2, sort_keys=True,
             ) + "\n")
@@ -1545,7 +1558,7 @@ class Gate:
         release = self.release()
         wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
         with timed(f"{lane.name}/hash-before"):
-            expected = [(path, sha256(path)) for path in (wheel, archive)]
+            expected = [(path, sha256(path)) for path in (wheel, archive, native_debug_artifact(lane))]
             with zipfile.ZipFile(wheel) as package:
                 (record,) = [
                     name
@@ -2398,8 +2411,16 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def native_debug_artifact(lane):
+    """The engine's separate debug file, written by the builder next to the wheel."""
+    debug = lane / build_local_preview.NATIVE_DEBUG
+    require(debug.is_file() and not debug.is_symlink(), f"missing or non-regular native debug file in {lane}")
+    return debug
+
+
 def verify_lane_hashes(wheel, archive, hashes):
-    observed = "".join(f"{sha256(path)}  {path.name}\n" for path in (wheel, archive))
+    paths = (wheel, archive, native_debug_artifact(wheel.parent))
+    observed = "".join(f"{sha256(path)}  {path.name}\n" for path in paths)
     require(observed == hashes, "wheel/source hash differs from the maintained lane")
 
 

@@ -39,7 +39,7 @@ def matching_frontend(wheel: Path, archive: Path, commit: str, wheel_sha256: str
                 raise ValueError("expected stock wheel provenance and payload")
             provenance = json.loads(package.read(record))
     if (not isinstance(provenance, dict) or "kind" in provenance
-            or provenance.get("commit") != commit or provenance.get("profile") != "release"
+            or provenance.get("commit") != commit or provenance.get("profile") != "dist"
             or provenance.get("target") != f"{tag[2]}-unknown-linux-gnu"
             or provenance.get("wheel_tag") != tag[1]
             or provenance.get("source_archive") != archive.name):

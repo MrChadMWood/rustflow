@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -38,6 +39,9 @@ class QualificationTests(unittest.TestCase):
                                        side_effect=lambda native, arch: {"arch": arch, "native": native.decode()}))
         self.enterContext(patch.object(qualify.build_local_preview, "native_sqlite_build",
                                        side_effect=lambda native, contract: {"sqlite": native.decode()}))
+        self.enterContext(patch.object(qualify.build_local_preview, "native_debug",
+                                       side_effect=lambda native, debug: {"native": native.decode(),
+                                                                          "sha256": hashlib.sha256(debug).hexdigest()}))
 
     def test_inventory(self):
         with patch.object(
@@ -230,6 +234,18 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(env["CARGO_TARGET_DIR"], str(cache))
                 self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(cache / "build"))
                 gate.return_value.run.assert_called_once()
+
+    def test_keyed_seal_loss_gdb_loads_the_debug_file_next_to_the_wheel(self):
+        spec = qualify.journey("ordinary_keyed_seal_loss")
+        lane = self.root / "python3.14"
+        lane.mkdir()
+        wheel = lane / "preview-cp314.whl"
+        with patch.object(self.gate, "command") as command:
+            self.gate.installed_check("/mock/python3.14", lane, wheel, "d" * 64, spec)
+        (argv,) = [call.args[0] for call in command.call_args_list if "--native-debug" in call.args[0]]
+        self.assertEqual(argv[argv.index("--native-debug") + 1], lane / qualify.build_local_preview.NATIVE_DEBUG)
+        self.assertEqual(argv[argv.index("--wheel-sha256") + 1], "d" * 64)
+        self.assertNotIn("--image", argv)
 
     def test_postgres_json_runs_once_per_interpreter(self):
         spec = qualify.journey("ordinary_postgres_json")
@@ -1020,12 +1036,20 @@ class QualificationTests(unittest.TestCase):
     def test_local_hij_hashes_refuse_an_artifact_changed_after_the_maintained_lane(self):
         wheel = self.root / "preview.whl"
         archive = self.root / "source.tar.gz"
+        debug = self.root / qualify.build_local_preview.NATIVE_DEBUG
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
-        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive))
+        debug.write_bytes(b"symbols")
+        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug))
         qualify.verify_lane_hashes(wheel, archive, hashes)
-        archive.write_bytes(b"changed after the maintained lane")
-        with self.assertRaisesRegex(ValueError, "differs from the maintained lane"):
+        for changed in (archive, debug):
+            original = changed.read_bytes()
+            changed.write_bytes(b"changed after the maintained lane")
+            with self.assertRaisesRegex(ValueError, "differs from the maintained lane"):
+                qualify.verify_lane_hashes(wheel, archive, hashes)
+            changed.write_bytes(original)
+        debug.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or non-regular native debug file"):
             qualify.verify_lane_hashes(wheel, archive, hashes)
 
     def test_stopped_sealed_json_routes_the_same_installed_wheel_to_capture_and_browser(self):
@@ -1065,6 +1089,8 @@ class QualificationTests(unittest.TestCase):
             tag = f"cp{lane.name.removeprefix('python').replace('.', '')}-none-manylinux_2_28_{arch}"
             archive = lane / f"rustflow-source-{self.cut}.tar.gz"
             archive.write_bytes(b"tracked source")
+            debug = b"symbols of " + native
+            (lane / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(debug)
             wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-{tag}.whl"
             with zipfile.ZipFile(wheel, "w") as file:
                 file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.11\n\n")
@@ -1076,9 +1102,11 @@ class QualificationTests(unittest.TestCase):
                             "commit": self.cut,
                             "source_archive": archive.name,
                             "source_archive_sha256": qualify.sha256(archive),
-                            "native_sha256": qualify.hashlib.sha256(native).hexdigest(),
+                            "native_sha256": hashlib.sha256(native).hexdigest(),
                             "native_platform": {"arch": arch, "native": native.decode()},
                             "native_sqlite": {"sqlite": native.decode()},
+                            "native_debug": {"native": native.decode(),
+                                             "sha256": hashlib.sha256(debug).hexdigest()},
                         }
                     ),
                 )
@@ -1098,6 +1126,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--lane"],
                          ["/mock/python311", "/mock/python314"])
         record = json.loads((self.root / "native.json").read_text())
+        self.assertEqual(record["native_debug_sha256"], hashlib.sha256(b"symbols of one native build").hexdigest())
         digest = qualify.hashlib.sha256(b"one native build").hexdigest()
         self.assertEqual(record["native_sha256"], digest)
         self.assertEqual({lane["native_sha256"] for lane in record["lanes"].values()}, {digest})
@@ -1168,7 +1197,7 @@ class QualificationTests(unittest.TestCase):
 
     def test_hashes_retained_and_rechecked_on_installed_failure(self):
         def mutate(interpreter, lane, wheel, wheel_digest):
-            self.assertEqual(len((lane / "SHA256SUMS").read_text().splitlines()), 2)
+            self.assertEqual(len((lane / "SHA256SUMS").read_text().splitlines()), 3)
             self.assertEqual(qualify.sha256(wheel), wheel_digest)
             wheel.write_bytes(b"tampered")
             return False
@@ -1194,8 +1223,10 @@ class QualificationTests(unittest.TestCase):
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
+        debug = lane / qualify.build_local_preview.NATIVE_DEBUG
+        debug.write_bytes(b"symbols")
         digest = qualify.sha256(wheel)
-        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive))
+        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug))
         (lane / "SHA256SUMS").write_text(hashes)
         prefix = "python3.14/supplements"
 
@@ -1285,6 +1316,7 @@ class QualificationTests(unittest.TestCase):
             (lane,) = self.lanes_of(argv)
             archive = lane / "rustflow-source-0.0.1-alpha.1.tar.gz"
             archive.write_bytes(b"tracked source")
+            (lane / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(b"symbols")
             wheel = lane / "rustflow_local_preview-0.0.1a1-cp311-none-manylinux_2_28_x86_64.whl"
             with zipfile.ZipFile(wheel, "w") as file:
                 file.writestr("preview.dist-info/METADATA",
@@ -1454,8 +1486,10 @@ class QualificationTests(unittest.TestCase):
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
+        debug = lane / qualify.build_local_preview.NATIVE_DEBUG
+        debug.write_bytes(b"symbols")
         (lane / "SHA256SUMS").write_text(
-            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive)))
+            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug)))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
         commands = []
 
@@ -1501,8 +1535,10 @@ class QualificationTests(unittest.TestCase):
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
+        debug = lane / qualify.build_local_preview.NATIVE_DEBUG
+        debug.write_bytes(b"symbols")
         (lane / "SHA256SUMS").write_text(
-            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive)))
+            "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug)))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
 
         def command(argv, log, *, capture=False, **kwargs):

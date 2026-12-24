@@ -32,9 +32,11 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
   recorded with the options as `native_sqlite`, and the gate re-derives both
   from each lane's packaged engine.
 - The engine needs only glibc's `libc`, `libm`, `libpthread`, `libdl` and the
-  loader. Without debug sections it keeps its symbol table, so backtraces are
-  symbolized and the x86-64 GDB oracles can break on bundled SQLite symbols.
-  Build paths are remapped, so one commit and toolchain build identical bytes.
+  loader. The wheel ships it fully stripped: it has no symbol table or debug
+  sections, only the dynamic symbols that loading needs. Its symbol table is
+  in `flow-local.debug`, written next to the wheel and source archive (see [symbolized backtraces](#symbolized-backtraces)). Build paths are
+  remapped, so one commit and toolchain build identical bytes, including the
+  debug file.
 - The installed journeys run on x86-64. The ARM64 wheel is built and checked
   statically in the gate (`wheels/aarch64`, `clippy-aarch64`); its runtime has
   been checked only under QEMU user-mode emulation. musl Linux, macOS and
@@ -80,9 +82,27 @@ its private Cargo home with copies of the existing registry archive cache and
 index (from `$CARGO_HOME` or `~/.cargo`). It does not use the source checkout or a
 shared Cargo target, build directory, extracted crate source or Cargo config for
 the build. Each invocation takes a Git archive of the exact commit and builds
-`cargo zigbuild --locked -p flow-cli --bin flow-local --target x86_64-unknown-linux-gnu.2.28 --release`
+`cargo zigbuild --locked -p flow-cli --bin flow-local --target x86_64-unknown-linux-gnu.2.28 --profile dist`
 (`aarch64-unknown-linux-gnu.2.28` with `--arch aarch64`) in a disposable source
-directory, then removes debug sections with the toolchain's `llvm-objcopy`.
+directory. The `dist` profile in the workspace `Cargo.toml` is the packaged
+engine's release profile: fat LTO, one codegen unit and `opt-level = "s"`,
+with unwinding kept (`panic = "abort"` is not used, so a panic stays a panic).
+Plain `--release` builds and tests keep Cargo's defaults. See
+[engine profile](#engine-profile) for the measurements behind it. The link has a GNU build ID. The toolchain's
+`llvm-objcopy` then removes the DWARF sections (`--strip-debug`; zig's C
+runtime objects and the C and assembly dependencies record build-host paths
+there). The linker's build ID covered that DWARF, so the builder replaces it
+with the SHA-1 of the DWARF-free engine with the ID field zeroed, and two
+clean builds of one commit get the same build ID. `llvm-objcopy` then copies
+the remaining symbol table into `flow-local.debug`
+(`--only-keep-debug`) and writes the packaged engine with
+`--strip-all --add-gnu-debuglink=flow-local.debug`. The builder refuses the pair
+unless the engine has no symbol table or debug sections, both files have the
+same machine and build ID, the debug link names the debug file with its CRC-32,
+and the debug file has a symbol table and no DWARF. The provenance records the binding as
+`native_debug` (file, SHA-256, size, build ID and CRC-32). The linker's own
+output is not recorded: its DWARF holds build-host paths, so its digest
+differs between clean builds whose engine and debug file are identical.
 There is no prebuilt-binary override. A dirty checkout, absent preview modules,
 a missing target or cross tool, or an engine that fails the platform check does
 not produce an artifact. Use a trusted local toolchain, linker and build
@@ -110,6 +130,57 @@ The [PostgreSQL preview](../runbooks/postgres-preview.md) uses a dedicated
 database over a local Unix socket. Private operator commands in the artifact
 do not establish public protected recovery, general automation or
 cross-host execution support. See the [entrypoint map](../reference/current-implementation.md).
+
+## Engine profile
+
+Fully stripped x86-64 engine bytes and gzip size by candidate profile (one
+commit, measured in December 2026):
+
+| Profile | Stripped engine | gzip |
+| --- | ---: | ---: |
+| Cargo `release` default | 41,994,696 | 15,871,928 |
+| thin LTO, 1 codegen unit, `opt-level = 3` | 38,429,016 | 15,628,429 |
+| fat LTO, 1 codegen unit, `opt-level = 3` | 36,458,616 | 15,567,926 |
+| fat LTO, 1 codegen unit, `opt-level = 2` | 37,026,296 | 15,452,942 |
+| **fat LTO, 1 codegen unit, `opt-level = "s"`** | **27,147,640** | **11,765,393** |
+
+`opt-level = "s"` is the only option that changes the download noticeably.
+Installed journeys (process start, a 128-task two-worker `flow run`,
+`flow inspect`, `flow plan`, `flow catalog export-workspace`) took the same
+time under every profile, within run-to-run noise: Python task processes and
+SQLite I/O dominate them. The `flow-model` frontier micro benchmark
+(`benchmarks/frontier`, `series`) gave identical results under every profile.
+Its time per call relative to the default profile (geometric mean over 67 rows) was:
+
+- 0.95 for fat LTO at `opt-level = 3`;
+- 0.98 for fat LTO at `opt-level = "s"`.
+
+These measurements inform the choice and are not budgets.
+
+## Symbolized backtraces
+
+The installed engine has no symbols, so a panic backtrace
+(`RUST_BACKTRACE=1`) or a core file shows bare addresses. Keep the
+`flow-local.debug` from the same build with its wheel: the gate checks and
+hashes it with the wheel and source archive, and the provenance's `native_debug`
+names its SHA-256 and build ID. Check the pair with
+`readelf -n` (the same `Build ID` in both files) before you use it. Three ways
+to symbolize, none of which changes the installed engine:
+
+- For live backtraces, copy the debug file next to the installed engine
+  (`flow_sdk/_bin/flow-local.debug` in the venv's `site-packages`). The Rust
+  runtime follows the engine's debug link to it, and `RUST_BACKTRACE=1` prints
+  function names. The debug file has no line tables, so frames carry no file
+  and line. Remove the copy afterwards; pip does not track it.
+- For GDB on a running engine or a core file, put the debug file at
+  `DIR/.build-id/<first two hex digits>/<remaining digits>.debug` and start
+  `gdb -iex "set debug-file-directory DIR"`. GDB loads it only when the build
+  ID matches. The installed GDB journeys use this layout.
+- Offline, translate addresses to function names with
+  `addr2line -f -C -e flow-local.debug ADDRESS...`, subtracting the
+  engine's load address (from the backtrace's mapping or
+  `/proc/PID/maps`) from runtime addresses. `eu-unstrip` can rejoin the two
+  files into one symbolized engine.
 
 ## Optional PEP 517 wheel frontend
 

@@ -2,6 +2,10 @@
 
 Kill after the seal INSERT returns SQLITE_DONE, or after that transaction's
 COMMIT returns SQLITE_DONE. These are process-loss cuts, not power-loss tests.
+
+The installed engine is fully stripped. GDB runs those exact installed bytes
+and loads their symbols from the wheel's separate debug file, found by GNU
+build ID; GDB refuses a debug file whose build ID differs.
 """
 
 import argparse
@@ -79,7 +83,7 @@ end
 """
 
 
-def kill_at_seal(gdb, python, engine, directory, env, *, cut):
+def kill_at_seal(gdb, python, engine, symbols, directory, env, *, cut):
     # The installed SDK constructs the ordinary exact resume wire frame. Run
     # the identical installed binary and arguments under GDB so the launcher
     # cannot accidentally mask or signal the wrong process.
@@ -87,7 +91,14 @@ def kill_at_seal(gdb, python, engine, directory, env, *, cut):
     args = json.loads(subprocess.check_output(
         [python, "-I", "-B", "-c", REQUEST], cwd=directory, env=env, timeout=15,
     ))
-    script = statement_breakpoint(SEAL_INSERT)
+    # The separate debug objfile GDB loaded for the engine (by build ID).
+    script = """python
+for objfile in gdb.objfiles():
+    if objfile.owner is not None:
+        print("rustflow debug objfile", objfile.owner.filename, objfile.filename)
+end
+"""
+    script += statement_breakpoint(SEAL_INSERT)
     script += f"run {shlex.join(args)} < {shlex.quote(str(frame))}\n"
     script += STEP
     if cut == "after-commit":
@@ -103,12 +114,17 @@ printf "rustflow inferior exited by SIGKILL\\n"
 """
     debugger = directory / "seal.gdb"
     debugger.write_text(script, encoding="utf-8")
+    root, debug = symbols
     trace = command(
         f"kill at {cut}", [gdb, "-nx", "-nh", "-batch",
                           "-iex", "set debuginfod enabled off", "-iex", "set auto-load off",
+                          "-iex", f"set debug-file-directory {root}",
                           "-ex", "set confirm off", "-x", debugger, engine],
         directory, {**env, "LC_ALL": "C"},
     )
+    loaded = [line.split()[3:] for line in trace.splitlines() if line.startswith("rustflow debug objfile ")]
+    assert [[Path(name).resolve() for name in pair] for pair in loaded] == [
+        [Path(engine).resolve(), Path(debug).resolve()]], trace
     assert trace.count(f"{MARKER} {cut}") == 1, trace
     assert "terminated with signal SIGKILL" in trace, trace
     assert trace.count("rustflow inferior exited by SIGKILL") == 1, trace
@@ -132,7 +148,7 @@ def sql_cut(directory, *, ids, commit, child_state):
         assert seals == ([(commit, len(ids))] if sealed else [])
 
 
-def journey(gdb, flow, python, engine, root, env):
+def journey(gdb, flow, python, engine, symbols, root, env):
     def execute(directory, operation, *options, code=0):
         args = [flow, operation]
         if operation != "inspect":
@@ -162,7 +178,7 @@ def journey(gdb, flow, python, engine, root, env):
         assert initial["children"] is None and initial["template_digest"] == expected["template_digest"]
         # Neither crash nor recovery may rediscover children from live inputs.
         (directory / "rows.json").unlink()
-        kill_at_seal(gdb, python, engine, directory, env, cut=cut)
+        kill_at_seal(gdb, python, engine, symbols, directory, env, cut=cut)
 
         sealed = cut == "after-commit"
         sql_cut(directory, ids=ids, commit=commit, child_state="ready" if sealed else None)
@@ -203,7 +219,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--wheel-sha256", required=True)
+    parser.add_argument("--native-debug", type=lambda value: Path(value).resolve(strict=True),
+                        help="the engine's debug file (default: flow-local.debug next to the wheel)")
     options = parser.parse_args()
+    debug = options.native_debug or options.wheel.with_name("flow-local.debug").resolve(strict=True)
     gdb = shutil.which("gdb")
     if sys.platform != "linux" or os.uname().machine != "x86_64" or gdb is None:
         parser.error("requires Linux x86-64 and Python-enabled GDB")
@@ -227,8 +246,17 @@ def main():
         assert engine.is_relative_to(venv) and engine.name == "flow-local"
         with engine.open("rb") as file:
             assert hashlib.file_digest(file, "sha256").hexdigest() == pin["native_sha256"]
-        print(f"wheel source {pin['commit']}, native SHA-256 {pin['native_sha256']}", flush=True)
-        journey(gdb, venv / "bin/flow", python, engine, root, env)
+        # The build-ID lookup GDB applies to the stripped engine. Use a copy
+        # so the checked bytes cannot change under the debugger.
+        build_id = pin["native_debug"]["build_id"]
+        symbols = root / "debug" / ".build-id" / build_id[:2] / f"{build_id[2:]}.debug"
+        symbols.parent.mkdir(parents=True)
+        shutil.copyfile(debug, symbols)
+        with symbols.open("rb") as file:
+            assert hashlib.file_digest(file, "sha256").hexdigest() == pin["native_debug"]["sha256"], debug
+        print(f"wheel source {pin['commit']}, native SHA-256 {pin['native_sha256']}, "
+              f"debug SHA-256 {pin['native_debug']['sha256']}, build ID {build_id}", flush=True)
+        journey(gdb, venv / "bin/flow", python, engine, (root / "debug", symbols), root, env)
 
 
 if __name__ == "__main__":

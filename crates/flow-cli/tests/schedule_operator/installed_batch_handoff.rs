@@ -539,7 +539,6 @@ fn check_empty_successor(
     original: &Receipt,
     batch: &flow_model::native_task::AcceptedCaptureBatch,
 ) {
-    const GROUP: &str = "__daily_root_wheel_fixture";
     const TRIGGER: &str = "daily-empty-after-batch";
     const TICK: i64 = 2 * DAY;
     const EMPTY_KEY: &str = "schedule-tick-v1:172800";
@@ -563,7 +562,7 @@ fn check_empty_successor(
         .to_string()
         .as_bytes(),
     );
-    let call = |mode, path: &Path, ok| run(stock, GROUP, mode, path, &[], ok);
+    let call = run_fixture;
     let pins = call("cut-empty", &poll, true);
     let text = |key: &str| pins[key].as_str().unwrap().to_owned();
     let cut = CatalogTaskCut {
@@ -659,7 +658,7 @@ fn check_empty_successor(
     fs::write(&poll, crossed.to_string()).unwrap();
     assert_eq!(
         call("launch-empty", &binding, false),
-        "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
+        "flow-daily-root-fixture: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
     );
     fs::write(&poll, good_poll).unwrap();
     call("launch-empty", &binding, true);
@@ -748,7 +747,7 @@ fn check_empty_successor(
     }
     assert_eq!(
         call("launch-empty", &binding, false),
-        "flow-local: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE"
+        "flow-daily-root-fixture: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE"
     );
     assert_eq!(durable(), after);
 }
@@ -1120,15 +1119,8 @@ fn wheel_scheduled_batch_requires_native_admission_binding() {
         .unwrap(),
     );
     assert_eq!(
-        run(
-            &binary,
-            "__daily_root_wheel_fixture",
-            "launch-empty",
-            &binding,
-            &[],
-            false
-        ),
-        "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
+        run_fixture("launch-empty", &binding, false),
+        "flow-daily-root-fixture: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
     );
     // The existing trusted batch planner cannot attach the contract to the
     // reserved trigger root. Do not submit another invocation or patch rows.

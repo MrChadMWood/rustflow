@@ -51,7 +51,7 @@ class InstallCatalogFrontend(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(FILES[name]))
 
     def make_wheel(self, **overrides):
-        provenance = dict(commit=COMMIT, profile="release", wheel_tag=TAG, target="x86_64-unknown-linux-gnu",
+        provenance = dict(commit=COMMIT, profile="dist", wheel_tag=TAG, target="x86_64-unknown-linux-gnu",
                           source_archive=self.archive.name, source_archive_sha256=sha(self.archive))
         provenance.update(overrides)
         with zipfile.ZipFile(self.wheel, "w") as package:

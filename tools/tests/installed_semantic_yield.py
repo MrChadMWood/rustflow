@@ -144,7 +144,7 @@ def main():
     assert dist.version == f"0.1.0.dev0+g{options.commit}" + (".semantic.yield" if private else "")
     provenance = json.loads(dist.read_text("local-preview-source.json"))
     assert provenance["commit"] == options.commit
-    assert provenance["profile"] == "release"
+    assert provenance["profile"] == "dist"
     assert provenance["native_sha256"] == sha256((site / STOCK).read_bytes())
     assert not (site / "flow_sdk/_bin/flow-local-deferral").exists()
     assert importlib.util.find_spec("flow_sdk._local_deferral_package") is None

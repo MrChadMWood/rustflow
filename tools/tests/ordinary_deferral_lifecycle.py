@@ -871,7 +871,7 @@ def verify_installed_wheel(wheel):
     expected_hash = direct["archive_info"]["hashes"]["sha256"]
     if (not wheel.is_absolute() or sha256(wheel) != expected_hash
              or not re.fullmatch(r"[0-9a-f]{40}", commit)
-             or prov["profile"] != "release" or "kind" in prov
+             or prov["profile"] != "dist" or "kind" in prov
              or prov["source_archive"] != expected_archive
              or prov["wheel_tag"] != tag or dist.version != version
              or wheel.name != f"rustflow_local_preview-{version}-{tag}.whl"):
