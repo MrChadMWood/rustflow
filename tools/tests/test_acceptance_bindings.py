@@ -275,6 +275,7 @@ _FOCUSED = ('focused native proof of a component the installed journeys rely on;
 UNBOUND_LANES = {
     'native/format': _LINT,
     'native/clippy': _LINT,
+    'native/clippy-aarch64': _LINT,
     'native/store-postgres-clippy': _LINT,
     **{f'source/{name}': _SOURCE for name in (
         'tools-tests', 'check-contracts', 'docs-check-generated', 'docs-check-terms',

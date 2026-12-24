@@ -23,7 +23,7 @@ def matching_frontend(wheel: Path, archive: Path, commit: str, wheel_sha256: str
     if not re.fullmatch(r"[0-9a-f]{64}", wheel_sha256):
         raise ValueError("expected a trusted lowercase wheel SHA-256")
     version = f"rustflow_local_preview-0.1.0.dev0+g{commit}"
-    tag = re.fullmatch(re.escape(version) + r"-(cp31[34]-none-linux_x86_64)\.whl", wheel.name)
+    tag = re.fullmatch(re.escape(version) + r"-(cp31[1-4]-none-manylinux_2_28_(x86_64|aarch64))\.whl", wheel.name)
     if tag is None or archive.name != f"rustflow-source-{commit}.tar.gz":
         raise ValueError("expected the exact stock preview wheel and its named source archive")
     record = f"{version}.dist-info/local-preview-source.json"
@@ -40,7 +40,7 @@ def matching_frontend(wheel: Path, archive: Path, commit: str, wheel_sha256: str
             provenance = json.loads(package.read(record))
     if (not isinstance(provenance, dict) or "kind" in provenance
             or provenance.get("commit") != commit or provenance.get("profile") != "release"
-            or provenance.get("target") != "x86_64-unknown-linux-gnu"
+            or provenance.get("target") != f"{tag[2]}-unknown-linux-gnu"
             or provenance.get("wheel_tag") != tag[1]
             or provenance.get("source_archive") != archive.name):
         raise ValueError("stock wheel provenance mismatch")

@@ -88,8 +88,9 @@ need any of these today:
 
 - **A supported release.** Interfaces and stored formats can still change
   between Alpha Preview builds, and there is no upgrade path between them.
-- **Platforms other than Linux.** The Alpha Preview runs on x86-64 Linux with glibc
-  and CPython 3.11, 3.12, 3.13 or 3.14.
+- **Platforms other than glibc Linux.** The Alpha Preview runs on x86-64 and
+  ARM64 Linux with glibc 2.28 or newer and CPython 3.11, 3.12, 3.13 or 3.14.
+  The ARM64 build has been checked under emulation, not yet on ARM64 hardware.
 - **A one-line install.** You build the wheel from source; a prebuilt download
   is coming.
 - **A hosted UI or always-on scheduler.** RustFlow does not run one by

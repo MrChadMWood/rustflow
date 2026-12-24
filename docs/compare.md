@@ -190,7 +190,7 @@ Today the other tools offer more in these areas:
   loops and branches can create tasks at run time. RustFlow plans a static DAG
   before anything runs.
 - **Platforms and hosting.** The others run on more operating systems and
-  offer managed services. RustFlow runs on x86-64 Linux only.
+  offer managed services. RustFlow runs on x86-64 and ARM64 Linux with glibc only.
 
 ## Where RustFlow differs
 

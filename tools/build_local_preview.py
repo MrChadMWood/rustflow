@@ -23,7 +23,8 @@ import tempfile
 import tomllib
 import zipfile
 from contextlib import ExitStack
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePath
 
 DIST = "rustflow_local_preview"
 # Supported CPython minors. The wheel has no Python extension, so each lane's
@@ -31,7 +32,30 @@ DIST = "rustflow_local_preview"
 PYTHON_MINORS = (11, 12, 13, 14)
 REQUIRES_PYTHON = ">=3.11"
 SUPPORTED_PYTHON = "standard (GIL-enabled) CPython 3.11, 3.12, 3.13 or 3.14"
-TARGET = "x86_64-unknown-linux-gnu"
+
+
+@dataclass(frozen=True)
+class Platform:
+    """One Linux glibc wheel platform: the Rust target and its ELF identity."""
+
+    arch: str  # uname machine and wheel platform suffix
+    target: str  # Rust target triple
+    elf_machine: int
+    interpreter: str  # PT_INTERP of the platform's glibc dynamic loader
+
+
+# Both platforms link against the same glibc floor through cargo-zigbuild, so
+# the wheel platform tag does not depend on the build host's glibc. glibc 2.28
+# admits Amazon Linux 2023 (2.34), RHEL/Rocky/Alma 8+ (2.28), Debian 10+ and
+# Ubuntu 20.04+; the static check below refuses any stronger requirement.
+GLIBC_FLOOR = (2, 28)
+PLATFORMS = {
+    "x86_64": Platform("x86_64", "x86_64-unknown-linux-gnu", 62, "/lib64/ld-linux-x86-64.so.2"),
+    "aarch64": Platform("aarch64", "aarch64-unknown-linux-gnu", 183, "/lib/ld-linux-aarch64.so.1"),
+}
+HOST_ARCH = "x86_64"  # The verified build host; aarch64 is cross-built from it.
+TARGET = PLATFORMS[HOST_ARCH].target
+GLIBC_LIBRARIES = frozenset({"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2"})
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
     "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
@@ -78,9 +102,24 @@ def release_versions(repo: Path, commit: str) -> tuple[str, str]:
     return version, f"{match[1]}a{match[2]}"
 
 
-def platform_policy() -> tuple[str, str, str]:
-    if sys.platform != "linux" or platform.machine() != "x86_64" or struct.calcsize("P") != 8:
-        raise ValueError("preview builds require native Linux x86_64")
+def platform_tag(arch: str) -> str:
+    """The wheel platform tag; independent of the CPython part of the tag."""
+    return f"manylinux_{GLIBC_FLOOR[0]}_{GLIBC_FLOOR[1]}_{PLATFORMS[arch].arch}"
+
+
+def wheel_tag(python_tag: str, arch: str) -> str:
+    """Compose ``{python_tag}-none-{platform}``; the native engine has no Python ABI."""
+    return f"{python_tag}-none-{platform_tag(arch)}"
+
+
+def zig_target(arch: str) -> str:
+    """The cargo-zigbuild target: the Rust triple pinned to the glibc floor."""
+    return f"{PLATFORMS[arch].target}.{'.'.join(map(str, GLIBC_FLOOR))}"
+
+
+def platform_policy(arch: str = HOST_ARCH) -> tuple[str, str, str]:
+    if sys.platform != "linux" or platform.machine() != HOST_ARCH or struct.calcsize("P") != 8:
+        raise ValueError("preview builds require a Linux x86_64 build host")
     libc = os.confstr("CS_GNU_LIBC_VERSION")
     if not libc or not libc.startswith("glibc "):
         raise ValueError("preview builds require glibc Linux")
@@ -89,7 +128,7 @@ def platform_policy() -> tuple[str, str, str]:
             or minor not in PYTHON_MINORS or sysconfig.get_config_var("Py_GIL_DISABLED")):
         raise ValueError(f"preview builds require {SUPPORTED_PYTHON}")
     # No Python extension/ABI dependency, but constrain the interpreter and platform.
-    return f"cp3{minor}-none-linux_x86_64", REQUIRES_PYTHON, libc
+    return wheel_tag(f"cp3{minor}", arch), REQUIRES_PYTHON, libc
 
 
 def digest(data: bytes) -> str:
@@ -100,12 +139,128 @@ def json_bytes(value: object) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
 
 
-def checked_binary(path: Path) -> bytes:
+def checked_binary(path: Path, arch: str = HOST_ARCH) -> bytes:
     binary = path.read_bytes()
+    machine = PLATFORMS[arch].elf_machine
     if (not os.access(path, os.X_OK) or len(binary) < 64 or binary[:7] != b"\x7fELF\x02\x01\x01"
-            or struct.unpack_from("<HH", binary, 16) not in ((2, 62), (3, 62))):
-        raise ValueError("Cargo did not produce an executable Linux x86_64 ELF")
+            or struct.unpack_from("<HH", binary, 16) not in ((2, machine), (3, machine))):
+        raise ValueError(f"Cargo did not produce an executable Linux {arch} ELF")
     return binary
+
+
+def _glibc_version(name: str) -> tuple[int, ...] | None:
+    match = re.fullmatch(r"GLIBC_([0-9]+(?:\.[0-9]+)+)", name)
+    return tuple(map(int, match[1].split("."))) if match else None
+
+
+def native_identity(binary: bytes, arch: str) -> dict:
+    """Statically check a packaged engine against its wheel platform tag.
+
+    Reads the ELF64 little-endian section headers: the machine, the dynamic
+    loader, every DT_NEEDED library and every version the binary needs from
+    them. The dynamic loader refuses to start a binary when any needed version
+    is missing, even one only weak symbols use, so each one counts toward the
+    glibc floor; only a version entry the linker marked weak does not. Every
+    strong undefined symbol must be versioned by glibc. Refuses anything the
+    ``manylinux_2_28`` tag would misdescribe.
+    """
+    target = PLATFORMS[arch]
+
+    def fail(reason: str):
+        raise ValueError(f"native engine is not a {platform_tag(arch)} binary: {reason}")
+
+    if len(binary) < 64 or binary[:7] != b"\x7fELF\x02\x01\x01":
+        fail("not an ELF64 little-endian file")
+    e_type, e_machine = struct.unpack_from("<HH", binary, 16)
+    if e_type not in (2, 3) or e_machine != target.elf_machine:
+        fail(f"ELF machine {e_machine}, expected {target.elf_machine}")
+    e_phoff, e_shoff = struct.unpack_from("<QQ", binary, 32)
+    e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHHHH", binary, 54)
+    try:
+        interpreters = []
+        for index in range(e_phnum):
+            p_type, _, p_offset, _, _, p_filesz = struct.unpack_from("<IIQQQQ", binary, e_phoff + index * e_phentsize)
+            if p_type == 3:  # PT_INTERP
+                interpreters.append(binary[p_offset:p_offset + p_filesz].rstrip(b"\0").decode())
+        sections = [struct.unpack_from("<IIQQQQIIQQ", binary, e_shoff + index * e_shentsize)
+                    for index in range(e_shnum)]
+    except (struct.error, UnicodeDecodeError):
+        fail("truncated program or section headers")
+    if interpreters != [target.interpreter]:
+        fail(f"dynamic loader {interpreters}, expected {target.interpreter}")
+    if not 0 < e_shstrndx < len(sections):
+        fail("no section names")
+
+    def body(section):
+        _, _, _, _, offset, size, *_ = section
+        if offset + size > len(binary):
+            fail("section exceeds the file")
+        return binary[offset:offset + size]
+
+    def string(table: bytes, offset: int) -> str:
+        end = table.find(b"\0", offset)
+        if end < 0:
+            fail("unterminated string")
+        return table[offset:end].decode()
+
+    by_type: dict[int, list] = {}
+    for section in sections:
+        by_type.setdefault(section[1], []).append(section)
+    single = {}
+    for kind, label in ((6, "dynamic"), (11, "dynsym"), (0x6FFFFFFF, "versym"), (0x6FFFFFFE, "verneed")):
+        if len(by_type.get(kind, ())) != 1:
+            fail(f"expected one {label} section")
+        single[label] = by_type[kind][0]
+    dynstr = body(sections[single["dynamic"][6]])
+    needed = []
+    dynamic = body(single["dynamic"])
+    for offset in range(0, len(dynamic) - 15, 16):
+        tag, value = struct.unpack_from("<qQ", dynamic, offset)
+        if tag == 0:
+            break
+        if tag == 1:  # DT_NEEDED
+            needed.append(string(dynstr, value))
+    allowed = GLIBC_LIBRARIES | {PurePath(target.interpreter).name}
+    if extra := sorted(set(needed) - allowed):
+        fail(f"links non-glibc libraries {extra}")
+    verneed = body(single["verneed"])
+    verstr = body(sections[single["verneed"][6]])
+    versions = {}
+    floor = None
+    offset = 0
+    for _ in range(single["verneed"][7]):
+        _, count, file_name, aux, following = struct.unpack_from("<HHIII", verneed, offset)
+        library = string(verstr, file_name)
+        entry = offset + aux
+        for _ in range(count):
+            _, flags, other, name, next_aux = struct.unpack_from("<IHHII", verneed, entry)
+            versions[other] = (library, string(verstr, name))
+            number = _glibc_version(versions[other][1])
+            if library not in allowed or (number is None and not versions[other][1].startswith("GLIBC_")):
+                fail(f"needs version {versions[other][1]} of {library}")
+            if number is not None and not flags & 0x2:  # VER_FLG_WEAK
+                floor = max(floor or number, number)
+            entry += next_aux
+        if not following:
+            break
+        offset += following
+    dynsym = body(single["dynsym"])
+    symstr = body(sections[single["dynsym"][6]])
+    versym = body(single["versym"])
+    for index in range(1, len(dynsym) // 24):
+        st_name, st_info, _, st_shndx = struct.unpack_from("<IBBH", dynsym, index * 24)
+        if st_shndx != 0 or st_info >> 4 == 2:  # defined, or STB_WEAK
+            continue
+        (version,) = struct.unpack_from("<H", versym, index * 2)
+        library, name = versions.get(version & 0x7FFF, (None, None))
+        number = _glibc_version(name or "")
+        if library not in allowed or number is None:
+            fail(f"strong symbol {string(symstr, st_name)} is not versioned by glibc")
+    if floor is None or floor > GLIBC_FLOOR:
+        fail(f"requires glibc {floor}, above the {GLIBC_FLOOR} floor")
+    return {"arch": target.arch, "elf_machine": target.elf_machine, "interpreter": target.interpreter,
+            "needed": sorted(needed), "glibc_max": ".".join(map(str, floor)),
+            "platform_tag": platform_tag(arch)}
 
 
 def cargo_environment(private: Path) -> dict[str, str]:
@@ -120,14 +275,64 @@ def cargo_environment(private: Path) -> dict[str, str]:
     if "RUSTUP_HOME" in os.environ:
         env["RUSTUP_HOME"] = os.environ["RUSTUP_HOME"]
     env.update(CARGO_HOME=str(home), CARGO_TARGET_DIR=str(private / "target"),
-               CARGO_BUILD_BUILD_DIR=str(private / "build"), CARGO_INCREMENTAL="0")
+               CARGO_BUILD_BUILD_DIR=str(private / "build"), CARGO_INCREMENTAL="0",
+               CARGO_ZIGBUILD_CACHE_DIR=str(private / "zigbuild"),
+               # Keep the symbol table (diagnostics and the x86_64 GDB oracles
+               # break on SQLite symbols); debug sections are removed after the
+               # link, because zig's linker treats strip-debug as strip-all.
+               CARGO_PROFILE_RELEASE_STRIP="none",
+               # Build paths are private temporary directories; map them to
+               # fixed names so the same cut gives the same engine bytes.
+               CARGO_ENCODED_RUSTFLAGS="\x1f".join((
+                   f"--remap-path-prefix={private / 'source'}=/rustflow",
+                   f"--remap-path-prefix={home}=/cargo",
+               )))
     return env
 
 
+def which(name: str, env: dict[str, str]) -> str | None:
+    return shutil.which(name, path=env.get("PATH"))
+
+
+def zig_path(env: dict[str, str]) -> str | None:
+    """``zig``, or the ``python-zig`` launcher the ziglang wheel installs."""
+    return which("zig", env) or which("python-zig", env)
+
+
+def toolchain(source: Path, env: dict[str, str], arch: str) -> dict[str, str]:
+    """Find the pinned cross-linking toolchain and select zig for cargo-zigbuild.
+
+    Both platforms link with cargo-zigbuild against the glibc floor, so a
+    build needs the Rust target's standard library, cargo-zigbuild, zig and the
+    Rust toolchain's llvm-objcopy. Returns their versions for provenance.
+    """
+    target = PLATFORMS[arch].target
+    hint = ("install the cross toolchain: rustup target add " + target +
+            "; rustup component add llvm-tools; uv tool install cargo-zigbuild==0.25.1"
+            " --with ziglang==0.17.1 --with-executables-from ziglang")
+    zig = zig_path(env)
+    zigbuild = which("cargo-zigbuild", env)
+    if zig is None or zigbuild is None:
+        raise ValueError(f"cargo-zigbuild and zig are not on PATH; {hint}")
+    env["CARGO_ZIGBUILD_ZIG_PATH"] = zig
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], cwd=source, env=env, text=True).strip())
+    # Panic locations in generic standard library code name the local
+    # rust-src checkout when it is installed; give it a fixed name as well.
+    env["CARGO_ENCODED_RUSTFLAGS"] += f"\x1f--remap-path-prefix={sysroot}=/rust"
+    objcopy = sysroot / "lib/rustlib" / TARGET / "bin/llvm-objcopy"
+    if not (sysroot / "lib/rustlib" / target / "lib").is_dir() or not os.access(objcopy, os.X_OK):
+        raise ValueError(f"the pinned Rust toolchain lacks {target} or llvm-tools; {hint}")
+    version = lambda *args: subprocess.check_output(args, cwd=source, env=env, text=True).strip()  # noqa: E731
+    return {"zig": version(zig, "version"), "cargo_zigbuild": version(zigbuild, "--version"),
+            "objcopy": str(objcopy)}
+
+
 def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | None, *,
+                arch: str = HOST_ARCH, objcopy: str = "llvm-objcopy",
                 semantic_yield: bool = False) -> tuple[bytes, set[Path]]:
-    args = ["cargo", "build", "--locked", "-p", "flow-cli", "--bin", "flow-local",
-            "--target", TARGET, "--message-format=json-render-diagnostics", "--release"]
+    target = PLATFORMS[arch].target
+    args = ["cargo", "zigbuild", "--locked", "-p", "flow-cli", "--bin", "flow-local",
+            "--target", zig_target(arch), "--message-format=json-render-diagnostics", "--release"]
     if semantic_yield:
         if not offline or jobs != 1:
             raise ValueError("semantic yield sidecar requires its own offline single-job release build")
@@ -142,10 +347,14 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     bins = [Path(msg["executable"]) for msg in artifacts if msg.get("executable")
             and msg["target"]["name"] == "flow-local" and msg["target"]["kind"] == ["bin"]
             and Path(msg["manifest_path"]) == source / "crates/flow-cli/Cargo.toml"]
-    expected = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release" / "flow-local"
+    expected = Path(env["CARGO_TARGET_DIR"]) / target / "release" / "flow-local"
     if bins != [expected]:
         raise ValueError("Cargo output is not the dedicated flow-local binary")
-    return checked_binary(expected), {Path(msg["manifest_path"]) for msg in artifacts}
+    checked_binary(expected, arch)
+    stripped = expected.with_name("flow-local.packaged")
+    stripped.unlink(missing_ok=True)
+    subprocess.run([objcopy, "--strip-debug", str(expected), str(stripped)], cwd=source, env=env, check=True)
+    return checked_binary(stripped, arch), {Path(msg["manifest_path"]) for msg in artifacts}
 
 
 def native_notices(source: Path, home: Path, manifests: set[Path]) -> tuple[dict[str, bytes], list[dict]]:
@@ -248,36 +457,40 @@ INTERPRETER_PROBE = (
 )
 
 
-def interpreter_policy(interpreter: Path) -> tuple[str, str]:
+def interpreter_policy(interpreter: Path, arch: str = HOST_ARCH) -> tuple[str, str]:
     """Return the wheel tag and CPython version for one target lane interpreter."""
     probe = subprocess.run([str(interpreter), "-I", "-c", INTERPRETER_PROBE],
                            stdout=subprocess.PIPE, text=True, check=True)
     implementation, (major, minor), version, free_threaded = json.loads(probe.stdout)
     if implementation != "CPython" or major != 3 or minor not in PYTHON_MINORS or free_threaded:
         raise ValueError(f"{interpreter}: preview wheels require {SUPPORTED_PYTHON}")
-    return f"cp3{minor}-none-linux_x86_64", version
+    return wheel_tag(f"cp3{minor}", arch), version
 
 
 def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
           semantic_yield: bool = False, release: bool = False,
-          lanes: list[tuple[Path, Path]] | None = None) -> Path | list[Path]:
-    """Build one native binary and package it.
+          lanes: list[tuple[Path, Path]] | None = None, arch: str = HOST_ARCH) -> Path | list[Path]:
+    """Build one native binary for ``arch`` and package it.
 
     Without ``lanes`` this writes one wheel for the running interpreter to
     ``out``. With ``lanes`` ([(interpreter, out-dir), ...]) every lane's wheel
     carries the same native bytes and an identical source archive.
     """
+    if arch not in PLATFORMS:
+        raise ValueError(f"unsupported wheel platform {arch}; choose one of {', '.join(PLATFORMS)}")
+    if semantic_yield and arch != HOST_ARCH:
+        raise ValueError("the private semantic yield companion is built only for x86_64")
     if release and semantic_yield:
         raise ValueError("release builds cannot include private preview features")
     if semantic_yield and (not offline or jobs != 1):
         raise ValueError("--semantic-yield requires --offline --jobs 1")
     if lanes is not None and (semantic_yield or out is not None or not lanes):
         raise ValueError("lane builds take one or more lanes and no --out-dir or semantic yield")
-    host_tag, requires_python, libc = platform_policy()
+    host_tag, requires_python, libc = platform_policy(arch)
     if lanes is None:
         targets = [(host_tag, platform.python_version(), out)]
     else:
-        targets = [(*interpreter_policy(interpreter), lane_out) for interpreter, lane_out in lanes]
+        targets = [(*interpreter_policy(interpreter, arch), lane_out) for interpreter, lane_out in lanes]
         if len({tag for tag, _, _ in targets}) != len(targets) or len({o for *_, o in targets}) != len(targets):
             raise ValueError("each lane needs its own interpreter minor and output directory")
     for *_, target_out in targets:
@@ -317,13 +530,17 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
             env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
         rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, env=env, text=True).strip()
         if f"host: {TARGET}" not in rustc.splitlines():
-            raise ValueError(f"build requires a native {TARGET} Rust toolchain")
+            raise ValueError(f"build requires a {TARGET} host Rust toolchain")
         cargo = subprocess.check_output(["cargo", "--version"], cwd=source, env=env, text=True).strip()
-        binary, manifests = cargo_build(source, env, offline, jobs)
+        tools = toolchain(source, env, arch)
+        binary, manifests = cargo_build(source, env, offline, jobs, arch=arch, objcopy=tools["objcopy"])
+        identity = native_identity(binary, arch)
         executables = (NATIVE,)
         payload = preview_payload(source, binary)
         if semantic_yield:
-            sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, semantic_yield=True)
+            sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, arch=arch,
+                                                     objcopy=tools["objcopy"], semantic_yield=True)
+            native_identity(sidecar, arch)
             if binary == sidecar:
                 raise ValueError("the semantic yield sidecar must differ from the default binary")
             manifests |= sidecar_manifests
@@ -342,8 +559,10 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
             ))
             provenance = {
                 "commit": commit, "tree": tree, "cargo_lock_sha256": digest((source / "Cargo.lock").read_bytes()),
-                "native_sha256": digest(binary), "target": TARGET, "profile": "release", "rustc": rustc,
-                "cargo": cargo, "libc": libc, "cpython": cpython, "wheel_tag": tag,
+                "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": "release",
+                "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
+                "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
+                "libc": libc, "cpython": cpython, "wheel_tag": tag,
                 "source_archive": archive_name, "source_archive_sha256": archive_sha256,
                 "registry_build_inputs": inventory,
             }
@@ -379,6 +598,8 @@ def main() -> int:
                         help="package the one native build for this interpreter into OUT_DIR (repeatable)")
     parser.add_argument("--offline", action="store_true", help="require locally cached locked Cargo inputs")
     parser.add_argument("--jobs", type=int, help="limit Cargo job count")
+    parser.add_argument("--arch", choices=sorted(PLATFORMS), default=HOST_ARCH,
+                        help="wheel platform; aarch64 is cross-built (default: x86_64)")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--release", action="store_true",
                            help="build versioned public alpha artifacts from the clean source cut")
@@ -389,7 +610,7 @@ def main() -> int:
         parser.error("--jobs must be positive")
     if (args.out_dir is None) == (args.lane is None):
         parser.error("give either --out-dir or one or more --lane PYTHON OUT_DIR")
-    options = {"offline": args.offline, "jobs": args.jobs,
+    options = {"offline": args.offline, "jobs": args.jobs, "arch": args.arch,
                "semantic_yield": args.semantic_yield, "release": args.release}
     try:
         repo = Path(__file__).resolve().parents[1]

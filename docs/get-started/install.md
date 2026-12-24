@@ -8,12 +8,32 @@ releases, is coming.
 
 ## Requirements
 
-- x86-64 Linux with glibc.
+- Linux with glibc 2.28 or newer on x86-64 or ARM64 (aarch64). That includes
+  Amazon Linux 2023, RHEL, Rocky and AlmaLinux 8 or newer, Debian 10 or newer
+  and Ubuntu 20.04 or newer. The ARM64 wheel is cross-built on x86-64 and
+  checked as described in [platform support](#platform-support).
 - A standard, GIL-enabled CPython 3.11, 3.12, 3.13 or 3.14 with `venv` and
   `pip`. Install the wheel into the same Python minor version it was built for.
-- To build the wheel: Git, the Rust toolchain pinned in `rust-toolchain.toml`
-  (with `rustup`, it is selected automatically), a C toolchain and linker, and
-  network access to the locked Cargo dependencies, or a filled Cargo cache.
+- To build the wheel: an x86-64 Linux host with Git, the Rust toolchain pinned
+  in `rust-toolchain.toml` (with `rustup`, it is selected automatically), a C
+  toolchain for Cargo build scripts, the cross-linking tools below, and network
+  access to the locked Cargo dependencies, or a filled Cargo cache.
+
+Both wheels are linked with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
+against glibc 2.28, whatever glibc the build host has. Install the tools once,
+in your user account; the build itself then needs no network beyond the Cargo
+dependencies:
+
+```sh
+rustup component add llvm-tools
+rustup target add aarch64-unknown-linux-gnu   # only for the ARM64 wheel
+uv tool install cargo-zigbuild==0.25.1 --with ziglang==0.17.1 \
+    --with-executables-from ziglang
+```
+
+This puts `cargo-zigbuild` and `python-zig` on `PATH` (usually
+`$HOME/.local/bin`). A `zig` 0.17 already on `PATH` is used instead of
+`python-zig`.
 
 If your system also has a `cargo` from a distribution package, make sure the
 `rustup` one comes first on `PATH` (usually `$HOME/.cargo/bin`); otherwise the
@@ -37,9 +57,15 @@ wheel=$(find "$build_dir" -maxdepth 1 -name '*.whl' -print)
 ```
 
 The script builds from the committed source of the checkout and writes one
-wheel, named like `rustflow_local_preview-VERSION-cp314-none-linux_x86_64.whl`
-(`cp311`, `cp312` or `cp313` for the other interpreters), into `$build_dir`, next to an archive of the exact source it built. The
+wheel, named like `rustflow_local_preview-VERSION-cp314-none-manylinux_2_28_x86_64.whl`
+(`cp311`, `cp312` or `cp313` for the other interpreters), into `$build_dir`,
+next to an archive of the exact source it built. The
 checkout must be clean, without uncommitted or untracked files.
+
+To build the ARM64 wheel on the same x86-64 host, add `--arch aarch64`. It
+writes `rustflow_local_preview-VERSION-cp314-none-manylinux_2_28_aarch64.whl`;
+copy it to the ARM64 machine and install it there with the same CPython minor
+version. The same commit and toolchain build the same wheel bytes.
 
 The build compiles the native engine in release mode. With `--jobs 4` and the
 Cargo dependencies already downloaded, it took under three minutes on a recent
@@ -75,6 +101,19 @@ python -c "import flow_sdk.local; print(flow_sdk.local.__name__)"
 limits as JSON; the [limits reference](../reference/limits.md) explains each
 one. If both work, continue with the
 [first tutorial](../tutorials/first-workflow.md).
+
+## Platform support
+
+| Platform | Wheel tag | What is verified |
+| --- | --- | --- |
+| x86-64 Linux, glibc 2.28+ | `manylinux_2_28_x86_64` | The full test suite, and the tutorial on AlmaLinux 8 (glibc 2.28) |
+| ARM64 Linux, glibc 2.28+ | `manylinux_2_28_aarch64` | Build and static checks in the test suite; the tutorial under QEMU user-mode emulation on AlmaLinux 8 (glibc 2.28) and Debian 13 |
+
+The build refuses to package an engine that needs a newer glibc symbol
+version, a library outside glibc, or the other architecture's loader. The
+ARM64 wheel has not yet run on ARM64 hardware, and the test suite's installed
+journeys run on x86-64 only. musl-based distributions, such as Alpine, are not
+supported.
 
 ## Coming: a prebuilt wheel
 

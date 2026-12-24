@@ -27,6 +27,8 @@ else:
     import qualify_interpreters
 
 ROOT = Path(__file__).resolve().parents[1]
+# Wheel platforms built beside the host's and checked statically, not run.
+CROSS_PLATFORMS = tuple(arch for arch in build_local_preview.PLATFORMS if arch != build_local_preview.HOST_ARCH)
 INSTALLED = ROOT / "tests/installed"
 SHARED_FIXTURE = ROOT / "tests/postgres_shared_deployment_fixture.sh"
 # The independent-host lab and its database host (tests/installed/isolated_hosts.py).
@@ -42,7 +44,7 @@ MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 # ordinary desktop and worker load.
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
 # Cheap source checks that end the run in minutes before any long phase starts.
-LINT = frozenset(("format", "clippy", "store-postgres-clippy"))
+LINT = frozenset(("format", "clippy", "clippy-aarch64", "store-postgres-clippy"))
 DEFAULT_TEST_THREADS = 4
 MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
@@ -254,6 +256,15 @@ NATIVE = (
                 "clippy",
                 words(
                     "cargo clippy --workspace --all-targets --offline --locked -- -D warnings"
+                ),
+            ),
+            # The cross-built wheel platform: the same lints for its cfgs.
+            # cargo-zigbuild supplies the C cross compiler for build scripts.
+            Check(
+                "clippy-aarch64",
+                words(
+                    "cargo-zigbuild clippy --workspace --all-targets --offline --locked "
+                    f"--target {build_local_preview.zig_target('aarch64')} -- -D warnings"
                 ),
             ),
             # Workspace clippy unifies the test-seam features of dev
@@ -1110,6 +1121,10 @@ class Gate:
             log.write_text("")
             if is_cargo_test:
                 env = (env or {}) | {"CARGO_TERM_COLOR": "never"}
+            if spec.args[0] == "cargo-zigbuild":
+                zig = build_local_preview.zig_path(dict(os.environ))
+                require(zig is not None, "cargo-zigbuild needs zig or python-zig on PATH")
+                env = (env or {}) | {"CARGO_ZIGBUILD_ZIG_PATH": zig}
             self.command(spec.args, log, extra=env, reduced=spec.name != "format")
             if is_cargo_test:
                 return cargo_test_reports(log.read_text(), spec)
@@ -1451,42 +1466,59 @@ class Gate:
             if self.args.release else None
         )
 
-    def build_wheels(self, interpreters):
-        """Build flow-local once at full width and package it into every lane's wheel."""
-        log = self.out / "wheels-build.log"
+    def build_wheels(self, interpreters, arch=build_local_preview.HOST_ARCH):
+        """Build flow-local once at full width for ``arch`` and package it into every lane's wheel.
+
+        The host (x86_64) wheels feed the installed lanes. A cross-built
+        platform's wheels go under ``<out>/<arch>/`` and get the same identity
+        and static platform checks; this host cannot run them.
+        """
+        host = arch == build_local_preview.HOST_ARCH
+        base = self.out if host else self.out / arch
+        suffix = "" if host else f"-{arch}"
+        step = "wheels/build" if host else f"wheels/{arch}"
+        log = self.out / f"wheels-build{suffix}.log"
         clean_cut(self.args.commit)
         lanes = []
         for minor, interpreter in interpreters:
-            lane = self.out / f"python{minor}"
-            lane.mkdir()
+            lane = base / f"python{minor}"
+            lane.mkdir(parents=True)
             lanes.extend(("--lane", interpreter, lane))
-        with timed(f"wheels/build ({log})"):
+        with timed(f"{step} ({log})"):
             self.command(
                 (
                     interpreters[-1][1], "-E", "-s", "-B", ROOT / "tools/build_local_preview.py",
-                    "--offline", "--jobs", str(self.args.cargo_jobs),
+                    "--offline", "--jobs", str(self.args.cargo_jobs), "--arch", arch,
                     *(("--release",) if self.args.release else ()), *lanes,
                 ),
                 log,
             )
-        record = self.out / "native.json"
-        with timed(f"wheels/native-identity ({record})"):
+        record = self.out / f"native{suffix}.json"
+        with timed(f"wheels/native-identity{suffix} ({record})"):
             release = self.release()
             natives = {}
             for minor, _ in interpreters:
-                wheel, _ = wheel_artifacts(self.out / f"python{minor}", self.args.commit, minor, release)
+                wheel, _ = wheel_artifacts(base / f"python{minor}", self.args.commit, minor, release, arch)
                 with zipfile.ZipFile(wheel) as package:
                     (source,) = [name for name in package.namelist()
                                  if name.endswith(".dist-info/local-preview-source.json")]
-                    recorded = json.loads(package.read(source))["native_sha256"]
-                    packaged = hashlib.sha256(package.read(build_local_preview.NATIVE)).hexdigest()
-                require(recorded == packaged, f"{wheel.name}: native provenance differs from its payload")
+                    provenance = json.loads(package.read(source))
+                    native = package.read(build_local_preview.NATIVE)
+                packaged = hashlib.sha256(native).hexdigest()
+                require(provenance["native_sha256"] == packaged,
+                        f"{wheel.name}: native provenance differs from its payload")
+                # The ELF machine, loader, libraries and glibc symbol versions
+                # must match the wheel's platform tag, whatever the build says.
+                identity = build_local_preview.native_identity(native, arch)
+                require(provenance.get("native_platform") == identity,
+                        f"{wheel.name}: recorded native platform differs from the packaged engine")
                 natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
-                                  "native_sha256": packaged}
+                                  "native_sha256": packaged, "native_platform": identity}
             digests = {lane["native_sha256"] for lane in natives.values()}
             require(len(digests) == 1, "lane wheels do not carry one native build")
             record.write_text(json.dumps(
-                {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "lanes": natives},
+                {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "arch": arch,
+                 "lanes": natives},
                 indent=2, sort_keys=True,
             ) + "\n")
 
@@ -2329,17 +2361,21 @@ class Gate:
         slots = threading.Semaphore(self.args.python_jobs)
         with (
             ThreadPoolExecutor(max_workers=self.args.hij_jobs) as hij_pool,
-            ThreadPoolExecutor(max_workers=2 + len(interpreters)) as pool,
+            ThreadPoolExecutor(max_workers=3 + len(interpreters)) as pool,
         ):
             self.hij_pool = hij_pool
             native = pool.submit(self.native_track)
             source = pool.submit(self.source_track)
             built, _ = self.attempt("wheels/build", self.build_wheels, interpreters)
+            # The cross-built wheels follow the host build, beside the native
+            # track and the lanes; nothing installs them on this host.
+            cross = [pool.submit(self.attempt, f"wheels/{arch}", self.build_wheels, interpreters, arch)
+                     for arch in CROSS_PLATFORMS]
             lanes = [
                 pool.submit(self.python_lane, minor, interpreter, built, slots)
                 for minor, interpreter in interpreters
             ]
-            for future in (native, source, *lanes):
+            for future in (native, source, *cross, *lanes):
                 future.result()
         self.attempt("source/clean-cut", clean_cut, self.args.commit)
         emit(self.outcomes.summary())
@@ -2356,12 +2392,12 @@ def verify_lane_hashes(wheel, archive, hashes):
     require(observed == hashes, "wheel/source hash differs from the maintained lane")
 
 
-def wheel_artifacts(lane, cut, minor, release=None):
+def wheel_artifacts(lane, cut, minor, release=None, arch=build_local_preview.HOST_ARCH):
     # A fresh lane cannot pick up a wheel left by another run or interpreter.
     wheels = list(lane.glob("*.whl"))
     require(len(wheels) == 1, f"expected exactly one built wheel in {lane}")
     wheel = wheels[0]
-    tag = f"cp{minor.replace('.', '')}-none-linux_x86_64"
+    tag = build_local_preview.wheel_tag(f"cp{minor.replace('.', '')}", arch)
     if release:
         source_version, version = release
         require(wheel.name == f"{build_local_preview.DIST}-{version}-{tag}.whl",
@@ -2502,6 +2538,9 @@ def dry_run(args):
               f"{args.native_jobs} processes; split into {args.native_jobs} shards:",
               *sorted(WORKSPACE_SHARDS))
     print("wheels/build: one native build for every lane")
+    for arch in CROSS_PLATFORMS:
+        print(f"wheels/{arch}: one cross-built native build packaged for every lane, then its "
+              "static platform checks (ELF machine, loader, libraries, glibc floor, tag)")
     for minor, _ in python_lanes(args):
         lane = f"python{minor}"
         journeys = longest_first(lane_journeys(minor, tiers, full), durations)
