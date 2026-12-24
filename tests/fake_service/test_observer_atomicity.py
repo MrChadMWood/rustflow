@@ -22,13 +22,13 @@ class ObserverAtomicity(native.NativeControls):
         env = dict(os.environ, RUSTFLOW_EFFECT_FIXTURE=str(self.workspace), RUSTFLOW_EFFECT_PROFILE=str(self.profile), RUSTFLOW_EFFECT_COMMAND=data["admission"]["command_id"])
         args = ["cargo", "test", "--locked", "--offline", "-p", "flow-store", "--lib", "workspace::effects::recovery::controls::scoped_observer_acquisition_atomicity", "--", "--exact", "--ignored", "--nocapture"]
         for stage in ("owner", "role", "projection"):
-            result = subprocess.run(args, cwd=fixtures.ROOT, env=dict(env, RUSTFLOW_OBSERVER_CRASH=stage), capture_output=True, text=True, timeout=600)
+            result = subprocess.run(args, cwd=fixtures.ROOT, env=dict(env, RUSTFLOW_OBSERVER_CRASH=stage), capture_output=True, text=True)
             self.transcript.append({"mode": "observer-crash-" + stage, "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((self.root / ("observer-crash-" + stage)).read_text(), stage)
             self.assertEqual(self.rows(tables), before)
             self.assertEqual(self.remote_commits(), [("account-a", "one")])
-        result = subprocess.run(args, cwd=fixtures.ROOT, env=env, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(args, cwd=fixtures.ROOT, env=env, capture_output=True, text=True)
         self.transcript.append({"mode": "observer-native-faults", "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)

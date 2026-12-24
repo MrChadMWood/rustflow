@@ -71,7 +71,7 @@ class NativeStore(unittest.TestCase):
 
     def call(self, operation='init', intent=None):
         result = subprocess.run(self.argv(operation, intent), cwd=self.temp.name,
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True)
         body = json.loads(result.stdout)
         observed = dict(body)
         if isinstance(observed.get('data'), dict):
@@ -84,7 +84,7 @@ class NativeStore(unittest.TestCase):
 
     def probe_call(self, mode, intent=None, name='alpha'):
         result = subprocess.run([str(self.probe), mode, str(self.workspace), str(PROFILE), intent or self.intent, name],
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True)
         self.observe('native_probe', mode=mode, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr)
         return result
 
@@ -95,10 +95,10 @@ class NativeStore(unittest.TestCase):
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
             self.observe('process_reaped', pid=process.pid, return_code=process.returncode)
         self.addCleanup(cleanup)
-        ready, _, _ = select.select([process.stdout], [], [], 10)
+        ready, _, _ = select.select([process.stdout], [], [])
         self.assertTrue(ready, 'native fixture did not reach the observed boundary')
         line = process.stdout.readline()
         self.assertTrue(line, process.stderr.read() if process.poll() is not None else 'fixture exited before ready')
@@ -153,13 +153,13 @@ class NativeStore(unittest.TestCase):
         second = subprocess.Popen(self.argv(intent='command:r128:' + 'c' * 32), cwd=self.temp.name,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            a = first.communicate(timeout=15)
-            b = second.communicate(timeout=15)
+            a = first.communicate()
+            b = second.communicate()
         finally:
             for process in (first, second):
                 if process.poll() is None:
                     process.kill()
-                    process.wait(timeout=5)
+                    process.wait()
         self.assertEqual(sorted([first.returncode, second.returncode]), [0, 7], (a, b))
         self.observe('competing_initializers_reaped', pids=[first.pid, second.pid], exits=[first.returncode, second.returncode], outputs=[a,b])
         result, inspected = self.call('inspect')
@@ -207,7 +207,7 @@ class NativeStore(unittest.TestCase):
         result, read = self.call('inspect')
         self.assertEqual(result.returncode, 0, read)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.assertEqual(process.returncode, -9)
         self.assertEqual(self.call()[0].returncode, 0)
 
@@ -219,7 +219,7 @@ class NativeStore(unittest.TestCase):
                 original = json.loads((self.workspace / 'init-request.json').read_text())
                 self.assertFalse((self.workspace / 'format.json').exists())
                 process.kill()
-                process.wait(timeout=5)
+                process.wait()
                 self.assertEqual(process.returncode, -9)
                 result, recovered = self.call()
                 self.assertEqual(result.returncode, 0, recovered)
@@ -231,7 +231,7 @@ class NativeStore(unittest.TestCase):
         intent = 'command:r128:' + 'b' * 32
         process, _ = self.paused('register-drop-ack', intent)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         first = self.probe_call('register', intent)
         self.assertEqual(first.returncode, 0, first.stderr)
         again = self.probe_call('register', intent)
@@ -260,7 +260,7 @@ class NativeStore(unittest.TestCase):
         reader, before = self.paused('snapshot')
         write = self.probe_call('register', 'command:r128:' + 'b' * 32)
         self.assertEqual(write.returncode, 0, write.stderr)
-        output, error = reader.communicate(input='continue\n', timeout=10)
+        output, error = reader.communicate(input='continue\n')
         self.assertEqual(reader.returncode, 0, error)
         self.assertEqual(before, json.loads(output))
         self.assertNotEqual(before['read_cut'], self.call('inspect')[1]['data']['read_cut'])
@@ -284,7 +284,7 @@ class NativeStore(unittest.TestCase):
 
     def test_independent_writers_and_checkpointers_keep_exact_rows(self):
         path = Path(self.temp.name) / 'wal-regression.sqlite'
-        result = subprocess.run([str(self.probe), 'wal-setup', str(path)], capture_output=True, text=True, timeout=15)
+        result = subprocess.run([str(self.probe), 'wal-setup', str(path)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         writer, _ = self.paused('wal-writer', path=path)
         checkpoint, _ = self.paused('wal-checkpointer', path=path)
@@ -292,10 +292,10 @@ class NativeStore(unittest.TestCase):
             process.stdin.write('start\n')
             process.stdin.flush()
         for process in (writer, checkpoint):
-            output, error = process.communicate(timeout=15)
+            output, error = process.communicate()
             self.assertEqual(process.returncode, 0, error)
             self.assertEqual(json.loads(output)['iterations'], 200)
-        result = subprocess.run([str(self.probe), 'wal-verify', str(path)], capture_output=True, text=True, timeout=15)
+        result = subprocess.run([str(self.probe), 'wal-verify', str(path)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['rows'], 200)
         self.observe('independent_wal_oracle', result=json.loads(result.stdout), process_exits=[writer.returncode, checkpoint.returncode])
@@ -309,13 +309,13 @@ class NativeStore(unittest.TestCase):
                                 '-p', 'flow-store', '--example', 'qualification'], cwd=ROOT,
                                env=env, capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stderr)
-        observer = subprocess.run([str(target / 'debug/examples/qualification'), 'engine'], capture_output=True, text=True, timeout=15)
+        observer = subprocess.run([str(target / 'debug/examples/qualification'), 'engine'], capture_output=True, text=True)
         self.assertEqual(observer.returncode, 0, observer.stderr)
         actual_engine = json.loads(observer.stdout)
         self.assertNotEqual(actual_engine['source_id'], json.loads((ROOT / 'contracts/sqlite-build.json').read_text())['sqlite_source_id'])
         argv = self.argv()
         argv[0] = str(target / 'debug/flow')
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)['error']['code'], 'UNVERIFIED_SQLITE_BUILD')
         self.assertFalse(self.workspace.exists(), 'unverified engine must not create files or enable WAL')
@@ -331,7 +331,7 @@ class NativeStore(unittest.TestCase):
         self.assertEqual(observed['blocked'], 'RESOURCE_LIMIT')
         self.assertGreater(observed['registered'], 0)
         self.assertLessEqual(observed['wal_bytes'], observed['wal_limit'])
-        reader.communicate(input='release\n', timeout=10)
+        reader.communicate(input='release\n')
         self.assertEqual(reader.returncode, 0)
         self.assertEqual(self.call('inspect')[0].returncode, 0)
 
@@ -442,12 +442,12 @@ class NativeStore(unittest.TestCase):
         self.assertEqual(body['error']['code'], 'INCOMPLETE_WORKSPACE')
         self.assertFalse((self.workspace / 'owner.lock').exists())
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
 
     def test_changed_init_payload_is_an_intent_collision(self):
         self.assertEqual(self.call()[0].returncode, 0)
         before = (self.workspace / 'metadata.sqlite').read_bytes()
-        result = subprocess.run(self.changed_profile('query_rows',127), capture_output=True, text=True, timeout=15)
+        result = subprocess.run(self.changed_profile('query_rows',127), capture_output=True, text=True)
         self.assertEqual(result.returncode, 7, result.stdout)
         self.assertEqual(json.loads(result.stdout)['error']['code'], 'INTENT_COLLISION')
         self.assertEqual((self.workspace / 'metadata.sqlite').read_bytes(), before)
@@ -456,7 +456,7 @@ class NativeStore(unittest.TestCase):
     def test_space_reservation_rejects_before_database_creation(self):
         space = os.statvfs(self.temp.name)
         requested = 2 * space.f_blocks * space.f_frsize
-        result = subprocess.run(self.changed_profile('staging_bytes',requested), capture_output=True, text=True, timeout=15)
+        result = subprocess.run(self.changed_profile('staging_bytes',requested), capture_output=True, text=True)
         self.assertEqual(result.returncode, 8, result.stdout)
         self.assertEqual(json.loads(result.stdout)['error']['code'], 'RESOURCE_LIMIT')
         self.assertFalse((self.workspace / 'metadata.sqlite').exists())

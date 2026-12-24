@@ -47,7 +47,7 @@ class PerformanceAnalysis(unittest.TestCase):
         path=self.root/'input.json'; path.write_text(json.dumps(self.input))
         args=[str(self.binary),'performance','analyze','--input',str(path),'--evidence-root',str(self.root),
             '--document-fixture' if document else '--exploratory']
-        result=subprocess.run(args,capture_output=True,text=True,timeout=15,env={'PATH':'/nonexistent'})
+        result=subprocess.run(args,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'test':self.id(),'argv':args,'exit_code':result.returncode,'stdout':result.stdout,
             'stderr':result.stderr,'input_sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
         return result

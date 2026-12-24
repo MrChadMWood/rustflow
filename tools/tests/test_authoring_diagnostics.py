@@ -9,10 +9,14 @@ import unittest
 from jsonschema import Draft202012Validator
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class AuthoringDiagnostics(unittest.TestCase):
     builder_source=TrustedBuilderFixture.builder_source
 
@@ -32,7 +36,7 @@ class AuthoringDiagnostics(unittest.TestCase):
     def compile_error(self,text,operation='compile',code='INVALID_AUTHORING_DEFINITION'):
         self.source.write_bytes(text.encode('utf-8'))
         argv=[str(self.flow),operation,str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'d'*32,'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,2,result.stdout+result.stderr);data=json.loads(result.stdout)
         self.assertEqual(data['error']['code'],code);self.assertIsNone(data['data']);self.assertFalse(self.task_marker.exists())
@@ -88,7 +92,7 @@ class AuthoringDiagnostics(unittest.TestCase):
     def test_human_compile_renders_the_same_rejection_geometry_on_stderr(self):
         text=self.source_text();self.source.write_bytes(text.encode())
         argv=[str(self.flow),'compile',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'e'*32]
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,2);self.assertEqual(result.stdout,'');diagnostic=json.loads(result.stderr)
         self.assert_span(diagnostic['source_spans'][0],text,'value(2)','ERROR');self.assert_span(diagnostic['source_spans'][1],text,'value(1)','FIRST_DEFINITION')

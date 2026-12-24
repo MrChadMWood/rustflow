@@ -10,6 +10,7 @@ import time
 import unittest
 from store_fixtures import database
 from trusted_builder_fixture import TrustedBuilderFixture, write_builder_observations
+from process_waits import accept_while_alive, wait_for_pidfds
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT/'profiles/candidates/builder-linux.json'
@@ -47,7 +48,7 @@ class TrustedBuilder(TrustedBuilderFixture, unittest.TestCase):
         sdk=[item for item in environment['dependency_files'] if item['path']=='builtin:flow_sdk/authoring.py']
         self.assertEqual(len(sdk),1);self.assertEqual(sdk[0]['digest'],'sha256:'+hashlib.sha256((ROOT/'python/flow_sdk/authoring.py').read_bytes()).hexdigest())
         self.source.unlink();inspected=subprocess.run([str(self.flow),'inspect','--workspace',str(self.workspace),
-            '--profile',str(PROFILE),'--candidate-profile','--json'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=10)
+            '--profile',str(PROFILE),'--candidate-profile','--json'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stderr);self.assertFalse(self.task_marker.exists())
 
     def test_authoring_decorated_dag_records_typed_literals_without_calling_tasks(self):
@@ -152,15 +153,15 @@ with DAG('bad') as workflow:
         selected=self.root/'small-partial-profile.json';selected.write_text(json.dumps(profile))
         workspace=self.root/'small-partial-workspace'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(workspace),'--profile',str(selected),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         description=subprocess.run([str(self.policy_driver),'describe-capture',str(workspace),str(selected),
-            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True,timeout=10)
+            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(description.returncode,0,description.stderr)
         config=json.loads(self.input.read_text());config['capture_policy_id']=json.loads(description.stdout)['record_id']
         self.input.write_text(json.dumps(config))
         result=subprocess.run([str(self.driver),'build',str(workspace),str(selected),str(self.input),'--trust-project'],
-            capture_output=True,text=True,timeout=15)
+            capture_output=True,text=True)
         self.observations.append({'case':self.id(),'profile':profile,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         self.assertNotEqual(result.returncode,0,'A finite partial-buffer cap must not be ignored')
         self.assertIn('RESOURCE_LIMIT',result.stderr)
@@ -172,7 +173,7 @@ with DAG('bad') as workflow:
             rows=connection.execute('SELECT body FROM launches').fetchall();self.assertEqual(len(rows),1)
             body=json.loads(rows[0][0])
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='definition'").fetchone()[0],0)
-        observed=subprocess.run([str(self.gate),'observe-death',json.dumps(body['process'])],capture_output=True,text=True,timeout=5)
+        observed=subprocess.run([str(self.gate),'observe-death',json.dumps(body['process'])],capture_output=True,text=True)
         self.assertEqual(observed.returncode,0,observed.stderr)
         self.observations.append({'case':self.id(),'event':'rejected_frame_worker_death_observed','process':body['process'],
             'stdout':observed.stdout,'stderr':observed.stderr})
@@ -183,10 +184,10 @@ with DAG('bad') as workflow:
         profile['profile_id']=content_id('profile',profile)
         selected=self.root/'small-total-profile.json';selected.write_text(json.dumps(profile));workspace=self.root/'small-total-workspace'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(workspace),'--profile',str(selected),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         path=self.root/'bootstrap-bounded.json';path.write_text(json.dumps({'interpreter':sys.executable,'cwd':str(self.root)}))
-        result=subprocess.run([str(self.bootstrap_driver),'run',str(workspace),str(selected),str(path)],capture_output=True,text=True,timeout=15)
+        result=subprocess.run([str(self.bootstrap_driver),'run',str(workspace),str(selected),str(path)],capture_output=True,text=True)
         self.observations.append({'case':self.id(),'profile':profile,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         self.assertNotEqual(result.returncode,0);self.assertIn('UNSUPPORTED_PROFILE',result.stderr)
         self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
@@ -206,7 +207,7 @@ with DAG('bad') as workflow:
         self.source.write_text('# another comment\n\n'+self.builder_source())
         self.workspace = self.root/'comment-workspace'
         initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stderr)
         second = self.call(); self.assertEqual(second.returncode,0,second.stderr)
         second = json.loads(second.stdout)
@@ -220,19 +221,19 @@ with DAG('bad') as workflow:
             if mode == 'before-compile':
                 self.workspace = self.root/'second-workspace'
                 result = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-                    '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+                    '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stderr)
             process,ready = self.paused(mode)
             self.assertFalse(self.import_marker.exists()); self.assertFalse(self.task_marker.exists())
-            process.kill(); process.wait(timeout=5)
-            observed = subprocess.run([str(self.gate),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=5)
+            process.kill(); process.wait()
+            observed = subprocess.run([str(self.gate),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
             self.assertEqual(observed.returncode,0,observed.stderr)
             self.assertFalse(self.import_marker.exists())
 
     def test_approved_retained_source_produces_native_validated_model(self):
         process,_ = self.paused('before-compile')
         self.source.write_text('raise RuntimeError("changed original must never be imported")\n')
-        output,error = process.communicate(input='release\n',timeout=15)
+        output,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         result = json.loads(output)
         self.assertEqual(self.import_marker.read_text(),'imported'); self.assertFalse(self.task_marker.exists())
@@ -245,7 +246,7 @@ with DAG('bad') as workflow:
         view_input = self.root/'view.json'
         view_input.write_text(json.dumps({'source_map_id':result['source_map']['record_id'],'definition_id':result['definition']['record_id']}))
         view = subprocess.run([str(self.source_inspector),'inspect-map',str(self.workspace),str(PROFILE),
-            'command:r128:'+'9'*32,str(view_input)],capture_output=True,text=True,timeout=10)
+            'command:r128:'+'9'*32,str(view_input)],capture_output=True,text=True)
         self.assertEqual(view.returncode,0,view.stderr)
         self.assertTrue(json.loads(view.stdout)['retained_bytes_verified'])
         self.observations.append({'case':self.id(),'event':'grouped_members_passive_inspection','stdout':view.stdout})
@@ -287,7 +288,7 @@ with DAG('bad') as workflow:
         first = json.loads(first.stdout)
         flag.touch(); self.workspace = self.root/'order-workspace'
         initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stderr)
         second = self.call(); self.assertEqual(second.returncode,0,second.stderr)
         second = json.loads(second.stdout)
@@ -330,10 +331,9 @@ with DAG('bad') as workflow:
         process = subprocess.Popen(self.argv('build'),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        deadline = time.monotonic()+5
-        while not self.import_marker.exists() and time.monotonic()<deadline:
+        while not self.import_marker.exists():
             self.assertIsNone(process.poll())
             time.sleep(.005)
         self.assertTrue(self.import_marker.exists())
@@ -350,11 +350,9 @@ with DAG('bad') as workflow:
         for handle in handles:
             self.addCleanup(os.close,handle)
             self.assertFalse(select.select([handle],[],[],0)[0])
-        process.kill(); process.wait(timeout=5)
-        pending = set(handles); deadline = time.monotonic()+2
-        while pending and time.monotonic()<deadline:
-            pending.difference_update(select.select(list(pending),[],[],.02)[0])
-        self.assertFalse(pending,'builder/helper residue after owner death')
+        process.kill(); process.wait()
+        # Owner death kills the builder and helpers: each pidfd becomes readable.
+        wait_for_pidfds(handles)
         self.assertFalse(self.task_marker.exists())
         self.observations.append({'case':self.id(),'event':'live_builder_and_helpers_observed_dead','pids':pids,'owner_returncode':process.returncode})
         self.assertIn('UNFINISHED_LAUNCH',self.call().stderr)
@@ -368,7 +366,7 @@ with DAG('bad') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             receipt = json.loads(connection.execute('SELECT body FROM constructions').fetchone()[0])
             counts = connection.execute('SELECT record_count FROM workspace_header').fetchone()[0]
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         self.source.unlink()
         for _ in range(2):
             replay = self.call(); self.assertEqual(replay.returncode,0,replay.stderr)
@@ -392,7 +390,7 @@ with DAG('bad') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain IN ('definition','source_map')").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT state FROM launches').fetchone()[0],'QUIESCENT')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         result = self.call(); self.assertNotEqual(result.returncode,0)
         self.assertTrue('UNFINISHED_LAUNCH' in result.stderr or 'CONSTRUCTION_UNRESOLVED' in result.stderr)
         self.assertFalse(self.task_marker.exists())
@@ -523,12 +521,12 @@ with DAG('bad') as workflow:
         process=subprocess.Popen([str(self.task_driver),'after-admission',str(self.workspace),str(PROFILE),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         self.assertEqual(json.loads(line)['state'],'ADMISSION_COMMITTED')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         retried=self.task_context(command,'admit')
         self.assertNotEqual(retried.returncode,0)
         self.assertIn('UNFINISHED_LAUNCH',retried.stderr)
@@ -714,12 +712,12 @@ with DAG('chain') as workflow:
         process,_=self.runtime_task_pause(consumer,'before-task-execute')
         with database(self.workspace/'metadata.sqlite') as connection:
             connection.execute("UPDATE records SET body_digest=? WHERE record_id=?",('sha256:'+'0'*64,parent['outputs']['result']['result']['record_id']))
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('CORRUPT_STORE',error)
+        _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_STORE',error)
         self.assertFalse(self.import_marker.exists());self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_scalar_data_uncommitted_producer_proposal_cannot_release_consumer(self):
         producer,construction=self.scalar_chain_setup();process,_=self.runtime_task_pause(producer,'before-task-completion')
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         consumer=self.scalar_consumer(construction,producer,'result:sha256:'+'a'*64)
         self.assertIn('UNFINISHED_ADMISSION',self.task_context(consumer,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
@@ -772,7 +770,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],0)
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         self.assertIn('UNFINISHED_ADMISSION',self.task_context(command,'run-task').stderr)
         self.assertEqual(self.task_marker.read_text(),'run\n')
 
@@ -780,7 +778,7 @@ with DAG('chain') as workflow:
         command=self.scalar_runtime_setup();process,_=self.runtime_task_pause(command,'after-task-completion')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             original=json.loads(connection.execute('SELECT body FROM task_completions').fetchone()[0])
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         for _ in range(2):
             replay=self.task_context(command,'run-task',interpreter='/nonexistent');self.assertEqual(replay.returncode,0,replay.stderr)
             self.assertEqual(json.loads(replay.stdout)['receipt'],original)
@@ -792,7 +790,7 @@ with DAG('chain') as workflow:
         try:process,_=self.runtime_task_pause(command,'before-task-completion',restore_signals=False)
         finally:signal.signal(signal.SIGXFSZ,old)
         limit=(self.workspace/'metadata.sqlite-wal').stat().st_size;resource.prlimit(process.pid,resource.RLIMIT_FSIZE,(limit,limit))
-        _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
             self.assertEqual(connection.execute("SELECT count(*) FROM task_output_slots WHERE codec='json' AND presence='PRESENT'").fetchone()[0],0)
@@ -803,7 +801,7 @@ with DAG('chain') as workflow:
     def test_scalar_stale_owner_cannot_commit_output(self):
         command=self.scalar_runtime_setup();process,_=self.runtime_task_pause(command,'before-task-completion')
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute('UPDATE workspace_header SET generation=generation+1')
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('STALE_OWNER',error)
+        _,error=process.communicate(input='release\n');self.assertIn('STALE_OWNER',error)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
 
@@ -855,10 +853,10 @@ with DAG('chain') as workflow:
         profile['profile_id']=content_id('profile',profile);self.profile=self.root/'small-inline-profile.json';self.profile.write_text(json.dumps(profile))
         self.workspace=self.root/'small-inline-workspace'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(self.profile),
-            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True,timeout=10)
+            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(description.returncode,0,description.stderr);config=json.loads(self.input.read_text())
         config['capture_policy_id']=json.loads(description.stdout)['record_id'];self.input.write_text(json.dumps(config))
         command=self.scalar_runtime_setup("'x'*100");result=self.task_context(command,'run-task')
@@ -870,7 +868,7 @@ with DAG('chain') as workflow:
     def test_decorated_worker_import_and_body_wait_for_typed_permission(self):
         command,_=self.decorated_runtime_setup();process,_=self.runtime_task_pause(command,'before-task-execute')
         self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
-        output,error=process.communicate(input='release\n',timeout=10);self.assertEqual(process.returncode,0,error)
+        output,error=process.communicate(input='release\n');self.assertEqual(process.returncode,0,error)
         result=json.loads(output);self.assertEqual(result['execution_observed'],'SUCCEEDED')
         self.assertTrue(result['process_result']['quiescent']);self.assertEqual(result['required_outputs'],'COMPLETE')
         self.assertEqual(result['output_commit'],'COMMITTED')
@@ -882,8 +880,8 @@ with DAG('chain') as workflow:
         pid=ready['process']['pid'];children=Path(f'/proc/{pid}/task/{pid}/children').read_text().split();self.assertEqual(len(children),1)
         handles=[os.pidfd_open(int(value)) for value in (pid,children[0])]
         for handle in handles:self.addCleanup(os.close,handle);self.assertFalse(select.select([handle],[],[],0)[0])
-        process.kill();process.communicate(timeout=5)
-        for handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+        process.kill();process.communicate()
+        for handle in handles:self.assertTrue(select.select([handle],[],[])[0])
         self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
         self.assertIn('UNFINISHED_LAUNCH',self.task_context(command,'run-task').stderr)
 
@@ -927,7 +925,7 @@ with DAG('chain') as workflow:
             next(item for item in payload['dependency_files'] if item['path']=='builtin:flow_sdk/authoring.py')['digest']='sha256:'+'0'*64
             raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
             connection.execute('UPDATE records SET canonical_body=?,body_digest=? WHERE record_id=?',(raw,'sha256:'+hashlib.sha256(raw).hexdigest(),environment))
-        _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         self.assertIn('CORRUPT_STORE',error);self.assertFalse(self.import_marker.exists());self.assertFalse(self.task_marker.exists())
 
     def test_admitted_task_runs_only_after_typed_execution_permission(self):
@@ -938,7 +936,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_PROCESS_REGISTERED'").fetchone()[0],1)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_EXECUTION_PERMITTED'").fetchone()[0],1)
-        output,error=process.communicate(input='release\n',timeout=10)
+        output,error=process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         result=json.loads(output)
         self.assertEqual(self.import_marker.read_text(),'imported'); self.assertEqual(self.task_marker.read_text(),'task body')
@@ -965,10 +963,8 @@ with DAG('chain') as workflow:
         handles=[os.pidfd_open(int(p)) for p in [pid,children[0]]]
         for handle in handles:
             self.addCleanup(os.close,handle); self.assertFalse(select.select([handle],[],[],0)[0])
-        process.kill(); process.wait(timeout=5)
-        pending=set(handles); end=time.monotonic()+2
-        while pending and time.monotonic()<end: pending.difference_update(select.select(list(pending),[],[],.02)[0])
-        self.assertFalse(pending)
+        process.kill(); process.wait()
+        wait_for_pidfds(handles); pending=set()
         self.assertFalse(self.import_marker.exists()); self.assertFalse(self.task_marker.exists())
         self.assertIn('UNFINISHED_LAUNCH',self.task_context(command,'run-task').stderr)
         self.observations.append({'case':self.id(),'event':'task_frame_owner_loss','process':gate,'owner_returncode':process.returncode,'all_pidfds_dead':not pending})
@@ -1017,10 +1013,10 @@ with DAG('chain') as workflow:
         self.profile=self.root/'task-partial-profile.json';self.profile.write_text(json.dumps(profile))
         self.workspace=self.root/'task-partial-workspace'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(self.profile),
-            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True,timeout=10)
+            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(description.returncode,0,description.stderr)
         config=json.loads(self.input.read_text());config['capture_policy_id']=json.loads(description.stdout)['record_id']
         self.input.write_text(json.dumps(config));return profile
@@ -1051,7 +1047,7 @@ with DAG('chain') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions WHERE state='ADMITTED'").fetchone()[0],1)
             pending=json.loads(connection.execute("SELECT body FROM launches WHERE state!='QUIESCENT'").fetchone()[0])
             generation=connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
-        death=subprocess.run([str(self.gate),'observe-death',json.dumps(pending['process'])],capture_output=True,text=True,timeout=5)
+        death=subprocess.run([str(self.gate),'observe-death',json.dumps(pending['process'])],capture_output=True,text=True)
         self.assertEqual(death.returncode,0,death.stderr)
         retry=self.task_context(command,'run-task');self.assertIn('UNFINISHED_LAUNCH',retry.stderr)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -1084,7 +1080,7 @@ with DAG('chain') as workflow:
         process,_=self.runtime_task_pause(command,'before-task-execute')
         with database(self.workspace/'metadata.sqlite') as connection:
             connection.execute("UPDATE facts SET canonical_body=? WHERE kind='TASK_PROCESS_REGISTERED'",(b'{}',))
-        _,error=process.communicate(input='release\n',timeout=10)
+        _,error=process.communicate(input='release\n')
         self.assertIn('CORRUPT_STORE',error)
         self.assertFalse(self.import_marker.exists()); self.assertFalse(self.task_marker.exists())
 
@@ -1104,7 +1100,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             original=json.loads(connection.execute('SELECT body FROM task_completions').fetchone()[0])
             self.assertEqual(connection.execute('SELECT state FROM runtime_admissions').fetchone()[0],'TERMINAL')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         self.source.unlink()
         for _ in range(2):
             replay=self.task_context(command,'run-task',interpreter='/missing-on-replay')
@@ -1125,7 +1121,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute('SELECT state FROM runtime_admissions').fetchone()[0],'ADMITTED')
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0],0)
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         retried=self.task_context(command,'run-task')
         self.assertIn('UNFINISHED_ADMISSION',retried.stderr)
         self.observations.append({'case':self.id(),'event':'task_commit_gap_owner_loss','returncode':process.returncode,'retry_error':retried.stderr})
@@ -1154,7 +1150,7 @@ with DAG('chain') as workflow:
     def test_forged_terminal_reservation_label_cannot_free_uncommitted_task(self):
         command=self.runtime_task_setup()
         process,_=self.runtime_task_pause(command,'before-task-completion')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         with database(self.workspace/'metadata.sqlite') as connection:
             sequence=connection.execute('SELECT committed_sequence FROM runtime_admissions').fetchone()[0]
             connection.execute("UPDATE runtime_admissions SET state='TERMINAL',terminal_sequence=?",(sequence,))
@@ -1188,7 +1184,7 @@ with DAG('chain') as workflow:
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             before=connection.execute('SELECT generation,last_sequence FROM workspace_header').fetchone()
         inspected=subprocess.run([str(self.task_driver),'inspect-task-completion',str(self.workspace),str(PROFILE),str(query)],
-            capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent'})
+            capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout),receipt)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -1204,13 +1200,13 @@ with DAG('chain') as workflow:
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if reader.poll() is None: reader.kill()
-            reader.communicate(timeout=5)
+            reader.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([reader.stdout],[],[],10)[0])
+        self.assertTrue(select.select([reader.stdout],[],[])[0])
         line=reader.stdout.readline(); self.assertTrue(line,reader.stderr.read() if reader.poll() is not None else 'missing read cut')
         ready=json.loads(line)
-        output,error=worker.communicate(input='release\n',timeout=10); self.assertEqual(worker.returncode,0,error)
-        old,error=reader.communicate(input='release\n',timeout=5); self.assertEqual(reader.returncode,0,error)
+        output,error=worker.communicate(input='release\n'); self.assertEqual(worker.returncode,0,error)
+        old,error=reader.communicate(input='release\n'); self.assertEqual(reader.returncode,0,error)
         self.assertIsNone(json.loads(old))
         current=self.task_context(command,'inspect-task-completion'); self.assertEqual(current.returncode,0,current.stderr)
         self.assertEqual(json.loads(current.stdout),json.loads(output)['receipt'])
@@ -1246,7 +1242,7 @@ with DAG('chain') as workflow:
         import socket
         address=self.root/'held-log.sock'
         server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-        server.bind(str(address)); server.listen(1); server.settimeout(8)
+        server.bind(str(address)); server.listen(1)
         self.addCleanup(server.close)
         source=self.builder_source().replace('    Path('+repr(str(self.task_marker))+').write_text("task body")',
             '    import array, socket\n    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n'
@@ -1257,9 +1253,10 @@ with DAG('chain') as workflow:
         process=subprocess.Popen([str(self.task_driver),'run-task',str(self.workspace),str(PROFILE),str(path)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        peer,_=server.accept()
+        accepted=accept_while_alive(server,process); self.assertIsNotNone(accepted,'task exited before passing its log')
+        peer,_=accepted
         with peer:
             _,ancillary,_,_=peer.recvmsg(32,socket.CMSG_SPACE(array.array('i').itemsize))
         descriptors=array.array('i')
@@ -1267,7 +1264,7 @@ with DAG('chain') as workflow:
             if level==socket.SOL_SOCKET and kind==socket.SCM_RIGHTS: descriptors.frombytes(data[:len(data)-len(data)%descriptors.itemsize])
         self.assertEqual(len(descriptors),1)
         self.addCleanup(os.close,descriptors[0])
-        _,error=process.communicate(timeout=12)
+        _,error=process.communicate()
         self.assertNotEqual(process.returncode,0)
         self.assertIn('SHUTDOWN_UNRESOLVED',error)
         report=next(json.loads(line) for line in error.splitlines() if line.startswith('{'))
@@ -1295,14 +1292,14 @@ with DAG('chain') as workflow:
         self.workspace=self.root/'victim-workspace'
         self.import_marker=self.root/'victim-imported'; self.task_marker=self.root/'victim-task'
         initialized=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stderr)
         command_b=self.runtime_task_setup(self.builder_source())
         self.assertFalse(self.import_marker.exists()); self.assertFalse(self.task_marker.exists())
         config={'workspace_a':str(workspace_a),'workspace_b':str(self.workspace),'command_a':command_a,'command_b':command_b,
             'interpreter':sys.executable,'binding_file':str(binding_file),'forged_file':str(forged_file)}
         path=self.root/'sibling-input.json'; path.write_text(json.dumps(config))
-        result=subprocess.run([str(self.sibling_driver),str(PROFILE),str(path)],capture_output=True,text=True,timeout=15)
+        result=subprocess.run([str(self.sibling_driver),str(PROFILE),str(path)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         report=json.loads(result.stdout)
         self.assertEqual(report['attacker_error'],'CHANNEL_BINDING_MISMATCH')

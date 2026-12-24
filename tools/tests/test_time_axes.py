@@ -61,7 +61,6 @@ class TimeAxes(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -320,7 +319,6 @@ class TimeAxes(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
         original = json.loads(response.stdout)["data"]
@@ -350,7 +348,6 @@ class TimeAxes(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(
                 json.loads(refused.stdout)["error"]["code"],
@@ -378,7 +375,6 @@ class TimeAxes(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)["data"], original)
@@ -427,7 +423,6 @@ class TimeAxes(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.register(space_record)

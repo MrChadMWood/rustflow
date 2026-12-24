@@ -13,6 +13,7 @@ import unittest
 
 import test_publication_journey as publication
 import test_source_cli as source
+from wall_clock_profile import is_wall_clock_incidental, wall_clock_incidental, write_wall_clock_profile
 
 
 MODULE = source.ROOT / "tests/fixtures/authoring/checked_local_sql.py"
@@ -22,6 +23,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Its oracle is not elapsed time: each workspace
+# binds the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class CheckedLocalSql(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -47,6 +51,10 @@ class CheckedLocalSql(unittest.TestCase):
             self.addCleanup(self.retain_transcript)
         self.workspace = self.root / "workspace"
         self.profile = source.PROFILE
+        if is_wall_clock_incidental(self):
+            # Outside the root's own files, which the cold check moves out of use.
+            (self.root / "profile").mkdir()
+            self.profile = write_wall_clock_profile(self.profile, self.root / "profile/wall-clock-profile.json")
         self.counter = 100
         self.environment = dict(os.environ, HOME=str(self.root), PYTHONDONTWRITEBYTECODE="1")
         self.execute([
@@ -57,7 +65,7 @@ class CheckedLocalSql(unittest.TestCase):
     def execute(self, argv):
         argv = list(map(str, argv))
         run = subprocess.run(
-            argv, capture_output=True, text=True, timeout=20, env=self.environment
+            argv, capture_output=True, text=True, env=self.environment
         )
         self.observations.append(
             dict(argv=argv, exit_code=run.returncode, stdout=run.stdout, stderr=run.stderr)

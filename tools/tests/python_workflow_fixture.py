@@ -55,7 +55,7 @@ with DAG('native') as workflow:
     def run_workflow(self,mode='run',interpreter=None):
         if interpreter:self.workflow_input.write_text(json.dumps({'command':self.command,'interpreter':interpreter}))
         result=subprocess.run(getattr(self,'network_prefix',[])+[str(self.workflow_driver),mode,str(self.workspace),str(self.profile),str(self.workflow_input)],
-            env={'PATH':'/nonexistent','HOME':str(self.root)} if mode=='inspect' else None,capture_output=True,text=True,timeout=20)
+            env={'PATH':'/nonexistent','HOME':str(self.root)} if mode=='inspect' else None,capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -63,17 +63,17 @@ with DAG('native') as workflow:
         process=subprocess.Popen([str(self.workflow_driver),mode,str(self.workspace),str(self.profile),str(self.workflow_input)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=10)
-        self.addCleanup(cleanup);self.assertTrue(select.select([process.stdout],[],[],15)[0])
+            process.communicate()
+        self.addCleanup(cleanup);self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline();self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing boundary')
         return process,json.loads(line)
 
     def offline_source(self):
         listener=socket.socket();self.addCleanup(listener.close)
-        listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(1)
+        listener.bind(('127.0.0.1',0));listener.listen(4)
         port=listener.getsockname()[1]
         self.host_port=port;self.host_listener=listener
-        with socket.create_connection(('127.0.0.1',port),timeout=1):pass
+        with socket.create_connection(('127.0.0.1',port)):pass
         connection,_=listener.accept();connection.close()
         self.network_log=self.root/'network-observations.jsonl'
         self.host_network=os.readlink('/proc/self/ns/net')

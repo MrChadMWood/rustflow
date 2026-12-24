@@ -30,7 +30,6 @@ class AliasDeclaration(unittest.TestCase):
             env=dict(os.environ),
             capture_output=True,
             text=True,
-            timeout=120,
         )
         if built.returncode:
             raise AssertionError(built.stderr)
@@ -73,7 +72,7 @@ class AliasDeclaration(unittest.TestCase):
             "command:r128:" + f"{number:032x}",
             "--json",
         ]
-        response = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        response = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),
@@ -181,7 +180,7 @@ class AliasDeclaration(unittest.TestCase):
             "command:r128:" + f"{number:032x}",
             str(count),
         ]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),

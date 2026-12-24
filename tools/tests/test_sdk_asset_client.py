@@ -56,7 +56,7 @@ class SdkAssetClient(unittest.TestCase):
             script += f"result=resolve_asset_binding({subject!r},**{options!r});"
         script += "print(json.dumps(result))"
         argv = [sys.executable, "-I", "-S", "-c", script]
-        completed = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        completed = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),

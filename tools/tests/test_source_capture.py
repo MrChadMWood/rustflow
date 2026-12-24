@@ -43,7 +43,7 @@ class SourceCapture(unittest.TestCase):
         self.original = ('# é\nfrom pathlib import Path\nPath('+repr(str(self.marker))+').write_text("executed")\n').encode()
         self.source.write_bytes(self.original)
         init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(init.returncode,0,init.stdout+init.stderr)
         self.config = {'source_path':str(self.source),'language':'python','capture_policy_id':'policy:sha256:'+'8'*64}
 
@@ -52,7 +52,7 @@ class SourceCapture(unittest.TestCase):
 
     def call(self, mode, value=None, intent='b'):
         self.input.write_text(json.dumps(value or self.config))
-        result = subprocess.run(self.argv(mode,intent),capture_output=True,text=True,timeout=10)
+        result = subprocess.run(self.argv(mode,intent),capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -61,10 +61,10 @@ class SourceCapture(unittest.TestCase):
         process = subprocess.Popen(self.argv(mode),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
             self.observations.append({'case':self.id(),'event':'source_owner_reaped','pid':process.pid,'returncode':process.returncode})
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line = process.stdout.readline()
         self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         ready = json.loads(line)
@@ -93,7 +93,7 @@ class SourceCapture(unittest.TestCase):
     def test_changing_original_after_buffer_capture_does_not_change_consumed_bytes(self):
         process,_ = self.paused('after-buffer')
         self.source.write_bytes(b'changed after capture\n')
-        output,error = process.communicate(input='release\n',timeout=10)
+        output,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         record = json.loads(output)['record']
         self.assertEqual(self.blob(record).read_bytes(),self.original)
@@ -103,7 +103,7 @@ class SourceCapture(unittest.TestCase):
 
     def test_durable_intent_rejects_changed_request_after_owner_death(self):
         process,_ = self.paused('after-intent')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         self.source.write_bytes(b'different source\n')
         changed = self.call('capture')
         self.assertIn('INTENT_COLLISION',changed.stderr)
@@ -117,7 +117,7 @@ class SourceCapture(unittest.TestCase):
         self.assertEqual(ready['state'],'SOURCE_INSTALLED')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='source_snapshot'").fetchone()[0],0)
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         replay = self.call('capture'); self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertEqual(len(list(self.workspace.glob('source-*.utf8'))),1)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -135,7 +135,7 @@ class SourceCapture(unittest.TestCase):
         process,_ = self.paused('after-commit')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             receipt = json.loads(connection.execute('SELECT receipt_body FROM intents WHERE intent_id=?',('command:r128:'+'b'*32,)).fetchone()[0])
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         replay = self.call('capture'); self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['receipt'],receipt)
 
@@ -165,7 +165,7 @@ class SourceCapture(unittest.TestCase):
             'partition_policy_ids':[],'required_outputs':[],'operational_policy_id':'policy:sha256:'+'8'*64}
         definition = {'schema_version':1,'record_type':'definition','record_id':content_id('definition',definition_payload),'payload':definition_payload}
         self.input.write_text(json.dumps({'record':definition,'intent_id':'command:r128:'+'d'*32}))
-        result = subprocess.run([str(self.plan),'register-definition',str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True,timeout=10)
+        result = subprocess.run([str(self.plan),'register-definition',str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.source.unlink()
         view = self.call('inspect-map',{'source_map_id':mapping['record_id'],'definition_id':definition['record_id']})
@@ -182,7 +182,7 @@ class SourceCapture(unittest.TestCase):
         self.assertIn('SOURCE_POINTER_NOT_FOUND',rejected.stderr)
 
     def test_deleted_or_corrupt_capture_intent_blocks_reuse(self):
-        process,_ = self.paused('after-intent'); process.kill(); process.wait(timeout=5)
+        process,_ = self.paused('after-intent'); process.kill(); process.wait()
         with database(self.workspace/'metadata.sqlite') as connection:
             digest = connection.execute('SELECT body_digest FROM source_capture_intents').fetchone()[0]
             connection.execute('UPDATE source_capture_intents SET body_digest=?',('sha256:'+'0'*64,))

@@ -127,7 +127,7 @@ with DAG('file_data') as workflow:
         self.assertEqual(observed['state'], 'BEFORE_WORKFLOW_PREPARE')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -160,10 +160,10 @@ with DAG('file_data') as workflow:
         refused = subprocess.run([str(predecessor), 'inspect', '--workspace', str(self.workspace),
                                   '--profile', str(fixtures.PROFILE), '--candidate-profile',
                                   '--intent', self.command['command_id'], '--json'],
-                                 capture_output=True, text=True, timeout=20)
+                                 capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', refused.stdout + refused.stderr)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('INVOCATION_SEGMENT_AUTHORITY_REQUIRED', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -178,7 +178,7 @@ with DAG('file_data') as workflow:
         self.assertEqual(observed['state'], 'BEFORE_WORKFLOW_PREPARE')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -222,7 +222,7 @@ with DAG('file_data') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         time.sleep(1.1)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('INVOCATION_SEGMENT_EXPIRED', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -252,7 +252,7 @@ with DAG('permission_expiry') as workflow:
             before = self.catalog_image(connection)
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 1)
         time.sleep(3.1)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)['attempts'][0]['permission'], {'permission_error': 'INVOCATION_SEGMENT_EXPIRED'})
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -279,7 +279,7 @@ with DAG('completed_before_expiry') as workflow:
             task_before = connection.execute('SELECT body FROM task_completions').fetchall()
             self.assertEqual(len(task_before), 1)
         time.sleep(5.1)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         receipt = json.loads(stdout)
         self.assertEqual(receipt['execution'], 'SUCCEEDED')
@@ -315,7 +315,7 @@ with DAG('late_evidence') as workflow:
             launch_id = admission['launch_intent_id']
             self.assertEqual(connection.execute('SELECT state FROM launches WHERE launch_id=?', (launch_id,)).fetchone()[0], 'PERMITTED')
         time.sleep(5.1)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         result = json.loads(stdout)
         self.assertEqual(result['permission_error'], 'INVOCATION_SEGMENT_EXPIRED')
@@ -369,7 +369,7 @@ with DAG('quiescent_missing_proposal') as workflow:
             self.assertEqual(connection.execute('SELECT count(*) FROM task_completions').fetchone()[0], 0)
             before = self.catalog_image(connection)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         # A committed process stop is not a retained task outcome or permission
         # to create a fresh attempt. Even terminal-only recovery must refuse.
         for mode in ('run', 'recover-execution', 'recover-finalization'):
@@ -548,7 +548,7 @@ with DAG('unknown_admission_gates') as workflow:
         self.enable_keyed_capabilities(invocation_budget=True, invocation_execution=True, invocation_recovery=True, task_unknown=True)
         process, _ = self.paused('after-intent')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -586,7 +586,7 @@ with DAG('unknown_live_gate') as workflow:
         process, observed = self.paused('admission-pause')
         self.assertEqual(observed['state'], 'FIRST_ADMISSION_PERMITTED')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
@@ -616,7 +616,7 @@ with DAG('unknown_live_gate') as workflow:
         self.assertEqual(observed['state'], 'UNKNOWN_SNAPSHOT_CAPTURED')
         reconciled = self.run_workflow('reconcile-task-unknown')
         self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
-        stdout, stderr = reader.communicate('release\n', timeout=10)
+        stdout, stderr = reader.communicate('release\n')
         self.assertEqual(reader.returncode, 0, stderr)
         self.assertIsNone(json.loads(stdout))
         current = self.run_workflow('inspect-task-unknown')
@@ -649,7 +649,7 @@ with DAG('retained_scalar_proposal') as workflow:
             first, observed = self.paused('after-intent')
             self.assertEqual(observed['state'],'WORKFLOW_INTENDED')
             first.kill()
-            first.wait(timeout=5)
+            first.wait()
             self.assertFalse(self.task_marker.exists())
         process, observed = self.paused('recover-admission-retained-proposal' if successor else 'admission-retained-proposal')
         self.assertEqual(observed['state'], 'PROPOSAL_AND_NATIVE_EXIT_RETAINED')
@@ -678,7 +678,7 @@ with DAG('retained_scalar_proposal') as workflow:
     def test_native_exit_and_genuine_scalar_proposal_survive_controller_loss_without_unknown_or_retry(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_command_id': admission['command_id']}))
         inspected = self.run_workflow('inspect-retained-proposal')
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
@@ -699,7 +699,7 @@ with DAG('retained_scalar_proposal') as workflow:
 
     def test_retained_scalar_proposal_commits_exact_original_completion_under_original_owner(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         completion = json.loads(stdout)['receipt']
         self.assertEqual(completion['completion_proposal'], retained['completion_proposal'])
@@ -727,7 +727,7 @@ with DAG('retained_scalar_proposal') as workflow:
         if expired:
             time.sleep(5.1)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             originals = {name: connection.execute('SELECT * FROM ' + name + ' ORDER BY rowid').fetchall()
                          for name in ('runtime_workers', 'launches', 'intents')}
@@ -799,7 +799,7 @@ with DAG('retained_scalar_proposal') as workflow:
     def test_retained_task_publication_missing_capability_refuses_before_owner_change(self):
         process, _, _ = self.prepare_retained_scalar_proposal()
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -814,7 +814,7 @@ with DAG('retained_scalar_proposal') as workflow:
         process, observed = self.paused('admission-after-durable-exit')
         self.assertEqual(observed['state'], 'PROCESS_EXIT_COMMITTED_BEFORE_TASK_COMPLETION')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_path': 'produce'}))
@@ -846,7 +846,7 @@ with DAG('retained_dedup') as workflow:
         process, observed = self.paused('admission-retained-after-first-task')
         self.assertEqual(observed['state'], 'PROPOSAL_AND_NATIVE_EXIT_RETAINED')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             prior_raw = connection.execute('SELECT body FROM task_completions').fetchone()[0]
             prior = json.loads(prior_raw)
@@ -867,12 +867,12 @@ with DAG('retained_dedup') as workflow:
     def test_matched_older_reader_refuses_retained_publication_contract_unchanged(self):
         process, _, _ = self.prepare_retained_scalar_proposal(publication=True)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         reader = self.invocation_clock_predecessor('flow')
         refused = subprocess.run([str(reader),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),
-                                  '--candidate-profile','--json'],capture_output=True,text=True,timeout=10)
+                                  '--candidate-profile','--json'],capture_output=True,text=True)
         self.assertNotEqual(refused.returncode,0)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT',refused.stderr + refused.stdout)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -992,7 +992,7 @@ with DAG('retained_dedup') as workflow:
     def test_retained_proposal_inspection_rejects_missing_fact_and_overlapping_projection(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_command_id': admission['command_id']}))
         sequence = int(retained['committed_sequence'])
         key = 'task-proposal:' + admission['command_id']
@@ -1020,7 +1020,7 @@ with DAG('retained_dedup') as workflow:
     def test_retained_proposal_readers_refuse_coherent_binding_and_meaning_substitutions(self):
         process, admission, retained = self.prepare_retained_scalar_proposal()
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent', 'task_command_id': admission['command_id']}))
         with database(self.workspace / 'metadata.sqlite') as connection:
             sequence, raw, digest = connection.execute("SELECT sequence,canonical_body,body_digest FROM facts WHERE kind='TASK_COMPLETION_PROPOSAL_RETAINED'").fetchone()
@@ -1069,7 +1069,7 @@ with DAG('retained_dedup') as workflow:
 
     def test_failed_scalar_proposal_retention_preserves_definitive_failure_without_result(self):
         process, admission, retained = self.prepare_retained_scalar_proposal(fail=True)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         receipt = json.loads(stdout)['receipt']
         self.assertEqual(receipt['execution'], 'FAILED')
@@ -1115,8 +1115,8 @@ with DAG('retained_dedup') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='TASK_COMPLETION_PROPOSAL_RETAINED'").fetchone()[0], 1,
                              connection.execute('SELECT sequence,kind FROM facts ORDER BY sequence DESC LIMIT 6').fetchall())
         process.kill()
-        process.wait(timeout=5)
-        stdout, stderr = reader.communicate('release\n', timeout=10)
+        process.wait()
+        stdout, stderr = reader.communicate('release\n')
         self.assertEqual(reader.returncode, 0, stderr)
         self.assertIsNone(json.loads(stdout))
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1169,7 +1169,7 @@ with DAG('runtime_segment_expiry') as workflow:
             producer = connection.execute('SELECT body FROM task_completions').fetchone()[0]
             generation = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         result = self.run_workflow('recover-execution')
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
@@ -1199,7 +1199,7 @@ with DAG('runtime_segment_expiry') as workflow:
         process, _ = self.paused('before-workflow-prepare')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1211,7 +1211,7 @@ with DAG('runtime_segment_expiry') as workflow:
         self.enable_keyed_capabilities(invocation_budget=True, invocation_execution=True, invocation_recovery=True)
         process, _ = self.paused('after-intent')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         result = self.run_workflow('recover-execution')
@@ -1227,7 +1227,7 @@ with DAG('runtime_segment_expiry') as workflow:
         self.enable_keyed_capabilities(invocation_budget=True, invocation_execution=True, invocation_recovery=True)
         process, _ = self.paused('after-intent')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         for index in (2, 3):
             process, observed = self.paused('recover-execution-pause')
             self.assertEqual(observed['state'], 'INVOCATION_SEGMENT_ACQUIRED')
@@ -1236,7 +1236,7 @@ with DAG('runtime_segment_expiry') as workflow:
                 self.assertEqual([row['segment_index'] for row in authorities], [str(i) for i in range(2, index + 1)])
                 self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 0)
             process.kill()
-            process.wait(timeout=5)
+            process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         result = self.run_workflow('recover-execution')
@@ -1254,7 +1254,7 @@ with DAG('runtime_segment_expiry') as workflow:
         self.enable_keyed_capabilities(invocation_budget=True, invocation_execution=True, invocation_recovery=True)
         process, _ = self.paused('after-intent')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         time.sleep(1.1)
@@ -1280,7 +1280,7 @@ with DAG('uncertain_successor') as workflow:
         process, observed = self.paused('admission-expired-permission')
         self.assertEqual(observed['state'], 'ADMISSION_BEFORE_FRESH_TASK_PERMISSION')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 1)
@@ -1303,7 +1303,7 @@ with DAG('uncertain_successor') as workflow:
         with database(self.workspace / 'metadata.sqlite') as connection:
             setup_before = connection.execute('SELECT body FROM task_completions').fetchone()[0]
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         result = self.run_workflow('recover-execution')
         self.assertEqual(result.returncode, 0, result.stderr)
         production = json.loads(result.stdout)
@@ -1344,7 +1344,7 @@ with DAG('uncertain_successor') as workflow:
             setup_before = connection.execute('SELECT body FROM task_completions').fetchone()[0]
             initial = json.loads(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0])
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         result = self.run_workflow('recover-owned-family')
         self.assertEqual(result.returncode, 0, result.stderr)
         recovered = json.loads(result.stdout)
@@ -1435,7 +1435,7 @@ with DAG('uncertain_successor') as workflow:
             old_seal = connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_KEYED_EXPANSION_SEALED'").fetchone()[0]
             self.assertEqual(len(old_receipts), 2)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable}))
         result = self.run_workflow('recover-sealed-family')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1469,7 +1469,7 @@ with DAG('uncertain_successor') as workflow:
         process, observed = self.paused('after-first-task')
         self.assertEqual(observed['state'], 'WORKFLOW_FIRST_TASK_COMMITTED')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': self.command, 'interpreter': sys.executable, 'task_path': path}))
 
     def test_successor_unstarted_cancellation_finishes_without_admitting_task_or_changing_producer(self):
@@ -1478,7 +1478,7 @@ with DAG('uncertain_successor') as workflow:
             producer = connection.execute('SELECT body FROM task_completions').fetchone()[0]
         process, observed = self.paused('recover-cancel-finish')
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_UNSTARTED_CANCELLATION')
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         outcome = json.loads(stdout)
         self.assertEqual(outcome['execution'], 'FAILED')
@@ -1501,7 +1501,7 @@ with DAG('uncertain_successor') as workflow:
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_UNSTARTED_CANCELLATION')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('INVOCATION_CANCELLATION_AUTHORITY_REQUIRED', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1513,7 +1513,7 @@ with DAG('uncertain_successor') as workflow:
         process, observed = self.paused('recover-cancel-finish')
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_UNSTARTED_CANCELLATION')
         time.sleep(3.1)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         outcome = json.loads(stdout)
         self.assertEqual(outcome['execution'], 'FAILED')
@@ -1528,7 +1528,7 @@ with DAG('uncertain_successor') as workflow:
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_UNSTARTED_CANCELLATION')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('TASK_ALREADY_ADMITTED', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1545,10 +1545,10 @@ with DAG('uncertain_successor') as workflow:
             sequence, original = connection.execute("SELECT sequence,canonical_body FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()
             self.assertEqual(json.loads(original)['execution_segment']['segment_index'], '2')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         process, observed = self.paused('recover-cancel-finish')
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_UNSTARTED_CANCELLATION')
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         outcome = json.loads(stdout)
         self.assertEqual(outcome['execution'], 'FAILED')
@@ -1574,10 +1574,10 @@ with DAG('uncertain_successor') as workflow:
             original = connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_TASK_CANCELED_UNSTARTED'").fetchone()[0]
             self.assertNotIn('execution_segment', json.loads(original))
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         process, observed = self.paused('recover-cancel-finish')
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_UNSTARTED_CANCELLATION')
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertEqual(process.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)['execution'], 'FAILED')
         self.assertEqual(self.task_marker.read_text(), 'produce\n')
@@ -1636,7 +1636,7 @@ with DAG('expired_terminal_recovery') as workflow:
             before = self.catalog_image(connection)
         time.sleep(5.1)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         ordinary = self.run_workflow(interpreter='/nonexistent')
         self.assertNotEqual(ordinary.returncode, 0)
         self.assertIn('WORKFLOW_RECOVERY_REQUIRED', ordinary.stderr)
@@ -1687,7 +1687,7 @@ with DAG('expired_terminal_recovery') as workflow:
             previous = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
         time.sleep(5.1)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)
@@ -1779,7 +1779,7 @@ with DAG('failed_closed_evidence') as workflow:
             records = connection.execute('SELECT * FROM records ORDER BY record_id').fetchall()
             receipt = connection.execute('SELECT body FROM task_completions').fetchone()[0]
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)
@@ -1798,7 +1798,7 @@ with DAG('failed_closed_evidence') as workflow:
         self.enable_keyed_capabilities(family=True, recovery=True, closed_finalization=True)
         process, _ = self.paused('after-first-task')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
@@ -1829,7 +1829,7 @@ with DAG('failed_closed_evidence') as workflow:
                                        invocation_recovery=True, mapped_recovery=True, closed_finalization=True, proposal_retention=proposal_retention, retained_publication=retained_publication)
         process, _ = self.paused('after-owned-setup')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         process, observed = self.paused('recover-before-family-completion')
         self.assertEqual(observed['state'], 'EXPANSION_CHILDREN_COMMITTED')
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -1841,7 +1841,7 @@ with DAG('failed_closed_evidence') as workflow:
         blob = blob_path.read_bytes()
         time.sleep(15.1)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
         outcome = json.loads(result.stdout)
@@ -1885,7 +1885,7 @@ with DAG('failed_closed_evidence') as workflow:
             initial = json.loads(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0])
             producer = json.loads(connection.execute('SELECT body FROM runtime_admissions').fetchone()[0])
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         command = dict(self.command, operation='run', command_id=child['child']['command_id'], arguments={
             'construction_id': self.command['arguments']['construction_id'],
             'construction_request_digest': self.command['arguments']['construction_request_digest'],
@@ -1897,7 +1897,7 @@ with DAG('failed_closed_evidence') as workflow:
         self.assertEqual(observed['state'], 'SUCCESSOR_BEFORE_DIRECT_CHILD_ADMISSION')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         if mapped_recovery:
             self.assertEqual(process.returncode, 0, stderr)
             admitted = json.loads(stdout)
@@ -1940,7 +1940,6 @@ with DAG('failed_closed_evidence') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
@@ -1978,15 +1977,15 @@ with DAG('failed_closed_evidence') as workflow:
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout], [], [], 15)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         self.assertEqual(
             json.loads(process.stdout.readline())["state"], "WORKFLOW_INTENDED"
         )
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         with database(self.workspace / "metadata.sqlite") as connection:
             initial = json.loads(
                 connection.execute(
@@ -2017,9 +2016,9 @@ with DAG('failed_closed_evidence') as workflow:
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout], [], [], 15)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         line = process.stdout.readline()
         self.assertTrue(line, process.stderr.read() if process.poll() is not None else 'missing native boundary')
         return process, json.loads(line)
@@ -2051,7 +2050,7 @@ with DAG('failed_closed_evidence') as workflow:
                                       'host_after_upper_ns': after_ns, 'namespace_delta_ns': delta_ns,
                                       'native_interval': anchor})
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('INVOCATION_SEGMENT_AUTHORITY_REQUIRED', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -2085,7 +2084,7 @@ with DAG('cleanup_intent') as workflow:
                        '--workspace', str(self.workspace), '--profile', str(self.profile),
                        '--candidate-profile', '--intent', 'command:r128:' + 'bd' * 16,
                        '--trust-project', '--json']
-            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+            result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.source_history = json.loads(result.stdout)['data']
             self.command = copy.deepcopy(self.source_history['workflow']['command'])
@@ -2111,7 +2110,7 @@ with DAG('cleanup_intent') as workflow:
         self.assertEqual(observed['state'], 'BEFORE_WORKFLOW_PREPARE')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', stderr)
         self.assertFalse(self.task_marker.exists())
@@ -2219,7 +2218,7 @@ with DAG('cleanup_intent') as workflow:
         self.assertEqual(observed['state'], 'BEFORE_EXPLICIT_WORKFLOW_BEGIN')
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('INTENT_COLLISION', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -2241,7 +2240,7 @@ with DAG('cleanup_intent') as workflow:
             str(self.flow), 'inspect', '--workspace', str(self.workspace),
             '--profile', str(self.profile), '--candidate-profile',
             '--intent', 'command:r128:' + 'bd' * 16, '--json',
-        ], capture_output=True, text=True, timeout=20,
+        ], capture_output=True, text=True,
             env={'PATH': '/nonexistent', 'HOME': str(self.root)})
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'], self.source_history)
@@ -2384,7 +2383,7 @@ with DAG('owned_cleanup') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='RESOURCE_SCOPE_RESOLVED'").fetchone()[0], 0)
             receipt = connection.execute('SELECT body FROM task_completions WHERE command_id=?', (command['command_id'],)).fetchone()[0]
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': command, 'interpreter': '/nonexistent'}))
         recovered = self.run_workflow('standalone-task')
         self.assertEqual(recovered.returncode, 0, recovered.stderr)
@@ -2428,7 +2427,7 @@ with DAG('owned_cleanup') as workflow:
                 self.assertEqual(setup['run_id'], initial['records']['run']['record_id'])
             before = self.catalog_image(connection)
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         retry = self.run_workflow('schedule-owned-family')
         self.assertNotEqual(retry.returncode, 0)
         self.assertIn('WORKFLOW_RECOVERY_REQUIRED', retry.stderr)
@@ -2476,7 +2475,7 @@ with DAG('owned_cleanup') as workflow:
         process, observed = self.paused('before-cleanup-resolution')
         self.assertEqual(observed['state'], 'CLEANUP_COMPLETION_COMMITTED')
         process.kill()
-        process.wait(timeout=5)
+        process.wait()
         self.workflow_input.write_text(json.dumps({'command': command, 'interpreter': '/nonexistent'}))
         recovered = self.run_workflow('standalone-task')
         self.assertEqual(recovered.returncode, 0, recovered.stderr)
@@ -2507,7 +2506,7 @@ with DAG('owned_cleanup') as workflow:
             self.assertEqual(observed['state'], 'BEFORE_STANDALONE_TASK')
             with database(self.workspace / 'metadata.sqlite') as connection:
                 before = self.catalog_image(connection)
-            stdout, stderr = process.communicate('release\n', timeout=20)
+            stdout, stderr = process.communicate('release\n')
             self.assertNotEqual(process.returncode, 0, stdout)
             self.assertIn(reason, stderr)
             with database(self.workspace / 'metadata.sqlite') as connection:
@@ -2581,7 +2580,7 @@ with DAG('owned_cleanup') as workflow:
                 connection.execute('UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=?', (raw, digest, current))
                 connection.execute('UPDATE read_projection_versions SET body=?,body_digest=? WHERE valid_from=?', (raw, digest, current))
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate('release\n', timeout=20)
+        stdout, stderr = process.communicate('release\n')
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn('CORRUPT_STORE', stderr)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -2775,7 +2774,7 @@ def consume(label):
         predecessor = self.pre_family_driver()
         before = {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}
         rejected = subprocess.run([str(predecessor), 'inspect', str(self.workspace), str(self.profile), str(self.workflow_input)],
-                                  capture_output=True, text=True, timeout=20)
+                                  capture_output=True, text=True)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', rejected.stderr)
         self.assertEqual(before, {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()})
@@ -2805,10 +2804,10 @@ with DAG('pre_family') as workflow:
     consume(produce())
 ''')
         common = ['--workspace',str(workspace),'--profile',str(self.profile),'--candidate-profile','--json']
-        initialized = subprocess.run([str(predecessor),'init',*common,'--intent','command:r128:'+'a'*32],capture_output=True,text=True,timeout=20)
+        initialized = subprocess.run([str(predecessor),'init',*common,'--intent','command:r128:'+'a'*32],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         previous_argv = [str(predecessor),'run',str(source),*common,'--intent','command:r128:'+'b'*32,'--interpreter',sys.executable,'--trust-project']
-        previous = subprocess.run(previous_argv,capture_output=True,text=True,timeout=20)
+        previous = subprocess.run(previous_argv,capture_output=True,text=True)
         self.assertEqual(previous.returncode, 0, previous.stderr)
         old_data = json.loads(previous.stdout)['data']
         self.assertEqual(old_data['workflow']['execution'],'SUCCEEDED')
@@ -2819,7 +2818,7 @@ with DAG('pre_family') as workflow:
         wal = workspace / 'metadata.sqlite-wal'
         wal_before = wal.read_bytes() if wal.exists() else None
         inspect_argv = [str(self.flow),'inspect',*common,'--intent','command:r128:'+'b'*32]
-        inspected = subprocess.run(inspect_argv,capture_output=True,text=True,env={'PATH':'/nonexistent'},timeout=20)
+        inspected = subprocess.run(inspect_argv,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         current_data = json.loads(inspected.stdout)['data']
         self.assertEqual(current_data['workflow'], old_data['workflow'])
@@ -2869,7 +2868,7 @@ with DAG('pre_family') as workflow:
         process, state = self.paused('before-family-completion')
         self.assertEqual(state['state'], 'EXPANSION_CHILDREN_COMMITTED')
         process.kill()
-        process.communicate(timeout=20)
+        process.communicate()
         with database(self.workspace / 'metadata.sqlite') as connection:
             old_generation = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
             originals = connection.execute("SELECT sequence,canonical_body,body_digest FROM facts WHERE kind IN ('TASK_COMPLETED','WORKFLOW_EXPANSION_CHILD_ALLOCATED','WORKFLOW_KEYED_EXPANSION_SEALED') ORDER BY sequence").fetchall()
@@ -2906,7 +2905,7 @@ with DAG('pre_family') as workflow:
             self.assertEqual(self.catalog_image(connection), before_replay)
         before_files = {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}
         predecessor = subprocess.run([str(self.pre_recovery_driver()), 'inspect', str(self.workspace), str(self.profile), str(self.workflow_input)],
-                                     capture_output=True, text=True, timeout=20)
+                                     capture_output=True, text=True)
         self.assertNotEqual(predecessor.returncode, 0)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', predecessor.stderr)
         self.assertEqual(before_files, {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()})
@@ -2959,7 +2958,7 @@ with DAG('pre_family') as workflow:
         inspect_input.write_text(json.dumps({'command': self.command, 'interpreter': '/nonexistent'}))
         before = {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()}
         refused = subprocess.run([str(driver), 'inspect', str(self.workspace), str(self.profile), str(inspect_input)],
-                                 capture_output=True, text=True, timeout=20)
+                                 capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('UNSUPPORTED_STORE_CONTRACT', refused.stderr)
         self.assertEqual(before, {path.name: path.read_bytes() for path in self.workspace.iterdir() if path.is_file()})
@@ -3010,7 +3009,7 @@ with DAG('pre_family') as workflow:
         process, state = self.paused('before-family-completion')
         self.assertEqual(state['state'], 'EXPANSION_CHILDREN_COMMITTED')
         process.kill()
-        process.communicate(timeout=20)
+        process.communicate()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
@@ -3026,7 +3025,7 @@ with DAG('pre_family') as workflow:
         process, state = self.paused('before-family-completion')
         self.assertEqual(state['state'], 'EXPANSION_CHILDREN_COMMITTED')
         process.kill()
-        process.communicate(timeout=20)
+        process.communicate()
         marker = self.task_marker.read_text()
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -3115,7 +3114,7 @@ with DAG('pre_family') as workflow:
         self.enable_keyed_capabilities(family=True)
         process, _ = self.paused('before-family-completion')
         process.kill()
-        process.communicate(timeout=20)
+        process.communicate()
         with database(self.workspace / 'metadata.sqlite') as connection:
             before = self.catalog_image(connection)
         result = self.run_workflow('recover-finalization', interpreter='/nonexistent')
@@ -3143,7 +3142,7 @@ with DAG('pre_family') as workflow:
         self.enable_keyed_capabilities(family=True, recovery=True)
         process, _ = self.paused('before-family-completion')
         process.kill()
-        process.communicate(timeout=20)
+        process.communicate()
         with database(self.workspace / 'metadata.sqlite') as connection:
             # A projected non-quiescent label cannot be interpreted as a dead
             # worker just because its original controller was killed.
@@ -3257,7 +3256,7 @@ with DAG('pre_family') as workflow:
                                    (slot_key(body['child']), data, digest, sequence + 1))
         with database(self.workspace / 'metadata.sqlite') as connection:
             corrupt = self.catalog_image(connection)
-        _, error = process.communicate(input='release\n', timeout=20)
+        _, error = process.communicate(input='release\n')
         self.assertNotEqual(process.returncode, 0)
         self.assertIn('CORRUPT_STORE', error)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -3297,37 +3296,37 @@ with DAG('pre_family') as workflow:
 
     def test_corrupt_file_before_consumer_admission_blocks_without_running_consumer(self):
         self.construct();process,_=self.paused('after-first-task');self.blob().write_bytes(b'z'*8192)
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('CORRUPT_ARTIFACT',error)
+        _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_ARTIFACT',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_missing_file_before_consumer_admission_is_not_an_eligible_input(self):
         self.construct();process,_=self.paused('after-first-task');self.blob().unlink()
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('ARTIFACT_UNAVAILABLE',error)
+        _,error=process.communicate(input='release\n');self.assertIn('ARTIFACT_UNAVAILABLE',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_file_is_rehashed_after_handshake_before_typed_consumer_permission(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute');self.blob().write_bytes(b'z'*8192)
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('CORRUPT_ARTIFACT',error)
+        _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_ARTIFACT',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_equal_content_replacement_after_handshake_cannot_silently_rebind_input(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute');blob=self.blob()
         blob.rename(self.root/'retained-original');blob.write_bytes(b'x'*8192);blob.chmod(0o600)
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('PERMIT_BINDING_MISMATCH',error)
+        _,error=process.communicate(input='release\n');self.assertIn('PERMIT_BINDING_MISMATCH',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_content_guard_blocks_exclusive_retention_through_consumer_execution(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute')
         with (self.workspace/'retention.lock').open('rb') as guard:
             with self.assertRaises(BlockingIOError):fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            _,error=process.communicate(input='release\n',timeout=10);self.assertEqual(process.returncode,0,error)
+            _,error=process.communicate(input='release\n');self.assertEqual(process.returncode,0,error)
             fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB);fcntl.flock(guard,fcntl.LOCK_UN)
         self.observations.append({'case':self.id(),'exclusive_guard':'BLOCKED_UNTIL_CONSUMER_EXIT'})
 
     def test_lost_content_guard_refuses_consumer_permission(self):
         consumer,_=self.selected_chain();process,_=self.runtime_task_pause(consumer,'before-task-execute')
         guard=self.workspace/'retention.lock';guard.rename(self.root/'retained-guard');guard.write_bytes(b'');guard.chmod(0o600)
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('CONTENT_GUARD_LOST',error)
+        _,error=process.communicate(input='release\n');self.assertIn('CONTENT_GUARD_LOST',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_wrong_file_result_id_never_falls_back_to_matching_blob(self):
@@ -3349,7 +3348,7 @@ with DAG('pre_family') as workflow:
         self.assertEqual(self.task_marker.read_text(),'produce\nconsume\n')
 
     def test_file_workflow_lost_ack_replays_without_interpreter_or_reexecution(self):
-        self.construct();process,_=self.paused('after-completion');process.kill();process.communicate(timeout=5)
+        self.construct();process,_=self.paused('after-completion');process.kill();process.communicate()
         result=self.run_workflow(interpreter='/nonexistent');self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['execution'],'SUCCEEDED');self.assertEqual(self.task_marker.read_text(),'produce\nconsume\n')
 

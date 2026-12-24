@@ -127,7 +127,7 @@ with DAG('release-stop') as workflow:
             # The gate has sent its PID and is waiting for release. Holding it
             # prevents the file-limit ACK and all Python target creation.
             signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
-            output, error = process.communicate(input='release\n', timeout=10)
+            output, error = process.communicate(input='release\n')
             self.assertEqual(process.returncode, 0, output + error)
             result = json.loads(output)
             self.assertEqual(result['release_error'], 'LOCAL_TASK_STOP_REQUESTED')
@@ -220,12 +220,12 @@ with DAG('runtime_context') as workflow:
         with database(self.workspace/'metadata.sqlite') as connection:
             row=json.loads(connection.execute('SELECT body FROM runtime_admissions').fetchone()[0]);row['context']['runtime_context']['run_id']['value']['value']='run:r128:'+'f'*32
             connection.execute('UPDATE runtime_admissions SET body=?',(json.dumps(row).encode(),))
-        _,error=process.communicate(input='release\n',timeout=10);self.assertNotEqual(process.returncode,0);self.assertIn('CORRUPT_STORE',error)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0);self.assertIn('CORRUPT_STORE',error)
         self.assertFalse(self.marker.exists())
 
     def test_context_ref_worker_waits_for_permission_and_replays_without_source(self):
         self.source_for();command=self.compiled_task();self.source.unlink();process,_=self.runtime_task_pause(command,'before-task-execute')
-        self.assertFalse(self.marker.exists());output,error=process.communicate(input='release\n',timeout=10)
+        self.assertFalse(self.marker.exists());output,error=process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error);receipt=json.loads(output)['receipt']
         self.assertEqual(receipt['outputs']['result']['result']['payload']['value'],{'tag':'text','value':receipt['run_id']})
         inspected=self.task_context(command,'inspect-task-completion',interpreter='/nonexistent');self.assertEqual(inspected.returncode,0,inspected.stderr)

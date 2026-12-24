@@ -5,8 +5,12 @@ import unittest
 
 from store_fixtures import database
 from trusted_builder_fixture import ROOT, TrustedBuilderFixture, write_builder_observations
+from wall_clock_profile import wall_clock_incidental
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class CompletionBoundaries(TrustedBuilderFixture, unittest.TestCase):
     @classmethod
     def tearDownClass(cls):

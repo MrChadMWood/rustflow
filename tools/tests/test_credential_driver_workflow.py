@@ -107,7 +107,7 @@ from flow_sdk import DAG, task, secret_ref
 @task
 def ordinary(credential):
     request = urllib.request.Request(ENDPOINT, headers={'Authorization': 'Bearer ' + credential.reveal_text()})
-    with urllib.request.urlopen(request, timeout=1) as response:
+    with urllib.request.urlopen(request) as response:
         data = json.load(response)
     return int(data['rows'])
 with DAG('ordinary-sdk') as workflow:
@@ -163,16 +163,16 @@ with DAG('mixed') as workflow:
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=self.environment)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline();self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'no boundary')
         self.observations.append(dict(case=self.id(),event='held_driver_boundary',ready=json.loads(line)))
         return process
 
     def run_private(self,command,mode,interpreter=None):
         path=self.root/'driver-task-input.json';path.write_text(json.dumps(self.private_input(command,interpreter)))
-        result=subprocess.run([str(self.task_driver),mode,str(self.workspace),str(self.profile),str(path)],capture_output=True,text=True,env=self.environment,timeout=15)
+        result=subprocess.run([str(self.task_driver),mode,str(self.workspace),str(self.profile),str(path)],capture_output=True,text=True,env=self.environment)
         self.observations.append(dict(case=self.id(),event='driver_probe',exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result
 
@@ -210,7 +210,7 @@ with DAG('mixed') as workflow:
     def test_typed_permission_is_withheld_before_any_credentialed_io(self):
         command=self.compiled_task();process=self.paused(command,'before-task-execute')
         self.assertEqual(self.requests,[])
-        output,error=process.communicate(input='release\n',timeout=10)
+        output,error=process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error);self.assertEqual(self.requests,[('/version',True)])
         self.assertTrue(json.loads(output)['process_result']['quiescent'])
 
@@ -226,7 +226,7 @@ with DAG('mixed') as workflow:
         command=self.compiled_task();process=self.paused(command,'before-task-completion')
         self.assertEqual(self.requests,[('/version',True)])
         resource.prlimit(process.pid,resource.RLIMIT_FSIZE,(0,0))
-        process.communicate(input='release\n',timeout=10);self.assertEqual(process.returncode,-signal.SIGXFSZ)
+        process.communicate(input='release\n');self.assertEqual(process.returncode,-signal.SIGXFSZ)
         with database(self.workspace/'metadata.sqlite') as connection:
             for table in ('task_completions','task_output_slots'):
                 self.assertEqual(connection.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
@@ -235,7 +235,7 @@ with DAG('mixed') as workflow:
 
     def test_lost_driver_ack_replays_without_python_secret_or_duplicate_io(self):
         command=self.compiled_task();process=self.paused(command,'after-task-completion')
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         self.source.unlink();self.environment.pop('RUSTFLOW_TEST_CREDENTIAL')
         result=self.run_private(command,'run-task',interpreter='/nonexistent')
         self.assertEqual(result.returncode,0,result.stderr)
@@ -312,7 +312,7 @@ result=run(dict(source=source,workspace=workspace,profile=profile,native_executa
 print(json.dumps(result))
 '''
         result=subprocess.run([sys.executable,'-I','-S','-c',script,str(source.ROOT/'python'),str(self.source),str(self.workspace),
-            str(self.profile),str(self.flow),str(self.write_resources())],capture_output=True,text=True,env=self.environment,timeout=20)
+            str(self.profile),str(self.flow),str(self.write_resources())],capture_output=True,text=True,env=self.environment)
         self.observations.append(dict(case=self.id(), installed_sdk=True,
                                       exit_code=result.returncode, stdout=result.stdout,
                                       stderr=result.stderr))

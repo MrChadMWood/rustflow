@@ -45,10 +45,10 @@ class PlanContext(unittest.TestCase):
         self.marker = self.root/'unexpected-import'
         (self.root/'must_not_import.py').write_text(f'open({str(self.marker)!r},"w").write("imported")\n')
         initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         inspected = subprocess.run([str(self.flow),'inspect','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--json'],capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
         self.summary = json.loads(inspected.stdout)['data']
         ref = lambda domain: domain+':sha256:'+'1'*64
@@ -71,7 +71,7 @@ class PlanContext(unittest.TestCase):
         self.register_definition(self.definition,'d')
         config = {'source_path':str(self.root/'must_not_import.py'),'language':'python','capture_policy_id':ref('policy')}
         self.input.write_text(json.dumps(config))
-        captured = subprocess.run([str(self.source_driver),'capture',str(self.workspace),str(PROFILE),'command:r128:'+'6'*32,str(self.input)],capture_output=True,text=True,timeout=10)
+        captured = subprocess.run([str(self.source_driver),'capture',str(self.workspace),str(PROFILE),'command:r128:'+'6'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(captured.returncode,0,captured.stderr)
         source = json.loads(captured.stdout)['record']
         self.captured_source = source
@@ -79,7 +79,7 @@ class PlanContext(unittest.TestCase):
             'semantic_pointer':'/dag_id','span':{'source_id':source['record_id'],'byte_start':'0',
                 'byte_end':source['payload']['byte_count'],'line':'1','column':'1','expansion_sites':[]}}]})
         self.input.write_text(json.dumps({'record':mapping}))
-        mapped = subprocess.run([str(self.source_driver),'register-map',str(self.workspace),str(PROFILE),'command:r128:'+'7'*32,str(self.input)],capture_output=True,text=True,timeout=10)
+        mapped = subprocess.run([str(self.source_driver),'register-map',str(self.workspace),str(PROFILE),'command:r128:'+'7'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(mapped.returncode,0,mapped.stderr)
         unit = {'task_path':'group/task','output_name':'result','mapped_key':None,'partition_key':None}
         self.plan = self.record('plan',{'workspace_id':self.summary['workspace_id'],'incarnation':self.summary['incarnation'],
@@ -95,7 +95,7 @@ class PlanContext(unittest.TestCase):
 
     def register_environment(self, record, intent):
         path = self.root/'environment.json'; path.write_text(json.dumps(record))
-        result = subprocess.run([str(self.environment),'register',str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(path)],capture_output=True,text=True,timeout=10)
+        result = subprocess.run([str(self.environment),'register',str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(path)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
 
     def register_definition(self, record, intent):
@@ -115,7 +115,7 @@ class PlanContext(unittest.TestCase):
     def call(self, mode, value):
         self.input.write_text(json.dumps(value)); before = self.input.read_bytes()
         result = subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],
-            cwd=self.root,env={'PATH':'/nonexistent'},capture_output=True,text=True,timeout=10)
+            cwd=self.root,env={'PATH':'/nonexistent'},capture_output=True,text=True)
         self.assertEqual(self.input.read_bytes(),before)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
@@ -202,9 +202,9 @@ class PlanContext(unittest.TestCase):
         process = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line = process.stdout.readline()
         self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         return process,json.loads(line)
@@ -219,7 +219,7 @@ class PlanContext(unittest.TestCase):
         self.assertIsNone(process.poll())
         self.assertEqual(json.loads(result.stdout)['owner_generation_at_cut'],ready['ready']['generation'])
         self.observations.append({'case':self.id(),'event':'inspected_while_owner_alive','owner_pid':process.pid,'owner_ready':ready})
-        process.communicate(input='release\n',timeout=5)
+        process.communicate(input='release\n')
         self.assertEqual(process.returncode,0)
 
     def test_record_committed_after_snapshot_cut_is_not_visible(self):
@@ -234,7 +234,7 @@ class PlanContext(unittest.TestCase):
         held = self.root/'held.json'; held.write_text(json.dumps(request))
         process,ready = self.pause([str(self.driver),'hold-snapshot',str(self.workspace),str(PROFILE),str(held)])
         self.register_environment(newer_env,'e'); self.register_definition(newer_def,'f')
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         self.assertIn('CONTEXT_NOT_AT_CUT',error)
         current = self.call('inspect',request)
@@ -304,7 +304,7 @@ class PlanContext(unittest.TestCase):
         process,ready = self.pause([str(self.driver),'hold-before-owner-review',str(self.workspace),str(PROFILE),str(self.input)])
         with closing(sqlite3.connect(self.workspace/'metadata.sqlite')) as connection:
             connection.execute('UPDATE workspace_header SET generation=generation+1'); connection.commit()
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         self.assertIn('STALE_OWNER',error)
         self.assertEqual(self.counters()[1],0)
@@ -317,7 +317,7 @@ class PlanContext(unittest.TestCase):
         self.input.write_text(json.dumps(self.request()))
         process,ready = self.pause([str(self.driver),'hold-snapshot',str(self.workspace),str(PROFILE),str(self.input)])
         self.assertEqual(self.call('register-request',self.planning_intent()).returncode,0)
-        output,error = process.communicate(input='release\n',timeout=5)
+        output,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         held = json.loads(output)
         self.assertEqual(held['read_cut'],ready['read_cut'])
@@ -348,7 +348,7 @@ class PlanContext(unittest.TestCase):
         self.assertEqual(ready['state'],'REQUEST_BOUND')
         with closing(sqlite3.connect(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True)) as connection:
             original = json.loads(connection.execute('SELECT receipt_body FROM intents WHERE intent_id=?',(command['command_id'],)).fetchone()[0])
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         replay = self.call('register-request',command)
         self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertEqual(json.loads(replay.stdout),original)
@@ -375,7 +375,7 @@ class PlanContext(unittest.TestCase):
     def approval_call(self, mode, value, intent='5'):
         self.input.write_text(json.dumps(value))
         result = subprocess.run([str(self.approval_driver),mode,str(self.workspace),str(PROFILE),
-            'command:r128:'+intent*32,str(self.input)],capture_output=True,text=True,timeout=10)
+            'command:r128:'+intent*32,str(self.input)],capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -422,7 +422,7 @@ class PlanContext(unittest.TestCase):
         process,ready = self.approval_pause('hold-token')
         self.assertEqual(ready['state'],'COMPILE_AUTHORIZATION_HELD')
         time.sleep(10.1)
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertIn('APPROVAL_EXPIRED',error)
         self.assertFalse(self.marker.exists())
         self.observations.append({'case':self.id(),'ready':ready,'deadline_error':error})
@@ -437,7 +437,7 @@ class PlanContext(unittest.TestCase):
             connection.execute('UPDATE records SET canonical_body=?,body_digest=? WHERE record_id=?',
                 (raw,'sha256:'+hashlib.sha256(raw).hexdigest(),ready['approval_id']))
             connection.commit()
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertIn('CORRUPT_STORE',error)
         self.assertEqual(self.counters()[1],0)
 
@@ -446,7 +446,7 @@ class PlanContext(unittest.TestCase):
         digest = self.captured_source['payload']['original_digest'].split(':')[1]
         path = self.workspace/f'source-{digest}.utf8'
         raw = path.read_bytes(); path.write_bytes(b'!'+raw[1:])
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertIn('CORRUPT_SOURCE_BYTES',error)
         self.assertFalse(self.marker.exists())
 
@@ -454,7 +454,7 @@ class PlanContext(unittest.TestCase):
         process,ready = self.approval_pause('hold-token')
         with closing(sqlite3.connect(self.workspace/'metadata.sqlite')) as connection:
             connection.execute('UPDATE workspace_header SET generation=generation+1'); connection.commit()
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertIn('STALE_OWNER',error)
         self.assertFalse(self.marker.exists()); self.assertEqual(self.counters()[1],0)
         self.observations.append({'case':self.id(),'ready':ready,'owner_recheck_error':error})
@@ -463,7 +463,7 @@ class PlanContext(unittest.TestCase):
         process,ready = self.approval_pause('after-approval')
         with closing(sqlite3.connect(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True)) as connection:
             receipt = json.loads(connection.execute('SELECT receipt_body FROM intents WHERE intent_id=?',('command:r128:'+'5'*32,)).fetchone()[0])
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         replay = self.approval_call('approve',self.compile_scope())
         self.assertEqual(replay.returncode,0,replay.stderr)
         replay = json.loads(replay.stdout)

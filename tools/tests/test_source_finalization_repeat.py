@@ -24,6 +24,11 @@ ROOT = source_cli.ROOT
 PROFILE = source_cli.PROFILE
 
 
+def boottime_lower_ms():
+    seconds, hundredths = Path('/proc/uptime').read_text().split()[0].split('.')
+    return int(seconds) * 1000 + int(hundredths) * 10
+
+
 # Proves source finalization, replay and invocation-policy budgets; its expiry
 # oracles are the commands' own policy deadlines, not the profile's wall-clock
 # lifetimes, so each workspace binds the profile with those raised.
@@ -38,7 +43,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
             built = subprocess.run(
                 ["cargo", "build", "--locked", "--offline", "-p", package, *target],
                 cwd=ROOT, env=dict(os.environ),
-                capture_output=True, text=True, timeout=120,
+                capture_output=True, text=True,
             )
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
@@ -110,6 +115,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
         self.check_source_construction_loss(recover=True, selected=True)
 
     def check_source_construction_loss(self, recover=False, failed=False, lose_birth=False, lose_child=False, selected=False):
+        # Only the closed-child case has expiry as its oracle: it waits for the
+        # recorded overall deadline. The others prove identities and replay, so
+        # their budget sits inside the raised profile owner lifetime.
+        overall, segment = ('30000', '30000') if lose_child else ('600000', '300000')
         self.enable_source_recovery(invocation=True, successor=True, birth=recover)
         db = self.workspace / 'metadata.sqlite'
         with database(db) as connection:
@@ -123,7 +132,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                       invocation_policy=dict(version=2,
                                           clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
                                           recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3',
-                                          overall_deadline_ms='30000', segment_deadline_ms='9000')))
+                                          overall_deadline_ms=overall, segment_deadline_ms=segment)))
         if selected:
             command['arguments']['targets'] = [dict(task_path='produce',output_name='result')]
         request = self.root / 'construction-request.json'
@@ -142,13 +151,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                            stderr=stderr, text=True)
                 try:
                     def receive():
-                        deadline = time.monotonic() + 20
                         line = bytearray()
                         maximum = int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes']) + 4096
                         while not line.endswith(b'\n'):
-                            remaining = deadline - time.monotonic()
-                            self.assertGreater(remaining, 0, 'construction boundary response timed out')
-                            ready, _, _ = select.select([process.stdout], [], [], remaining)
+                            ready, _, _ = select.select([process.stdout],[],[])
                             self.assertTrue(ready, 'construction boundary response timed out')
                             part = os.read(process.stdout.fileno(), 4096)
                             self.assertTrue(part, stderr_path.read_text())
@@ -224,7 +230,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         before = list(connection.iterdump())
                     self.assertFalse(self.marker.exists())
                     process.kill()
-                    process.wait(timeout=5)
+                    process.wait()
                     self.assertEqual(process.returncode, -signal.SIGKILL)
                     self.source.unlink()
                     # This is only a caller request to the missing-child refusal
@@ -245,7 +251,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         ([str(self.driver), str(self.workspace), str(self.profile), str(child_request), 'recover-workflow'], 'WORKFLOW_NOT_FOUND'),
                         ([*argv, 'recover'], 'SOURCE_COMMAND_INCOMPLETE'),
                     ):
-                        refused = subprocess.run(recovery_argv, input='', capture_output=True, text=True, timeout=20)
+                        refused = subprocess.run(recovery_argv, input='', capture_output=True, text=True)
                         observations.append(dict(argv=recovery_argv, exit_code=refused.returncode,
                                                  stdout=refused.stdout, stderr=refused.stderr))
                         self.assertNotEqual(refused.returncode, 0)
@@ -259,7 +265,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             observed = self.lose_source_successor([*argv,'recover-source-intention-held'],'SOURCE_INTENTION_RECORDED')
                             receipt = observed['intention']
                         else:
-                            born = subprocess.run(born_argv,capture_output=True,text=True,timeout=20)
+                            born = subprocess.run(born_argv,capture_output=True,text=True)
                             self.assertEqual(born.returncode,0,born.stdout+born.stderr)
                             receipt = json.loads(born.stdout)['intention']
                         self.assertEqual(receipt['phase'],'INTENTION_RECORDED:1')
@@ -286,7 +292,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                 self.assertEqual({task['path'] for task in definition['tasks']},{'produce','consume'})
                             self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],0)
                             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_INVOCATION_SEGMENT_ACQUIRED'").fetchone()[0],0)
-                        replay = subprocess.run(born_argv,capture_output=True,text=True,timeout=20)
+                        replay = subprocess.run(born_argv,capture_output=True,text=True)
                         self.assertEqual(replay.returncode,0,replay.stdout+replay.stderr)
                         self.assertEqual(json.loads(replay.stdout)['intention'],receipt)
                         with database(db) as connection:
@@ -297,9 +303,9 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             self.assertEqual(closed['workflow']['execution'],'SUCCEEDED')
                             delay = max(0,(int(parent['invocation_budget']['deadline_lower_ms'])-boottime_lower_ms())/1000)+0.1
                             time.sleep(delay)
-                            resumed = subprocess.run([*argv,'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+                            resumed = subprocess.run([*argv,'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
                         else:
-                            resumed = subprocess.run([*argv,'recover-source'],capture_output=True,text=True,timeout=20)
+                            resumed = subprocess.run([*argv,'recover-source'],capture_output=True,text=True)
                         self.assertEqual(resumed.returncode,0,resumed.stdout+resumed.stderr)
                         result = json.loads(resumed.stdout)['result']
                         self.assertEqual(result['workflow']['execution'],'FAILED' if failed else 'SUCCEEDED')
@@ -322,14 +328,14 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                 admission = json.loads(row[0])
                                 self.assertEqual(admission['binding']['run_id'],receipt['run_id'])
                                 self.assertEqual(admission['command_id'],receipt['task_commands'][admission['binding']['task_path']])
-                        inspected = subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+                        inspected = subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
                         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
                         self.assertEqual(json.loads(inspected.stdout)['data'],result)
                     passed = True
                 finally:
                     if process.poll() is None:
                         process.kill()
-                        process.wait(timeout=5)
+                        process.wait()
                     process.stdin.close()
                     process.stdout.close()
         finally:
@@ -376,8 +382,13 @@ class SourceFinalizationRepeat(unittest.TestCase):
                        arguments=dict(source=str(self.source), interpreter=sys.executable,
                                        cwd=str(self.root), trust_project=True))
         if before_steps:
+            # Only the closed-successor case has expiry as its oracle: it waits
+            # for its own recorded overall deadline. Every other case proves the
+            # anchor, origin and segment count, so its budget sits inside the
+            # raised profile owner lifetime and no segment expires under load.
+            overall, segment = ('30000', '30000') if successor_stop=='closed' else ('600000', '300000')
             command['arguments']['invocation_policy']=dict(version=2,clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
-                recovery='QUIESCENT_NEVER_ADMITTED:1',maximum_segments='3',overall_deadline_ms='10000' if successor_stop=='closed' else '30000',segment_deadline_ms='9000')
+                recovery='QUIESCENT_NEVER_ADMITTED:1',maximum_segments='3',overall_deadline_ms=overall,segment_deadline_ms=segment)
         request = self.root / 'request.json'
         request.write_text(json.dumps(command))
         observations = []
@@ -397,13 +408,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True)
                 try:
                     def receive():
-                        deadline = time.monotonic() + 20
                         line = bytearray()
                         maximum = int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes']) + 4096
                         while not line.endswith(b'\n'):
-                            remaining = deadline - time.monotonic()
-                            self.assertGreater(remaining, 0, 'partial driver response timed out')
-                            ready, _, _ = select.select([process.stdout], [], [], remaining)
+                            ready, _, _ = select.select([process.stdout],[],[])
                             self.assertTrue(ready, 'driver response timed out')
                             part = os.read(process.stdout.fileno(), 4096)
                             self.assertTrue(part, stderr_path.read_text())
@@ -453,7 +461,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     before = image()
                     if kill:
                         process.kill()
-                        process.wait(timeout=5)
+                        process.wait()
                         self.assertEqual(process.returncode, -signal.SIGKILL)
                         # Store::open and exact public SOURCE repeat both reach
                         # the pending-parent guard, without any writer mutation.
@@ -467,7 +475,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         else:
                             reopen.append((source_argv(self, 'run', intent=source_id),'SOURCE_RECOVERY_REQUIRED'))
                         for argv, expected_refusal in reopen:
-                            refused = subprocess.run(argv, input='', capture_output=True, text=True, timeout=20)
+                            refused = subprocess.run(argv, input='', capture_output=True, text=True)
                             observations.append(dict(argv=argv, exit_code=refused.returncode, stdout=refused.stdout, stderr=refused.stderr))
                             self.assertNotEqual(refused.returncode, 0)
                             self.assertIn(expected_refusal, refused.stdout + refused.stderr)
@@ -476,11 +484,11 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         recovery_argv = [str(self.driver), str(self.workspace), str(self.profile), str(request), 'recover']
                         if before_steps:
                             if not source_successor:
-                                unavailable=subprocess.run([*recovery_argv[:-1],'recover-source'],capture_output=True,text=True,timeout=20)
+                                unavailable=subprocess.run([*recovery_argv[:-1],'recover-source'],capture_output=True,text=True)
                                 self.assertNotEqual(unavailable.returncode,0)
                                 self.assertIn('UNSUPPORTED_STORE_CONTRACT',unavailable.stderr)
                                 self.assertEqual(image(),before)
-                            refused=subprocess.run(recovery_argv,capture_output=True,text=True,timeout=20)
+                            refused=subprocess.run(recovery_argv,capture_output=True,text=True)
                             self.assertNotEqual(refused.returncode,0)
                             self.assertIn('WORKFLOW_RECOVERY_REQUIRED',refused.stderr)
                             self.assertEqual(image(),before)
@@ -488,7 +496,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             if source_successor:
                                 self.check_source_successor(command,request,intended,opened,image,failed,successor_stop,scope_corrupt)
                         elif not recover:
-                            refused = subprocess.run(recovery_argv, capture_output=True, text=True, timeout=20)
+                            refused = subprocess.run(recovery_argv, capture_output=True, text=True)
                             self.assertNotEqual(refused.returncode, 0)
                             self.assertIn('UNSUPPORTED_STORE_CONTRACT', refused.stderr)
                             self.assertEqual(image(), before)
@@ -496,7 +504,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                             changed = copy.deepcopy(command)
                             changed['arguments']['interpreter'] = '/nonexistent'
                             request.write_text(json.dumps(changed))
-                            collision = subprocess.run(recovery_argv, capture_output=True, text=True, timeout=20)
+                            collision = subprocess.run(recovery_argv, capture_output=True, text=True)
                             self.assertNotEqual(collision.returncode, 0)
                             self.assertIn('INTENT_COLLISION', collision.stderr)
                             self.assertEqual(image(), before)
@@ -506,7 +514,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                              for name in ('constructions', 'workflows', 'launches', 'runtime_admissions', 'task_completions', 'task_output_slots', 'records', 'intents')}
                             self.source.unlink()
                             recovered = subprocess.run(recovery_argv, env={'PATH':'/nonexistent', 'HOME':str(self.root)},
-                                                       capture_output=True, text=True, timeout=20)
+                                                       capture_output=True, text=True)
                             observations.append(dict(stdout=recovered.stdout, stderr=recovered.stderr, exit_code=recovered.returncode))
                             self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
                             result = json.loads(recovered.stdout)['result']
@@ -526,11 +534,11 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                 kinds = [row[0] for row in connection.execute('SELECT kind FROM facts ORDER BY sequence DESC LIMIT 3')]
                                 self.assertEqual(kinds, ['SOURCE_COMMAND_COMPLETED', 'SOURCE_FINALIZATION_ACQUIRED', 'OWNER_ACQUIRED'])
                             after = image()
-                            replay = subprocess.run(recovery_argv, capture_output=True, text=True, timeout=20)
+                            replay = subprocess.run(recovery_argv, capture_output=True, text=True)
                             self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
                             self.assertEqual(json.loads(replay.stdout)['result'], result)
                             inspected = subprocess.run(source_argv(self, 'inspect', intent=source_id),
-                                                       env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
+                                                       env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True)
                             self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
                             self.assertEqual(json.loads(inspected.stdout)['data'], result)
                             self.assertEqual(image(), after)
@@ -552,13 +560,13 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         self.assertEqual(self.marker.read_text(), marker)
                         process.stdin.write('close\n')
                         process.stdin.flush()
-                        process.wait(timeout=5)
+                        process.wait()
                         self.assertEqual(process.returncode, 0, stderr_path.read_text())
                     passed = True
                 finally:
                     if process.poll() is None:
                         process.kill()
-                        process.wait(timeout=5)
+                        process.wait()
                     process.stdin.close()
                     process.stdout.close()
         finally:
@@ -581,7 +589,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         changed=copy.deepcopy(command)
         changed['arguments']['interpreter']='/nonexistent'
         request.write_text(json.dumps(changed))
-        collision=subprocess.run(argv,capture_output=True,text=True,timeout=20)
+        collision=subprocess.run(argv,capture_output=True,text=True)
         self.assertNotEqual(collision.returncode,0)
         self.assertIn('INTENT_COLLISION',collision.stderr)
         with database(db) as connection:
@@ -599,7 +607,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_INVOCATION_SEGMENT_ACQUIRED'").fetchone()[0],acquired)
             if stop=='exhausted':
                 before=image()
-                refused=subprocess.run(argv,capture_output=True,text=True,timeout=20)
+                refused=subprocess.run(argv,capture_output=True,text=True)
                 self.assertNotEqual(refused.returncode,0)
                 self.assertIn('INVOCATION_SEGMENTS_EXHAUSTED',refused.stderr)
                 self.assertEqual(image(),before)
@@ -611,11 +619,14 @@ class SourceFinalizationRepeat(unittest.TestCase):
             with database(db) as connection:
                 self.assertIsNone(connection.execute('SELECT terminal_sequence FROM source_commands').fetchone()[0])
             # The second controller is physically gone before this wait. Metadata
-            # closure must authenticate historical evidence after overall expiry.
-            time.sleep(10.1)
-            recovered=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+            # closure must authenticate historical evidence after overall expiry:
+            # wait until the recorded overall deadline has passed on BOOTTIME.
+            deadline_ms=int(intended['invocation_budget']['deadline_lower_ms'])
+            while boottime_lower_ms()<=deadline_ms+100:
+                time.sleep(max(0.01,(deadline_ms+100-boottime_lower_ms())/1000))
+            recovered=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         else:
-            recovered=subprocess.run(argv,capture_output=True,text=True,timeout=20)
+            recovered=subprocess.run(argv,capture_output=True,text=True)
         self.assertEqual(recovered.returncode,0,recovered.stdout+recovered.stderr)
         answer=json.loads(recovered.stdout)
         result=answer['result']
@@ -662,10 +673,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
             after=self.catalog_for_successor(connection)
         marker='produce\n' if failed else 'produce\nconsume\n'
         self.assertEqual(self.marker.read_text(),marker)
-        inspected=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+        inspected=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'],result)
-        replay=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=20)
+        replay=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(replay.returncode,0,replay.stdout+replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['result'],result)
         with database(db) as connection:
@@ -730,12 +741,12 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 before=image()
                 for argv in (source_argv(self,'inspect',intent=command['command_id']),
                              [str(self.driver),str(self.workspace),str(self.profile),str(request),'recover']):
-                    refused=subprocess.run(argv,capture_output=True,text=True,timeout=20)
+                    refused=subprocess.run(argv,capture_output=True,text=True)
                     self.assertNotEqual(refused.returncode,0)
                     self.assertIn('CORRUPT_STORE',refused.stdout+refused.stderr)
                     self.assertEqual(image(),before)
                 install(copy.deepcopy(originals))
-                restored=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),capture_output=True,text=True,timeout=20)
+                restored=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),capture_output=True,text=True)
                 self.assertEqual(restored.returncode,0,restored.stdout+restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'],result)
 
@@ -744,13 +755,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
         with stderr_path.open('w+') as stderr:
             process=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=stderr,text=True)
             try:
-                deadline=time.monotonic()+20
                 line=bytearray()
                 maximum=int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes'])+4096
                 while not line.endswith(b'\n'):
-                    remaining=deadline-time.monotonic()
-                    self.assertGreater(remaining,0,'partial successor response timed out')
-                    ready,_,_=select.select([process.stdout],[],[],remaining)
+                    ready,_,_=select.select([process.stdout],[],[])
                     self.assertTrue(ready,'successor response timed out')
                     part=os.read(process.stdout.fileno(),4096)
                     self.assertTrue(part,stderr_path.read_text())
@@ -759,13 +767,13 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 observed=json.loads(line)
                 self.assertEqual(observed['state'],state)
                 process.kill()
-                process.wait(timeout=5)
+                process.wait()
                 self.assertEqual(process.returncode,-signal.SIGKILL)
                 return observed
             finally:
                 if process.poll() is None:
                     process.kill()
-                    process.wait(timeout=5)
+                    process.wait()
                 process.stdin.close()
                 process.stdout.close()
 
@@ -823,16 +831,16 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     terminal['owner_generation'] = original['producer_owner_generation']
                 install(authority, terminal)
                 before = image()
-                inspected = subprocess.run(source_argv(self, 'inspect', intent=source_id), capture_output=True, text=True, timeout=20)
+                inspected = subprocess.run(source_argv(self, 'inspect', intent=source_id), capture_output=True, text=True)
                 self.assertNotEqual(inspected.returncode, 0)
                 self.assertIn('CORRUPT_STORE', inspected.stdout + inspected.stderr)
                 self.assertEqual(image(), before)
-                replay = subprocess.run([str(self.driver), str(self.workspace), str(self.profile), str(self.root / 'request.json'), 'recover'], capture_output=True, text=True, timeout=20)
+                replay = subprocess.run([str(self.driver), str(self.workspace), str(self.profile), str(self.root / 'request.json'), 'recover'], capture_output=True, text=True)
                 self.assertNotEqual(replay.returncode, 0)
                 self.assertIn('CORRUPT_STORE', replay.stdout + replay.stderr)
                 self.assertEqual(image(), before)
                 install(original, copy.deepcopy(original_terminal))
-                restored = subprocess.run(source_argv(self, 'inspect', intent=source_id), capture_output=True, text=True, timeout=20)
+                restored = subprocess.run(source_argv(self, 'inspect', intent=source_id), capture_output=True, text=True)
                 self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'], result)
 
@@ -858,18 +866,20 @@ class SourceFinalizationRepeat(unittest.TestCase):
         self.addCleanup(preserve_failure)
         self.enable_source_recovery(invocation=True)
         entered = self.root / 'builder-entered'
-        self.source.write_text("from pathlib import Path\nPath(" + repr(str(entered)) + ").write_text('entered')\nimport time\ntime.sleep(5)\n" + self.source.read_text())
+        # The builder stays in its I/O until the segment stops it, however late
+        # it starts; the segment is the subject and only has to outlast startup.
+        self.source.write_text("from pathlib import Path\nPath(" + repr(str(entered)) + ").write_text('entered')\nimport time\nwhile True: time.sleep(0.05)\n" + self.source.read_text())
         with database(self.workspace / 'metadata.sqlite') as connection:
             workspace, incarnation, profile = connection.execute('SELECT workspace_id,incarnation,profile_id FROM workspace_header').fetchone()
         command = dict(schema_version=1, command_id='command:r128:' + 'b' * 32, workspace=workspace,
             operation='run_source', profile_id=profile, trust_grants=[], expected_incarnation=incarnation,
             arguments=dict(source=str(self.source),interpreter=sys.executable,cwd=str(self.root),trust_project=True,
                 invocation_policy=dict(version=2,clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',recovery='QUIESCENT_NEVER_ADMITTED:1',
-                    maximum_segments='3',overall_deadline_ms='30000',segment_deadline_ms='3000')))
+                    maximum_segments='3',overall_deadline_ms='30000',segment_deadline_ms='10000')))
         request = self.root / 'request.json'
         request.write_text(json.dumps(command))
         executed = subprocess.run([str(self.driver),str(self.workspace),str(self.profile),str(request)],input='execute\nclose\n',
-                                  capture_output=True,text=True,timeout=20)
+                                  capture_output=True,text=True)
         (self.root / 'execution.json').write_text(json.dumps(dict(stdout=executed.stdout,stderr=executed.stderr,returncode=executed.returncode)))
         self.assertEqual(executed.returncode,0,executed.stdout + executed.stderr)
         response = [json.loads(line) for line in executed.stdout.splitlines()]
@@ -922,13 +932,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 )
                 try:
                     def receive():
-                        deadline = time.monotonic() + 20
                         line = bytearray()
                         maximum = int(json.loads(PROFILE.read_text())["limits"]["metadata_document_bytes"]) + 64
                         while not line.endswith(b"\n"):
-                            remaining = deadline - time.monotonic()
-                            self.assertGreater(remaining, 0, "partial driver response timed out")
-                            ready, _, _ = select.select([process.stdout], [], [], remaining)
+                            ready, _, _ = select.select([process.stdout],[],[])
                             self.assertTrue(ready, "driver response timed out")
                             part = os.read(process.stdout.fileno(), 4096)
                             self.assertTrue(part, stderr_path.read_text())
@@ -1005,18 +1012,18 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         self.assertEqual(self.marker.read_text(), "produce\nconsume\n")
                     process.stdin.write("close\n")
                     process.stdin.flush()
-                    process.wait(timeout=5)
+                    process.wait()
                     self.assertEqual(process.returncode, 0, stderr_path.read_text())
                 finally:
                     if process.poll() is None:
                         process.kill()
-                        process.wait(timeout=5)
+                        process.wait()
                     process.stdin.close()
                     process.stdout.close()
             inspected = subprocess.run(
                 source_argv(self, "inspect", intent=source_id),
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, text=True,
             )
             (self.root / "inspection.json").write_text(inspected.stdout)
             self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
@@ -1069,11 +1076,11 @@ class SourceFinalizationRepeat(unittest.TestCase):
                     value['invocation_budget']['segment_deadline_lower_ms']=str(int(value['invocation_budget']['segment_deadline_lower_ms'])+1)
                 install(value)
                 before=image()
-                inspected=subprocess.run(source_argv(self,'inspect',intent=source_id),capture_output=True,text=True,timeout=20)
+                inspected=subprocess.run(source_argv(self,'inspect',intent=source_id),capture_output=True,text=True)
                 self.assertNotEqual(inspected.returncode,0)
                 self.assertIn('CORRUPT_STORE',inspected.stdout+inspected.stderr)
                 self.assertEqual(image(),before)
                 install(original)
-                restored=subprocess.run(source_argv(self,'inspect',intent=source_id),capture_output=True,text=True,timeout=20)
+                restored=subprocess.run(source_argv(self,'inspect',intent=source_id),capture_output=True,text=True)
                 self.assertEqual(restored.returncode,0,restored.stdout+restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'],result)

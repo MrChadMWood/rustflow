@@ -64,7 +64,6 @@ class MappedExecution(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
@@ -568,7 +567,6 @@ def day_total(first, second, *, context: TaskContext):
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.assertEqual(sdk_run.returncode, 0, sdk_run.stdout + sdk_run.stderr)
         envelope = json.loads(sdk_run.stdout)

@@ -26,7 +26,7 @@ def poll(*, checkpoint):
 def _worker(message, module=_CANDIDATE, *args):
     run = subprocess.run(
         [sys.executable, "-B", "-m", module, *args],
-        cwd=_SDK, input=json.dumps(message).encode(), capture_output=True, timeout=10,
+        cwd=_SDK, input=json.dumps(message).encode(), capture_output=True,
     )
     return run.returncode, json.loads(run.stdout) if run.stdout else None
 

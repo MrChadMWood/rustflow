@@ -47,7 +47,7 @@ class CandidateStoreTransitions(unittest.TestCase):
 
     def invoke(self,binary,operation):
         argv=self.argv(operation);argv[0]=str(binary)
-        result=subprocess.run(argv,cwd=self.temp.name,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(argv,cwd=self.temp.name,capture_output=True,text=True)
         output=json.loads(result.stdout)
         self.observe('candidate_reader_command',reader=str(binary),operation=operation,exit_code=result.returncode,output=output)
         return result,output

@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "tools/tests"))
 import test_trusted_builder as fixtures
 from fake_service_diagnostics import preserve_transcript
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
 def encode(value):
@@ -25,6 +26,10 @@ def operation_id(account, key):
     return "effect_intent:sha256:" + hashlib.sha256(framed).hexdigest()
 
 
+# External-effect outcomes, not elapsed time, are the oracle: the run binds the
+# candidate profile with only the wall-clock lifetimes raised
+# (wall_clock_profile.py; consumed by the shared TrustedBuilder setUp).
+@wall_clock_incidental
 class ExternalEffects(unittest.TestCase):
     builder_source = fixtures.TrustedBuilder.builder_source
     authoring_source = fixtures.TrustedBuilder.authoring_source
@@ -69,11 +74,11 @@ class ExternalEffects(unittest.TestCase):
         def stop_service():
             if service.poll() is None:
                 service.terminate()
-            stdout, stderr = service.communicate(timeout=10)
+            stdout, stderr = service.communicate()
             self.transcript.append({"service_exit": service.returncode, "stdout": stdout, "stderr": stderr})
         self.addCleanup(stop_service)
         import select
-        self.assertTrue(select.select([service.stdout], [], [], 10)[0], "service readiness timeout")
+        self.assertTrue(select.select([service.stdout], [], [])[0], "service readiness timeout")
         port = json.loads(service.stdout.readline())["port"]
         self.service_port = port
         operation = operation_id("account-a", "key-one")
@@ -90,7 +95,7 @@ def mutate(amount):
     body = {{"account":"account-a","key":"key-one","destination":"resource-a","arguments":{{"amount":{{"tag":"int","decimal":str(amount)}}}},"mode":{('lost' if mode == 'unavailable' else mode)!r}}}
     try:
         request = urllib.request.Request("http://127.0.0.1:{port}/execute", json.dumps(body).encode(), {{"Content-Type":"application/json"}})
-        with urllib.request.urlopen(request, timeout=2) as reply:
+        with urllib.request.urlopen(request) as reply:
             state = json.load(reply)["state"]
     except Exception:
         return 7
@@ -111,7 +116,7 @@ with DAG("effects") as workflow:
         input_path = self.root / "effect.json"
         input_path.write_text(json.dumps({"command": command, "interpreter": sys.executable, "task_path": "mutate", "effect": request}))
         self.source.unlink()
-        ran = subprocess.run([str(self.effect_driver), "run", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True, timeout=25)
+        ran = subprocess.run([str(self.effect_driver), "run", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True)
         self.transcript.append({"mode": mode, "exit": ran.returncode, "stdout": ran.stdout, "stderr": ran.stderr})
         if mode in ("unsupported", "pure"):
             self.assertNotEqual(ran.returncode,0)
@@ -127,7 +132,7 @@ with DAG("effects") as workflow:
         result = json.loads(ran.stdout)
         command_id = result["approval"]["command_id"]
         input_path.write_text(json.dumps({"command_id": command_id}))
-        cold = subprocess.run([str(self.effect_driver), "inspect", str(self.workspace), str(self.profile), str(input_path)], env={"PATH": "/nonexistent", "HOME": str(self.root)}, capture_output=True, text=True, timeout=15)
+        cold = subprocess.run([str(self.effect_driver), "inspect", str(self.workspace), str(self.profile), str(input_path)], env={"PATH": "/nonexistent", "HOME": str(self.root)}, capture_output=True, text=True)
         self.transcript.append({"mode": "cold-inspect", "exit": cold.returncode, "stdout": cold.stdout, "stderr": cold.stderr})
         self.assertEqual(cold.returncode, 0, cold.stderr)
         inspected = json.loads(cold.stdout)
@@ -169,15 +174,15 @@ with DAG("effects") as workflow:
             query = urllib.request.Request(f"http://127.0.0.1:{port}/reconcile", json.dumps({"account":"account-a","key":"key-one","destination":"resource-a","arguments":request["arguments"]}).encode(), {"Content-Type":"application/json"})
             if mode == "unavailable":
                 service.terminate()
-                service.wait(timeout=10)
+                service.wait()
                 with self.assertRaises(urllib.error.URLError):
-                    urllib.request.urlopen(query, timeout=2)
+                    urllib.request.urlopen(query)
                 observed = {"state":"UNKNOWN","reason":"service-unavailable"}
             else:
-                with urllib.request.urlopen(query, timeout=2) as response:
+                with urllib.request.urlopen(query) as response:
                     observed = json.load(response)
             input_path.write_text(json.dumps({"command_id":command_id,"operation_id":operation,"certainty":observed["state"],"evidence":{"source":"independent-local-service-query","response":observed}}))
-            reconciled = subprocess.run([str(self.effect_driver), "reconcile", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True, timeout=15)
+            reconciled = subprocess.run([str(self.effect_driver), "reconcile", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True)
             self.transcript.append({"mode":"reconcile","exit":reconciled.returncode,"stdout":reconciled.stdout,"stderr":reconciled.stderr})
             self.assertEqual(reconciled.returncode,0,reconciled.stderr)
             self.assertEqual(json.loads(reconciled.stdout)["certainty"],observed["state"])

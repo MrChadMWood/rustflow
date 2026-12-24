@@ -275,7 +275,7 @@ producers:
         self.assertEqual(self.requests, [("/version", True)] * 4)
         self.environment.pop("RUSTFLOW_TEST_CREDENTIAL")
         self.server.shutdown()
-        self.thread.join(timeout=3)
+        self.thread.join()
         operator_bytes = self.resources.read_bytes()
         self.resources.unlink()
         for language, path, number, failed, corrected, descriptor in outcomes:

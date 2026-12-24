@@ -19,18 +19,18 @@ class ServiceOracle(unittest.TestCase):
         self.ledger = self.root / "ledger.sqlite"
         self.process = subprocess.Popen([sys.executable, "-u", str(Path(__file__).with_name("service.py")), str(self.ledger)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop)
-        self.assertTrue(select.select([self.process.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([self.process.stdout], [], [])[0])
         self.port = json.loads(self.process.stdout.readline())["port"]
 
     def stop(self):
         if self.process.poll() is None:
             self.process.terminate()
-        stdout, stderr = self.process.communicate(timeout=10)
+        stdout, stderr = self.process.communicate()
         (self.root / "process.json").write_text(json.dumps({"exit": self.process.returncode, "stdout": stdout, "stderr": stderr}))
 
     def call(self, body, route="execute"):
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}/{route}", json.dumps(body).encode(), {"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(request) as response:
             return json.load(response)
 
     def test_concurrent_same_key_collision_account_scope_and_lost_reply(self):

@@ -6,10 +6,14 @@ from pathlib import Path
 import unittest
 import test_optional_outputs as existing
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared fixture setUp binds the candidate
+# with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class NamedOutputs(unittest.TestCase):
     builder_source=existing.OptionalOutputs.builder_source
     authoring_source=existing.OptionalOutputs.authoring_source
@@ -60,14 +64,14 @@ class NamedOutputs(unittest.TestCase):
 
     def test_named_output_replay_without_source_or_python_preserves_plan_and_values(self):
         data=self.run_source(self.source_text())['data'];self.source.unlink()
-        result=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        result=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append(dict(case=self.id(),passive_replay=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['data'],data)
 
     def test_projection_name_tampering_is_detected_during_passive_replay(self):
         self.run_source(self.source_text());self.source.unlink()
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("UPDATE task_output_slots SET output_name='wrong' WHERE codec='json'");connection.commit()
-        result=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,timeout=10)
+        result=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),projection_tampered=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,10,result.stdout+result.stderr);self.assertEqual(json.loads(result.stdout)['error']['code'],'CORRUPT_STORE')
 

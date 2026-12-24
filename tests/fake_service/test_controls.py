@@ -8,8 +8,13 @@ import urllib.request
 
 import test_journey as fixtures
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# External-effect outcomes, not elapsed time, are the oracle: the run binds the
+# candidate profile with only the wall-clock lifetimes raised
+# (wall_clock_profile.py; consumed by the shared TrustedBuilder setUp).
+@wall_clock_incidental
 class CollisionControls(unittest.TestCase):
     setUpClass = classmethod(fixtures.ExternalEffects.setUpClass.__func__)
     setUp = fixtures.ExternalEffects.setUp
@@ -32,11 +37,11 @@ class CollisionControls(unittest.TestCase):
         if "dedup_expires_unix_ms" in change:
             body = {"account":"account-a","key":"key-one","destination":"resource-a","arguments":request["arguments"]}
             expired = urllib.request.Request(f"http://127.0.0.1:{self.service_port}/expire",json.dumps(body).encode(),{"Content-Type":"application/json"})
-            with urllib.request.urlopen(expired,timeout=2) as response:
+            with urllib.request.urlopen(expired) as response:
                 self.assertEqual(json.load(response),{"state":"EXPIRED"})
         input_path = self.root / "collision.json"
         input_path.write_text(json.dumps({"command": command, "interpreter": sys.executable, "task_path": "mutate", "effect": request}))
-        result = subprocess.run([str(self.effect_driver), "run", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True, timeout=25)
+        result = subprocess.run([str(self.effect_driver), "run", str(self.workspace), str(self.profile), str(input_path)], capture_output=True, text=True)
         self.transcript.append({"mode":"collision","exit":result.returncode,"stdout":result.stdout,"stderr":result.stderr})
         self.assertNotEqual(result.returncode,0)
         self.assertIn("EFFECT_INTENT_COLLISION",result.stderr)

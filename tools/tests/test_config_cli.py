@@ -44,7 +44,7 @@ class ConfigCli(unittest.TestCase):
     def call(self, extra=('--json',)):
         self.input.write_text(json.dumps(self.request))
         result=subprocess.run([str(self.flow),'config',str(self.input),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile',*extra],
-            capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+            capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append({'case':self.id(),'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -148,7 +148,7 @@ class ConfigCli(unittest.TestCase):
                     profile.pop('profile_id')
 
     def test_help_advertises_explain_without_values(self):
-        result=subprocess.run([str(self.flow),'help'],capture_output=True,text=True,timeout=10)
+        result=subprocess.run([str(self.flow),'help'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('--explain [--json] shows leaf presence',result.stdout)
 

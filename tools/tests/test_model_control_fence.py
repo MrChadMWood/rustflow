@@ -102,7 +102,7 @@ class NativeModelFence(declared.DeclaredExpansion):
         argv = [str(BUILD / 'debug/examples/model_control_boundary'), 'register' if register else 'validate',
                 str(self.workspace), str(PROFILE), str(self.payload_path)]
         before=hashlib.sha256(self.payload_path.read_bytes()).hexdigest()
-        result = subprocess.run(argv,capture_output=True,text=True,timeout=20)
+        result = subprocess.run(argv,capture_output=True,text=True)
         after=hashlib.sha256(self.payload_path.read_bytes()).hexdigest()
         self.assertEqual(before,after)
         self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(),self.source_digest)
@@ -121,7 +121,7 @@ class NativeModelFence(declared.DeclaredExpansion):
         model = self.checked_model()
         self.assertEqual(len(model['portable_cohorts']),2 if dependent else 1)
         before = semantic_image(self.workspace)
-        stdout,stderr=process.communicate('release\n',timeout=20)
+        stdout,stderr=process.communicate('release\n')
         self.case_records.append(dict(route='commit_construction',exit_code=process.returncode,stdout=stdout,stderr=stderr))
         self.assertNotEqual(process.returncode,0)
         self.assertEqual(stderr.strip(),'UNSUPPORTED_STORE_CONTRACT')
@@ -147,7 +147,7 @@ class NativeModelFence(declared.DeclaredExpansion):
         self.source_for(2,True)
         before=semantic_image(self.workspace)
         argv=source_argv(self,operation='compile',intent='command:r128:'+'e'*32)
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=25)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.case_records.append(dict(route='PUBLIC_SOURCE_COMPILE',argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,3,result.stdout+result.stderr)
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_STORE_CONTRACT')

@@ -26,6 +26,6 @@ except runner.ParserEnforcementUnavailable as failure:
     print(json.dumps({'code':str(failure),'no_child':no_child,'hard_limit':resource.getrlimit(resource.RLIMIT_AS)[1]}))
 else: raise SystemExit('ENFORCEMENT_WAS_SILENTLY_LOWERED')
 '''
-            result=subprocess.run([sys.executable,'-B','-I','-S','-c',code,str(ROOT/'tools'),str(marker),temporary],capture_output=True,text=True,timeout=5)
+            result=subprocess.run([sys.executable,'-B','-I','-S','-c',code,str(ROOT/'tools'),str(marker),temporary],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr);report=json.loads(result.stdout)
             self.assertEqual(report['code'],'PARSER_ENFORCEMENT_UNAVAILABLE');self.assertTrue(report['no_child']);self.assertEqual(report['hard_limit'],32*1024*1024);self.assertFalse(marker.exists())

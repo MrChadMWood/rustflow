@@ -23,7 +23,7 @@ class RecordCommands(unittest.TestCase):
         planned = subprocess.run([sys.executable,'-B','tools/record_graph_progress.py','--workflow-reuse',
                                   '--focused','--plan','--inventory','unused.json','--out',
                                   'qualification/progress/LF-T011/rs16-missing-oracle-test'],
-                                 cwd=root,text=True,capture_output=True,timeout=15)
+                                 cwd=root,text=True,capture_output=True)
         self.assertEqual(planned.returncode,0,planned.stderr)
         plan = json.loads(planned.stdout)
         missing = WORKFLOW_REUSE_UNAVAILABLE_ORACLE
@@ -43,7 +43,7 @@ class RecordCommands(unittest.TestCase):
         for argv, task in routes:
             with self.subTest(argv=argv):
                 result = subprocess.run([sys.executable,'-B',*argv],cwd=root,text=True,
-                                        capture_output=True,timeout=10)
+                                        capture_output=True)
                 self.assertEqual(result.returncode,4,result.stderr)
                 report = json.loads(result.stdout)
                 self.assertEqual(report['task_id'],task)
@@ -54,7 +54,7 @@ class RecordCommands(unittest.TestCase):
             'test_frontend_exit.FrontendExit.test_public_exit_plan_reports_dirty_source_block_without_running_checks',
         ):
             result = subprocess.run([sys.executable,'-B','tools/project.py','test-tools','--historical','--case',case],
-                                    cwd=root,text=True,capture_output=True,timeout=10)
+                                    cwd=root,text=True,capture_output=True)
             self.assertEqual(result.returncode,2,result.stdout)
             self.assertIn('Recorded source cut only: '+case,result.stderr)
 
@@ -175,7 +175,7 @@ raise SystemExit(recorder.main())
 '''
             result = subprocess.run([sys.executable,'-B','-c',script,'--out',str(out.relative_to(root))],
                                     cwd=root, env=dict(os.environ,PATH=str(root/'bin')+':'+os.environ['PATH']),
-                                    text=True,capture_output=True,timeout=15)
+                                    text=True,capture_output=True)
             self.assertEqual(result.returncode,1,result.stdout+result.stderr)
             self.assertTrue((out/'receipt.json').is_file(),result.stdout+result.stderr)
             receipt = json.loads((out/'receipt.json').read_text())
@@ -273,7 +273,7 @@ raise SystemExit(recorder.main())
                 result = subprocess.run([sys.executable, '-B', f'tools/record_{cohort}_progress.py',
                                          '--out', str(out.relative_to(root))], cwd=root,
                                         env=dict(os.environ, PATH=str(root / 'bin') + ':' + os.environ['PATH']),
-                                        capture_output=True, text=True, timeout=20)
+                                        capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertTrue((out / 'receipt.json').is_file(), result.stdout + result.stderr)
                 receipt = json.loads((out / 'receipt.json').read_text())

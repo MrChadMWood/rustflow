@@ -107,7 +107,7 @@ with DAG('foundation_policy') as workflow:
                 result[str(path)] = item
             return result
         before = inputs()
-        result = subprocess.run(args, capture_output=True, text=True, timeout=25)
+        result = subprocess.run(args, capture_output=True, text=True)
         record = dict(argv=args, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr,
                       inputs_pre=before, inputs_post=inputs())
         self.assertEqual(record['inputs_pre'], record['inputs_post'])

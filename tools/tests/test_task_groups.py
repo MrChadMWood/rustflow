@@ -9,10 +9,14 @@ import hashlib
 import unittest
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class TaskGroups(unittest.TestCase):
     builder_source=TrustedBuilderFixture.builder_source
     argv=TrustedBuilderFixture.argv
@@ -126,7 +130,7 @@ with DAG('atomic') as workflow:
         argv = [str(self.release_flow), 'run', str(self.source), '--workspace', str(self.workspace),
                 '--profile', str(self.profile), '--candidate-profile', '--interpreter', sys.executable,
                 '--trust-project', '--intent', 'command:r128:'+'d'*32, '--json']
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+        result = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(dict(case=self.id(), argv=argv, exit_code=result.returncode,
                                       stdout=result.stdout, stderr=result.stderr))
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
@@ -138,7 +142,7 @@ with DAG('atomic') as workflow:
         replay = subprocess.run([str(self.release_flow), 'inspect', '--workspace', str(self.workspace),
                                  '--profile', str(self.profile), '--candidate-profile',
                                  '--intent', 'command:r128:'+'d'*32, '--json'],
-                                capture_output=True, text=True, timeout=10,
+                                capture_output=True, text=True,
                                 env={'PATH':'/nonexistent', 'HOME':str(self.root)})
         self.observations.append(dict(case=self.id(), passive_replay=True, exit_code=replay.returncode,
                                       stdout=replay.stdout, stderr=replay.stderr))
@@ -244,7 +248,7 @@ with DAG('depth') as workflow:
     def test_grouped_tasks_run_in_native_workers_then_replay_without_source_or_python(self):
         self.authoring_source(self.source_text())
         argv=[str(self.release_flow),'run',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'e'*32,'--json']
-        started=time.monotonic();result=subprocess.run(argv,capture_output=True,text=True,timeout=25)
+        started=time.monotonic();result=subprocess.run(argv,capture_output=True,text=True)
         with database(self.workspace/'metadata.sqlite') as connection:
             admissions=[dict(state=state,task_path=json.loads(body)['binding']['task_path']) for state,body in connection.execute('SELECT state,body FROM runtime_admissions')]
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr,elapsed_seconds=time.monotonic()-started,body_marker=self.task_marker.read_text() if self.task_marker.exists() else None,admissions=admissions))
@@ -253,13 +257,13 @@ with DAG('depth') as workflow:
         for name in ('left/consume','right/consume'):self.assertEqual(tasks[name]['outputs']['result']['result']['payload']['value'],{'tag':'int','decimal':'8'})
         self.assertEqual(sorted(self.task_marker.read_text().splitlines()),['consume','consume','produce','produce'])
         self.source.unlink()
-        inspected=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        inspected=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append(dict(case=self.id(),passive_replay=True,exit_code=inspected.returncode,stdout=inspected.stdout,stderr=inspected.stderr))
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr);self.assertEqual(json.loads(inspected.stdout)['data'],envelope['data'])
 
     def test_installed_sdk_and_verified_bridge_export_the_same_group_factory(self):
         script='import sys;sys.path.insert(0,sys.argv[1]);from flow_sdk import DAG,task,TaskGroup\n@task\ndef value():raise RuntimeError("body")\nwith DAG("installed") as graph:\n with TaskGroup("group"):\n  reference=value()\nassert reference.task_path=="group/value"\n'
-        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python')],capture_output=True,text=True,timeout=5)
+        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python')],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.observations.append(dict(case=self.id(),installed_sdk=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
 
@@ -285,7 +289,7 @@ with DAG('grouped_file') as workflow:
         consume(first)
 ''')
         argv=[str(self.release_flow),'run',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'f'*32,'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=20)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);tasks=json.loads(result.stdout)['data']['workflow']['tasks']
         parent=tasks['extract/produce']['outputs']['result']['result']

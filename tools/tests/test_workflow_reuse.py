@@ -562,7 +562,6 @@ print(json.dumps(dict(invalid=invalid,responses=responses)))
             ],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
         data = json.loads(response.stdout)

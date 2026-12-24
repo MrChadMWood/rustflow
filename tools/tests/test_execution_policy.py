@@ -36,7 +36,7 @@ class ExecutionPolicy(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory(prefix='execution-policy-',dir=ROOT/'target'); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name); self.workspace=self.root/'workspace'; self.input=self.root/'input.json'
         result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         description=self.call('describe',{})
         self.assertEqual(description.returncode,0,description.stderr)
@@ -47,7 +47,7 @@ class ExecutionPolicy(unittest.TestCase):
 
     def call(self, mode, value, intent='b'):
         self.input.write_text(json.dumps(value))
-        result=subprocess.run(self.argv(mode,intent),capture_output=True,text=True,timeout=10)
+        result=subprocess.run(self.argv(mode,intent),capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -89,14 +89,14 @@ class ExecutionPolicy(unittest.TestCase):
         process=subprocess.Popen(self.argv('register-drop-ack'),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         self.assertEqual(json.loads(line)['state'],'POLICY_COMMITTED')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             original=json.loads(connection.execute('SELECT receipt_body FROM intents WHERE intent_id=?',('command:r128:'+'b'*32,)).fetchone()[0])
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         repeated=self.call('register',self.record); self.assertEqual(repeated.returncode,0,repeated.stderr)
         self.assertEqual(json.loads(repeated.stdout),original)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -132,13 +132,13 @@ class ExecutionPolicy(unittest.TestCase):
         process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         ready=json.loads(line)
         registered=self.call('register',self.record); self.assertEqual(registered.returncode,0,registered.stderr)
-        output,error=process.communicate(input='release\n',timeout=5)
+        output,error=process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         self.assertEqual(json.loads(output)['status'],'POLICY_NOT_FOUND')
         current=self.call('inspect',query); self.assertEqual(current.returncode,0,current.stderr)

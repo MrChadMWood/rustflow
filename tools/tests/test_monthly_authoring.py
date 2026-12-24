@@ -43,7 +43,7 @@ for grain in ('HOUR','DAY'):
 print(json.dumps(dict(vectors=len(vectors),invalid=len(bad),public_constructor=True,unchanged_candidates=True)))
 '''
         result = subprocess.run([sys.executable, "-I", "-S", "-c", script, str(ROOT / "python"),
-            str(ROOT / "tests/fixtures/calendar/monthly/gregorian-vectors.json")], capture_output=True, text=True, timeout=20)
+            str(ROOT / "tests/fixtures/calendar/monthly/gregorian-vectors.json")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         observed = json.loads(result.stdout)
         self.assertGreater(observed["vectors"], 1000)

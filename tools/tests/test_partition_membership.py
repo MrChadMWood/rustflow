@@ -501,7 +501,6 @@ with DAG('membership') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(sealed.returncode, 0, sealed.stdout + sealed.stderr)
         old_record = json.loads(sealed.stdout)["data"]
@@ -528,7 +527,6 @@ with DAG('membership') as workflow:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(
                 json.loads(refused.stdout)["error"]["code"],

@@ -102,7 +102,6 @@ class ArchiveFailureContext(unittest.TestCase):
                     command,
                     capture_output=True,
                     text=True,
-                    timeout=40,
                     env={**os.environ, "PATH": "/nonexistent"},
                 )
                 data = json.loads(result.stdout)

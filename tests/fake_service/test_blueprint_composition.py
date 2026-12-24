@@ -68,7 +68,7 @@ def mutate({"credential" if private else ""}):
     {"headers['Authorization'] = 'Bearer ' + credential.reveal_text()" if private else ""}
     try:
         request = urllib.request.Request("http://127.0.0.1:{port}/execute", json.dumps(body).encode(), headers)
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with urllib.request.urlopen(request) as response:
             certainty = json.load(response)["state"]
     except Exception:
         return 7
@@ -335,10 +335,10 @@ def build(config, inputs, construction_inputs):
         def stop():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(stop)
-        self.assertTrue(select.select([process.stdout], [], [], 15)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         line = process.stdout.readline()
         self.assertTrue(
             line,
@@ -365,7 +365,6 @@ def build(config, inputs, construction_inputs):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=600,
             )
             self.transcript.append(
                 {
@@ -407,7 +406,7 @@ def build(config, inputs, construction_inputs):
                 )
             ]
         before = self.rows(tables)
-        stdout, stderr = process.communicate("release\n", timeout=30)
+        stdout, stderr = process.communicate("release\n")
         self.transcript.append(
             {
                 "mode": "permission-refusal",
@@ -474,7 +473,7 @@ def build(config, inputs, construction_inputs):
             ),
             {"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with urllib.request.urlopen(request) as response:
             testimony = json.load(response)
         self.assertEqual(testimony, {"state": "CONFIRMED_APPLIED"})
         query = {

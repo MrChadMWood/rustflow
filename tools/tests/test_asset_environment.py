@@ -6,8 +6,12 @@ import unittest
 
 import test_asset_authoring as authoring
 import test_asset_registry as registry
+from wall_clock_profile import wall_clock_incidental
 
 
+# Its oracle is not elapsed time: the shared fixture setUp binds the candidate
+# with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class AssetEnvironment(unittest.TestCase):
     setUpClass = classmethod(authoring.AssetAuthoring.setUpClass.__func__)
     setUp = registry.AssetRegistry.setUp

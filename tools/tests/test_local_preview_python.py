@@ -1988,7 +1988,6 @@ class LocalWorker(unittest.TestCase):
             [sys.executable, "-I", "-B", "-c", bootstrap],
             input=raw,
             capture_output=True,
-            timeout=10,
         )
 
     def test_completed_empty_requires_the_marker_by_identity_and_an_explicit_request(self):

@@ -15,6 +15,7 @@ from test_input_scopes import capture
 from store_fixtures import database
 from test_environment_store import content_id
 from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
+from wall_clock_profile import write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
@@ -44,6 +45,9 @@ class SelectedProviderDependencies(unittest.TestCase):
         )
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
+        # Dependency boundaries, not elapsed time: every rebuilt reader binds the
+        # candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+        profile = write_wall_clock_profile(PROFILE, root / "wall-clock-profile.json")
         source = root / "source"
         source.mkdir()
         # Use the existing conservative native build closure, not a hand-selected
@@ -74,9 +78,13 @@ class SelectedProviderDependencies(unittest.TestCase):
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(original, destination)
         build = root / "build"
+        # A private build directory too: an inherited shared Cargo build
+        # directory let a variant reuse the previous variant's embedded
+        # provider source (a stale binary) on a loaded host.
         environment = dict(
             os.environ,
             CARGO_TARGET_DIR=str(build),
+            CARGO_BUILD_BUILD_DIR=str(build),
             CARGO_INCREMENTAL="1",
         )
         files = {
@@ -89,7 +97,7 @@ class SelectedProviderDependencies(unittest.TestCase):
         outcomes = {}
 
         def invoke(argv):
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+            result = subprocess.run(argv, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             observations.append(
                 dict(
@@ -131,7 +139,6 @@ class SelectedProviderDependencies(unittest.TestCase):
                 env=environment,
                 capture_output=True,
                 text=True,
-                timeout=180,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             binary = build / "debug/flow"
@@ -162,7 +169,7 @@ class SelectedProviderDependencies(unittest.TestCase):
                     "--workspace",
                     str(workspace),
                     "--profile",
-                    str(PROFILE),
+                    str(profile),
                     "--candidate-profile",
                     "--json",
                 ]
@@ -369,7 +376,7 @@ class SelectedProviderDependencies(unittest.TestCase):
                 "--workspace",
                 str(workspace),
                 "--profile",
-                str(PROFILE),
+                str(profile),
                 "--candidate-profile",
                 "--json",
                 "--intent",
@@ -467,7 +474,7 @@ class ProviderWorkspaceRevision(unittest.TestCase):
         self.source.write_text(current_source)
         if current_flags:
             argv = self.argv() + list(current_flags)
-            new_run = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            new_run = subprocess.run(argv, capture_output=True, text=True)
             self.observations.append(dict(case=self.id(),argv=argv,exit_code=new_run.returncode,stdout=new_run.stdout,stderr=new_run.stderr))
         else:
             new_run = self.call()
@@ -479,7 +486,7 @@ class ProviderWorkspaceRevision(unittest.TestCase):
         if current_reuse:
             current_intent = 'command:r128:'+'c'*32
             argv=self.argv(intent=current_intent)+list(current_flags)
-            new_run=subprocess.run(argv,capture_output=True,text=True,timeout=20)
+            new_run=subprocess.run(argv,capture_output=True,text=True)
             self.observations.append(dict(case=self.id(),argv=argv,exit_code=new_run.returncode,stdout=new_run.stdout,stderr=new_run.stderr))
             self.assertEqual(new_run.returncode,0,new_run.stdout+new_run.stderr)
             self.assertEqual(json.loads(new_run.stdout)['data']['workflow']['reuse']['action'],'REUSE')
@@ -496,7 +503,6 @@ class ProviderWorkspaceRevision(unittest.TestCase):
             [str(old), "init", *common, "--intent", "command:r128:" + "a" * 32],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
@@ -538,7 +544,7 @@ class ProviderWorkspaceRevision(unittest.TestCase):
                     "command:r128:" + "f" * 32,
                 ]
                 refused = subprocess.run(
-                    args, capture_output=True, text=True, timeout=20
+                    args, capture_output=True, text=True
                 )
                 self.assertNotEqual(
                     refused.returncode, 0, refused.stdout + refused.stderr

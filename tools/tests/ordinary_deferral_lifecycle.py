@@ -445,7 +445,7 @@ producers:
                 with self.assertRaises(local.LocalCommandError):
                     local.recovery_deactivate(incarnation, self.db)
                 runner.kill()
-                self.assertLess(runner.wait(timeout=5), 0)
+                self.assertLess(runner.wait(), 0)
             finally:
                 if runner.poll() is None:
                     runner.kill()

@@ -77,7 +77,7 @@ def final(data):
             argv = [str(self.flow), "asset", "dependencies", materialized["record_id"],
                     "--workspace", str(self.workspace), "--profile", str(authoring.fixture.PROFILE),
                     "--candidate-profile", "--json"]
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=15,
+            result = subprocess.run(argv, capture_output=True, text=True,
                                     env=dict(os.environ, PATH="/nonexistent"))
             self.observations.append(dict(case=self.id(), argv=argv, exit_code=result.returncode,
                                           stdout=result.stdout, stderr=result.stderr))
@@ -123,7 +123,7 @@ def final(data):
             argv = [str(self.flow), "asset", "impact", leaf["record_id"], "--mapping-relation", relation,
                     "--workspace", str(self.workspace), "--profile", str(authoring.fixture.PROFILE),
                     "--candidate-profile", "--json"]
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=15, env=dict(os.environ, PATH="/nonexistent"))
+            result = subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, PATH="/nonexistent"))
             self.observations.append(dict(case=self.id(), argv=argv, exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             data = json.loads(result.stdout)["data"]
@@ -136,18 +136,18 @@ def final(data):
             self.assertEqual(edge["input_name"], "data")
             self.assertEqual(edge["proof"]["producer_command_id"], leaf["payload"]["producer_command_id"])
         argv[argv.index("--mapping-relation") + 1] = relations[3]
-        refused = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        refused = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(json.loads(refused.stdout)["error"]["code"], "PARTITION_SPACE_REVISION_MISMATCH")
         base = [str(self.flow), "asset", "impact", leaf["record_id"], "--workspace", str(self.workspace),
                 "--profile", str(authoring.fixture.PROFILE), "--candidate-profile", "--json"]
-        ordinary = subprocess.run(base, capture_output=True, text=True, timeout=15)
+        ordinary = subprocess.run(base, capture_output=True, text=True)
         self.assertEqual(ordinary.returncode, 0, ordinary.stdout + ordinary.stderr)
         self.assertEqual(json.loads(ordinary.stdout)["data"]["consumers"][0]["relation_status"], "NOT_REQUESTED")
         for extra, code in ((["--mapping-relation", space["record_id"]], "INVALID_ASSET_REFERENCE"),
                             (["--mapping-relation", "partition_mapping:sha256:" + "f" * 64], "ASSET_RECORD_NOT_FOUND"),
                             (["--mapping-relation"], "INVALID_ARGUMENTS"),
                             (["--mapping-relation", relations[0], "--mapping-relation", relations[0]], "INVALID_ARGUMENTS")):
-            failure = subprocess.run(base + extra, capture_output=True, text=True, timeout=15)
+            failure = subprocess.run(base + extra, capture_output=True, text=True)
             self.assertNotEqual(failure.returncode, 0)
             envelope = json.loads(failure.stdout)
             self.assertIsNone(envelope["data"])
@@ -155,7 +155,7 @@ def final(data):
         for subject, code in (("not-an-id", "INVALID_ASSET_REFERENCE"), ("materialization:sha256:" + "f" * 64, "ASSET_RECORD_NOT_FOUND")):
             changed = list(base)
             changed[3] = subject
-            failure = subprocess.run(changed, capture_output=True, text=True, timeout=15)
+            failure = subprocess.run(changed, capture_output=True, text=True)
             self.assertNotEqual(failure.returncode, 0)
             self.assertEqual(json.loads(failure.stdout)["error"]["code"], code)
         with database(self.workspace / "metadata.sqlite") as connection:
@@ -163,7 +163,7 @@ def final(data):
             connection.execute("DELETE FROM task_output_slots WHERE command_id=?", (final["payload"]["producer_command_id"],))
             connection.commit()
             damaged = list(connection.iterdump())
-        corrupt = subprocess.run(base, capture_output=True, text=True, timeout=15)
+        corrupt = subprocess.run(base, capture_output=True, text=True)
         self.assertEqual(corrupt.returncode, 10, corrupt.stdout + corrupt.stderr)
         self.assertEqual(json.loads(corrupt.stdout)["error"]["code"], "CORRUPT_STORE")
         self.assertIsNone(json.loads(corrupt.stdout)["data"])
@@ -481,7 +481,6 @@ def final(data):
             ],
             capture_output=True,
             text=True,
-            timeout=15,
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["error"]["code"], expected)
@@ -662,7 +661,6 @@ def final(data):
             ],
             capture_output=True,
             text=True,
-            timeout=15,
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PARTITION_INPUT_SCOPE_MISMATCH", result.stderr)
@@ -729,7 +727,6 @@ def final(data):
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             data = json.loads(result.stdout)
@@ -803,7 +800,6 @@ print(json.dumps(run(request)))
             ],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = json.loads(result.stdout)

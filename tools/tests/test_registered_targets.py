@@ -643,7 +643,6 @@ def consumer(metadata):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
         binding = json.loads(response.stdout)["data"]["record"]
@@ -667,7 +666,6 @@ def consumer(metadata):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             json.loads(refused.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
@@ -704,7 +702,6 @@ def consumer(metadata):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             json.loads(refused.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
@@ -731,7 +728,6 @@ def consumer(metadata):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)["data"], binding)

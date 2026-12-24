@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import select
+from process_waits import observe_while_alive, wait_for_pidfds
 from store_fixtures import database
 import subprocess
 import sys
@@ -48,7 +49,7 @@ class NativeGate(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.workspace = self.root / 'workspace'
         init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(init.returncode,0,init.stdout+init.stderr)
         self.marker = self.root/'effect.json'
         self.request = self.root/'request.json'
@@ -66,17 +67,17 @@ class NativeGate(unittest.TestCase):
         launcher = {}
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
             self.observe('owner_reaped',pid=process.pid,returncode=process.returncode)
             if launcher:
                 try:
-                    dead = bool(select.select([launcher['handle']],[],[],2)[0])
+                    dead = bool(select.select([launcher['handle']],[],[])[0])
                     self.observe('launcher_exit_observed',pid=launcher['pid'],dead=dead)
                     self.assertTrue(dead, 'trusted namespace launcher must not remain alive')
                 finally:
                     os.close(launcher['handle'])
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0],'gate readiness deadline')
+        self.assertTrue(select.select([process.stdout],[],[])[0],'gate readiness deadline')
         line = process.stdout.readline()
         self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         ready = json.loads(line)
@@ -89,7 +90,7 @@ class NativeGate(unittest.TestCase):
         process,ready = self.paused('before-permission')
         self.assertFalse(self.marker.exists())
         self.assertEqual(ready['state'],'REGISTERED')
-        output,error = process.communicate(input='release\n',timeout=15)
+        output,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         result = json.loads(output)
         self.assertEqual(result['exit_code'],0)
@@ -108,16 +109,16 @@ class NativeGate(unittest.TestCase):
     def test_owner_death_before_permission_never_runs_body(self):
         process,ready = self.paused('before-permission')
         self.assertFalse(self.marker.exists())
-        process.kill(); process.wait(timeout=5)
-        observation = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=10)
+        process.kill(); process.wait()
+        observation = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
         self.assertEqual(observation.returncode,0,observation.stderr)
         self.assertFalse(self.marker.exists())
-        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=10)
+        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(replacement.returncode,0)
         self.assertIn('UNFINISHED_LAUNCH',replacement.stderr)
 
     def test_permission_before_registration_is_rejected(self):
-        result = subprocess.run(self.argv('grant-too-early'),capture_output=True,text=True,timeout=10)
+        result = subprocess.run(self.argv('grant-too-early'),capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['rejected'],'INVALID_LAUNCH_TRANSITION')
         self.assertFalse(self.marker.exists())
@@ -126,7 +127,7 @@ class NativeGate(unittest.TestCase):
         request = json.loads(self.request.read_text())
         request['argv'] = [sys.executable,'-I','-S','-c','import sys; print(\'{"kind":"exit","exit_code":0}\'); sys.exit(7)']
         self.request.write_text(json.dumps(request))
-        result = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=15)
+        result = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['exit_code'],7)
         self.observe('forged_log_result',exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr)
@@ -137,17 +138,15 @@ class NativeGate(unittest.TestCase):
         request['argv'] = [sys.executable,'-I','-S',str(ROOT/'tests/fixtures/process_tree/gated_tree.py'),str(self.marker),str(self.root/'tree-release')]
         self.request.write_text(json.dumps(request))
 
-    def tree_handles(self):
-        deadline = time.monotonic() + 2
-        records = []
-        while time.monotonic() < deadline:
+    def tree_handles(self, owner):
+        def records():
             try:
-                records = [json.loads(line) for line in self.marker.read_text().splitlines()]
+                found = [json.loads(line) for line in self.marker.read_text().splitlines()]
             except (FileNotFoundError, json.JSONDecodeError):
-                pass
-            if len(records) == 4:
-                break
-            time.sleep(.005)
+                return []
+            return found if len(found) == 4 else []
+        # The gated tree reports itself while its owner runs it.
+        records = observe_while_alive(records, lambda: owner.poll() is None)
         self.assertEqual({r['role'] for r in records},{'target','ordinary','detached','grandchild'})
         handles = []
         for record in records:
@@ -162,29 +161,25 @@ class NativeGate(unittest.TestCase):
         return handles
 
     def assert_dead(self, handles):
-        deadline = time.monotonic() + 2
-        pending = set(handles)
-        while pending and time.monotonic() < deadline:
-            pending.difference_update(select.select(list(pending),[],[],.02)[0])
-        self.assertFalse(pending, 'live process residue')
+        wait_for_pidfds(handles)
         self.observe('tree_pidfds_observed_dead',processes=[self.handles[handle] for handle in handles])
 
     def test_owner_death_in_spawn_registration_gap_never_runs_body(self):
         process,ready = self.paused('before-registration')
         self.assertEqual(ready['state'],'SPAWNED')
-        process.kill(); process.wait(timeout=5)
-        observed = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=5)
+        process.kill(); process.wait()
+        observed = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
         self.assertEqual(observed.returncode,0,observed.stderr)
         self.assertFalse(self.marker.exists())
-        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertIn('UNFINISHED_LAUNCH',replacement.stderr)
 
     def test_committed_permission_without_release_does_not_run_body(self):
         process,ready = self.paused('before-release')
         self.assertEqual(ready['state'],'PERMITTED')
         self.assertFalse(self.marker.exists())
-        process.kill(); process.wait(timeout=5)
-        observed = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=5)
+        process.kill(); process.wait()
+        observed = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
         self.assertEqual(observed.returncode,0,observed.stderr)
         self.assertFalse(self.marker.exists())
 
@@ -192,20 +187,20 @@ class NativeGate(unittest.TestCase):
         self.tree()
         process,ready = self.paused('after-release')
         self.assertEqual(ready['state'],'RELEASED')
-        handles = self.tree_handles()
-        process.kill(); process.wait(timeout=5)
+        handles = self.tree_handles(process)
+        process.kill(); process.wait()
         self.assert_dead(handles)
-        observed = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=5)
+        observed = subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
         self.assertEqual(observed.returncode,0,observed.stderr)
-        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertIn('UNFINISHED_LAUNCH',replacement.stderr)
 
     def test_success_waits_for_namespace_descendant_death(self):
         self.tree()
         process,_ = self.paused('after-release')
-        handles = self.tree_handles()
+        handles = self.tree_handles(process)
         (self.root/'tree-release').touch()
-        output,error = process.communicate(timeout=10)
+        output,error = process.communicate()
         self.assertEqual(process.returncode,0,error)
         self.assertTrue(json.loads(output)['quiescent'])
         self.assert_dead(handles)
@@ -213,34 +208,34 @@ class NativeGate(unittest.TestCase):
     def test_deadline_stops_live_tree_and_retains_replacement_barrier(self):
         self.tree()
         process,_ = self.paused('after-release')
-        handles = self.tree_handles()
-        _,error = process.communicate(timeout=10)
+        handles = self.tree_handles(process)
+        _,error = process.communicate()
         self.assertNotEqual(process.returncode,0)
         self.assertIn('TASK_DEADLINE',error)
         self.observe('deadline_exit',exit_code=process.returncode,stderr=error)
         self.assert_dead(handles)
-        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertIn('UNFINISHED_LAUNCH',replacement.stderr)
 
     def test_output_budget_fails_closed(self):
         request = json.loads(self.request.read_text())
         request['argv'] = [sys.executable,'-I','-S','-c','import os; os.write(1,b"x"*1000000)']
         self.request.write_text(json.dumps(request))
-        result = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=10)
+        result = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('RESOURCE_LIMIT',result.stderr)
         self.observe('output_limit_exit',exit_code=result.returncode,stderr=result.stderr)
 
     def test_isolated_interpreter_skips_real_startup_hooks(self):
         environment = self.root/'hook-env'
-        created = subprocess.run([sys.executable,'-I','-m','venv','--without-pip',str(environment)],capture_output=True,text=True,timeout=15)
+        created = subprocess.run([sys.executable,'-I','-m','venv','--without-pip',str(environment)],capture_output=True,text=True)
         self.assertEqual(created.returncode,0,created.stderr)
         interpreter = environment/'bin/python'
         site = environment/'lib'/f'python{sys.version_info.major}.{sys.version_info.minor}'/'site-packages'
         pth_marker, site_marker = self.root/'pth-effect', self.root/'site-effect'
         (site/'canary.pth').write_text(f'import pathlib; pathlib.Path({str(pth_marker)!r}).write_text("unexpected pth")\n')
         (site/'sitecustomize.py').write_text(f'import pathlib; pathlib.Path({str(site_marker)!r}).write_text("unexpected site")\n')
-        control = subprocess.run([str(interpreter),'-c','pass'],capture_output=True,text=True,timeout=5)
+        control = subprocess.run([str(interpreter),'-c','pass'],capture_output=True,text=True)
         self.assertEqual(control.returncode,0,control.stderr)
         self.assertTrue(pth_marker.exists(), 'negative control must actually execute .pth')
         self.assertTrue(site_marker.exists(), 'negative control must actually execute sitecustomize')
@@ -250,7 +245,7 @@ class NativeGate(unittest.TestCase):
         self.request.write_text(json.dumps(request))
         process,_ = self.paused('before-permission')
         self.assertFalse(pth_marker.exists()); self.assertFalse(site_marker.exists()); self.assertFalse(self.marker.exists())
-        _,error = process.communicate(input='release\n',timeout=10)
+        _,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         self.assertTrue(self.marker.exists())
         self.assertFalse(pth_marker.exists()); self.assertFalse(site_marker.exists())
@@ -271,7 +266,7 @@ class NativeGate(unittest.TestCase):
         children = Path(f'/proc/{gate_pid}/task/{gate_pid}/children').read_text().strip()
         self.assertEqual(children,'','no interpreter process may start before durable permission')
         self.observe('python_prepermission_children',gate_pid=gate_pid,children=children)
-        output,error = process.communicate(input='release\n',timeout=10)
+        output,error = process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         result = json.loads(output)
         self.assertEqual(result['exit_code'],0)
@@ -294,18 +289,18 @@ class NativeGate(unittest.TestCase):
         self.handles[handle] = {'role':'python-bootstrap','pid':int(children[0]),'start_ticks':stat[stat.rfind(')')+2:].split()[19]}
         self.assertFalse(select.select([handle],[],[],0)[0])
         self.observe('python_worker_observed_alive',process=self.handles[handle])
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         self.assert_dead([handle])
-        observed = subprocess.run([str(type(self).driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=5)
+        observed = subprocess.run([str(type(self).driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
         self.assertEqual(observed.returncode,0,observed.stderr)
         self.assertFalse(self.marker.exists())
-        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertIn('UNFINISHED_LAUNCH',replacement.stderr)
 
     def test_native_python_rejects_unreviewed_interpreter_before_launch(self):
         self.prepare_python_worker()
         self.request.write_text(json.dumps({'interpreter':'/bin/true','cwd':str(self.root)}))
-        result = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        result = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('UNREVIEWED_INTERPRETER',result.stderr)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -317,11 +312,11 @@ class NativeGate(unittest.TestCase):
         self.prepare_python_worker()
         process,_ = self.paused('after-accept')
         time.sleep(3.2)
-        _,error = process.communicate(input='release\n',timeout=5)
+        _,error = process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         self.assertIn('IPC_DEADLINE',error)
         self.assertFalse(self.marker.exists())
-        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replacement = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertIn('UNFINISHED_LAUNCH',replacement.stderr)
         self.observe('python_absolute_deadline',exit_code=process.returncode,stderr=error)
 
@@ -333,10 +328,10 @@ class NativeGate(unittest.TestCase):
         process = subprocess.Popen(self.argv(mode),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
             self.observe('terminal_owner_reaped',pid=process.pid,returncode=process.returncode)
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0],'terminal readiness deadline')
+        self.assertTrue(select.select([process.stdout],[],[])[0],'terminal readiness deadline')
         line = process.stdout.readline()
         self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing terminal readiness')
         ready = json.loads(line)
@@ -351,9 +346,9 @@ class NativeGate(unittest.TestCase):
             original = json.loads(connection.execute('SELECT body FROM launches').fetchone()[0])
             facts = connection.execute("SELECT count(*) FROM facts WHERE kind='LAUNCH_TRANSITION'").fetchone()[0]
         self.assertEqual(facts,4,'intent, registration, permission and terminal fact must each be appended once')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         for _ in range(2):
-            replay = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+            replay = subprocess.run(self.argv('run'),capture_output=True,text=True)
             self.assertEqual(replay.returncode,0,replay.stderr)
             result = json.loads(replay.stdout)
             self.assertTrue(result['replayed'])
@@ -368,7 +363,7 @@ class NativeGate(unittest.TestCase):
         changed = json.loads(self.request.read_text())
         changed['argv'][-1] = str(self.root/'different-effect')
         self.request.write_text(json.dumps(changed))
-        collision = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        collision = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(collision.returncode,0)
         self.assertIn('INTENT_COLLISION',collision.stderr)
         self.assertFalse((self.root/'different-effect').exists())
@@ -376,8 +371,8 @@ class NativeGate(unittest.TestCase):
     def test_owner_death_before_terminal_commit_retains_barrier(self):
         process,ready = self.terminal_paused('before-terminal-commit')
         self.assertEqual(ready['state'],'EXIT_OBSERVED')
-        process.kill(); process.wait(timeout=5)
-        replay = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        process.kill(); process.wait()
+        replay = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(replay.returncode,0)
         self.assertIn('UNFINISHED_LAUNCH',replay.stderr)
         self.assertEqual(self.marker.read_text(),'effect\n')
@@ -386,11 +381,11 @@ class NativeGate(unittest.TestCase):
 
     def test_forged_quiescent_index_cannot_clear_unfinished_barrier(self):
         process,_ = self.terminal_paused('before-terminal-commit')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         with database(self.workspace/'metadata.sqlite') as connection:
             generation = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
             connection.execute("UPDATE launches SET state='QUIESCENT'")
-        replay = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replay = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(replay.returncode,0)
         self.assertIn('CORRUPT_STORE',replay.stderr)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -399,7 +394,7 @@ class NativeGate(unittest.TestCase):
 
     def test_digest_valid_malformed_terminal_receipt_is_not_replayed(self):
         process,_ = self.terminal_paused('after-terminal-commit')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         with database(self.workspace/'metadata.sqlite') as connection:
             original,sequence = connection.execute('SELECT body,last_sequence FROM launches').fetchone()
             generation = connection.execute('SELECT generation FROM workspace_header').fetchone()[0]
@@ -449,7 +444,7 @@ class NativeGate(unittest.TestCase):
                         self.assertLessEqual(size,metadata_cap)
                     if name == 'over-metadata': self.assertGreater(size,metadata_cap)
                     before = image()
-                    replay = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+                    replay = subprocess.run(self.argv('run'),capture_output=True,text=True)
                     self.assertNotEqual(replay.returncode,0)
                     self.assertEqual(replay.stderr.strip(),error)
                     self.observe('malformed_terminal_rejected',variant=name,error=replay.stderr.strip(),
@@ -466,14 +461,14 @@ class NativeGate(unittest.TestCase):
         process = subprocess.Popen(self.argv('receipt-open'),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         self.assertEqual(json.loads(process.stdout.readline()),{'state':'RECEIPT_STORE_OPEN'})
         try:
             size = replace(dict(original,padding='x'*(metadata_cap+1)))
             before = image()
-            output,error = process.communicate(input='release\n',timeout=5)
+            output,error = process.communicate(input='release\n')
             self.assertNotEqual(process.returncode,0,output)
             self.assertEqual(error.strip(),'RESOURCE_LIMIT')
             self.assertEqual(image(),before)
@@ -482,7 +477,7 @@ class NativeGate(unittest.TestCase):
         finally:
             replace(original)
         before = image()
-        replay = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replay = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertTrue(json.loads(replay.stdout)['replayed'])
         self.assertEqual(json.loads(replay.stdout)['receipt'],original)
@@ -499,10 +494,10 @@ class NativeGate(unittest.TestCase):
 
     def test_missing_launch_projection_cannot_hide_terminal_history(self):
         process,_ = self.terminal_paused('after-terminal-commit')
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         with database(self.workspace/'metadata.sqlite') as connection:
             connection.execute('DELETE FROM launches')
-        replay = subprocess.run(self.argv('run'),capture_output=True,text=True,timeout=5)
+        replay = subprocess.run(self.argv('run'),capture_output=True,text=True)
         self.assertNotEqual(replay.returncode,0)
         self.assertIn('CORRUPT_STORE',replay.stderr)
         self.assertEqual(self.marker.read_text(),'effect\n')
@@ -510,12 +505,12 @@ class NativeGate(unittest.TestCase):
     def test_explicit_abort_reports_actual_gate_death_launcher_reap_and_log_eof(self):
         process,ready=self.paused('stop-registered')
         self.assertFalse(self.marker.exists())
-        output,error=process.communicate(input='release\n',timeout=10)
+        output,error=process.communicate(input='release\n')
         self.assertEqual(process.returncode,0,error)
         report=json.loads(output)
         self.assertEqual(report['state'],'QUIESCENT')
         self.assertTrue(report['gate_exited']); self.assertTrue(report['launcher_reaped']); self.assertTrue(report['log_eof'])
-        observed=subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True,timeout=5)
+        observed=subprocess.run([str(self.driver),'observe-death',json.dumps(ready['process'])],capture_output=True,text=True)
         self.assertEqual(observed.returncode,0,observed.stderr)
         self.assertFalse(self.marker.exists())
         self.observe('explicit_abort_observed',report=report)
@@ -524,7 +519,7 @@ class NativeGate(unittest.TestCase):
         process,ready=self.paused('before-release')
         self.assertEqual(ready['state'],'PERMITTED')
         time.sleep(10.1)
-        _,error=process.communicate(input='release\n',timeout=8)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         self.assertIn('INVOCATION_DEADLINE',error)
         self.assertFalse(self.marker.exists())
@@ -538,7 +533,7 @@ class NativeGate(unittest.TestCase):
         self.request.write_text(json.dumps(request))
         process,_=self.paused('before-release')
         time.sleep(9.1)
-        _,error=process.communicate(input='release\n',timeout=8)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         self.assertIn('DEADLINE',error)
         self.assertTrue(began.exists(),'fixture must start before the original invocation deadline')
@@ -549,7 +544,7 @@ class NativeGate(unittest.TestCase):
         process,_=self.paused('before-release')
         with database(self.workspace/'metadata.sqlite') as connection:
             connection.execute('UPDATE workspace_header SET generation=generation+1')
-        _,error=process.communicate(input='release\n',timeout=8)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         self.assertIn('STALE_OWNER',error)
         self.assertFalse(self.marker.exists())

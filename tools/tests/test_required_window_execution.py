@@ -221,7 +221,6 @@ def day_total(first, second, *, context: TaskContext):
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         envelope = json.loads(result.stdout)

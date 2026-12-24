@@ -6,8 +6,12 @@ import unittest
 import test_trusted_builder as existing
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class BinderCleanup(unittest.TestCase):
     setUpClass = classmethod(TrustedBuilderFixture.setUpClass.__func__)
     setUp = TrustedBuilderFixture.setUp

@@ -40,7 +40,7 @@ class NativeDeny(declared.DeclaredExpansion):
 
     def invoke(self,argv):
         inputs={str(Path(arg)):digest(Path(arg).read_bytes()) for arg in map(str,argv[1:]) if Path(arg).is_file()}
-        result=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
+        result=subprocess.run(list(map(str,argv)),capture_output=True,text=True)
         after={name:digest(Path(name).read_bytes()) for name in inputs}
         self.assertEqual(after,inputs)
         self.calls.append(dict(argv=list(map(str,argv)),exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr,

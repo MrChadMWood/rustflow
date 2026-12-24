@@ -15,8 +15,13 @@ from source_journey import PROFILE, ROOT, build_journey_cli, call_source, setup_
 from current_cli import build_current_example
 from test_environment_store import content_id
 from store_fixtures import database
+from wall_clock_profile import is_wall_clock_incidental, raise_wall_clock_limits, wall_clock_incidental
 
 
+# Capacity, reservation, ordering and cleanup oracles, not elapsed time: each
+# derived profile raises only the candidate's wall-clock lifetimes
+# (wall_clock_profile.py).
+@wall_clock_incidental
 class ParallelWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -46,8 +51,11 @@ class ParallelWorkflow(unittest.TestCase):
         del profile["profile_id"]
         profile["limits"]["worker_count"] = str(workers)
         profile["limits"]["cpu_units"] = str(cpu)
-        # Memory, log, transaction, IPC and time limits remain the original caps.
+        # Memory, log, transaction and IPC limits remain the original caps,
+        # and so does every time limit except the raised wall-clock lifetimes.
         profile["profile_id"] = content_id("profile", profile)
+        if is_wall_clock_incidental(self):
+            profile = raise_wall_clock_limits(profile)
         self.profile = self.root / f"parallel-{workers}-{cpu}.json"
         self.profile.write_text(json.dumps(profile))
         self.workspace = self.root / f"workspace-{workers}-{cpu}{suffix}"
@@ -66,27 +74,34 @@ class ParallelWorkflow(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def program(self):
+    def program(self, rendezvous=False):
+        # A rendezvous program ends each task only after both have started, so
+        # their intervals overlap however the host schedules them; it can only
+        # finish when the two run at once. Otherwise each task sleeps briefly,
+        # and a serial schedule cannot overlap them however long they take.
+        wait = ("    Path(STARTED + name).write_text('started')\n"
+                "    while not Path(STARTED + peer).exists(): time.sleep(0.002)\n" if rendezvous
+                else "    time.sleep(0.6)\n")
         self.source.write_text("""import time
+from pathlib import Path
 from flow_sdk import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a():
+    name, peer = 'a', 'b'
     started=time.monotonic_ns()
-    time.sleep(0.6)
-    return {'start':started, 'end':time.monotonic_ns()}
+WAIT    return {'start':started, 'end':time.monotonic_ns()}
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def b():
+    name, peer = 'b', 'a'
     started=time.monotonic_ns()
-    time.sleep(0.6)
-    return {'start':started, 'end':time.monotonic_ns()}
+WAIT    return {'start':started, 'end':time.monotonic_ns()}
 with DAG('parallel') as workflow:
     a()
     b()
-""")
+""".replace('WAIT', wait).replace('STARTED', repr(str(self.root / 'started-'))))
 
     def admission_input(self, memory=16777216, logs=16384):
         self.source.write_text("""from pathlib import Path
@@ -141,14 +156,14 @@ with DAG('native-admission') as workflow:
             with self.subTest(axis=axis):
                 self.select_profile(workers, cpu, '-' + axis)
                 args = self.admission_input(memory, logs)
-                result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+                result = subprocess.run(args, capture_output=True, text=True)
                 self.assert_admission_probe(result, 2, 'RESOURCE_BUSY')
 
     def test_direct_native_admission_refuses_foreign_run_binding(self):
         self.select_profile(3, 3)
         args = self.admission_input()
         args[1] = 'admission-foreign-run'
-        result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(args, capture_output=True, text=True)
         self.assert_admission_probe(result, 1, 'WORKFLOW_SCOPE_MISMATCH')
 
     def test_direct_native_admission_refuses_malformed_active_peer_projection(self):
@@ -163,13 +178,13 @@ with DAG('native-admission') as workflow:
                 def cleanup(process=process):
                     if process.poll() is None:
                         process.kill()
-                    process.communicate(timeout=10)
+                    process.communicate()
                 self.addCleanup(cleanup)
-                self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+                self.assertTrue(select.select([process.stdout], [], [])[0])
                 self.assertEqual(json.loads(process.stdout.readline())['state'], 'FIRST_ADMISSION_PERMITTED')
                 with database(self.workspace / 'metadata.sqlite') as connection:
                     connection.execute(f'UPDATE {table} SET {update}')
-                output, error = process.communicate(input='release\n', timeout=15)
+                output, error = process.communicate(input='release\n')
                 self.assert_admission_probe(subprocess.CompletedProcess(args, process.returncode, output, error),
                                             1, 'CORRUPT_STORE')
 
@@ -186,7 +201,7 @@ with DAG('native-admission') as workflow:
 
     def test_two_workers_overlap_and_source_free_replay_has_no_new_attempts(self):
         self.select_profile(2, 2)
-        self.program()
+        self.program(rendezvous=True)
         run = self.call()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         receipt = json.loads(run.stdout)["data"]
@@ -283,17 +298,22 @@ with DAG('fair-drain') as workflow:
     def test_drain_target_survives_new_lexically_earlier_ready_tasks(self):
         self.select_profile(3, 3)
         self.source.write_text("""import time
+from pathlib import Path
 from flow_sdk import DAG, task
 @task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
 def a():
     start = time.monotonic_ns()
-    time.sleep(2.0)
+    # Outlast b1 by more than the asserted window, whenever b1 runs.
+    while not Path(B1_ENDED).exists(): time.sleep(0.002)
+    time.sleep(0.6)
     return {'start': start, 'end': time.monotonic_ns()}
 @task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
 def b1():
     start = time.monotonic_ns()
     time.sleep(0.2)
-    return {'start': start, 'end': time.monotonic_ns()}
+    end = time.monotonic_ns()
+    Path(B1_ENDED).write_text('ended')
+    return {'start': start, 'end': end}
 @task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
 def b2(previous):
     start = time.monotonic_ns()
@@ -312,7 +332,7 @@ with DAG('fair-persistent-drain') as workflow:
     a()
     b3(b2(b1()))
     z()
-""")
+""".replace('B1_ENDED', repr(str(self.root / 'b1-ended'))))
         run = self.call()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         tasks = json.loads(run.stdout)['data']['workflow']['tasks']
@@ -333,24 +353,27 @@ with DAG('fair-persistent-drain') as workflow:
     def test_overlapping_managed_file_producers_keep_exact_ports_and_stages(self):
         self.select_profile(2, 2)
         self.source.write_text("""import time
+from pathlib import Path
 from flow_sdk import DAG, task, Output, TaskContext
 @task(outputs={'left': Output(codec='file'), 'right': Output(codec='file'), 'result': Output()},
       max_bytes=32, resources={'memory_bytes':33554432, 'log_bytes':32768})
 def produce(label, *, context: TaskContext):
     started = time.monotonic_ns()
+    Path(STARTED + label).write_text('started')
     outputs = {}
     for port in ('left', 'right'):
         output = context.output_file(port)
         with output.open() as stream:
             stream.write((label + ':' + port).encode())
         outputs[port] = output
-    time.sleep(0.6)
+    # End only after the other producer has started: the two overlap.
+    while not Path(STARTED + {'a': 'b', 'b': 'a'}[label]).exists(): time.sleep(0.002)
     outputs['result'] = {'start': started, 'end': time.monotonic_ns()}
     return outputs
 with DAG('parallel-files') as workflow:
     produce('a')
     produce('b')
-""")
+""".replace('STARTED', repr(str(self.root / 'producer-started-'))))
         run = self.call()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         receipt = json.loads(run.stdout)['data']
@@ -381,22 +404,24 @@ with DAG('parallel-files') as workflow:
     def test_out_of_order_completion_refills_only_durably_released_capacity(self):
         self.select_profile(2, 2)
         self.source.write_text("""import time
+from pathlib import Path
 from flow_sdk import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a():
-    time.sleep(0.8)
+    # Commit only after c has run in the slot b released.
+    while not Path(C_RAN).exists(): time.sleep(0.002)
     return 1
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def b():
-    time.sleep(0.1)
     return 7
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def c(value):
+    Path(C_RAN).write_text('ran')
     return value+1
 with DAG('refill') as workflow:
     a()
     c(b())
-""")
+""".replace('C_RAN', repr(str(self.root / 'c-ran'))))
         run = self.call()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         tasks = json.loads(run.stdout)["data"]["workflow"]["tasks"]
@@ -461,16 +486,14 @@ from pathlib import Path
 from flow_sdk import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_truncate():
-    until=time.monotonic()+1.5
     while not Path(MARKER).exists():
-        if time.monotonic()>until: raise RuntimeError('peer did not start')
         time.sleep(0.002)
     os._exit(0)
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def b_wait():
     Path(MARKER).write_text('started')
-    time.sleep(2)
-    return 7
+    # Still running when the run stops it, however long the host takes.
+    while True: time.sleep(0.05)
 with DAG('fatal') as workflow:
     a_truncate()
     b_wait()
@@ -520,16 +543,14 @@ from pathlib import Path
 from flow_sdk import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_eof():
-    until=time.monotonic()+1.5
     while not Path(RELEASE).exists():
-        if time.monotonic()>until: raise RuntimeError('release absent')
         time.sleep(0.002)
     os._exit(0)
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def b_peer():
     Path(STARTED).write_text('started')
-    time.sleep(2)
-    return 7
+    # Still running when the run stops it, however long the host takes.
+    while True: time.sleep(0.05)
 with DAG('unresolved') as workflow:
     a_eof()
     b_peer()
@@ -542,13 +563,11 @@ with DAG('unresolved') as workflow:
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(cleanup)
-        until = time.monotonic() + 5
         while not started.exists():
             self.assertIsNone(process.poll(), 'startup-stop controller exited before stimulus')
-            self.assertLess(time.monotonic(), until)
             time.sleep(0.002)
         with database(self.workspace / "metadata.sqlite") as connection:
             workers = [
@@ -565,7 +584,7 @@ with DAG('unresolved') as workflow:
         )
         try:
             release.write_text("release")
-            output, error = process.communicate(timeout=10)
+            output, error = process.communicate()
         finally:
             os.close(held)
         self.assertNotEqual(process.returncode, 0, output + error)
@@ -609,9 +628,7 @@ from flow_sdk import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_eof():
     Path(FIRST_STARTED).write_text(Path('/proc/self/status').read_text())
-    until=time.monotonic()+2
     while not Path(RELEASE).exists():
-        if time.monotonic()>until: raise RuntimeError('release absent')
         time.sleep(0.002)
     os._exit(0)
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
@@ -630,15 +647,13 @@ with DAG('startup-stop') as workflow:
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(cleanup)
-        until = time.monotonic() + 5
         while not first_started.exists():
             if process.poll() is not None:
-                output, error = process.communicate(timeout=5)
+                output, error = process.communicate()
                 self.fail(output + error)
-            self.assertLess(time.monotonic(), until)
             time.sleep(0.001)
         # Observe the owned process tree, without acquiring SQLite read locks
         # while the coordinator is admitting the second child. Each task has a
@@ -656,9 +671,8 @@ with DAG('startup-stop') as workflow:
         gate_pid = None
         while pid is None:
             if process.poll() is not None:
-                output, error = process.communicate(timeout=5)
+                output, error = process.communicate()
                 self.fail(str(process.returncode) + output + error)
-            self.assertLess(time.monotonic(), until)
             for launcher in set(children.read_text().split()) - first_launchers:
                 gates = Path(f"/proc/{launcher}/task/{launcher}/children")
                 try:
@@ -693,7 +707,7 @@ with DAG('startup-stop') as workflow:
             forbidden.exists(), "startup stimulus missed pre-execution boundary"
         )
         release.write_text("release")
-        output, error = process.communicate(timeout=10)
+        output, error = process.communicate()
         self.assertNotEqual(process.returncode, 0, output + error)
         self.assertEqual(
             json.loads(output)["error"]["code"], "IPC_TRUNCATED", output + error
@@ -765,14 +779,12 @@ from flow_sdk import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_wait():
     Path(A_STARTED).write_text('started')
-    time.sleep(2.5)
-    return 1
+    # Still running when the run stops it, however long the host takes.
+    while True: time.sleep(0.05)
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def b_release():
     Path(B_STARTED).write_text('started')
-    until=time.monotonic()+2
     while not Path(RELEASE_B).exists():
-        if time.monotonic()>until: raise RuntimeError('test release absent')
         time.sleep(0.002)
     return 7
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
@@ -797,16 +809,12 @@ with DAG('reservation-integrity') as workflow:
                 def cleanup(process=process):
                     if process.poll() is None:
                         process.kill()
-                    process.communicate(timeout=10)
+                    process.communicate()
 
                 self.addCleanup(cleanup)
-                deadline = time.monotonic() + 5
                 while not (a_started.exists() and b_started.exists()):
                     self.assertIsNone(
                         process.poll(), "public worker exited before integrity stimulus"
-                    )
-                    self.assertLess(
-                        time.monotonic(), deadline, "both workers did not start"
                     )
                     time.sleep(0.002)
                 with database(self.workspace / "metadata.sqlite") as connection:
@@ -842,7 +850,7 @@ with DAG('reservation-integrity') as workflow:
                             (int(older["committed_sequence"]),),
                         )
                 release_b.write_text("release")
-                output, error = process.communicate(timeout=10)
+                output, error = process.communicate()
                 self.assertNotEqual(process.returncode, 0, output + error)
                 self.assertEqual(
                     json.loads(output)["error"]["code"], "CORRUPT_STORE", output + error

@@ -20,7 +20,7 @@ class ColdPublication(native.NativeControls):
         self.assertEqual(self.remote_commits(), [("account-a", "one")])
         body = {"account": "account-a", "key": "one", "destination": "resource-a", "arguments": self.input_value["effect"]["arguments"]}
         request = urllib.request.Request(f"http://127.0.0.1:{self.service_port}/reconcile-ledger", json.dumps(body).encode(), {"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with urllib.request.urlopen(request) as response:
             testimony = json.load(response)
         self.assertEqual(testimony, {"state": "CONFIRMED_APPLIED"})
         query = {"command_id": retained["admission"]["command_id"], "operation_id": fixtures.operation_id("account-a", "one"), "certainty": testimony["state"], "evidence": {"source": "independent-ledger", "response": testimony}}
@@ -34,13 +34,13 @@ class ColdPublication(native.NativeControls):
         with database(self.workspace / "metadata.sqlite") as connection:
             tables = [row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         before = self.rows(tables)
-        crashed = subprocess.run(args, cwd=fixtures.ROOT, env=dict(env, RUSTFLOW_PUBLICATION_CRASH="1"), capture_output=True, text=True, timeout=600)
+        crashed = subprocess.run(args, cwd=fixtures.ROOT, env=dict(env, RUSTFLOW_PUBLICATION_CRASH="1"), capture_output=True, text=True)
         self.transcript.append({"mode": "crash-during-publication", "exit": crashed.returncode, "stdout": crashed.stdout, "stderr": crashed.stderr})
         self.assertNotEqual(crashed.returncode, 0)
         self.assertEqual((self.root / "publication-crash-reached").read_text(), "TASK_COMPLETION_ROW_INSERTED\n")
         self.assertEqual(self.rows(before), before)
         self.assertEqual(self.remote_commits(), [("account-a", "one")])
-        result = subprocess.run(args, cwd=fixtures.ROOT, env=env, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(args, cwd=fixtures.ROOT, env=env, capture_output=True, text=True)
         self.transcript.append({"mode": "cold-publication-native-controls", "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)

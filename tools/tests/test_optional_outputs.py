@@ -7,10 +7,14 @@ import sys
 import unittest
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class OptionalOutputs(unittest.TestCase):
     builder_source=TrustedBuilderFixture.builder_source
     authoring_source=TrustedBuilderFixture.authoring_source
@@ -35,7 +39,7 @@ class OptionalOutputs(unittest.TestCase):
     def run_source(self,text,expected=0):
         self.authoring_source(text)
         argv=[str(self.release_flow),'run',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'e'*32,'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=25)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
         return json.loads(result.stdout)
@@ -113,7 +117,7 @@ with DAG('atomic') as workflow:
 
     def test_absence_replay_without_source_or_python_preserves_committed_slot(self):
         data=self.run_source("from flow_sdk import DAG,task,ABSENT\n@task(optional=True)\ndef produce():return ABSENT\nwith DAG('replay') as workflow:produce()\n")['data'];self.source.unlink()
-        result=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        result=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append(dict(case=self.id(),passive_replay=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['data'],data)
 

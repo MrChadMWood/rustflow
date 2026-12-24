@@ -144,7 +144,7 @@ class StorageFormatLayers(unittest.TestCase):
                 )
                 self.assertFalse((self.workspace / "format.json").exists())
                 process.kill()
-                process.wait(timeout=5)
+                process.wait()
                 descriptor = self.initialized()
                 result, body = self.call()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

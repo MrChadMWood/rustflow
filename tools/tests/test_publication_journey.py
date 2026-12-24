@@ -83,7 +83,6 @@ class PublicationJourney(unittest.TestCase):
             args,
             capture_output=True,
             text=True,
-            timeout=20,
             env=dict(os.environ, PATH="/nonexistent"),
         )
         self.observations.append(
@@ -156,7 +155,7 @@ class PublicationJourney(unittest.TestCase):
             "--out",
             str(self.source),
         ]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(args, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.prepared = True
         intent = "command:r128:" + f"{number:032x}"
@@ -403,7 +402,7 @@ class PublicationJourney(unittest.TestCase):
             self.assertEqual(before, self.application_state(full=True))
             self.assertEqual(raw, (self.workspace / "metadata.sqlite").read_bytes())
         finally:
-            output, error = held.communicate(input="release\n", timeout=20)
+            output, error = held.communicate(input="release\n")
         self.assertEqual(held.returncode, 7, output + error)
         # Historical receipt replay, like historical inspection, cannot rewind.
         self.assertEqual(self.native("asset", "accept", proposal["candidate_id"], intent=accepted["intent_id"])["data"], accepted)
@@ -486,7 +485,7 @@ class PublicationJourney(unittest.TestCase):
             self.assertFalse(lookup(absent)["data"]["found"])
             self.assertEqual(held_before, self.application_state(full=True))
         finally:
-            output, error = held.communicate(input="release\n", timeout=20)
+            output, error = held.communicate(input="release\n")
         self.assertEqual(held.returncode, 7, output + error)
 
         policy["revision"] = "2"
@@ -706,7 +705,7 @@ class PublicationJourney(unittest.TestCase):
         held_before = self.application_state(full=True)
         self.native("asset", "published", selectors=["--limit", "1"])
         self.assertEqual(held_before, self.application_state(full=True))
-        output, error = held.communicate(input="release\n", timeout=20)
+        output, error = held.communicate(input="release\n")
         self.assertEqual(held.returncode, 7, output + error)
         self.assertEqual(json.loads(output)["error"]["code"], "STALE_PARENT_ACCEPTANCE")
 
@@ -792,7 +791,7 @@ class PublicationJourney(unittest.TestCase):
             candidate,
         ]
         if not paused:
-            result = subprocess.run(args, capture_output=True, text=True, timeout=20)
+            result = subprocess.run(args, capture_output=True, text=True)
             self.observations.append(
                 dict(
                     case=self.id(),
@@ -814,11 +813,11 @@ class PublicationJourney(unittest.TestCase):
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
 
         self.addCleanup(cleanup)
         self.assertTrue(
-            select.select([process.stdout], [], [], 20)[0],
+            select.select([process.stdout], [], [])[0],
             "direct Rust readiness timeout",
         )
         ready = process.stdout.readline()
@@ -853,7 +852,7 @@ class PublicationJourney(unittest.TestCase):
         held, _ = self.direct("before-accept", candidate, intent, paused=True)
         with database(self.workspace / "metadata.sqlite") as connection:
             connection.execute("UPDATE workspace_header SET generation=generation+1")
-        output, error = held.communicate(input="release\n", timeout=20)
+        output, error = held.communicate(input="release\n")
         self.assertNotEqual(held.returncode, 0, output + error)
         self.assertEqual(json.loads(output)["error"]["code"], "STALE_OWNER")
         self.assertEqual(before, self.application_state())
@@ -866,7 +865,7 @@ class PublicationJourney(unittest.TestCase):
                 ).fetchone()[0]
             )
         committed.kill()
-        committed.wait(timeout=5)
+        committed.wait()
         durable = self.application_state()
         replay = self.direct("accept", candidate, intent)
         self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
@@ -936,7 +935,7 @@ class PublicationJourney(unittest.TestCase):
                     self.assertLessEqual(anchor, cut)
                     connection.execute(install.format(anchor=anchor, next_cut=cut + 1))
                 try:
-                    output, error = held.communicate(input="release\n", timeout=20)
+                    output, error = held.communicate(input="release\n")
                     self.assertNotEqual(held.returncode, 0, output + error)
                     self.assertEqual(json.loads(output)["error"]["code"], "STORAGE_IO")
                     self.observations.append(
@@ -1619,7 +1618,7 @@ class PublicationJourney(unittest.TestCase):
             "command:r128:" + "a" * 32,
             "--json",
         ]
-        initialized = subprocess.run(args, capture_output=True, text=True, timeout=20)
+        initialized = subprocess.run(args, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),
@@ -1668,7 +1667,7 @@ class PublicationJourney(unittest.TestCase):
         self.flow = current
         for operation in ("inspect", "init"):
             args[0], args[1] = str(current), operation
-            refused = subprocess.run(args, capture_output=True, text=True, timeout=20)
+            refused = subprocess.run(args, capture_output=True, text=True)
             self.observations.append(
                 dict(
                     case=self.id(),

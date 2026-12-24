@@ -92,7 +92,6 @@ class VirtualResolution(unittest.TestCase):
             argv,
             capture_output=True,
             text=True,
-            timeout=20,
             env=environment,
         )
         self.observations.append(

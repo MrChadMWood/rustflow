@@ -117,7 +117,7 @@ def stage_task(scratch, root, wheel=None):
     ], text=True).strip())
     if wheel:
         subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", wheel],
-                       cwd="/", check=True, timeout=15)
+                       cwd="/", check=True)
     else:
         shutil.copytree(root / "python/flow_sdk", packages / "flow_sdk",
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -182,7 +182,7 @@ def launch(scratch, rendezvous, pid, role, cutoff, cleanup, *, refuse):
             observer.wait(timeout=max(0, cutoff + 4 - monotonic()))
         except subprocess.TimeoutExpired:
             observer.kill()
-            observer.wait(timeout=2)
+            observer.wait()
             raise
 
     cleanup.callback(reap)
@@ -234,7 +234,7 @@ def observe(unshare, scratch, python, cutoff, selection_file=None, wheel=None, e
             finally:
                 if wrapper.poll() is None:
                     wrapper.kill()  # unshare --kill-child kills namespace init
-                    wrapper.wait(timeout=2)
+                    wrapper.wait()
             try:
                 terminal.write(bytes([0 if code == 0 else 1]))
             except BrokenPipeError:

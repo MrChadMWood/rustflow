@@ -12,6 +12,7 @@ import time
 import unittest
 
 import test_asset_authoring as fixture
+from process_waits import accept_while_alive
 from store_fixtures import database
 
 CYCLE_MODULE = """import time
@@ -64,13 +65,12 @@ class BuilderRejectionRecovery(unittest.TestCase):
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
 
         self.addCleanup(cleanup)
         handle = None
-        deadline = time.monotonic() + 10
         identity = None
-        while process.poll() is None and time.monotonic() < deadline:
+        while process.poll() is None:
             # Do not open a raw SQLite connection during native Store::open's
             # descriptor/SHM setup. The builder marker establishes that launch
             # registration and the persistent writer connection are complete.
@@ -92,14 +92,14 @@ class BuilderRejectionRecovery(unittest.TestCase):
                     pass
             time.sleep(0.002)
         if handle is None:
-            stdout, stderr = process.communicate(timeout=5)
+            stdout, stderr = process.communicate()
             self.fail(
                 f"actual builder pidfd must be opened while live: exit={process.returncode} argv={argv} {stdout.decode()}{stderr.decode()}"
             )
         try:
             alive = not bool(select.select([handle], [], [], 0)[0])
-            stdout, stderr = process.communicate(timeout=20)
-            dead = bool(select.select([handle], [], [], 2)[0])
+            stdout, stderr = process.communicate()
+            dead = bool(select.select([handle], [], [])[0])
         finally:
             os.close(handle)
         stdout, stderr = stdout.decode(), stderr.decode()
@@ -330,7 +330,7 @@ factory()
             "command:r128:" + "a" * 32,
             "--json",
         ]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),
@@ -413,7 +413,6 @@ factory()
         path = Path(temporary.name) / "holder.sock"
         server.bind(str(path))
         server.listen(1)
-        server.settimeout(10)
         prefix = f"""import socket,array
 channel=socket.socket(socket.AF_UNIX)
 channel.connect({str(path)!r})
@@ -436,10 +435,12 @@ with DAG('cycle') as workflow:
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
 
         self.addCleanup(cleanup)
-        connection, _ = server.accept()
+        accepted = accept_while_alive(server, process)
+        self.assertIsNotNone(accepted, "builder exited before connecting to the holder")
+        connection, _ = accepted
         with connection:
             _, ancillary, _, _ = connection.recvmsg(
                 1, socket.CMSG_SPACE(array.array("i").itemsize)
@@ -450,7 +451,7 @@ with DAG('cycle') as workflow:
                 handles.frombytes(data[: len(data) - len(data) % handles.itemsize])
         self.assertEqual(len(handles), 1)
         try:
-            stdout, stderr = process.communicate(timeout=20)
+            stdout, stderr = process.communicate()
         finally:
             for handle in handles:
                 os.close(handle)

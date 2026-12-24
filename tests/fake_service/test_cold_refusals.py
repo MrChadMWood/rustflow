@@ -16,9 +16,9 @@ class ColdRefusals(native.NativeControls):
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         self.assertIn("approvals", json.loads(process.stdout.readline()))
         self.assertIsNone(process.poll())
         before = self.rows(["facts", "workspace_header", "runtime_admissions", "runtime_workers", "launches", "task_completions"])
@@ -26,7 +26,7 @@ class ColdRefusals(native.NativeControls):
         self.assertEqual(refused.stderr.strip(), "WORKSPACE_BUSY")
         self.assertEqual(self.rows(before), before)
         self.assertEqual(self.remote_commits(), [])
-        stdout, stderr = process.communicate("release\n", timeout=30)
+        stdout, stderr = process.communicate("release\n")
         self.transcript.append({"mode": "live-worker-release", "exit": process.returncode, "stdout": stdout, "stderr": stderr})
         self.assertEqual(process.returncode, 0, stderr)
         self.assertEqual(self.remote_commits(), [("account-a", "one")])

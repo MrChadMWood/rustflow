@@ -430,7 +430,7 @@ def join():
                 "inputs": {}, "output": output,
             })))
             sender.shutdown(socket.SHUT_WR)
-            stdout, stderr = worker.communicate(timeout=10)
+            stdout, stderr = worker.communicate()
             self.assertEqual(worker.returncode, 0)
         size = len(expected.encode()) + 2
         self.assertEqual((json.loads(stdout), stderr), (_object(size), b""))

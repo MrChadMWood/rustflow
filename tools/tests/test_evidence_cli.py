@@ -74,7 +74,7 @@ class EvidenceChecker(unittest.TestCase):
         if write:self.write()
         args=[str(self.binary),'evidence','check','--record',str(self.record_path),'--evidence-root',str(self.root),'--expectation',str(self.context_path)]
         if document:args.append('--document-fixture')
-        result=subprocess.run(args,capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent'})
+        result=subprocess.run(args,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'case':self.id(),'argv':args,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr,
             'input_sha256':sha(self.record_path.read_bytes()),'expectation_sha256':sha(self.context_path.read_bytes())})
         return result
@@ -97,7 +97,7 @@ class EvidenceChecker(unittest.TestCase):
         path=self.root/'coverage-index.json'; path.write_text(json.dumps(index))
         args=[str(self.binary),'evidence','coverage','--index',str(path),'--evidence-root',str(self.root)]
         if document:args.append('--document-fixture')
-        result=subprocess.run(args,capture_output=True,text=True,timeout=60,env={'PATH':'/nonexistent'})
+        result=subprocess.run(args,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'case':self.id(),'argv':args,'exit_code':result.returncode,'stdout':result.stdout,
             'stderr':result.stderr,'index_sha256':sha(path.read_bytes())})
         return result
@@ -128,7 +128,7 @@ class EvidenceChecker(unittest.TestCase):
         path=self.root/'claims.json'; path.write_text(json.dumps(claims))
         selected=self.root/'current-selection.json'; selected.write_text(json.dumps(selection))
         args=[str(self.binary),'evidence','claims','--claims',str(path),'--selection',str(selected),'--evidence-root',str(self.root)]
-        result=subprocess.run(args,capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent'})
+        result=subprocess.run(args,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'case':self.id(),'argv':args,'exit_code':result.returncode,'stdout':result.stdout,
             'stderr':result.stderr,'claims_sha256':sha(path.read_bytes()),'selection_sha256':sha(selected.read_bytes())})
         return result
@@ -508,7 +508,7 @@ class EvidenceChecker(unittest.TestCase):
         output=self.root/'retained'; output.mkdir(mode=0o700,exist_ok=True)
         result=subprocess.run([str(self.binary),'evidence','write','--record',str(self.record_path),
             '--evidence-root',str(self.root),'--expectation',str(self.context_path),'--out-dir',str(output),'--document-fixture'],
-            capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent'})
+            capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'case':self.id(),'argv':result.args,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result,output
 
@@ -525,7 +525,7 @@ class EvidenceChecker(unittest.TestCase):
         repeated,_=self.write_receipt(); self.assertEqual(repeated.returncode,0,repeated.stdout)
         self.assertEqual(json.loads(repeated.stdout)['receipt_path'],report['receipt_path'])
         check=subprocess.run([str(self.binary),'evidence','check','--record',str(receipt),'--evidence-root',str(output),
-            '--expectation',str(self.context_path),'--document-fixture'],capture_output=True,text=True,timeout=10)
+            '--expectation',str(self.context_path),'--document-fixture'],capture_output=True,text=True)
         self.assertEqual(check.returncode,0,check.stdout+check.stderr)
 
     def test_writer_quarantines_invalid_input_without_creating_a_valid_receipt(self):
@@ -543,7 +543,7 @@ class EvidenceChecker(unittest.TestCase):
         output=self.root/'oversized-output'; output.mkdir(mode=0o700)
         result=subprocess.run([str(self.binary),'evidence','write','--record',str(self.record_path),
             '--evidence-root',str(self.root),'--expectation',str(self.context_path),'--out-dir',str(output),'--document-fixture'],
-            capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent'})
+            capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'case':self.id(),'argv':result.args,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         report=json.loads(result.stdout)
         self.assertNotEqual(result.returncode,0,result.stdout)
@@ -664,7 +664,7 @@ class EvidenceChecker(unittest.TestCase):
         self.record_path.write_text(json.dumps(self.receipt))
         output=self.root/'shared-output'; output.mkdir(mode=0o700)
         result=subprocess.run([str(self.binary),'evidence','write','--record',str(self.record_path),'--evidence-root',str(self.root),
-            '--expectation',str(self.context_path),'--out-dir',str(output),'--document-fixture'],capture_output=True,text=True,timeout=10)
+            '--expectation',str(self.context_path),'--out-dir',str(output),'--document-fixture'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         record=json.loads((output/json.loads(result.stdout)['receipt_path']).read_text())
         self.assertEqual({entry['role'] for entry in record['raw_evidence']},set(self.manifests))

@@ -55,7 +55,7 @@ class FrontendCorpus(unittest.TestCase):
         profile['profile_id']=content_id('profile',profile);path=self.root/'profile.json';path.write_text(json.dumps(profile))
         self.source.write_bytes(payload)
         argv=[str(self.binary),operation,str(self.source),'--profile',str(path),'--candidate-profile','--json']
-        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=10)
+        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         row=dict(family=family,fixture=fixture['name'],source_sha256=hashlib.sha256(payload).hexdigest(),source_bytes=len(payload),profile_overrides=changes,argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr)
         self.observations.append(row);self.assertEqual(self.source.read_bytes(),payload)
         return result,json.loads(result.stdout),row

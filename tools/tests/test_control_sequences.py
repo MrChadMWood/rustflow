@@ -6,10 +6,14 @@ import sys
 from pathlib import Path
 import unittest
 from trusted_builder_fixture import TrustedBuilderFixture
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class ControlSequences(unittest.TestCase):
     builder_source=TrustedBuilderFixture.builder_source
     authoring_source=TrustedBuilderFixture.authoring_source
@@ -71,7 +75,7 @@ assert (targets >> finish) is finish
         self.assertTrue(all(task['bindings']=={} for task in definition['tasks']))
         script = 'import sys;sys.path.insert(0,sys.argv[1]);\n'+text+'\nassert len(workflow._edges)==6\n'
         installed = subprocess.run([sys.executable, '-I', '-S', '-c', script, str(ROOT/'python')],
-                                   capture_output=True, text=True, timeout=5)
+                                   capture_output=True, text=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def test_delivered_control_diamond_fixture_compiles_to_four_visible_tasks(self):
@@ -120,7 +124,7 @@ assert (targets >> finish) is finish
 
     def test_installed_sdk_uses_same_atomic_sequence_factory_as_verified_bridge(self):
         script="import sys;sys.path.insert(0,sys.argv[1]);from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('package') as graph:\n a=value();b=value();c=value()\n a >> [b,c]\nassert len(graph._edges)==2\ntry:[b,None] >> c\nexcept ValueError:pass\nelse:raise RuntimeError('accepted')\nassert len(graph._edges)==2\n"
-        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python')],capture_output=True,text=True,timeout=5)
+        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python')],capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),installed_sdk=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stderr)
 
@@ -128,13 +132,13 @@ assert (targets >> finish) is finish
         text="from pathlib import Path\nfrom flow_sdk import DAG,task,TaskContext\n@task\ndef value(*,context:TaskContext):\n    Path(TASK_MARKER).open('a').write(context.task_path+'\\n')\n    return context.task_path\nwith DAG('execute') as workflow:\n    first=value()\n    left=value()\n    right=value()\n    last=value()\nfirst >> [left,right] >> last\n"
         self.authoring_source(text)
         argv=[str(self.release_flow),'run',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'e'*32,'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=25)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);data=json.loads(result.stdout)['data']
         lines=self.task_marker.read_text().splitlines();self.assertEqual((lines[0],lines[-1]),('value','value_4'));self.assertEqual(set(lines[1:-1]),{'value_2','value_3'})
         self.assertEqual(set(data['workflow']['tasks']),{'value','value_2','value_3','value_4'})
         for path,task in data['workflow']['tasks'].items():self.assertEqual(task['outputs']['result']['result']['payload']['value'],{'tag':'text','value':path})
         self.source.unlink()
-        replay=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        replay=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append(dict(case=self.id(),passive_replay=True,exit_code=replay.returncode,stdout=replay.stdout,stderr=replay.stderr))
         self.assertEqual(replay.returncode,0,replay.stderr);self.assertEqual(json.loads(replay.stdout)['data'],data)

@@ -101,7 +101,7 @@ def run(root, pg, tls_port, ca, replay):
     provision = subprocess.run([*client, "-h", f"/proc/self/fd/{pg[0]}", "-p", "5432", "-U", "postgres",
                                 "-v", "ON_ERROR_STOP=on"],
                                pass_fds=(pg[0],), input="\n".join(setup) + "\n",
-                               env={"LC_ALL": "C"}, capture_output=True, text=True, timeout=8)
+                               env={"LC_ALL": "C"}, capture_output=True, text=True)
     if provision.returncode:
         raise ValueError("native reserve SQL setup failed (secret-bearing output withheld)")
 

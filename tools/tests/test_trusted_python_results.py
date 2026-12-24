@@ -10,8 +10,12 @@ import unittest
 import test_secret_worker as secret_fixture
 import test_asset_authoring as asset_fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Its oracle is not elapsed time: the shared SecretWorker setUp
+# binds the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class TrustedPythonResults(unittest.TestCase):
     setUpClass = classmethod(secret_fixture.SecretWorker.setUpClass.__func__)
     tearDownClass = classmethod(secret_fixture.SecretWorker.tearDownClass.__func__)
@@ -101,7 +105,7 @@ print(json.dumps(run(dict(source=source, workspace=workspace, profile=profile,
         result = subprocess.run([sys.executable, '-I', '-S', '-c', script,
                                  str(root / 'python'), str(self.source), str(self.workspace),
                                  str(self.profile), str(self.flow)],
-                                capture_output=True, text=True, env=self.environment, timeout=25)
+                                capture_output=True, text=True, env=self.environment)
         self.assertEqual(result.returncode, 0, result.stderr)
         envelope = json.loads(result.stdout)
         self.assertIsNone(envelope['error'])

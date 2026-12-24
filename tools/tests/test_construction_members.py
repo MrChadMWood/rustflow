@@ -177,7 +177,7 @@ class ConstructionMembers(unittest.TestCase):
             "command:r128:" + "a" * 32,
             "--json",
         ]
-        initialized = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        initialized = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
         )

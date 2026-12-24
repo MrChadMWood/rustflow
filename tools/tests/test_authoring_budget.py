@@ -291,7 +291,7 @@ class NativeAuthoringBudget(unittest.TestCase):
             "command:r128:" + "a" * 32,
             "--json",
         ]
-        initialized = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        initialized = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),

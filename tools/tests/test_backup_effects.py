@@ -42,18 +42,18 @@ class BackupEffects(unittest.TestCase):
         self.addCleanup(lambda: (self.root / "native-transcript.json").write_text(json.dumps(native.transcript + native.observations, indent=2)))
         environment = dict(os.environ, FLOW_BACKUP_INIT_WORKSPACE=str(native.workspace), FLOW_BACKUP_INIT_PROFILE=str(PROFILE))
         command = [str(backup_store_tests()), "--exact", "workspace::backup::tests::initialize_effect_fixture", "--ignored", "--nocapture"]
-        initialized = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=15)
+        initialized = subprocess.run(command, env=environment, capture_output=True, text=True)
         (self.root / "initialization.json").write_text(json.dumps(dict(command=command, exit=initialized.returncode, stdout=initialized.stdout, stderr=initialized.stderr)))
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
         native.source.write_text(native.builder_source())
-        description = subprocess.run([str(native.policy_driver), "describe-capture", str(native.workspace), str(PROFILE), "command:r128:" + "0" * 32, str(native.input)], capture_output=True, text=True, timeout=10)
+        description = subprocess.run([str(native.policy_driver), "describe-capture", str(native.workspace), str(PROFILE), "command:r128:" + "0" * 32, str(native.input)], capture_output=True, text=True)
         self.assertEqual(description.returncode, 0, description.stderr)
         import sys
         native.input.write_text(json.dumps(dict(interpreter=sys.executable, source_path=str(native.source), cwd=str(self.root), capture_policy_id=json.loads(description.stdout)["record_id"])))
 
     def command(self, *args):
         command = [str(self.native.flow), *map(str, args), "--profile", str(PROFILE), "--candidate-profile", "--json"]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, capture_output=True, text=True)
         self.native.transcript.append(dict(command=command, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
         self.assertEqual(result.returncode, 0, self.native.transcript[-1])
         return json.loads(result.stdout)["data"]

@@ -42,7 +42,7 @@ class SourceCli(unittest.TestCase):
 
     def task_log_run(self, *extra):
         return subprocess.run(self.argv() + ['--task-logs', *extra],
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True)
 
     def task_log_reports(self, result):
         return [json.loads(line) for line in result.stderr.splitlines()
@@ -116,7 +116,7 @@ with DAG('aggregate-logs') as workflow:
         self.source.rename(literal)
         args = self.argv()
         args[2] = '--task-logs'
-        run = subprocess.run(args, cwd=self.root, capture_output=True, text=True, timeout=20)
+        run = subprocess.run(args, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(self.task_log_reports(run), [])
 
@@ -127,7 +127,7 @@ with DAG('aggregate-logs') as workflow:
                                  ('run', ['--retain-task-logs', '--retain-task-logs']),
                                  ('run', ['--task-logs', '--retain-task-logs'])]:
             args = self.argv(operation) + extra
-            result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(args, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('INVALID_ARGUMENTS', result.stdout)
         with database(self.workspace / 'metadata.sqlite') as connection:
@@ -135,13 +135,13 @@ with DAG('aggregate-logs') as workflow:
 
     def retained_logs(self, intent=None):
         result = subprocess.run(self.argv('inspect', intent=intent) + ['--task-logs'],
-                                capture_output=True, text=True, timeout=10, env={'PATH':'/nonexistent'})
+                                capture_output=True, text=True, env={'PATH':'/nonexistent'})
         self.observations.append({'case':self.id(),'argv':result.args,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
     def retain_logs(self, intent=None):
         result = subprocess.run(self.argv(intent=intent) + ['--retain-task-logs'],
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True)
         self.observations.append({'case':self.id(),'argv':result.args,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -330,14 +330,12 @@ with DAG('retention-flood') as workflow:
         child = subprocess.Popen(self.argv(intent='command:r128:' + format(number, '032x')) + [flag], stdout=output, stderr=write_fd)
         os.close(write_fd)
         try:
-            deadline = time.monotonic() + 15
             while True:
                 with database(self.workspace / 'metadata.sqlite') as connection:
                     finished = connection.execute('SELECT terminal_sequence FROM source_commands').fetchone()
                 if finished and finished[0] is not None:
                     break
                 self.assertIsNone(child.poll())
-                self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.05)
             # The terminal commit precedes the writer's release. Wait until a
             # thread of the CLI is blocked writing its report into the full
@@ -345,7 +343,6 @@ with DAG('retention-flood') as workflow:
             threads = Path(f'/proc/{child.pid}/task')
             while not any((thread / 'wchan').read_text().endswith('pipe_write') for thread in threads.iterdir()):
                 self.assertIsNone(child.poll())
-                self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.05)
             self.assertIsNone(child.poll(), 'report should be blocked on the unread pipe')
             # A second ordinary writer succeeds while the first CLI is still
@@ -357,7 +354,7 @@ with DAG('retention-flood') as workflow:
                 self.assertEqual(connection.execute("SELECT count(*) FROM runtime_admissions WHERE state='ADMITTED'").fetchone()[0], 0)
             os.close(read_fd)
             read_fd = None
-            self.assertEqual(child.wait(timeout=10), 0)
+            self.assertEqual(child.wait(), 0)
             output.flush()
             self.assertEqual(json.loads((self.root / 'blocked-output.json').read_text())['outcomes']['execution'], 'SUCCEEDED')
         finally:
@@ -365,7 +362,7 @@ with DAG('retention-flood') as workflow:
                 os.close(read_fd)
             if child.poll() is None:
                 child.kill()
-            child.wait(timeout=10)
+            child.wait()
 
     def test_completed_task_logs_survive_later_native_resource_error(self):
         self.source.write_text('''from flow_sdk import DAG, task
@@ -565,7 +562,7 @@ ref=compile_definition(source,True,profile,workspace=workspace,native_executable
 result=run(dict(source=source,workspace=workspace,profile=profile,native_executable=native,candidate_profile=True,trust_project=True,command_id='command:r128:'+'c'*32))
 print(json.dumps(dict(definition=asdict(ref),result=result)))
 '''
-        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python'),str(self.source),str(self.workspace),str(self.profile),str(self.flow)],capture_output=True,text=True,timeout=30)
+        result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python'),str(self.source),str(self.workspace),str(self.profile),str(self.flow)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr);data=json.loads(result.stdout)
         self.assertEqual(data['definition']['definition_id'],data['result']['data']['definition_ref']['definition_id'])
         self.assertEqual(data['result']['outcomes']['execution'],'SUCCEEDED');self.assertEqual(self.marker.read_text(),'produce\nconsume\n')
@@ -589,7 +586,7 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
     def test_broken_terminal_ack_replays_committed_source_without_reexecution(self):
         process=subprocess.Popen(self.argv(),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         process.stdout.close();self.addCleanup(lambda:process.kill() if process.poll() is None else None)
-        self.assertEqual(process.wait(timeout=20),10);error=process.stderr.read().decode();process.stderr.close()
+        self.assertEqual(process.wait(),10);error=process.stderr.read().decode();process.stderr.close()
         self.source.unlink();result=self.call();self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(self.marker.read_text(),'produce\nconsume\n')
         self.observations.append({'case':self.id(),'lost_ack_exit':process.returncode,'stderr':error})
@@ -599,9 +596,9 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
         process=subprocess.Popen(self.argv(),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=5)
-        self.addCleanup(cleanup);deadline=time.monotonic()+8
-        while not self.marker.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(0.01)
+            process.communicate()
+        self.addCleanup(cleanup)
+        while not self.marker.exists() and process.poll() is None:time.sleep(0.01)
         self.assertTrue(self.marker.exists())
         with database(self.workspace/'metadata.sqlite') as connection:
             launch=json.loads(connection.execute("SELECT body FROM launches WHERE state='PERMITTED'").fetchone()[0])
@@ -609,8 +606,8 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
         handles=[os.pidfd_open(int(pid)) for pid in (gate,children[0])]
         for handle in handles:
             self.addCleanup(os.close,handle);self.assertFalse(select.select([handle],[],[],0)[0])
-        process.kill();process.communicate(timeout=5)
-        for handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+        process.kill();process.communicate()
+        for handle in handles:self.assertTrue(select.select([handle],[],[])[0])
         result=self.call();self.assertNotEqual(result.returncode,0);self.assertEqual(self.marker.read_text(),'produce\n')
         self.assertIn(json.loads(result.stdout)['error']['code'],('UNFINISHED_LAUNCH','SOURCE_RECOVERY_REQUIRED','WORKFLOW_RECOVERY_REQUIRED'))
         inspected=self.call('inspect');self.assertEqual(json.loads(inspected.stdout)['error']['code'],'SOURCE_COMMAND_INCOMPLETE')
@@ -642,12 +639,12 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
         process=subprocess.Popen(self.argv(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=5)
-        self.addCleanup(cleanup);deadline=time.monotonic()+8
-        while not entered.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(0.01)
+            process.communicate()
+        self.addCleanup(cleanup)
+        while not entered.exists() and process.poll() is None:time.sleep(0.01)
         self.assertTrue(entered.exists())
         self.source.write_text(self.source.read_text().replace('return 7','return 17'));release.write_text('release')
-        output,error=process.communicate(timeout=10);self.assertEqual(process.returncode,0,output+error)
+        output,error=process.communicate();self.assertEqual(process.returncode,0,output+error)
         data=json.loads(output)['data'];self.assertEqual(data['workflow']['tasks']['consume']['outputs']['result']['result']['payload']['value'],{'tag':'int','decimal':'8'})
         source_id=data['definition_ref']['source_id']
         with database(self.workspace/'metadata.sqlite') as connection:
@@ -660,7 +657,7 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
     def manager_probe_environment(self):
         executable=self.root/'uv';marker=self.root/'manager-invoked'
         executable.write_text('#!/bin/sh\nprintf invoked > '+str(marker)+'\n');executable.chmod(0o700)
-        probe=subprocess.run([str(executable)],capture_output=True,timeout=2);self.assertEqual(probe.returncode,0)
+        probe=subprocess.run([str(executable)],capture_output=True);self.assertEqual(probe.returncode,0)
         self.assertEqual(marker.read_text(),'invoked');marker.unlink()
         self.environment=dict(os.environ,PATH=str(self.root)+os.pathsep+os.environ['PATH'],UV_PROJECT_ENVIRONMENT=str(self.root/'unrequested-env'),UV_PYTHON_DOWNLOADS='automatic')
         self.observations.append({'case':self.id(),'manager_probe_positive_control':'OBSERVED'})

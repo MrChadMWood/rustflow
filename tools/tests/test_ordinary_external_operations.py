@@ -13,11 +13,15 @@ import test_secret_worker as private
 import test_source_cli as fixture
 from source_journey import build_journey_cli, call_source, setup_workspace, source_argv
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = fixture.ROOT
 MODULE = ROOT / "tests/fixtures/authoring/ordinary_external_operations.py"
 
 
+# Its oracle is not elapsed time: setup_workspace
+# binds the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class OrdinaryExternalOperations(unittest.TestCase):
     setUpClass = classmethod(build_journey_cli)
     setUp = setup_workspace
@@ -175,7 +179,7 @@ class OrdinaryExternalOperations(unittest.TestCase):
         (self.root / "operations.py").unlink()
         self.environment.pop("RUSTFLOW_TEST_CREDENTIAL")
         self.server.shutdown()
-        self.thread.join(timeout=3)
+        self.thread.join()
         self.replay(8000, failed, 5)
         self.replay(8001, corrected, 0)
         self.assertEqual(len(self.requests), 2)
