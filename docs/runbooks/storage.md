@@ -28,10 +28,10 @@ a local filesystem that provides:
 
 | Filesystem | Status |
 |---|---|
-| btrfs | verified: native store tests and the partition, mapping and observation installed journeys (x86-64) |
-| tmpfs | verified as above (x86-64), and one mapping journey on ARM64 under emulation; content lasts only as long as the mount |
-| ext4 | verified: the partition and mapping installed journeys in a container on a loop-mounted ext4 volume |
-| overlayfs (container root) | verified: the partition and mapping installed journeys in a container whose overlayfs root holds the store |
+| btrfs | verified on x86-64: native store tests and the mapping, mixed-partition, dynamic-membership and S3-observation installed journeys |
+| tmpfs | verified on x86-64: native store tests and the same four installed journeys, with scratch on a container tmpfs; verified on ARM64: the mapping journey under QEMU user-mode emulation. Content lasts only as long as the mount |
+| overlayfs (container root) | verified on x86-64: the same four installed journeys in a container whose overlayfs root holds the store |
+| ext4 | admitted, not yet verified |
 | xfs, f2fs, zfs and other local filesystems | admitted, not verified |
 | NFS, SMB/CIFS, FUSE (sshfs, s3fs, gcsfuse, mountpoint-s3, fuse2fs), 9p, Ceph, AFS, Coda, NCP, Lustre, GPFS | refused: `UNSUPPORTED_FILESYSTEM` (CAS: `UNSUPPORTED_ARTIFACT_FILESYSTEM`) |
 | vfat, exFAT, NTFS | refused: no per-file owner, mode or link semantics |

@@ -115,6 +115,12 @@ ARM64 wheel has not yet run on ARM64 hardware, and the test suite's installed
 journeys run on x86-64 only. musl-based distributions, such as Alpine, are not
 supported.
 
+The store needs a local Linux filesystem, not a particular one. The
+[storage runbook](../runbooks/storage.md#storage-capabilities) lists the
+capabilities it needs, the filesystems verified so far (btrfs, tmpfs and
+container overlayfs on x86-64; tmpfs on ARM64 under emulation) and the
+network, FUSE and FAT-family filesystems it refuses.
+
 ## Coming: a prebuilt wheel
 
 A prebuilt wheel will be published as a download on the project's releases
