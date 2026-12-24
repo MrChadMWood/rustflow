@@ -466,13 +466,19 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
         raise ValueError("Cargo output is not the dedicated flow-local binary")
     unstripped = checked_binary(expected, arch)
     debug = expected.with_name(SEMANTIC_YIELD_DEBUG if semantic_yield else NATIVE_DEBUG)
+    symbols = expected.with_name("flow-local.symbols")
     stripped = expected.with_name("flow-local.packaged")
-    for path in (debug, stripped):
+    for path in (debug, symbols, stripped):
         path.unlink(missing_ok=True)
     # Split rather than drop the symbols. The link keeps them (the profile's
     # strip = "none"), because zig's linker treats strip-debug as strip-all.
-    subprocess.run([objcopy, "--only-keep-debug", str(expected), str(debug)], cwd=source, env=env, check=True)
-    subprocess.run([objcopy, "--strip-all", f"--add-gnu-debuglink={debug}", str(expected), str(stripped)],
+    # DWARF is dropped first: zig's cached C runtime objects and the C and
+    # assembly dependencies record absolute build-host directories there, so
+    # it is neither reproducible nor private. The debug file keeps the symbol
+    # table, which is what the GDB oracles and offline symbolization need.
+    subprocess.run([objcopy, "--strip-debug", str(expected), str(symbols)], cwd=source, env=env, check=True)
+    subprocess.run([objcopy, "--only-keep-debug", str(symbols), str(debug)], cwd=source, env=env, check=True)
+    subprocess.run([objcopy, "--strip-all", f"--add-gnu-debuglink={debug}", str(symbols), str(stripped)],
                    cwd=source, env=env, check=True)
     return NativeBuild(checked_binary(stripped, arch), debug.read_bytes(), digest(unstripped),
                        {Path(msg["manifest_path"]) for msg in artifacts})
@@ -521,7 +527,7 @@ def native_debug(binary: bytes, debug: bytes, name: str = NATIVE_DEBUG) -> dict:
     The packaged engine must carry no symbol table or DWARF, a GNU build ID,
     and a ``.gnu_debuglink`` naming ``name`` with the debug file's CRC-32. The
     debug file must be an ELF for the same machine with the same build ID and
-    a symbol table. GDB checks the same build ID (or CRC) when it loads the
+    a symbol table, and no DWARF (which would record build-host paths). GDB checks the same build ID (or CRC) when it loads the
     debug file for the shipped bytes, so a debugger attached to the installed
     engine sees exactly these symbols. Returns the binding for provenance.
     """
@@ -546,6 +552,9 @@ def native_debug(binary: bytes, debug: bytes, name: str = NATIVE_DEBUG) -> dict:
     if (kind != 1 or end < 0 or len(link) != (end + 4 & ~3) + 4 or link[:end] != name.encode()
             or struct.unpack_from("<I", link, len(link) - 4)[0] != crc):
         fail(f"the engine's .gnu_debuglink does not name {name} with its CRC-32")
+    if dwarf := sorted(label for label, (kind, data) in symbols.items()
+                       if label.startswith((".debug", ".zdebug")) and data):
+        fail(f"the debug file keeps DWARF with build-host paths: {dwarf}")
     kind, table = symbols.get(".symtab", (0, b""))
     if kind != 2 or len(table) < 2 * 24:  # SHT_SYMTAB with entries
         fail("the debug file has no symbol table")

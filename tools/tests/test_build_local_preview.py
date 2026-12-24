@@ -37,7 +37,11 @@ def fixture_debug(binary, debug, name=preview.NATIVE_DEBUG):
 
 
 def objcopy(args, **kwargs):
-    """Stand in for the two ``llvm-objcopy`` splits: the debug file, then the stripped engine."""
+    """Stand in for the ``llvm-objcopy`` steps: drop DWARF, split the debug file, strip the engine."""
+    if args[:2] == ["fixture-objcopy", "--strip-debug"]:
+        shutil.copyfile(args[2], args[3])
+        shutil.copymode(args[2], args[3])
+        return subprocess.CompletedProcess(args, 0)
     if args[:2] == ["fixture-objcopy", "--only-keep-debug"]:
         Path(args[3]).write_bytes(b"symbols of " + Path(args[2]).read_bytes())
         return subprocess.CompletedProcess(args, 0)
@@ -532,6 +536,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertRegex(source["native_debug"]["build_id"], "^[0-9a-f]{40}$")
             self.assertRegex(source["native_unstripped_sha256"], "^[0-9a-f]{64}$")
             self.assertEqual(source["profile"], "dist")
+            self.assertNotIn(b"rustflow-local-build-", debug)  # no build-host paths
             for shipped, symbols, reason in ((native, debug + b"\0", "CRC-32"), (native, native, "CRC-32"),
                                              (debug, debug, "not fully stripped")):
                 with self.assertRaisesRegex(ValueError, reason):
