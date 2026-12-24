@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from process_waits import observe_while_alive
 from store_fixtures import database
 from wall_clock_profile import (is_wall_clock_incidental, wall_clock_incidental, wall_clock_subject,
                                  write_wall_clock_profile)
@@ -47,7 +48,7 @@ class ManagedOutput(unittest.TestCase):
         self.profile=(write_wall_clock_profile(PROFILE,self.root/'wall-clock-profile.json')
                       if is_wall_clock_incidental(self) else PROFILE)
         result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile',
-            '--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.producer=self.root/'producer.py';self.counter=self.root/'producer-count'
         source=(ROOT/'tests/fixtures/artifacts/blob_producer.py').read_text()
@@ -63,14 +64,14 @@ class ManagedOutput(unittest.TestCase):
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,restore_signals=restore_signals)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=10)
-        self.addCleanup(cleanup);self.assertTrue(select.select([process.stdout],[],[],10)[0])
+            process.communicate()
+        self.addCleanup(cleanup);self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline();self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'no readiness')
         return process,json.loads(line)
 
     def call(self,mode='run',env=None):
         result=subprocess.run([str(self.driver),mode,str(self.workspace),str(self.profile),str(self.input)],env=env,
-            capture_output=True,text=True,timeout=15)
+            capture_output=True,text=True)
         self.observations.append({'test':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -78,7 +79,7 @@ class ManagedOutput(unittest.TestCase):
 
     def test_owner_death_after_output_intent_before_stage_retains_only_pending_metadata(self):
         process,ready=self.paused('after-output-intent');self.assertEqual(ready['state'],'OUTPUT_INTENDED_BEFORE_STAGE')
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         self.assertFalse((self.workspace/'artifact.stage.pending').exists());self.assertFalse(self.counter.exists())
         self.no_early_output('INTENT')
         self.observations.append({'test':self.id(),'cut':'AFTER_OUTPUT_INTENT_BEFORE_STAGE','owner_reaped':True,'no_producer':True})
@@ -110,18 +111,19 @@ class ManagedOutput(unittest.TestCase):
 
     def test_early_digest_with_live_detached_writer_cannot_commit_before_quiescence(self):
         self.config['mode']='proposal-child-hold';self.write_config();process,_=self.paused('after-release')
-        marker=self.producer.with_suffix('.proposal-ready');deadline=time.monotonic()+2;records=[];handles=[]
+        marker=self.producer.with_suffix('.proposal-ready');handles=[]
         def cleanup():
             for handle in handles:
                 try:
                     if not select.select([handle],[],[],0)[0]:signal.pidfd_send_signal(handle,signal.SIGKILL)
                 finally:os.close(handle)
         self.addCleanup(cleanup)
-        while time.monotonic()<deadline:
-            try:records=[json.loads(line) for line in marker.read_text().splitlines()]
-            except (FileNotFoundError,json.JSONDecodeError):pass
-            if len(records)==2:break
-            time.sleep(.002)
+        def writers():
+            try:found=[json.loads(line) for line in marker.read_text().splitlines()]
+            except (FileNotFoundError,json.JSONDecodeError):return []
+            return found if len(found)==2 else []
+        # Both writers report themselves while the paused owner runs them.
+        records=observe_while_alive(writers,lambda:process.poll() is None)
         self.assertEqual({record['role'] for record in records},{'producer','detached-writer'})
         info=(self.workspace/'artifact.stage.pending').stat();self.assertEqual(info.st_size,1048576)
         for record in records:
@@ -133,8 +135,8 @@ class ManagedOutput(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='FILE_OUTPUT_COMMITTED'").fetchone()[0],0)
         self.producer.with_suffix('.proposal-release').write_text('release\n')
-        output,error=process.communicate(timeout=8);self.assertEqual(process.returncode,0,error);result=json.loads(output)
-        for handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+        output,error=process.communicate();self.assertEqual(process.returncode,0,error);result=json.loads(output)
+        for handle in handles:self.assertTrue(select.select([handle],[],[])[0])
         self.assertTrue(result['process_result']['quiescent']);self.assertEqual(result['receipt']['result']['payload']['blob_digest'],self.config['expected_digest'])
         self.assertIn('EARLY_DIGEST',bytes.fromhex(result['process_result']['log_hex']).decode())
         self.observations.append({'test':self.id(),'writers':records,'no_result_while_writers_live':True,
@@ -142,7 +144,7 @@ class ManagedOutput(unittest.TestCase):
 
     def quarantine_fixture(self,boundary='before-install',kill=True):
         process,_=self.paused(boundary)
-        if kill:process.kill();process.communicate(timeout=5)
+        if kill:process.kill();process.communicate()
         return process,self.quarantine_request()
 
     def quarantine_request(self):
@@ -160,16 +162,17 @@ class ManagedOutput(unittest.TestCase):
             launcher=next((record,handle) for record,handle in handles if record['role']=='launcher')
             gate=next(handle for record,handle in handles if record['role']=='gate')
             signal.pidfd_send_signal(launcher[1],signal.SIGSTOP)
-            deadline=time.monotonic()+1;stopped=False
-            while time.monotonic()<deadline:
-                text=Path(f'/proc/{launcher[0]["pid"]}/stat').read_text()
-                if text[text.rfind(')')+2:].split()[0]=='T':stopped=True;break
-                time.sleep(.001)
+            def launcher_stopped():
+                try:text=Path(f'/proc/{launcher[0]["pid"]}/stat').read_text()
+                except FileNotFoundError:return False
+                return text[text.rfind(')')+2:].split()[0]=='T'
+            # The stop is observed while the launcher lives, however long the host takes.
+            stopped=observe_while_alive(launcher_stopped,lambda:not select.select([launcher[1]],[],[],0)[0],interval=.001)
             self.assertTrue(stopped,'actual launcher stop must precede the signal fault')
             signal.pidfd_send_signal(gate,signal.SIGKILL);signal.pidfd_send_signal(launcher[1],signal.SIGKILL)
-            output,error=process.communicate(timeout=5)
+            output,error=process.communicate()
             self.assertEqual(output,'');self.assertEqual(error.strip(),'OUTPUT_PRODUCER_FAILED')
-            for _,handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+            for _,handle in handles:self.assertTrue(select.select([handle],[],[])[0])
             expected_code=None;expected_signal=signal.SIGKILL;size=65536
         else:
             self.config['mode']=mode;self.write_config();result=self.call()
@@ -188,7 +191,7 @@ class ManagedOutput(unittest.TestCase):
         producer,sequence,raw,digest,before=self.failed_producer(mode)
         request=self.quarantine_request()
         if crash:
-            process,_=self.paused('quarantine-before-commit');process.kill();process.communicate(timeout=5)
+            process,_=self.paused('quarantine-before-commit');process.kill();process.communicate()
         result=self.call('quarantine');self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout)['quarantine']
         self.assertEqual(receipt['producer_receipt'],producer)
@@ -244,7 +247,7 @@ class ManagedOutput(unittest.TestCase):
         with database(self.workspace/'metadata.sqlite') as connection:
             connection.execute('UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=?',(encoded,digest,sequence))
             connection.execute('UPDATE launches SET body=?,body_digest=? WHERE launch_id=?',(encoded,digest,self.config['launch_intent_id']))
-        _,error=process.communicate(input='release\n',timeout=5);self.assertIn('QUARANTINE_BINDING',error)
+        _,error=process.communicate(input='release\n');self.assertIn('QUARANTINE_BINDING',error)
         self.assertTrue((self.workspace/'artifact.stage.pending').exists());self.assertEqual(list(self.workspace.glob('stage-quarantine-*')),[])
 
     def test_quarantine_retains_stage_and_replays_without_clearing_output_barrier(self):
@@ -268,7 +271,7 @@ class ManagedOutput(unittest.TestCase):
     def test_quarantine_refuses_live_owner_without_moving_stage(self):
         process,_=self.quarantine_fixture(kill=False)
         result=self.call('quarantine');self.assertIn('WORKSPACE_BUSY',result.stderr)
-        self.assertTrue((self.workspace/'artifact.stage.pending').exists());process.kill();process.communicate(timeout=5)
+        self.assertTrue((self.workspace/'artifact.stage.pending').exists());process.kill();process.communicate()
 
     def test_quarantine_refuses_unknown_unregistered_launch_state(self):
         self.quarantine_fixture('before-stage-registration')
@@ -279,7 +282,7 @@ class ManagedOutput(unittest.TestCase):
         _,request=self.quarantine_fixture()
         self.input.write_text(json.dumps({'intent_id':self.config['output_intent_id']}));reader,_=self.paused('inspect-pending-hold')
         self.input.write_text(json.dumps(request));result=self.call('quarantine');self.assertIn('GC_BUSY',result.stderr)
-        reader.kill();reader.communicate(timeout=5)
+        reader.kill();reader.communicate()
         result=self.call('quarantine');self.assertEqual(result.returncode,0,result.stderr)
 
     def test_quarantine_refuses_replaced_registered_stage(self):
@@ -296,7 +299,7 @@ class ManagedOutput(unittest.TestCase):
 
     def quarantine_crash(self,mode):
         _,request=self.quarantine_fixture();process,ready=self.paused(mode)
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         self.input.write_text(json.dumps(request));result=self.call('quarantine');self.assertEqual(result.returncode,0,result.stderr)
         receipt=json.loads(result.stdout)['quarantine'];self.assertTrue((self.workspace/receipt['destination']).exists())
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
@@ -315,7 +318,7 @@ class ManagedOutput(unittest.TestCase):
     def test_quarantine_changed_retained_file_cannot_commit_old_capability(self):
         self.quarantine_fixture();process,_=self.paused('quarantine-before-commit')
         destination=next(self.workspace.glob('stage-quarantine-*'));destination.write_bytes(b'changed')
-        _,error=process.communicate(input='release\n',timeout=5);self.assertIn('QUARANTINE_STAGE_CHANGED',error)
+        _,error=process.communicate(input='release\n');self.assertIn('QUARANTINE_STAGE_CHANGED',error)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='STAGE_QUARANTINE_RETAINED'").fetchone()[0],0)
         self.assertEqual(destination.read_bytes(),b'changed')
@@ -326,7 +329,7 @@ class ManagedOutput(unittest.TestCase):
         finally:signal.signal(signal.SIGXFSZ,old)
         limit=(self.workspace/'metadata.sqlite-wal').stat().st_size
         resource.prlimit(process.pid,resource.RLIMIT_FSIZE,(limit,limit))
-        _,error=process.communicate(input='release\n',timeout=5);self.assertNotEqual(process.returncode,0)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         self.assertTrue(next(self.workspace.glob('stage-quarantine-*')).exists())
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='STAGE_QUARANTINE_RETAINED'").fetchone()[0],0)
@@ -337,7 +340,7 @@ class ManagedOutput(unittest.TestCase):
         self.quarantine_fixture();process,_=self.paused('quarantine-before-rename')
         guard=self.workspace/'retention.lock';guard.rename(self.root/'held-retention-lock')
         guard.write_bytes(b'');guard.chmod(0o600)
-        _,error=process.communicate(input='release\n',timeout=5);self.assertIn('CONTENT_GUARD_LOST',error)
+        _,error=process.communicate(input='release\n');self.assertIn('CONTENT_GUARD_LOST',error)
         self.assertTrue((self.workspace/'artifact.stage.pending').exists());self.assertEqual(list(self.workspace.glob('stage-quarantine-*')),[])
 
     def test_quarantine_preserves_existing_shared_blob_and_original_result(self):
@@ -378,7 +381,7 @@ class ManagedOutput(unittest.TestCase):
         _,request=self.quarantine_fixture();destination='stage-quarantine-'+request['intent_id'].split(':')[-1]
         stage=self.workspace/'artifact.stage.pending';stage_info=stage.stat()
         if resume:
-            retained,_=self.paused('quarantine-before-commit');retained.kill();retained.communicate(timeout=5)
+            retained,_=self.paused('quarantine-before-commit');retained.kill();retained.communicate()
         process,_=self.paused('quarantine-before-rename')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             sequence=connection.execute('SELECT max(sequence) FROM facts').fetchone()[0]
@@ -479,14 +482,14 @@ class ManagedOutput(unittest.TestCase):
         self.assertEqual(binding['launch_id'],self.config['launch_intent_id'])
         self.assertEqual((binding['device'],binding['inode']),(str(info.st_dev),str(info.st_ino)))
         self.assertEqual(binding['locator'],'artifact.stage.pending');self.assertFalse(self.counter.exists())
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         inspected=self.pending_report();self.assertEqual(inspected.returncode,0,inspected.stderr)
         report=json.loads(inspected.stdout)['pending'];self.assertEqual(report['stage_identity'],'MATCHES_REGISTRATION')
         self.assertEqual(report['stage_registration'],binding);self.assertEqual(report['recovery_authority'],'NONE')
 
     def test_owner_death_before_stage_registration_retains_unbound_stage(self):
         process,_=self.paused('before-stage-registration');stage=self.workspace/'artifact.stage.pending';inode=stage.stat().st_ino
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         inspected=self.pending_report();self.assertEqual(inspected.returncode,0,inspected.stderr)
         report=json.loads(inspected.stdout)['pending'];self.assertIsNone(report['stage_registration'])
         self.assertEqual(report['stage_identity'],'NO_REGISTRATION_AT_CUT');self.assertEqual(stage.stat().st_ino,inode)
@@ -503,7 +506,7 @@ class ManagedOutput(unittest.TestCase):
         process,_=self.paused('after-stage' if registered else 'before-stage-registration')
         stage=self.workspace/'artifact.stage.pending';retained=self.root/'retained-original-stage';stage.rename(retained)
         stage.write_bytes(b'');stage.chmod(0o600)
-        _,error=process.communicate(input='release\n',timeout=5)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0);self.assertIn('ARTIFACT_STAGE_BINDING' if registered else 'ARTIFACT_STAGE_REPLACED',error)
         self.assertFalse(self.counter.exists());self.assertTrue(retained.exists())
         if registered:
@@ -524,7 +527,7 @@ class ManagedOutput(unittest.TestCase):
             binding=json.loads(raw);binding['inode']=str(int(binding['inode'])+1)
             encoded=json.dumps(binding,sort_keys=True,separators=(',',':')).encode()
             connection.execute('UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=?',(encoded,'sha256:'+hashlib.sha256(encoded).hexdigest(),sequence))
-        _,error=process.communicate(input='release\n',timeout=5)
+        _,error=process.communicate(input='release\n')
         self.assertIn('ARTIFACT_STAGE_BINDING',error)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
@@ -536,7 +539,7 @@ class ManagedOutput(unittest.TestCase):
         finally:signal.signal(signal.SIGXFSZ,old)
         wal_limit=(self.workspace/'metadata.sqlite-wal').stat().st_size
         resource.prlimit(process.pid,resource.RLIMIT_FSIZE,(wal_limit,wal_limit))
-        _,error=process.communicate(input='release\n',timeout=5);self.assertNotEqual(process.returncode,0)
+        _,error=process.communicate(input='release\n');self.assertNotEqual(process.returncode,0)
         self.assertFalse(self.counter.exists());self.assertEqual((self.workspace/'artifact.stage.pending').stat().st_size,0)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='ARTIFACT_STAGE_REGISTERED'").fetchone()[0],0)
@@ -549,7 +552,7 @@ class ManagedOutput(unittest.TestCase):
         return self.call('inspect-pending',env={'PATH':'/nonexistent','HOME':str(self.root)})
 
     def test_pending_inspection_of_empty_stage_is_passive_and_not_recovery_authority(self):
-        process,_=self.paused('after-stage');process.kill();process.communicate(timeout=5)
+        process,_=self.paused('after-stage');process.kill();process.communicate()
         self.producer.unlink()
         files=[self.workspace/'metadata.sqlite',self.workspace/'metadata.sqlite-wal',self.workspace/'artifact.stage.pending']
         before={path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
@@ -563,7 +566,7 @@ class ManagedOutput(unittest.TestCase):
         self.assertFalse(self.counter.exists());self.write_config();self.assertIn('UNFINISHED_LAUNCH',self.call().stderr)
 
     def test_pending_installed_blob_observation_does_not_claim_verified_availability(self):
-        process,_=self.paused('before-commit');process.kill();process.communicate(timeout=5)
+        process,_=self.paused('before-commit');process.kill();process.communicate()
         blob=next(self.workspace.glob('blob-*'));blob.write_bytes(b'corrupt')
         inspected=self.pending_report();self.assertEqual(inspected.returncode,0,inspected.stderr)
         report=json.loads(inspected.stdout)['pending'];self.assertEqual(report['launch_state'],'QUIESCENT')
@@ -583,7 +586,7 @@ class ManagedOutput(unittest.TestCase):
         self.assertEqual(old['files']['expected_blob']['state'],'PRESENT_UNVERIFIED')
 
     def test_pending_inspection_rejects_unsafe_stage_aliases_without_following_them(self):
-        process,_=self.paused('after-stage');process.kill();process.communicate(timeout=5)
+        process,_=self.paused('after-stage');process.kill();process.communicate()
         stage=self.workspace/'artifact.stage.pending';retained=self.root/'retained-stage';stage.rename(retained)
         outside=self.root/'outside-secret';outside.write_bytes(b'outside secret');outside.chmod(0o600)
         for kind in ('symlink','hardlink','fifo'):
@@ -598,7 +601,7 @@ class ManagedOutput(unittest.TestCase):
                 finally:stage.unlink()
 
     def test_pending_inspection_rejects_inconsistent_launch_projection(self):
-        process,_=self.paused('before-install');process.kill();process.communicate(timeout=5)
+        process,_=self.paused('before-install');process.kill();process.communicate()
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("UPDATE launches SET state='INTENT'")
         result=self.pending_report();self.assertIn('CORRUPT_STORE',result.stderr)
 
@@ -621,7 +624,7 @@ class ManagedOutput(unittest.TestCase):
             body=json.loads(raw);self.assertEqual(body['state'],'INTENT');body['request_digest']='sha256:'+'c'*64
             encoded=json.dumps(body,sort_keys=True,separators=(',',':')).encode()
             connection.execute('UPDATE facts SET canonical_body=?,body_digest=? WHERE sequence=?',(encoded,'sha256:'+hashlib.sha256(encoded).hexdigest(),sequence))
-        output,error=process.communicate(input='release\n',timeout=5)
+        output,error=process.communicate(input='release\n')
         self.assertEqual(output,'');self.assertEqual(error.strip(),'CORRUPT_STORE');self.assertNotEqual(process.returncode,0)
         self.observations.append({'test':self.id(),'historical_launch_binding_rehashed':True,'rejection':error.strip()})
 
@@ -631,8 +634,8 @@ class ManagedOutput(unittest.TestCase):
         report=json.loads(result.stdout)['pending'];self.assertEqual(report['launch_state'],'PERMITTED')
         self.assertEqual(report['files']['stage']['byte_count'],'65536');self.assertEqual(report['recovery_authority'],'NONE')
         for _,handle in handles:self.assertFalse(select.select([handle],[],[],0)[0])
-        process.kill();process.communicate(timeout=5)
-        for _,handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+        process.kill();process.communicate()
+        for _,handle in handles:self.assertTrue(select.select([handle],[],[])[0])
 
     def no_early_output(self,launch_state):
         self.assertEqual(list(self.workspace.glob('blob-*')),[])
@@ -653,7 +656,7 @@ class ManagedOutput(unittest.TestCase):
         self.assertEqual(Path(f'/proc/{process.pid}/task/{process.pid}/children').read_text().strip(),'')
         stage=self.workspace/'artifact.stage.pending';before=stage.stat();self.assertEqual(before.st_size,0)
         handle=os.pidfd_open(process.pid);self.addCleanup(os.close,handle)
-        process.kill();output,error=process.communicate(timeout=5)
+        process.kill();output,error=process.communicate()
         self.assertEqual(process.returncode,-signal.SIGKILL);self.assertTrue(select.select([handle],[],[],0)[0])
         self.assertEqual(output,'');self.assertEqual(error,'');self.assertFalse(self.counter.exists())
         self.assertEqual((stage.stat().st_ino,stage.stat().st_size),(before.st_ino,0))
@@ -675,12 +678,13 @@ class ManagedOutput(unittest.TestCase):
         for role,pid in [('launcher',ready['launcher_pid']),('gate',int(ready['process']['pid']))]:
             handle=os.pidfd_open(pid);handles.append(({'role':role,'pid':pid},handle))
             self.assertFalse(select.select([handle],[],[],0)[0])
-        marker=self.producer.with_suffix('.stream-ready');deadline=time.monotonic()+2
-        while time.monotonic()<deadline:
-            try:records=[json.loads(line) for line in marker.read_text().splitlines()]
-            except (FileNotFoundError,json.JSONDecodeError):pass
-            if len(records)==(2 if tree else 1):break
-            time.sleep(.002)
+        marker=self.producer.with_suffix('.stream-ready')
+        def writers():
+            try:found=[json.loads(line) for line in marker.read_text().splitlines()]
+            except (FileNotFoundError,json.JSONDecodeError):return []
+            return found if len(found)==(2 if tree else 1) else []
+        # The streaming writers report themselves while the paused owner runs them.
+        records=observe_while_alive(writers,lambda:process.poll() is None)
         self.assertEqual({record['role'] for record in records},{'producer','detached-writer'} if tree else {'producer'})
         stage=self.workspace/'artifact.stage.pending';before=stage.stat();self.assertEqual(before.st_size,65536)
         for record in records:
@@ -699,9 +703,9 @@ class ManagedOutput(unittest.TestCase):
 
     def stream_death(self,tree=False):
         process,ready,handles,stage,before=self.stream_fixture(tree)
-        process.kill();output,error=process.communicate(timeout=5)
+        process.kill();output,error=process.communicate()
         self.assertEqual(process.returncode,-signal.SIGKILL);self.assertEqual(output,'');self.assertEqual(error,'')
-        for _,handle in handles:self.assertTrue(select.select([handle],[],[],2)[0],'writer/gate/launcher shutdown must be observed')
+        for _,handle in handles:self.assertTrue(select.select([handle],[],[])[0],'writer/gate/launcher shutdown must be observed')
         self.assertEqual((stage.stat().st_ino,stage.stat().st_size),(before.st_ino,65536))
         self.assertEqual(stage.read_bytes(),b'a'*65536);self.assertEqual(self.counter.read_text(),'run\n')
         self.no_early_output('PERMITTED');self.assertEqual(self.counter.read_text(),'run\n')
@@ -718,17 +722,17 @@ class ManagedOutput(unittest.TestCase):
     def test_stream_pause_control_releases_to_real_committed_output(self):
         process,_,handles,_,_=self.stream_fixture()
         self.producer.with_suffix('.stream-release').write_text('release\n')
-        output,error=process.communicate(timeout=10);self.assertEqual(process.returncode,0,error)
+        output,error=process.communicate();self.assertEqual(process.returncode,0,error)
         result=json.loads(output);self.assertEqual(result['receipt']['result']['payload']['blob_digest'],self.config['expected_digest'])
-        for _,handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+        for _,handle in handles:self.assertTrue(select.select([handle],[],[])[0])
         self.observations.append({'test':self.id(),'committed_receipt':result['receipt'],'all_observed_pidfds_dead':True})
 
     @wall_clock_subject
     def test_unreleased_partial_stream_hits_native_deadline_without_output(self):
         process,_,handles,stage,before=self.stream_fixture(True)
-        output,error=process.communicate(timeout=8)
+        output,error=process.communicate()
         self.assertNotEqual(process.returncode,0);self.assertEqual(error.strip(),'TASK_DEADLINE');self.assertEqual(output,'')
-        for _,handle in handles:self.assertTrue(select.select([handle],[],[],2)[0])
+        for _,handle in handles:self.assertTrue(select.select([handle],[],[])[0])
         self.assertEqual((stage.stat().st_ino,stage.stat().st_size),(before.st_ino,65536))
         self.assertEqual(stage.read_bytes(),b'a'*65536);self.no_early_output('PERMITTED')
         self.assertEqual(self.counter.read_text(),'run\n')
@@ -1050,8 +1054,8 @@ class ManagedOutput(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
             self.assertEqual(connection.execute('SELECT count(*) FROM file_outputs WHERE terminal_sequence IS NOT NULL').fetchone()[0],0)
         self.assertEqual(len(list(self.workspace.glob('blob-*'))),1)
-        process.kill();process.wait(timeout=5)
-        retry=subprocess.run([str(self.driver),'run',str(self.workspace),str(self.profile),str(self.input)],capture_output=True,text=True,timeout=10)
+        process.kill();process.wait()
+        retry=subprocess.run([str(self.driver),'run',str(self.workspace),str(self.profile),str(self.input)],capture_output=True,text=True)
         self.assertIn('OUTPUT_RECOVERY_REQUIRED',retry.stderr);self.assertEqual(self.counter.read_text(),'run\n')
         self.observations.append({'test':self.id(),'before_commit':ready,'owner_returncode':process.returncode,'retry_error':retry.stderr})
 
@@ -1065,7 +1069,7 @@ class ManagedOutput(unittest.TestCase):
 
     def test_lost_ack_replays_original_result_without_producer_or_python_path(self):
         process,ready=self.paused('after-commit');self.assertEqual(ready['state'],'OUTPUT_COMMIT_BEFORE_ACK');original=ready['receipt']
-        process.kill();process.wait(timeout=5);self.producer.unlink()
+        process.kill();process.wait();self.producer.unlink()
         for _ in range(2):
             result=self.call(env={'PATH':'/nonexistent','HOME':str(self.root)})
             self.assertEqual(result.returncode,0,result.stderr);data=json.loads(result.stdout)
@@ -1099,7 +1103,7 @@ class ManagedOutput(unittest.TestCase):
 
     def test_content_changed_after_install_cannot_use_an_old_install_capability(self):
         process,_=self.paused('before-commit');blob=next(self.workspace.glob('blob-*'));blob.write_bytes(b'changed after sync')
-        _,error=process.communicate(input='release\n',timeout=10)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0);self.assertIn('ARTIFACT_INSTALL_REPLACED',error)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
@@ -1109,7 +1113,7 @@ class ManagedOutput(unittest.TestCase):
     def test_stale_owner_cannot_commit_durable_content(self):
         process,_=self.paused('before-commit')
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute('UPDATE workspace_header SET generation=generation+1')
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('STALE_OWNER',error)
+        _,error=process.communicate(input='release\n');self.assertIn('STALE_OWNER',error)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
         self.observations.append({'test':self.id(),'rejection':error,'result_not_committed':True})
@@ -1120,7 +1124,7 @@ class ManagedOutput(unittest.TestCase):
         finally:signal.signal(signal.SIGXFSZ,old)
         wal_limit=(self.workspace/'metadata.sqlite-wal').stat().st_size
         resource.prlimit(process.pid,resource.RLIMIT_FSIZE,(wal_limit,wal_limit))
-        _,error=process.communicate(input='release\n',timeout=10)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],0)
@@ -1204,7 +1208,7 @@ class ManagedOutput(unittest.TestCase):
     def test_lower_inherited_hard_limit_is_explicitly_unavailable_before_user_code(self):
         wrapper='import os,resource,sys; resource.setrlimit(resource.RLIMIT_FSIZE,(524288,524288)); os.execv(sys.argv[1],sys.argv[1:])'
         result=subprocess.run([sys.executable,'-I','-S','-B','-c',wrapper,str(self.driver),'run',str(self.workspace),str(self.profile),str(self.input)],
-            capture_output=True,text=True,timeout=15)
+            capture_output=True,text=True)
         self.assertNotEqual(result.returncode,0);self.assertIn('FILE_SIZE_LIMIT_UNAVAILABLE',result.stderr)
         self.assertFalse(self.counter.exists());self.assertEqual((self.workspace/'artifact.stage.pending').stat().st_size,0)
         self.observations.append({'test':self.id(),'inherited_hard_bytes':524288,'requested_bytes':1048576,

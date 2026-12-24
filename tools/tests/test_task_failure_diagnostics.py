@@ -172,7 +172,6 @@ class TaskFailureDiagnostics(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=25,
         )
         self.observations.append(
             dict(
@@ -245,7 +244,7 @@ with DAG('hostile') as workflow: hostile(secret_ref('credential','account-a'))
         self.assertEqual(hashlib.sha256(raw).hexdigest(), archived["sha256"])
 
         def invoke(argv):
-            completed = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+            completed = subprocess.run(argv, capture_output=True, text=True)
             self.observations.append(
                 dict(
                     case=self.id(),

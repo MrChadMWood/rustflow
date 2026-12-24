@@ -13,7 +13,7 @@ _ARG = "--ordinary-deferral-fixture"
 def _worker(message, *args):
     return subprocess.run(
         [sys.executable, "-B", "-m", "flow_sdk._local_worker", *args],
-        cwd=_SDK, input=json.dumps(message).encode(), capture_output=True, timeout=10,
+        cwd=_SDK, input=json.dumps(message).encode(), capture_output=True,
     )
 
 

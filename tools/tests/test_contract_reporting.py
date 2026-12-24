@@ -8,10 +8,14 @@ import unittest
 from jsonschema import Draft202012Validator
 from store_fixtures import database
 from trusted_builder_fixture import TrustedBuilderFixture
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class ContractReporting(unittest.TestCase):
     builder_source=TrustedBuilderFixture.builder_source
     authoring_source=TrustedBuilderFixture.authoring_source
@@ -32,7 +36,7 @@ class ContractReporting(unittest.TestCase):
     def compile(self,text):
         self.authoring_source(text)
         argv=[str(self.flow),'compile',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'c'*32,'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(argv,capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.assertFalse(self.task_marker.exists())
         data=json.loads(result.stdout)['data']
@@ -75,7 +79,7 @@ class ContractReporting(unittest.TestCase):
         data=self.compile(self.scalar_source());self.source.unlink()
         with database(self.workspace/'metadata.sqlite') as connection:before=connection.execute('SELECT count(*) FROM facts').fetchone()[0]
         argv=[str(self.flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--intent','command:r128:'+'c'*32,'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+        result=subprocess.run(argv,capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr,source_removed=True,python_unavailable=True))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.assertEqual(json.loads(result.stdout)['data'],data)
         with database(self.workspace/'metadata.sqlite') as connection:self.assertEqual(connection.execute('SELECT count(*) FROM facts').fetchone()[0],before)

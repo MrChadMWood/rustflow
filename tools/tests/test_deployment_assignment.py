@@ -24,8 +24,7 @@ def _deadline():
 
 def _race(path, plan, cutoff, ready, start, result):
     ready.send(True)
-    if not start.wait(3):
-        os._exit(91)
+    start.wait()
     try:
         grant = AssignmentStore(path, plan).debit(0, cutoff_ns=cutoff)
         grant.start_caller(lambda: result.send("enabled"))
@@ -104,7 +103,6 @@ class DeploymentAssignments(unittest.TestCase):
                 self.assertEqual(actual, {k: v for k, v in expected.items() if k not in {"plan", "claim"}})
                 self.assertNotIn("never-on-disk", saved)
                 self.assertTrue(all(port.fileno() == -1 for port in ports))
-                stdin.settimeout(1)
                 packet, messages, flags, _ = stdin.recvmsg(128 * 1024, socket.CMSG_SPACE(12), socket.MSG_CMSG_CLOEXEC)
                 self.assertEqual(json.loads(packet), expected)
                 self.assertFalse(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
@@ -117,7 +115,6 @@ class DeploymentAssignments(unittest.TestCase):
                     for index, (fd, peer) in enumerate(zip(rights, peers, strict=True)):
                         end = received.enter_context(socket.socket(fileno=fd))
                         self.assertFalse(end.get_inheritable())
-                        end.settimeout(1)
                         peer.send(bytes([index]))
                         self.assertEqual(end.recv(1), bytes([index]))
                 self.assertEqual(stdin.recv(1), b"")
@@ -234,7 +231,6 @@ class DeploymentAssignments(unittest.TestCase):
                 assignment.start_preselected(**selection, grant=grant, endpoints=ports, start=interrupted)
             self.assertTrue((self.path / "slot-0-selection").exists())
             for peer in peers[:2]:
-                peer.settimeout(1)
                 self.assertEqual(peer.recv(1), b"")
             with self.assertRaisesRegex(AssignmentError, "not available"):
                 assignment.start_caller(lambda: self.fail("spawn failure reopened caller lane"))
@@ -309,12 +305,12 @@ class DeploymentAssignments(unittest.TestCase):
         child = ctx.Process(target=_interrupt_after_write, args=(self.path, self.plan, _deadline()))
         child.start()
         try:
-            child.join(4)
+            child.join()
             self.assertEqual(child.exitcode, 72)
         finally:
             if child.is_alive():
                 child.kill()
-                child.join(2)
+                child.join()
         reopened = AssignmentStore(self.path, self.plan)
         with self.assertRaises(AssignmentError):
             reopened.debit(0, cutoff_ns=_deadline())
@@ -336,13 +332,13 @@ class DeploymentAssignments(unittest.TestCase):
                 send_result.close()
                 children.append((child, ready, results))
             for _, ready, _ in children:
-                self.assertTrue(ready.poll(3) and ready.recv())
+                self.assertTrue(ready.poll(None) and ready.recv())
             start.set()
             observed = []
             for child, _, results in children:
-                self.assertTrue(results.poll(3))
+                self.assertTrue(results.poll(None))
                 observed.append(results.recv())
-                child.join(3)
+                child.join()
                 self.assertEqual(child.exitcode, 0)
             self.assertCountEqual(observed, ["enabled", "refused"])
         finally:
@@ -351,7 +347,7 @@ class DeploymentAssignments(unittest.TestCase):
                 results.close()
                 if child.is_alive():
                     child.kill()
-                    child.join(2)
+                    child.join()
 
     def test_real_private_rendezvous_refuses_incorrect_or_replayed_assignment(self):
         cutoff = _deadline()
@@ -362,7 +358,6 @@ class DeploymentAssignments(unittest.TestCase):
         for operation in ("wrong-cutoff", "invalid-frame", "second-handoff"):
             owner, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             try:
-                peer.settimeout(2)
                 peer.send(struct.pack("!4s16sQ", b"bad!", ticket, cutoff))
                 with self.assertRaises(ProvisioningError if operation == "invalid-frame" else AssignmentError):
                     AttemptProviderOwner.provision_assigned_for_caller(

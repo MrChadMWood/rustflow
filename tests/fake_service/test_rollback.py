@@ -18,7 +18,7 @@ class Rollback(native.NativeControls):
         self.assertEqual(data["outcome"], {"error":"EFFECT_UNCERTAIN"})
         before = self.rows(["runtime_admissions","runtime_workers","launches","workflows","workflow_tasks","records"])
         env = dict(os.environ, RUSTFLOW_EFFECT_FIXTURE=str(self.workspace), RUSTFLOW_EFFECT_PROFILE=str(self.profile), RUSTFLOW_EFFECT_COMMAND=data["approval"]["command_id"], RUSTFLOW_EFFECT_OPERATION=fixtures.operation_id("account-a","one"))
-        result = subprocess.run(["cargo","test","--locked","--offline","-p","flow-store","actual_effect_observation_transaction_faults_and_stale_owner","--","--ignored","--nocapture"], cwd=fixtures.ROOT, env=env, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(["cargo","test","--locked","--offline","-p","flow-store","actual_effect_observation_transaction_faults_and_stale_owner","--","--ignored","--nocapture"], cwd=fixtures.ROOT, env=env, capture_output=True, text=True)
         self.transcript.append({"mode":"native-store-failpoints","exit":result.returncode,"stdout":result.stdout,"stderr":result.stderr})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)

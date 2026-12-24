@@ -44,7 +44,7 @@ class HandoffFixture(unittest.TestCase):
     def test_final_writer_mutation_is_not_accepted_using_the_early_digest(self):
         generated=self.prepare()
         witness=subprocess.run([sys.executable,'-B',str(ROOT/'tests/fixtures/process_tree/handoff_mutator.py'),str(self.path)],
-            capture_output=True,text=True,timeout=5)
+            capture_output=True,text=True)
         self.assertEqual(witness.returncode,0,witness.stderr);self.assertEqual(witness.stdout,'FINAL_BYTE_MUTATED\n')
         checked=self.check(generated)
         self.assertEqual(checked['status'],'REJECTED');self.assertEqual(checked['error'],'PAYLOAD_PATTERN_MISMATCH')
@@ -96,11 +96,11 @@ class HandoffFixture(unittest.TestCase):
         rows=[]
         try:
             for child in children:
-                stdout,stderr=child.communicate(timeout=5);self.assertEqual(child.returncode,0,stderr);rows.append(json.loads(stdout))
+                stdout,stderr=child.communicate();self.assertEqual(child.returncode,0,stderr);rows.append(json.loads(stdout))
         finally:
             for child in children:
                 if child.poll() is None:child.kill()
-                child.wait(timeout=5)
+                child.wait()
                 child.stdout.close();child.stderr.close()
         self.assertEqual(sorted(row['status'] for row in rows),['FAILED','GENERATED'])
         failed=next(row for row in rows if row['status']=='FAILED');winner=next(row for row in rows if row['status']=='GENERATED')

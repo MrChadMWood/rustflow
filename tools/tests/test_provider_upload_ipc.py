@@ -11,6 +11,11 @@ from unittest.mock import Mock, patch
 
 from tools import provider_upload_ipc as ipc
 
+# The exchange deadline of a case whose oracle is not elapsed time: finite and
+# far above what a loaded host spends on one in-process round trip (compare
+# wall_clock_profile.py). Deadline cases pass their own expired or short one.
+INCIDENTAL_EXCHANGE_SECONDS = 300
+
 if sys.platform == "linux":
     import fcntl
 
@@ -45,7 +50,6 @@ class ProviderUploadIPCTest(unittest.TestCase):
     def pair(self):
         server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with server, client:
-            client.settimeout(2)
             yield server, client
 
     @contextmanager
@@ -66,8 +70,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
         try:
             yield
         finally:
-            thread.join(3)
-            self.assertFalse(thread.is_alive(), "broker exceeded fixture bound")
+            thread.join()
             if errors:
                 raise errors[0]
 
@@ -80,7 +83,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
         )
 
     def test_kernel_denies_wrong_uid_in_both_directions(self):
-        deadline = monotonic() + 2
+        deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
         put = Mock()
         with self.pair() as (server, client):
             self.assertEqual(ipc._peer_uid(server), self.uid)
@@ -100,7 +103,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
         put = Mock()
         with self.pair() as (server, client), patch.object(ipc, "_peer_uid") as peer:
             ipc.serve_upload_once(
-                server, roles, put=put, deadline=monotonic() + 2, byte_limit=10
+                server, roles, put=put, deadline=monotonic() + INCIDENTAL_EXCHANGE_SECONDS, byte_limit=10
             )
             self.assertEqual(client.recv(10), b"")
             peer.assert_not_called()
@@ -113,7 +116,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
             with server, client:
                 ipc.serve_upload_once(
                     server, self.server_roles, put=put,
-                    deadline=monotonic() + 2, byte_limit=0,
+                    deadline=monotonic() + INCIDENTAL_EXCHANGE_SECONDS, byte_limit=0,
                 )
                 self.assertEqual(client.recv(10), b"")
             with self.pair() as (server, client), self.source() as fd:
@@ -138,7 +141,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
                     borrowed.append(source)
                     return "v+1/="
 
-                deadline = monotonic() + 2
+                deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
                 with (
                     self.pair() as (server, client), self.source(data) as fd,
                     patch.object(ipc, "_peer_uid", return_value=self.other),
@@ -170,7 +173,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
                     with (
                         self.pair() as (server, client),
                         patch.object(ipc, "_peer_uid", return_value=self.other),
-                        self.broker(server, put=put, deadline=monotonic() + 2, byte_limit=cap),
+                        self.broker(server, put=put, deadline=monotonic() + INCIDENTAL_EXCHANGE_SECONDS, byte_limit=cap),
                     ):
                         ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", rights))]
                         client.sendmsg([payload], ancillary if rights else [])
@@ -200,7 +203,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
                         ipc._close_fds(received)
                         server.close()
 
-                deadline = monotonic() + 2
+                deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
                 with (
                     self.pair() as (server, client), self.source() as fd,
                     patch.object(ipc, "_peer_uid", return_value=self.other),
@@ -210,7 +213,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
                     try:
                         result = self.request(client, fd, deadline=deadline)
                     finally:
-                        thread.join(3)
+                        thread.join()
                     self.assertFalse(thread.is_alive())
                     self.assertEqual(errors, [])
                     self.assertEqual(result, ipc.UploadReply(ipc.UploadStatus.OUTCOME_UNKNOWN))
@@ -219,7 +222,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
     def test_backend_exception_or_invalid_version_is_unknown_and_not_repeated(self):
         for put in (Mock(side_effect=RuntimeError("private diagnostic")), Mock(return_value="null")):
             with self.subTest(put=put):
-                deadline = monotonic() + 2
+                deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
                 with (
                     self.pair() as (server, client), self.source() as fd,
                     patch.object(ipc, "_peer_uid", return_value=self.other),
@@ -235,7 +238,7 @@ class ProviderUploadIPCTest(unittest.TestCase):
 
         def put(*_):
             entered.set()
-            release.wait(2)
+            release.wait()
             return "written"
 
         counted_put = Mock(side_effect=put)

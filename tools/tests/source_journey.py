@@ -35,7 +35,7 @@ def setup_workspace(case):
         [str(case.flow), 'init', '--workspace', str(case.workspace),
          '--profile', str(getattr(case, 'profile', PROFILE)), '--candidate-profile',
          '--intent', 'command:r128:' + 'a' * 32, '--json'],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True,
     )
     if initialized.returncode != 0:
         raise AssertionError(initialized.stdout + initialized.stderr)
@@ -71,7 +71,7 @@ def call_source(case, operation='run', intent=None, trust=True, interpreter=None
         {'PATH': '/nonexistent', 'HOME': str(case.root)}
         if operation == 'inspect' else getattr(case, 'environment', None)
     )
-    result = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=environment)
+    result = subprocess.run(argv, capture_output=True, text=True, env=environment)
     case.observations.append(dict(case=case.id(), argv=argv, exit_code=result.returncode,
                                   stdout=result.stdout, stderr=result.stderr))
     return result

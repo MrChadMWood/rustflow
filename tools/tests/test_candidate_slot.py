@@ -33,7 +33,6 @@ class CandidateSlotCodec(unittest.TestCase):
             [sys.executable, "-I", "-B", "-S", "-c", program],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

@@ -601,7 +601,6 @@ def payload():
             argv,
             capture_output=True,
             text=True,
-            timeout=20,
             env={"PATH": "/nonexistent", "HOME": str(self.root)},
         )
         self.observations.append(

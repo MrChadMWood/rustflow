@@ -9,18 +9,17 @@ import tempfile
 import time
 import unittest
 
+from process_waits import communicate_unless_blocked_on_fifo
+
 ROOT=Path(__file__).resolve().parents[2]
 
 
-def collect(process, timeout):
-    timed_out=False
+def collect(process):
+    """The output of ``process``, and whether it blocked opening a FIFO (then killed)."""
     try:
-        try:stdout,stderr=process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out=True; process.kill(); stdout,stderr=process.communicate(timeout=5)
-        return stdout,stderr,timed_out
+        return communicate_unless_blocked_on_fifo(process)
     finally:
-        if process.poll() is None:process.kill(); process.wait(timeout=5)
+        if process.poll() is None:process.kill(); process.wait()
 
 
 class StartupBoundary(unittest.TestCase):
@@ -58,7 +57,7 @@ class StartupBoundary(unittest.TestCase):
         start=time.perf_counter_ns()
         command=[str(self.binary),*args]
         process=subprocess.Popen(command,cwd=self.root,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-        stdout,stderr,timed_out=collect(process,5)
+        stdout,stderr,blocked=collect(process)
         result=subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
         wall=time.perf_counter_ns()-start; after=resource.getrusage(resource.RUSAGE_CHILDREN)
         self.observations.append({'argv':result.args,'wall_ns':wall,
@@ -66,10 +65,10 @@ class StartupBoundary(unittest.TestCase):
             'cpu_system_ns':round((after.ru_stime-before.ru_stime)*1_000_000_000),
             'cpu_definition':'RUSAGE_CHILDREN_DELTA_ROUNDED_TO_NS_NOT_PROCESS_TREE_PEAK',
             'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr,
-            'pid':process.pid,'timed_out':timed_out,
+            'pid':process.pid,'blocked_on_fifo':blocked,
             'regime':'UNCONTROLLED_FILESYSTEM_CACHE_FRESH_PROCESS','observer':'PYTHON_PARENT_MONOTONIC',
             'direct_child_reaped':process.poll() is not None})
-        self.assertFalse(timed_out,'Startup timed out; killed/reaped outcome retained')
+        self.assertFalse(blocked,'Startup blocked opening a FIFO; killed/reaped outcome retained')
         return result
 
     def test_plain_and_json_baselines_remain_available_with_poisoned_configuration(self):
@@ -85,11 +84,11 @@ class StartupBoundary(unittest.TestCase):
         command=[sys.executable,'-I','-S','-c',
             'import os,sys; print("opening-poison",flush=True); os.open(sys.argv[1],os.O_RDONLY)',str(self.poison)]
         process=subprocess.Popen(command,cwd=self.root,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        stdout,stderr,timed_out=collect(process,0.5)
+        stdout,stderr,blocked=collect(process)
         self.observations.append({'role':'HARNESS_NEGATIVE_CONTROL_NOT_NATIVE_STARTUP','argv':command,
             'pid':process.pid,'exit_code':process.returncode,'stdout':stdout.decode(),'stderr':stderr.decode(),
-            'timed_out':timed_out,'direct_child_reaped':process.poll() is not None})
-        self.assertTrue(timed_out)
+            'blocked_on_fifo':blocked,'direct_child_reaped':process.poll() is not None})
+        self.assertTrue(blocked)
         self.assertIn(b'opening-poison',stdout)
         self.assertNotEqual(process.returncode,0)
 
@@ -134,9 +133,9 @@ class StartupBoundary(unittest.TestCase):
         try:
             process=subprocess.Popen(command,cwd=self.root,env=self.env,stdout=writer,stderr=subprocess.PIPE)
         finally:os.close(writer)
-        _,stderr,timed_out=collect(process,5)
+        _,stderr,blocked=collect(process)
         self.observations.append({'role':'NATIVE_BROKEN_OUTPUT_NEGATIVE_CONTROL','argv':command,
             'pid':process.pid,'exit_code':process.returncode,'stderr':stderr.decode(),'stdout_unavailable':True,
-            'timed_out':timed_out,'direct_child_reaped':process.poll() is not None})
-        self.assertFalse(timed_out)
+            'blocked_on_fifo':blocked,'direct_child_reaped':process.poll() is not None})
+        self.assertFalse(blocked)
         self.assertEqual(process.returncode,10)

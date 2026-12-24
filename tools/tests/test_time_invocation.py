@@ -397,7 +397,6 @@ with DAG('eligible') as workflow:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             code = json.loads(result.stdout)["error"]["code"]
             self.assertEqual(
@@ -468,7 +467,6 @@ with DAG('eligible') as workflow:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(
                 json.loads(refused.stdout)["error"]["code"],

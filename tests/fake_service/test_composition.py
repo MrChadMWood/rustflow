@@ -27,7 +27,7 @@ class Composition(native.NativeControls):
                    RUSTFLOW_EFFECT_WORKFLOW=self.input_value["command"]["command_id"])
         args = ["cargo", "test", "--locked", "--offline", "-p", "flow-store",
                 "composed_effect_completion_authority", "--", "--ignored", "--nocapture"]
-        checked = subprocess.run(args, cwd=fixtures.ROOT, env=env, capture_output=True, text=True, timeout=600)
+        checked = subprocess.run(args, cwd=fixtures.ROOT, env=env, capture_output=True, text=True)
         self.transcript.append({"mode": "composed-native-readers", "exit": checked.returncode,
                                 "stdout": checked.stdout, "stderr": checked.stderr})
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)

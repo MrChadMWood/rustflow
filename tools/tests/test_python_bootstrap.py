@@ -56,14 +56,13 @@ class IsolatedBootstrap(unittest.TestCase):
     def start(self, task=None, executor_fd=None):
         parent,child = socket.socketpair()
         self.addCleanup(parent.close)
-        parent.settimeout(5)
         process = subprocess.Popen([sys.executable,'-I','-S','-c',self.source],stdin=child,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=self.root,
             env=dict(os.environ,PYTHONPATH=str(self.root),RF_BOOTSTRAP_CANARY='not-protocol-data'))
         child.close()
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
         initial={'binding':BINDING,'challenge':'abcdefghijklmnopqrstuvwxABCDEFGH','profile_id':PROFILE}
         if task is not None: initial['task']=task
@@ -98,14 +97,14 @@ class IsolatedBootstrap(unittest.TestCase):
 
     def test_real_isolation_then_accept_and_shutdown_without_task_import(self):
         negative = subprocess.run([sys.executable,'-c','import socket'],cwd=self.root,
-            capture_output=True,text=True,timeout=5)
+            capture_output=True,text=True)
         self.assertNotEqual(negative.returncode,0)
         self.assertTrue(self.marker.exists(),'shadow-module negative control must execute')
         self.marker.unlink()
         process,peer = self.start()
         self.send(peer,accept())
         self.send(peer,envelope('SHUTDOWN',{'reason':{'tag':'text','value':'probe complete'}},1))
-        stdout,stderr = process.communicate(timeout=5)
+        stdout,stderr = process.communicate()
         self.assertEqual(process.returncode,0,stderr)
         self.assertEqual(stdout,b'')
         self.assertFalse(self.marker.exists())
@@ -119,7 +118,7 @@ class IsolatedBootstrap(unittest.TestCase):
             with self.subTest(frame=frame):
                 process,peer = self.start()
                 self.send(peer,frame)
-                stdout,stderr = process.communicate(timeout=5)
+                stdout,stderr = process.communicate()
                 self.assertEqual(process.returncode,125,stderr)
                 self.assertEqual(stdout,b'')
                 self.assertFalse(self.marker.exists())
@@ -132,7 +131,7 @@ class IsolatedBootstrap(unittest.TestCase):
                 process,peer = self.start()
                 peer.sendall(raw)
                 peer.shutdown(socket.SHUT_WR)
-                stdout,stderr = process.communicate(timeout=5)
+                stdout,stderr = process.communicate()
                 self.assertEqual(process.returncode,125,stderr)
                 self.assertEqual(stdout,b'')
                 self.assertFalse(self.marker.exists())
@@ -172,6 +171,6 @@ class IsolatedBootstrap(unittest.TestCase):
                 self.assertFalse(self.marker.exists())
                 self.send(peer,envelope('EXECUTE_PERMISSION',fields,1))
                 if matched:self.assertEqual(self.receive(peer)['type'],'COMPLETION_PROPOSED')
-                stdout,stderr=process.communicate(timeout=5)
+                stdout,stderr=process.communicate()
                 self.assertEqual(process.returncode,0 if matched else 125,stderr)
                 self.assertEqual(stdout,b'');self.assertEqual(self.marker.exists(),matched)

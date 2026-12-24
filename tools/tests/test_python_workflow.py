@@ -190,7 +190,7 @@ with DAG('cancel') as workflow:
         refused = subprocess.run(
             [str(previous), 'inspect', '--workspace', str(self.workspace),
              '--profile', str(PROFILE), '--candidate-profile', '--json'],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True,
         )
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout)['error']['code'], 'UNSUPPORTED_STORE_CONTRACT')
@@ -349,7 +349,6 @@ with DAG('partial') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(
@@ -399,7 +398,6 @@ with DAG('partial') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(old_inspected.returncode, 0, old_inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout), json.loads(old_inspected.stdout))
@@ -469,18 +467,18 @@ with DAG('partial') as workflow:
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_owner_loss_after_workflow_intent_never_silently_resumes(self):
-        self.construct();process,_=self.paused('after-intent');process.kill();process.communicate(timeout=5)
+        self.construct();process,_=self.paused('after-intent');process.kill();process.communicate()
         self.assertFalse(self.task_marker.exists());self.assertIn('WORKFLOW_RECOVERY_REQUIRED',self.run_workflow().stderr)
 
     def test_owner_loss_after_producer_keeps_result_and_never_reexecutes(self):
-        self.construct();process,_=self.paused('after-first-task');process.kill();process.communicate(timeout=5)
+        self.construct();process,_=self.paused('after-first-task');process.kill();process.communicate()
         self.assertEqual(self.task_marker.read_text(),'produce\n');self.assertIn('WORKFLOW_RECOVERY_REQUIRED',self.run_workflow().stderr)
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0],1)
 
     def test_workflow_lost_ack_replays_without_interpreter_or_duplicate_tasks(self):
         self.construct();process,_=self.paused('after-completion')
-        process.kill();process.communicate(timeout=5)
+        process.kill();process.communicate()
         replay=self.run_workflow(interpreter='/nonexistent');self.assertEqual(replay.returncode,0,replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['execution'],'SUCCEEDED');self.assertEqual(self.task_marker.read_text(),'produce\nconsume:7\n')
 
@@ -489,7 +487,7 @@ with DAG('partial') as workflow:
         self.assertFalse(self.task_marker.exists())
 
     def test_forged_terminal_projection_cannot_free_unfinished_workflow(self):
-        self.construct();process,_=self.paused('after-intent');process.kill();process.communicate(timeout=5)
+        self.construct();process,_=self.paused('after-intent');process.kill();process.communicate()
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute('UPDATE workflows SET terminal_sequence=intended_sequence')
         self.assertIn('CORRUPT_STORE',self.run_workflow().stderr);self.assertFalse(self.task_marker.exists())
 
@@ -508,7 +506,7 @@ with DAG('partial') as workflow:
     def test_corrupt_committed_producer_cannot_release_workflow_consumer(self):
         self.construct();process,_=self.paused('after-first-task')
         with database(self.workspace/'metadata.sqlite') as connection:connection.execute("UPDATE records SET body_digest=? WHERE domain='result'",('sha256:'+'0'*64,))
-        _,error=process.communicate(input='release\n',timeout=10);self.assertIn('CORRUPT_STORE',error)
+        _,error=process.communicate(input='release\n');self.assertIn('CORRUPT_STORE',error)
         self.assertEqual(self.task_marker.read_text(),'produce\n')
 
     def test_network_denied_builder_and_two_task_dag_run_and_inspect(self):
@@ -529,7 +527,7 @@ with DAG('partial') as workflow:
         inspected=self.run_workflow('inspect',interpreter='/nonexistent');self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout),receipt)
         self.assertFalse(select.select([self.host_listener],[],[],0)[0])
-        with socket.create_connection(('127.0.0.1',self.host_port),timeout=1):pass
+        with socket.create_connection(('127.0.0.1',self.host_port)):pass
         connection,_=self.host_listener.accept();connection.close()
         self.observations.append({'case':self.id(),'host_loopback_after_run':'CONNECTED','unexpected_host_connections':0})
 

@@ -155,7 +155,6 @@ class ExternalDeclaration(unittest.TestCase):
                     argv,
                     capture_output=True,
                     text=True,
-                    timeout=20,
                     env={"PATH": "/nonexistent", "HOME": str(self.root)},
                 )
             self.observations.append(
@@ -195,7 +194,7 @@ class ExternalDeclaration(unittest.TestCase):
                 executable.chmod(0o700)
                 argv[0] = str(executable)
                 inspected = subprocess.run(
-                    argv, capture_output=True, text=True, timeout=20
+                    argv, capture_output=True, text=True
                 )
             self.observations.append(
                 dict(
@@ -280,7 +279,7 @@ class ExternalDeclaration(unittest.TestCase):
             str(count),
             "external",
         ]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),

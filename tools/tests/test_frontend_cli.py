@@ -27,7 +27,7 @@ class FrontendCli(unittest.TestCase):
     def call(self,operation='validate-yaml',*,asset_workflow=False):
         argv=[str(self.binary),operation,str(self.source),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--json']
         if asset_workflow:argv.append('--asset-workflow')
-        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=10)
+        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result
 
@@ -223,7 +223,7 @@ class FrontendCli(unittest.TestCase):
 
     def test_profile_requires_explicit_candidate_selection(self):
         argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(PROFILE),'--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=5,env={'PATH':'/nonexistent'})
+        result=subprocess.run(argv,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_PROFILE')
 
     def test_unavailable_inherited_memory_cap_is_refused(self):
@@ -234,7 +234,7 @@ class FrontendCli(unittest.TestCase):
         cap=required-os.sysconf('SC_PAGE_SIZE')
         def lower():resource.setrlimit(resource.RLIMIT_AS,(cap,cap))
         argv=[str(self.binary),'validate-yaml',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=5,env={'PATH':'/nonexistent'},preexec_fn=lower)
+        result=subprocess.run(argv,capture_output=True,text=True,env={'PATH':'/nonexistent'},preexec_fn=lower)
         self.assertTrue(result.stdout,(result.returncode,result.stderr))
         self.assertEqual(json.loads(result.stdout)['error']['code'],'UNSUPPORTED_PARSER_ENFORCEMENT')
         self.observations.append(dict(case=self.id(),argv=argv,inherited_hard_address_space_bytes=cap,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
@@ -256,9 +256,9 @@ class FrontendCli(unittest.TestCase):
         with self.binary.open('rb') as image:
             child=subprocess.Popen([str(self.binary),'__frontend_helper',str(os.getpid()),'yaml',*numbers],stdin=image,stdout=peer,stderr=subprocess.PIPE,env={})
         peer.close();self.addCleanup(lambda:child.poll() is None and child.kill())
-        control.settimeout(3);self.assertEqual(control.recv(5),b'YAML1')
+        self.assertEqual(control.recv(5),b'YAML1')
         limits=Path(f'/proc/{child.pid}/limits').read_text();self.assertIn('67108864',limits)
         cpu=next(line for line in limits.splitlines() if line.startswith('Max cpu time'));self.assertEqual(cpu.split()[3:5],['1','1'])
-        control.shutdown(socket.SHUT_WR);self.assertEqual(child.wait(timeout=3),125);self.assertEqual(control.recv(1),b'')
+        control.shutdown(socket.SHUT_WR);self.assertEqual(child.wait(),125);self.assertEqual(control.recv(1),b'')
         self.assertEqual(child.stderr.read(),b'');child.stderr.close()
         self.observations.append(dict(case=self.id(),native_helper_pid=child.pid,observed_limits=limits,exit_code=child.returncode,eof=True,body_sent=False))

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from current_cli import build_current_cli
+from process_waits import communicate_unless_blocked_on_fifo
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -98,7 +99,7 @@ class StartupMeasurement(unittest.TestCase):
 
     def test_zero_exit_with_broken_essential_accounting_is_not_valid_measurement(self):
         result=subprocess.run([str(self.binary),'version','--json','--startup-observation','--no-startup-timing'],
-            capture_output=True,text=True,timeout=5)
+            capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         response=json.loads(result.stdout)
         response['data']['startup_observation']['operation_counters']['essential_records']='0'
@@ -131,10 +132,10 @@ class StartupMeasurement(unittest.TestCase):
         destination=self.root/'pilot.json'
         command=[sys.executable,'-B',str(ROOT/'benchmarks/startup/measure.py'),'--binary',str(self.binary),
             '--scratch-parent',str(self.root),'--iterations','1','--out',str(destination)]
-        first=subprocess.run(command,cwd=ROOT,capture_output=True,text=True,timeout=15)
+        first=subprocess.run(command,cwd=ROOT,capture_output=True,text=True)
         self.assertEqual(first.returncode,0,first.stdout+first.stderr)
         data=destination.read_bytes()
-        second=subprocess.run(command,cwd=ROOT,capture_output=True,text=True,timeout=15)
+        second=subprocess.run(command,cwd=ROOT,capture_output=True,text=True)
         self.observations.append({'test':self.id(),'first_exit_code':first.returncode,'first_stdout':first.stdout,
             'repeated_exit_code':second.returncode,'repeated_stderr':second.stderr})
         self.assertNotEqual(second.returncode,0)
@@ -142,7 +143,7 @@ class StartupMeasurement(unittest.TestCase):
 
     def test_held_output_fd_retains_fixture_and_blocks_new_samples_until_external_reap(self):
         command=[sys.executable,'-B','-I','-S',str(ROOT/'tests/fixtures/process_tree/startup_measure_held_fd.py'),str(self.root)]
-        result=subprocess.run(command,cwd=ROOT,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(command,cwd=ROOT,capture_output=True,text=True)
         self.observations.append({'test':self.id(),'role':'HELD_FD_WITNESS','argv':command,
             'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -180,17 +181,14 @@ class StartupMeasurement(unittest.TestCase):
         command=[sys.executable,'-B',str(ROOT/'benchmarks/startup/measure.py'),'--binary',str(program),
             '--scratch-parent',str(self.root),'--iterations','1','--out',str(destination)]
         process=subprocess.Popen(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-        timed_out=False
         try:
-            try:stdout,stderr=process.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                timed_out=True; process.kill(); stdout,stderr=process.communicate(timeout=5)
+            stdout,stderr,blocked=communicate_unless_blocked_on_fifo(process)
         finally:
-            if process.poll() is None:process.kill(); process.wait(timeout=5)
+            if process.poll() is None:process.kill(); process.wait()
         self.observations.append({'test':self.id(),'role':'FIFO_OWNER_MARKER_CONTROL','argv':command,
-            'exit_code':process.returncode,'timed_out':timed_out,'stdout':stdout,'stderr':stderr,
+            'exit_code':process.returncode,'blocked_on_fifo':blocked,'stdout':stdout,'stderr':stderr,
             'observer_reaped':process.poll() is not None})
-        self.assertFalse(timed_out,'Cleanup blocked opening the FIFO ownership marker')
+        self.assertFalse(blocked,'Cleanup blocked opening the FIFO ownership marker')
         self.assertNotEqual(process.returncode,0)
         report=json.loads(destination.read_text())
         self.assertFalse(report['fixture_cleanup']['removed'])

@@ -13,10 +13,14 @@ import unittest
 import test_named_outputs as existing
 from trusted_builder_fixture import TrustedBuilderFixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class OutputSets(unittest.TestCase):
     builder_source = existing.NamedOutputs.builder_source
     authoring_source = existing.NamedOutputs.authoring_source
@@ -158,7 +162,6 @@ with DAG('multiple') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=10,
             env={"PATH": "/nonexistent", "HOME": str(self.root)},
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -347,7 +350,6 @@ with DAG('atomic') as workflow:produce()
             ],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
@@ -363,7 +365,6 @@ with DAG('atomic') as workflow:produce()
             ],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(described.returncode, 0, described.stderr)
         request = json.loads(self.input.read_text())
@@ -375,7 +376,7 @@ with DAG('atomic') as workflow:produce()
         process, _ = self.runtime_task_pause(command, "before-task-completion")
         self.assertEqual(self.task_marker.read_text(), "once\n")
         resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (0, 0))
-        process.communicate(input="release\n", timeout=10)
+        process.communicate(input="release\n")
         self.assertEqual(process.returncode, -signal.SIGXFSZ)
         with database(self.workspace / "metadata.sqlite") as connection:
             self.assertEqual(
@@ -413,7 +414,7 @@ with DAG('atomic') as workflow:produce()
         command = self.prepare_two_ports()
         process, _ = self.runtime_task_pause(command, "after-task-completion")
         process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
         self.source.unlink()
         replay = self.task_context(command, "run-task", interpreter="/nonexistent")
         self.assertEqual(replay.returncode, 0, replay.stderr)

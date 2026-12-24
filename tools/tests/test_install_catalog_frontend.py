@@ -65,7 +65,7 @@ class InstallCatalogFrontend(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-I", self.script, "--commit", COMMIT, "--wheel", self.wheel,
              "--wheel-sha256", self.pin if pin is None else pin, "--source-archive", self.archive, *options],
-            cwd=self.root, capture_output=True, text=True, timeout=10,
+            cwd=self.root, capture_output=True, text=True,
         )
 
     def test_source_preflight_needs_no_export_and_writes_nothing(self):

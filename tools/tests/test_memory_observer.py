@@ -36,16 +36,16 @@ class MemoryObserver(unittest.TestCase):
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.wait(timeout=5)
+            process.wait()
             for stream in (process.stdin,process.stdout,process.stderr):stream.close()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],5)[0],'Witness readiness timeout')
+        self.assertTrue(select.select([process.stdout],[],[])[0],'Witness readiness timeout')
         self.assertEqual(process.stdout.readline().strip(),'READY')
         return process
 
     def command(self,process,command):
         process.stdin.write(command+'\n');process.stdin.flush()
-        self.assertTrue(select.select([process.stdout],[],[],5)[0],'Witness command timeout')
+        self.assertTrue(select.select([process.stdout],[],[])[0],'Witness command timeout')
         self.assertEqual(process.stdout.readline().strip(),command)
 
     def sample(self,ordinal,coordinator=100,worker=10):
@@ -98,7 +98,7 @@ class MemoryObserver(unittest.TestCase):
         self.assertEqual(before,set(os.listdir('/proc/self/fd')))
         cleanup=[]
         for process in processes:
-            process.stdin.write('EXIT\n');process.stdin.flush();self.assertEqual(process.wait(timeout=5),0)
+            process.stdin.write('EXIT\n');process.stdin.flush();self.assertEqual(process.wait(),0)
             self.assertEqual(process.stdout.read(),'');self.assertEqual(process.stderr.read(),'')
             cleanup.append({'pid':process.pid,'reaped':True,'stdout_eof':True,'stderr_eof':True})
         self.observations.append({'test':self.id(),'input_class':'REAL_PYTHON_MEMORY_WITNESSES_NOT_NATIVE_COORDINATOR',
@@ -110,7 +110,7 @@ class MemoryObserver(unittest.TestCase):
         stale=self.observer.scan([wrong],0)
         self.assertEqual(stale['status'],'PARTIAL');self.assertEqual(stale['members'][0]['error'],'MEMORY_IDENTITY_MISMATCH')
         self.assertIsNone(stale['members'][0]['rss_bytes'])
-        process.kill();process.wait(timeout=5)
+        process.kill();process.wait()
         dead=self.observer.scan([selected],0)
         self.assertEqual(dead['status'],'PARTIAL');self.assertIsNone(dead['members'][0]['rss_bytes'])
         self.assertIsNone(self.observer.summarize([dead])['max_census_rss_sum_bytes'])

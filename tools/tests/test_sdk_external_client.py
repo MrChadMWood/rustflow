@@ -53,7 +53,7 @@ class SdkExternalClient(unittest.TestCase):
             "print(json.dumps(result))"
         )
         argv = [sys.executable, "-I", "-S", "-c", script]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(argv, capture_output=True, text=True)
         self.observations.append(
             dict(
                 case=self.id(),

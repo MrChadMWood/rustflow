@@ -480,7 +480,6 @@ def consumer(view): return 1
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(sealed.returncode, 0, sealed.stdout + sealed.stderr)
             record = json.loads(sealed.stdout)["data"]
@@ -502,7 +501,6 @@ def consumer(view): return 1
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.assertEqual(
                 registered.returncode, 0, registered.stdout + registered.stderr
@@ -574,7 +572,6 @@ def consumer(view): return 1
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             json.loads(refusal.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
@@ -618,7 +615,6 @@ def consumer(view): return 1
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             json.loads(refusal.stdout)["error"]["code"], "UNSUPPORTED_STORE_CONTRACT"
@@ -645,7 +641,6 @@ def consumer(view): return 1
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)["data"], view)

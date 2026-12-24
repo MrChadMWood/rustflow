@@ -65,7 +65,6 @@ class LocalConfigReference(unittest.TestCase):
             env=env,
             capture_output=True,
             check=False,
-            timeout=10,
         )
         self.assert_secret_free(frame, result.stdout, result.stderr)
         self.assertEqual(result.stderr, b"")

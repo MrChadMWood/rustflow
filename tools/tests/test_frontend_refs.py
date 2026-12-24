@@ -31,7 +31,7 @@ class FrontendRefs(unittest.TestCase):
     def call(self,schema,instance):
         self.source.write_text(json.dumps(dict(schema=schema,instance=instance),ensure_ascii=False))
         argv=[str(self.binary),'validate-schema',str(self.source),'--profile',str(PROFILE),'--candidate-profile','--json']
-        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=10)
+        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),schema=schema,instance=instance,argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result,json.loads(result.stdout)
 

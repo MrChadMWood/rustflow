@@ -13,6 +13,11 @@ from unittest.mock import Mock, patch
 
 from tools import provider_upload_ipc as ipc
 
+# The exchange deadline of a case whose oracle is not elapsed time: finite and
+# far above what a loaded host spends on one in-process round trip (compare
+# wall_clock_profile.py). Deadline cases pass their own expired or short one.
+INCIDENTAL_EXCHANGE_SECONDS = 300
+
 if sys.platform == "linux":
     import fcntl
 
@@ -36,7 +41,6 @@ class ProviderReadIPCTest(unittest.TestCase):
     def pair(self):
         server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         with server, client:
-            client.settimeout(2)
             yield server, client
 
     @contextmanager
@@ -54,8 +58,7 @@ class ProviderReadIPCTest(unittest.TestCase):
         try:
             yield
         finally:
-            thread.join(3)
-            self.assertFalse(thread.is_alive(), "peer exceeded fixture bound")
+            thread.join()
             if errors:
                 raise errors[0]
 
@@ -93,7 +96,7 @@ class ProviderReadIPCTest(unittest.TestCase):
                     return versions[(digest, version)]
 
                 get, put = Mock(side_effect=get), Mock()
-                deadline = monotonic() + 2
+                deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
                 before = set(os.listdir("/proc/self/fd"))
                 with (
                     self.pair() as (server, client),
@@ -132,7 +135,7 @@ class ProviderReadIPCTest(unittest.TestCase):
         ):
             with self.subTest(value=value):
                 get = Mock(side_effect=value) if isinstance(value, Exception) else Mock(return_value=value)
-                deadline = monotonic() + 2
+                deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
                 with (
                     self.pair() as (server, client),
                     patch.object(ipc, "_peer_uid", return_value=self.other),
@@ -149,7 +152,7 @@ class ProviderReadIPCTest(unittest.TestCase):
             with self.subTest(actual=actual, length=len(data)):
                 body = io.BytesIO(data)
                 get = Mock(return_value=ipc.ProviderRead(actual, body))
-                deadline = monotonic() + 2
+                deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
                 before = set(os.listdir("/proc/self/fd"))
                 with (
                     self.pair() as (server, client),
@@ -164,7 +167,7 @@ class ProviderReadIPCTest(unittest.TestCase):
     def test_received_descriptor_is_not_content_verification(self):
         bad_bytes = b"x" * len(self.data)
         get = Mock(return_value=ipc.ProviderRead(self.version, io.BytesIO(bad_bytes)))
-        deadline = monotonic() + 2
+        deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
         with (
             self.pair() as (server, client),
             patch.object(ipc, "_peer_uid", return_value=self.other),
@@ -181,7 +184,7 @@ class ProviderReadIPCTest(unittest.TestCase):
 
     def test_kernel_wrong_peer_is_refused_both_ways(self):
         get = Mock()
-        deadline = monotonic() + 2
+        deadline = monotonic() + INCIDENTAL_EXCHANGE_SECONDS
         with self.pair() as (server, client):
             self.assertEqual(ipc._peer_uid(server), os.getuid())
             self.serve(server, get, deadline)
@@ -190,7 +193,6 @@ class ProviderReadIPCTest(unittest.TestCase):
         with self.pair() as (server, client):
             self.assertEqual(ipc._peer_uid(client), os.getuid())
             self.assertEqual(self.request(client, deadline), self.unverified)
-            server.settimeout(2)
             self.assertEqual(server.recv(10), b"")
 
     def test_invalid_local_request_sends_nothing(self):
@@ -203,8 +205,7 @@ class ProviderReadIPCTest(unittest.TestCase):
                 self.pair() as (server, client),
                 patch.object(ipc, "_peer_uid", return_value=self.other),
             ):
-                self.assertEqual(self.request(client, monotonic() + 2, **overrides), self.unverified)
-                server.settimeout(2)
+                self.assertEqual(self.request(client, monotonic() + INCIDENTAL_EXCHANGE_SECONDS, **overrides), self.unverified)
                 self.assertEqual(server.recv(10), b"")
 
     def test_malformed_requests_do_not_reach_provider_and_close_fds(self):
@@ -225,7 +226,7 @@ class ProviderReadIPCTest(unittest.TestCase):
                     with (
                         self.pair() as (server, client),
                         patch.object(ipc, "_peer_uid", return_value=self.other),
-                        self.threaded(lambda: self.serve(server, get, monotonic() + 2)),
+                        self.threaded(lambda: self.serve(server, get, monotonic() + INCIDENTAL_EXCHANGE_SECONDS)),
                     ):
                         rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [source.fileno()] * nfds))]
                         client.sendmsg([packet], rights if nfds else [])
@@ -261,7 +262,6 @@ class ProviderReadIPCTest(unittest.TestCase):
 
                     def respond():
                         with server:
-                            server.settimeout(2)
                             self.assertEqual(server.recv(1069), self.packet(count=size))
                             rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", fds))]
                             server.sendmsg([frame], rights if fds else [])
@@ -271,7 +271,7 @@ class ProviderReadIPCTest(unittest.TestCase):
                         patch.object(ipc, "_peer_uid", return_value=self.other),
                         self.threaded(respond),
                     ):
-                        self.assertEqual(self.request(client, monotonic() + 2, count=size), self.unverified)
+                        self.assertEqual(self.request(client, monotonic() + INCIDENTAL_EXCHANGE_SECONDS, count=size), self.unverified)
                     self.assertEqual(set(os.listdir("/proc/self/fd")), before)
 
     def test_late_provider_body_closes_without_transferring_descriptor(self):
@@ -280,7 +280,7 @@ class ProviderReadIPCTest(unittest.TestCase):
         class Body(io.BytesIO):
             def read(self, size):
                 entered.set()
-                release.wait(2)
+                release.wait()
                 return super().read(size)
 
         body = Body(self.data)

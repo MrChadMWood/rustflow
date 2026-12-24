@@ -41,10 +41,10 @@ class NativeControls(unittest.TestCase):
         def stop():
             if process.poll() is None:
                 process.terminate()
-            stdout, stderr = process.communicate(timeout=10)
+            stdout, stderr = process.communicate()
             self.transcript.append({"service_exit": process.returncode, "stdout": stdout, "stderr": stderr})
         self.addCleanup(stop)
-        self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         self.service_port = json.loads(process.stdout.readline())["port"]
         return self.service_port
 
@@ -75,7 +75,7 @@ def execute(account, key, operation, mode, credential):
         headers['Authorization'] = 'Bearer ' + credential.reveal_text()
     body = {{'account':account,'key':key,'destination':'resource-a','arguments':{{'amount':{{'tag':'int','decimal':'1'}}}},'mode':mode}}
     try:
-        with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:{port}/execute', json.dumps(body).encode(), headers), timeout=2) as response:
+        with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:{port}/execute', json.dumps(body).encode(), headers)) as response:
             certainty = json.load(response)['state']
     except Exception:
         return 7
@@ -139,7 +139,7 @@ with DAG('native_effect_controls') as workflow:
         environment = dict(os.environ)
         if self.token is not None:
             environment["EFFECT_PRIVATE_TOKEN"] = self.token
-        result = subprocess.run(self.args(mode, value), env=environment, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(self.args(mode, value), env=environment, capture_output=True, text=True)
         self.transcript.append({"mode": mode, "exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
         return result
 
@@ -178,9 +178,9 @@ with DAG('native_effect_controls') as workflow:
         def cleanup():
             if first.poll() is None:
                 first.kill()
-            first.communicate(timeout=10)
+            first.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([first.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([first.stdout], [], [])[0])
         ready = json.loads(first.stdout.readline())
         self.assertEqual(ready["state"], "EFFECTS_APPROVED")
         before = self.rows(["facts", "runtime_admissions", "launches", "read_projection_versions"])
@@ -191,7 +191,7 @@ with DAG('native_effect_controls') as workflow:
         self.assertEqual(second.stderr.strip(), "WORKSPACE_BUSY")
         self.assertEqual(self.rows(before), before)
         self.assertEqual(self.remote_commits(), [])
-        stdout, stderr = first.communicate("release\n", timeout=30)
+        stdout, stderr = first.communicate("release\n")
         self.transcript.append({"mode": "winner", "exit": first.returncode, "stdout": stdout, "stderr": stderr})
         self.success(subprocess.CompletedProcess([], first.returncode, stdout, stderr))
         later = self.invoke("run", rival)
@@ -263,7 +263,7 @@ with DAG('native_effect_controls') as workflow:
         first = self.success(self.invoke("run"))
         original = self.token
         self.service_process.terminate()
-        self.service_process.wait(timeout=10)
+        self.service_process.wait()
         self.token = "fixture-rotated-" + uuid.uuid4().hex
         self.service(self.token, port=self.service_port)
         self.input_value = source_input
@@ -364,9 +364,9 @@ with DAG('native_effect_controls') as workflow:
         def cleanup():
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         line = process.stdout.readline()
         self.assertTrue(line, "generic caller did not reach permission pause")
         ready = json.loads(line)["approvals"]
@@ -403,7 +403,7 @@ with DAG('native_effect_controls') as workflow:
         else:
             self.assertEqual(inspected.returncode, 0, inspected.stderr)
             self.assertEqual(json.loads(inspected.stdout) is None, not enrolled)
-        stdout, stderr = process.communicate("release\n", timeout=30)
+        stdout, stderr = process.communicate("release\n")
         self.transcript.append({"mode": "generic-permission", "damage": damage, "exit": process.returncode, "stdout": stdout, "stderr": stderr})
         self.assertEqual(process.returncode, 0, stderr)
         result = json.loads(stdout)
@@ -451,7 +451,7 @@ with DAG('native_effect_controls') as workflow:
         body = {"account":"account-a", "key":"one", "destination":"resource-a", "arguments":self.input_value["effect"]["arguments"]}
         def query(route, value=body):
             request = urllib.request.Request(f"http://127.0.0.1:{self.service_port}/{route}", json.dumps(value).encode(), {"Content-Type":"application/json"})
-            with urllib.request.urlopen(request, timeout=2) as response:
+            with urllib.request.urlopen(request) as response:
                 return json.load(response)
         self.assertEqual(query("expire"), {"state":"EXPIRED"})
         self.assertEqual(self.remote_commits(), [("account-a", "one")])

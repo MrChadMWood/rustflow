@@ -9,8 +9,12 @@ import unittest
 
 import test_optional_outputs as fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Its oracle is not elapsed time: the shared fixture setUp binds the candidate
+# with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class PopulatedStorage(unittest.TestCase):
     def test_resealed_shared_record_reference_cannot_override_workflow_scope(self):
         self.populated()
@@ -104,7 +108,6 @@ with DAG('history') as workflow:
             env={"PATH": "/nonexistent", "HOME": str(self.root)},
             capture_output=True,
             text=True,
-            timeout=10,
         )
 
     def test_populated_scalar_file_absence_history_reopens_without_source_or_python(

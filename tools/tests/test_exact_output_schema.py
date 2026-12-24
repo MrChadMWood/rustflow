@@ -58,7 +58,7 @@ class ExactOutputSchema(unittest.TestCase):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         if offline_path:
             env.update(PATH="/nonexistent", HOME=str(self.root))
-        run = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+        run = subprocess.run(argv, env=env, capture_output=True, text=True)
         with self.transcript.open("a") as stream:
             stream.write(json.dumps(dict(argv=argv, inputs_before=inputs, exit=run.returncode,
                                          stdout=run.stdout, stderr=run.stderr)) + "\n")

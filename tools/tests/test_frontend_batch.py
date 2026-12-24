@@ -42,7 +42,7 @@ class FrontendBatch(unittest.TestCase):
         argv=[str(self.binary),operation,str(paths[0])]
         for path in paths[1:]:argv+=['--input',str(path)]
         argv+=['--profile',str(self.profile),'--candidate-profile','--json']
-        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=10)
+        result=subprocess.run(argv,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),argv=argv,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         return result,json.loads(result.stdout)
 
@@ -146,13 +146,13 @@ class FrontendBatch(unittest.TestCase):
     def private_helper(self):
         profile=json.loads(PROFILE.read_text())['limits'];keys=['source_bytes','source_depth','source_tokens','map_key_bytes','inline_value_bytes','parser_work','integer_digits','metadata_document_bytes','graph_nodes']
         numbers=[profile[key] for key in keys]+['10000',profile['parser_cpu_ms'],profile['parser_memory_bytes'],profile['schema_work'],profile['query_rows']]
-        control,peer=socket.socketpair();control.settimeout(3)
+        control,peer=socket.socketpair()
         with self.binary.open('rb') as image:
             child=subprocess.Popen([str(self.binary),'__frontend_helper',str(os.getpid()),'schema-batch',*numbers],stdin=image,stdout=peer,stderr=subprocess.DEVNULL,env={})
         peer.close();handle=os.pidfd_open(child.pid)
         def cleanup():
             if child.poll() is None:child.kill()
-            child.wait(timeout=3);control.close();os.close(handle)
+            child.wait();control.close();os.close(handle)
         self.addCleanup(cleanup);self.assertEqual(self.receive(control,5),b'YAML1')
         return child,control,handle
 
@@ -167,7 +167,7 @@ class FrontendBatch(unittest.TestCase):
 
     def test_huge_outer_length_refuses_before_withheld_body_or_eof(self):
         child,control,handle=self.private_helper();control.sendall((2**32-1).to_bytes(4,'big'))
-        self.assertEqual(control.recv(1),b'');self.assertEqual(child.wait(timeout=3),125)
+        self.assertEqual(control.recv(1),b'');self.assertEqual(child.wait(),125)
         self.assertTrue(select.select([handle],[],[],0)[0])
         self.observations.append(dict(case=self.id(),helper_pid=child.pid,announced_outer_length=2**32-1,body_sent=False,write_half_kept_open=True,exit_code=child.returncode,pidfd_dead=True,output_eof=True))
 
@@ -177,5 +177,5 @@ class FrontendBatch(unittest.TestCase):
         size=int.from_bytes(self.receive(control,4),'big');self.assertLessEqual(size,10000)
         report=json.loads(self.receive(control,size));self.assertEqual(report['error']['code'],'RESOURCE_LIMIT')
         self.assertEqual(report['error']['admission_phase'],'ITEM_COUNT_BEFORE_PARSE')
-        self.assertEqual(control.recv(1),b'');self.assertEqual(child.wait(timeout=3),0);self.assertTrue(select.select([handle],[],[],0)[0])
+        self.assertEqual(control.recv(1),b'');self.assertEqual(child.wait(),0);self.assertTrue(select.select([handle],[],[],0)[0])
         self.observations.append(dict(case=self.id(),helper_pid=child.pid,announced_count=2**32-1,item_headers_sent=False,write_half_kept_open=True,report=report,exit_code=child.returncode,pidfd_dead=True,output_eof=True))

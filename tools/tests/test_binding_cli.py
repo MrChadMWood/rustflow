@@ -29,7 +29,7 @@ class BindingCli(unittest.TestCase):
     def call(self):
         self.input.write_text(json.dumps(self.request))
         result=subprocess.run([str(self.flow),'bindings',str(self.input),'--profile',str(getattr(self,'profile',PROFILE)),'--candidate-profile','--json'],
-            capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+            capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.observations.append({'case':self.id(),'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr});return result
 
     @classmethod

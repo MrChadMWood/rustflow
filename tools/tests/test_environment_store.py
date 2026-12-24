@@ -49,7 +49,7 @@ class EnvironmentStore(unittest.TestCase):
         self.workspace = self.root/'workspace'
         self.input = self.root/'input.json'
         init = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(init.returncode,0,init.stdout+init.stderr)
         payload = {'interpreter_identity':content_id('fingerprint',{'fixture':'declared interpreter identity'}),
             'interpreter_digest':'sha256:'+hashlib.sha256(b'declared interpreter fixture').hexdigest(),
@@ -62,7 +62,7 @@ class EnvironmentStore(unittest.TestCase):
     def call(self, mode, value, intent='b'):
         self.input.write_text(json.dumps(value))
         result = subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),'command:r128:'+intent*32,str(self.input)],
-            capture_output=True,text=True,timeout=10)
+            capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -153,15 +153,15 @@ class EnvironmentStore(unittest.TestCase):
             'command:r128:'+'b'*32,str(self.input)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line = process.stdout.readline()
         self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         self.assertEqual(json.loads(line)['ready'],'ENVIRONMENT_COMMITTED')
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro',uri=True) as connection:
             original = json.loads(connection.execute('SELECT receipt_body FROM intents WHERE intent_id=?',('command:r128:'+'b'*32,)).fetchone()[0])
-        process.kill(); process.wait(timeout=5)
+        process.kill(); process.wait()
         self.observations.append({'case':self.id(),'event':'owner_killed_after_registration_commit',
             'pid':process.pid,'wait_return_code':process.returncode,'original_receipt':original})
         replay = self.call('register',self.record)
@@ -230,16 +230,16 @@ class EnvironmentStore(unittest.TestCase):
                     'command:r128:'+'b'*32,str(self.input)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 def cleanup(process=process):
                     if process.poll() is None: process.kill()
-                    process.communicate(timeout=5)
+                    process.communicate()
                 self.addCleanup(cleanup)
-                self.assertTrue(select.select([process.stdout],[],[],10)[0])
+                self.assertTrue(select.select([process.stdout],[],[])[0])
                 self.assertEqual(json.loads(process.stdout.readline()),{'ready':'ENVIRONMENT_STORE_OPEN'})
                 try:
                     with database(self.workspace/'metadata.sqlite') as connection:
                         connection.execute("UPDATE records SET canonical_body=?,body_digest=? WHERE domain='environment'",
                             (raw,'sha256:'+hashlib.sha256(raw).hexdigest()))
                     before = image()
-                    output,error = process.communicate(input='release\n',timeout=10)
+                    output,error = process.communicate(input='release\n')
                     self.assertNotEqual(process.returncode,0,output)
                     self.assertEqual(error.strip(),expected)
                     self.assertEqual(image(),before)

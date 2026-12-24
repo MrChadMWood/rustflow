@@ -64,7 +64,7 @@ class SdkBundle(unittest.TestCase):
         code = (ROOT / 'python/flow_sdk/_bundle.py').read_text()
         code += '\ntrusted_paths=tuple(sys.path)\nsources=' + repr(sources) + '\nvalue=' + repr(manifest(sources))
         code += '\nbudget=' + repr(self.budget) + '\n' + body
-        result = subprocess.run([sys.executable,'-I','-S','-c',code],cwd=self.root,capture_output=True,text=True,timeout=5)
+        result = subprocess.run([sys.executable,'-I','-S','-c',code],cwd=self.root,capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_multi_module_over_old_ceiling_loads_only_after_complete_verification(self):

@@ -141,7 +141,7 @@ region.close()
 
     def test_observer_parent_loss_kills_and_reaps_the_traced_child(self):
         command=[sys.executable,'-B','-I','-S',str(ROOT/'tests/fixtures/process_tree/startup_trace_parent_loss.py'),str(self.root)]
-        result=subprocess.run(command,cwd=self.root,env=self.env,capture_output=True,text=True,timeout=15)
+        result=subprocess.run(command,cwd=self.root,env=self.env,capture_output=True,text=True)
         self.observations.append({'test':self.id(),'role':'OBSERVER_PARENT_LOSS_WITNESS',
             'argv':command,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

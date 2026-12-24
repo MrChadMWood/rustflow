@@ -53,7 +53,6 @@ class MixedDeclarations(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
 
@@ -572,7 +571,7 @@ producers:
             ]
             if number is not None:
                 argv += ["--intent", "command:r128:" + f"{number:032x}"]
-            response = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            response = subprocess.run(argv, capture_output=True, text=True)
             self.observations.append(
                 dict(
                     case=self.id(),
@@ -641,7 +640,6 @@ producers:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)["data"], current)

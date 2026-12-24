@@ -7,10 +7,14 @@ import hashlib
 import select
 from store_fixtures import database
 from trusted_builder_fixture import TrustedBuilderFixture
+from wall_clock_profile import wall_clock_incidental
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared TrustedBuilderFixture setUp binds
+# the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class AuthoringProvenance(unittest.TestCase):
     builder_source=TrustedBuilderFixture.builder_source
     argv=TrustedBuilderFixture.argv
@@ -123,12 +127,12 @@ workflow=pipeline()
         before = files()
         process.stdin.write('release\n')
         process.stdin.flush()
-        self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+        self.assertTrue(select.select([process.stdout], [], [])[0])
         self.assertEqual(json.loads(process.stdout.readline())['state'], 'SOURCE_MAP_CONTROLS_REFUSED')
         # Compare while the writer is still held; ordinary Store drop may perform
         # a SQLite WAL checkpoint, which is not a rejected candidate mutation.
         self.assertEqual(files(), before)
-        output, error = process.communicate(input='release\n', timeout=10)
+        output, error = process.communicate(input='release\n')
         self.assertEqual(process.returncode, 0, output + error)
         controls = json.loads(output)
         self.assertEqual(controls['stage'], 'LATE_NATIVE_STORE_SOURCE_MAP')

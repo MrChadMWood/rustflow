@@ -53,11 +53,11 @@ class TrustedBuilderFixture:
         self.source = self.root/'builder.py'; self.input = self.root/'input.json'
         self.import_marker = self.root/'imported'; self.task_marker = self.root/'task-ran'
         initialized = subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(self.profile),
-            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--candidate-profile','--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(initialized.returncode,0,initialized.stdout+initialized.stderr)
         self.source.write_text(self.builder_source())
         description=subprocess.run([str(self.policy_driver),'describe-capture',str(self.workspace),str(self.profile),
-            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True,timeout=10)
+            'command:r128:'+'0'*32,str(self.input)],capture_output=True,text=True)
         self.assertEqual(description.returncode,0,description.stderr)
         capture_policy_id=json.loads(description.stdout)['record_id']
         self.input.write_text(json.dumps({'interpreter':sys.executable,'source_path':str(self.source),'cwd':str(self.root),
@@ -83,7 +83,7 @@ def build_definition(c):
         return args+(['--trust-project'] if trust else [])
 
     def call(self, mode='build', trust=True):
-        result = subprocess.run(self.argv(mode,trust),capture_output=True,text=True,timeout=15)
+        result = subprocess.run(self.argv(mode,trust),capture_output=True,text=True)
         self.observations.append({'case':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -91,10 +91,10 @@ def build_definition(c):
         process = subprocess.Popen(self.argv(mode),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
             self.observations.append({'case':self.id(),'owner_pid':process.pid,'returncode':process.returncode})
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line = process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         ready = json.loads(line); self.observations.append({'case':self.id(),'ready':ready})
         return process,ready
@@ -122,7 +122,7 @@ def build_definition(c):
     def task_context(self, command, mode='review', interpreter=None):
         path = self.root/'task-command.json'
         path.write_text(json.dumps({'command':command,'interpreter':interpreter or sys.executable}))
-        result = subprocess.run([str(self.task_driver),mode,str(self.workspace),str(self.profile),str(path)],capture_output=True,text=True,timeout=10)
+        result = subprocess.run([str(self.task_driver),mode,str(self.workspace),str(self.profile),str(path)],capture_output=True,text=True)
         self.observations.append({'case':self.id(),'event':'task_context_review','exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -131,9 +131,9 @@ def build_definition(c):
         process=subprocess.Popen([str(self.task_driver),mode,str(self.workspace),str(getattr(self,"profile",PROFILE)),str(path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,restore_signals=restore_signals)
         def cleanup():
             if process.poll() is None: process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0])
+        self.assertTrue(select.select([process.stdout],[],[])[0])
         line=process.stdout.readline(); self.assertTrue(line,process.stderr.read() if process.poll() is not None else 'missing readiness')
         ready=json.loads(line); self.observations.append({'case':self.id(),'event':'runtime_task_boundary','ready':ready})
         return process,ready

@@ -25,7 +25,7 @@ class SliceExit(unittest.TestCase):
     def recorded_cut_gate_exit_plan_binds_current_inputs_without_touching_staging_or_recording_exit(self):
         before=subprocess.check_output(['git','ls-files','--stage','-z'],cwd=ROOT)
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T006','--task-exit','--plan'],
-            cwd=ROOT,capture_output=True,text=True,timeout=15)
+            cwd=ROOT,capture_output=True,text=True)
         self.assertIn(result.returncode,(0,4),result.stderr)
         data=json.loads(result.stdout)
         self.assertEqual(data['scope'],'TASK_EXIT_READINESS_ONLY');self.assertFalse(data['task_exit_recorded'])
@@ -72,13 +72,13 @@ class SliceExit(unittest.TestCase):
             self.assertEqual(self.recorder.unexpected_entries([],False),[])
             return
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T006','--task-exit'],
-            cwd=ROOT,capture_output=True,text=True,timeout=15)
+            cwd=ROOT,capture_output=True,text=True)
         self.assertEqual(result.returncode,4)
         self.assertIn('HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT',json.loads(result.stdout)['input_errors'])
 
     def test_task_exit_switch_cannot_redirect_unrelated_task_receipts(self):
         result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T005','--task-exit','--plan'],
-            cwd=ROOT,capture_output=True,text=True,timeout=15)
+            cwd=ROOT,capture_output=True,text=True)
         self.assertEqual(result.returncode,2);self.assertIn('applies only to LF-T006',result.stderr)
 
     def test_readiness_preview_is_bounded_without_hiding_the_dirty_gate(self):
@@ -90,7 +90,7 @@ class SliceExit(unittest.TestCase):
 
     def recorded_cut_artifact_exit_plan_requires_current_native_oracles_sizes_and_clean_source(self):
         before=subprocess.check_output(['git','ls-files','--stage','-z'],cwd=ROOT)
-        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit','--plan'],cwd=ROOT,capture_output=True,text=True,timeout=15)
+        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit','--plan'],cwd=ROOT,capture_output=True,text=True)
         self.assertIn(result.returncode,(0,4),result.stderr);data=json.loads(result.stdout)
         self.assertEqual(data['task_id'],'LF-T007');self.assertFalse(data['task_exit_recorded']);self.assertFalse(data['product_qualification'])
         self.assertEqual(data['mandatory_payloads_bytes'],[1048576,5368709120])
@@ -126,9 +126,9 @@ class SliceExit(unittest.TestCase):
             self.assertIn('RUST_SUITE_NOT_COMPLETE',module.rust_suite_errors(changed))
 
     def test_artifact_exit_execution_refuses_dirty_source_and_implicit_exit_mode(self):
-        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007'],cwd=ROOT,capture_output=True,text=True,timeout=15)
+        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007'],cwd=ROOT,capture_output=True,text=True)
         self.assertEqual(result.returncode,2);self.assertIn('requires --task-exit',result.stderr)
-        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit'],cwd=ROOT,capture_output=True,text=True,timeout=15)
+        result=subprocess.run([sys.executable,'-B','tools/record_slice.py','LF-T007','--task-exit'],cwd=ROOT,capture_output=True,text=True)
         self.assertEqual(result.returncode,4)
         self.assertIn('HISTORICAL_RECIPE_REQUIRES_RECORDED_CUT',json.loads(result.stdout)['input_errors'])
 

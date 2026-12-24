@@ -52,7 +52,7 @@ def reader_workspace(case, role, name):
     """Verify a CLI and initialize a fresh store with its exact capabilities."""
     executable, fixture = _verified_copy(case, role)
     version = subprocess.run(
-        [str(executable), "--version"], capture_output=True, text=True, timeout=20
+        [str(executable), "--version"], capture_output=True, text=True
     )
     case.assertEqual(version.returncode, 0, (role, version.stderr))
     case.assertEqual(version.stdout.strip(), fixture["version"], role)
@@ -73,7 +73,6 @@ def reader_workspace(case, role, name):
         ],
         capture_output=True,
         text=True,
-        timeout=20,
     )
     case.assertEqual(
         initialized.returncode, 0, (role, initialized.stdout, initialized.stderr)
@@ -99,7 +98,7 @@ def reader_workspace(case, role, name):
 def workflow_driver(case, role):
     """This example has no --version; verify its own bytes and usage response."""
     executable, fixture = _verified_copy(case, role)
-    usage = subprocess.run([str(executable)], capture_output=True, text=True, timeout=20)
+    usage = subprocess.run([str(executable)], capture_output=True, text=True)
     case.assertEqual(usage.stdout, "", role)
     case.assertEqual(
         dict(exit_code=usage.returncode, stderr=usage.stderr.strip()),

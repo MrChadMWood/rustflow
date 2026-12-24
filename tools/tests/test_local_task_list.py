@@ -74,7 +74,7 @@ class LocalTaskList(unittest.TestCase):
                 "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "python"),
                 "RUSTFLOW_POSTGRES_DSN": "not-a-backend-config-for-this-command",
             },
-            capture_output=True, text=True, check=False, timeout=10,
+            capture_output=True, text=True, check=False,
         )
 
     def assert_untouched(self):

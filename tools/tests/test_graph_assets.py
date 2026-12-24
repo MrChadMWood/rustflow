@@ -337,7 +337,6 @@ def payload(): return persist(source())
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr

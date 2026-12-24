@@ -7,10 +7,14 @@ import sys
 import unittest
 import test_named_outputs as existing
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared fixture setUp binds the candidate
+# with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class SdkTransport(unittest.TestCase):
     builder_source = existing.NamedOutputs.builder_source
     authoring_source = existing.NamedOutputs.authoring_source
@@ -156,12 +160,12 @@ candidate['tasks'].sort(key=lambda task:task['path'])
 candidate['edges'].sort(key=lambda edge:json.dumps(edge,sort_keys=True))
 print(json.dumps(candidate,sort_keys=True))
 '''.replace('SDK_PATH',repr(str(ROOT/'python'))).replace('SOURCE_TEXT',repr(self.source.read_text())).replace('CONTEXT',repr(context))
-        installed=subprocess.run([sys.executable,'-I','-S','-c',installed_script],capture_output=True,text=True,timeout=10)
+        installed=subprocess.run([sys.executable,'-I','-S','-c',installed_script],capture_output=True,text=True)
         self.assertEqual(installed.returncode,0,installed.stdout+installed.stderr)
         self.assertEqual(json.loads(installed.stdout),definition)
         self.source.unlink()
         replay=subprocess.run([str(self.release_flow),'inspect','--workspace',str(self.workspace),'--profile',str(self.profile),
-            '--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,timeout=10,env={'PATH':'/nonexistent','HOME':str(self.root)})
+            '--candidate-profile','--intent','command:r128:'+'e'*32,'--json'],capture_output=True,text=True,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.assertEqual(replay.returncode,0,replay.stdout+replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['data'],data)
         self.observations.append(dict(case=self.id(),package=package[0],source_free_passive_replay=True,

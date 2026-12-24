@@ -277,7 +277,7 @@ with DAG('selected') as workflow:
             if not prefix:
                 argv.append("--json")
             result = subprocess.run(
-                argv, cwd=self.root, capture_output=True, text=True, timeout=15
+                argv, cwd=self.root, capture_output=True, text=True
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIsNone(json.loads(result.stdout)["error"])
@@ -309,7 +309,7 @@ with DAG('selected') as workflow:
             selection = argv[start : start + 3]
             del argv[start : start + 3]
             argv[3:3] = selection
-            invoked = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            invoked = subprocess.run(argv, capture_output=True, text=True)
             self.assertEqual(invoked.returncode, 0, invoked.stdout + invoked.stderr)
             self.observations.append(
                 dict(
@@ -347,7 +347,6 @@ with DAG('selected') as workflow:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             envelope = json.loads(result.stdout)
@@ -568,7 +567,6 @@ with DAG('siblings') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
         proof = json.loads(observed.stdout)["data"]
@@ -615,7 +613,6 @@ with DAG('typed_plan') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.observations.append(
             dict(
@@ -733,7 +730,6 @@ with DAG('missing_sibling') as workflow:
             [str(old), "init", *common, "--intent", "command:r128:" + "a" * 32],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
@@ -760,7 +756,6 @@ with DAG('legacy') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with database(old_workspace / "metadata.sqlite") as connection:
@@ -790,7 +785,6 @@ with DAG('legacy') as workflow:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=20,
             )
             self.observations.append(
                 dict(
@@ -859,7 +853,6 @@ with DAG('legacy') as workflow:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=15,
             )
             self.assertEqual(reply.returncode, 0, reply.stdout + reply.stderr)
             sealed.append(json.loads(reply.stdout)["data"])
@@ -1070,7 +1063,6 @@ print(json.dumps(result))
             ],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.observations.append(
             dict(

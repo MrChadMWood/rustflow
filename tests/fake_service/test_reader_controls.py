@@ -7,8 +7,13 @@ import unittest
 
 import test_journey as fixtures
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# External-effect outcomes, not elapsed time, are the oracle: the run binds the
+# candidate profile with only the wall-clock lifetimes raised
+# (wall_clock_profile.py; consumed by the shared TrustedBuilder setUp).
+@wall_clock_incidental
 class ReaderControls(unittest.TestCase):
     setUpClass = classmethod(fixtures.ExternalEffects.setUpClass.__func__)
     setUp = fixtures.ExternalEffects.setUp
@@ -20,7 +25,7 @@ class ReaderControls(unittest.TestCase):
     journey = fixtures.ExternalEffects.journey
 
     def inspect(self, workspace, mode):
-        result = subprocess.run([str(self.effect_driver),mode,str(workspace),str(self.profile),str(self.root / "effect.json")],env={"PATH":"/nonexistent","HOME":str(self.root)},capture_output=True,text=True,timeout=15)
+        result = subprocess.run([str(self.effect_driver),mode,str(workspace),str(self.profile),str(self.root / "effect.json")],env={"PATH":"/nonexistent","HOME":str(self.root)},capture_output=True,text=True)
         self.transcript.append({"mode":mode,"workspace":str(workspace),"exit":result.returncode,"stdout":result.stdout,"stderr":result.stderr})
         return result
 

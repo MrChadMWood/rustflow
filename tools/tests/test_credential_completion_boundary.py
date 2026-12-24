@@ -9,8 +9,12 @@ import unittest
 
 import test_trusted_python_results as trusted_fixture
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Refusal codes, not elapsed time, are the oracle: the shared SecretWorker
+# setUp binds the candidate with only the wall-clock lifetimes raised.
+@wall_clock_incidental
 class CredentialCompletionBoundary(unittest.TestCase):
     setUpClass = classmethod(trusted_fixture.TrustedPythonResults.setUpClass.__func__)
     setUp = trusted_fixture.TrustedPythonResults.setUp

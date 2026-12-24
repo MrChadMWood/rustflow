@@ -1,6 +1,6 @@
 journey	elapsed_s
 plan_100k_tasks	8893.000
-tools-tests	3563.418
+tools-tests	3677.998
 daily_backfill_large_resume_4096	1418.449
 backend_parity	579.974
 workspace/flow-store: unittests src/lib.rs	375.757
@@ -16,7 +16,7 @@ tools-tests/test_publication_journey.py	200.093
 ordinary_environment_lifecycle	199.400
 guide_examples	160.000
 postgres-ordinary_scalar_batch_materialization	153.225
-tools-tests/test_source_finalization_repeat.py	148.292
+tools-tests/test_source_finalization_repeat.py	170.708
 postgres-ordinary_mixed_materialization	143.822
 postgres-ordinary_two_scalar_materialization	140.354
 postgres-fault-backend-loss	129.358
@@ -43,7 +43,7 @@ workspace/flow-cli: unittests src/main.rs	81.872
 postgres-ordinary_scalar_materialization	81.086
 ordinary_materialization_staging_retry	81.000
 local-hij/postgres-history	80.913
-tools-tests/test_selected_provider_dependencies.py	79.481
+tools-tests/test_selected_provider_dependencies.py	171.645
 postgres-fault-paused-worker	77.621
 ordinary_postgres_deferral	76.187
 fault-paused-worker	75.287

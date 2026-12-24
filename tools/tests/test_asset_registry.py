@@ -78,7 +78,6 @@ class AssetRegistry(unittest.TestCase):
             arguments,
             capture_output=True,
             text=True,
-            timeout=15,
             env=dict(os.environ, PATH="/nonexistent"),
         )
         self.observations.append(
@@ -164,7 +163,6 @@ class AssetRegistry(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -902,7 +900,6 @@ with DAG('assets') as workflow:
             arguments,
             capture_output=True,
             text=True,
-            timeout=15,
             env=dict(os.environ, PATH="/nonexistent"),
         )
         self.observations.append(

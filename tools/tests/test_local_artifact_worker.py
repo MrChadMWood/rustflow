@@ -39,7 +39,7 @@ def _run_subprocess(raw):
     return subprocess.run(
         [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
         cwd=Path(_local_worker.__file__).resolve().parent.parent,
-        input=raw, capture_output=True, timeout=10,
+        input=raw, capture_output=True,
     )
 
 

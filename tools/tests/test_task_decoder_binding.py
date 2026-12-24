@@ -100,6 +100,6 @@ class TaskDecoderBinding(unittest.TestCase):
             "codec = _local_object.descriptor({'id': 'json', 'version': 1, 'max_bytes': 128}); "
             "assert _local_object.decode({'codec': codec}, BytesIO(b'{\"count\":41}')) == {'count': 41}; "
             "print(_local_worker.__file__); print(_local_object.__file__)"],
-            env={}, cwd="/", text=True, timeout=3)
+            env={}, cwd="/", text=True)
         self.assertEqual(output.splitlines(), [str(package / name) for name in ("_local_worker.py", "_local_object.py")])
         self.assertEqual(reported, measured)

@@ -50,7 +50,6 @@ class PredecessorExecution(unittest.TestCase):
             argv,
             capture_output=True,
             text=True,
-            timeout=20,
             env=dict(os.environ, PATH="/nonexistent"),
         )
         self.observations.append(

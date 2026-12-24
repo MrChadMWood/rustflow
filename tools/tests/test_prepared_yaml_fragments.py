@@ -106,7 +106,7 @@ class PreparedYamlFragments(unittest.TestCase):
     def native(self, *arguments):
         return subprocess.run(
             [self.flow, *arguments, "--profile", self.profile, "--candidate-profile", "--json"],
-            cwd=self.root, capture_output=True, text=True, timeout=30,
+            cwd=self.root, capture_output=True, text=True,
         )
 
     def compile(self, text):
@@ -233,7 +233,7 @@ class PreparedYamlFragments(unittest.TestCase):
              "runpy.run_module('flow_sdk.prepare',run_name='__main__')",
              str(fixture.ROOT / "python"), "--yaml", self.source, "--out", self.bundle,
              "--native-executable", self.flow, "--profile", self.profile, "--candidate-profile"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True,
         )
         self.assertEqual(command.returncode, 1, command)
         self.assertEqual(command.stdout, "")

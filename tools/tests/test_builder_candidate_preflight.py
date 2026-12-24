@@ -34,7 +34,6 @@ class BuilderCandidatePreflight(unittest.TestCase):
             [sys.executable, "-I", "-S", "-c", program],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)

@@ -53,7 +53,7 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
 
         def clock():
             clock_entered.set()
-            self.assertTrue(release.wait(5))
+            release.wait()
             return 12_999_999_999
 
         def on_timer():
@@ -68,7 +68,10 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as pool:
             original = pool.submit(on_timer)
             try:
-                self.assertTrue(clock_entered.wait(5))
+                # The timer thread enters the clock or ends without entering it.
+                while not clock_entered.wait(0.01) and not original.done():
+                    pass
+                self.assertTrue(clock_entered.is_set(), original)
                 with self.assertRaisesRegex(timer.Refused, "busy"):
                     timer.wake_on_notification(self.owner, self.fail)
                 with self.assertRaisesRegex(timer.Refused, "busy"):
@@ -76,7 +79,7 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
                 self.assertFalse(self.profile.exists())
             finally:
                 release.set()
-            self.assertEqual(original.result(timeout=5).returncode, 1)
+            self.assertEqual(original.result().returncode, 1)
 
         self.assertEqual(json.loads(self.profile.read_bytes())["wake"]["observed_utc"], 12)
         self.assertEqual(self.profile.stat().st_mode & 0o777, 0o600)

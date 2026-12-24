@@ -209,7 +209,7 @@ class BlockPhysical(unittest.TestCase):
         command = [sys.executable, '-B', str(ROOT / 'benchmarks/startup/blocks.py'),
                    '--binary', str(self.binary), '--scratch-parent', str(self.root),
                    '--seed', SEED, '--measured-blocks', '1', '--out', str(out)]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         report = json.loads((out / 'raw.json').read_bytes())
         self.assertEqual(json.loads((out / 'plan.json').read_bytes()), report['block_plan'])
@@ -217,7 +217,7 @@ class BlockPhysical(unittest.TestCase):
             self.assertEqual(json.loads((out / f'invocation-{row["sequence"]:03d}.json').read_bytes()), row)
         self.assertEqual(json.loads((out / 'analysis.json').read_bytes()), blocks.analysis_input(out / 'raw.json', out))
         before = {path.name: path.read_bytes() for path in out.iterdir()}
-        repeated = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        repeated = subprocess.run(command, capture_output=True, text=True)
         self.assertNotEqual(repeated.returncode, 0)
         self.assertEqual(before, {path.name: path.read_bytes() for path in out.iterdir()})
 

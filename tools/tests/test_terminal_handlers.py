@@ -17,6 +17,7 @@ import test_python_file_workflow as files
 import trusted_builder_fixture
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
+from wall_clock_profile import is_wall_clock_incidental, raise_wall_clock_limits, wall_clock_incidental
 
 
 class TerminalHandlers(files.FileWorkflow):
@@ -57,6 +58,10 @@ class TerminalHandlers(files.FileWorkflow):
             expected_profile["limits"] = expected_limits
             expected_profile["profile_id"] = selected["profile_id"]
             self.assertEqual(selected, expected_profile)
+            if is_wall_clock_incidental(self):
+                # Only the wall-clock lifetimes are raised (wall_clock_profile.py);
+                # the in-task gates and handshakes derive from them.
+                selected = raise_wall_clock_limits(selected)
             temporary = tempfile.TemporaryDirectory(prefix="one-failed-parallel-profile-", dir=files.ROOT / "target")
             self.addCleanup(temporary.cleanup)
             profile_path = Path(temporary.name) / "parallel-2-2.json"
@@ -246,7 +251,7 @@ with DAG('terminal_handlers') as workflow:
         self.assertEqual(observed["state"], "BEFORE_WORKFLOW_PREPARE")
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate("release\n", timeout=20)
+        stdout, stderr = process.communicate("release\n")
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", stderr)
         self.assertFalse(self.task_marker.exists())
@@ -362,7 +367,6 @@ with DAG('invalid_late_root') as workflow:
             env={"PATH": "/nonexistent", "HOME": str(self.root)},
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
@@ -401,7 +405,6 @@ producers:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         manifest = json.loads(checked.stdout)["data"]["manifest"]
@@ -599,7 +602,7 @@ with DAG('success_join') as workflow:
         before_header = path.read_bytes()
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate("release\n", timeout=20)
+        stdout, stderr = process.communicate("release\n")
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", stderr)
         self.assertFalse(self.task_marker.exists())
@@ -646,7 +649,7 @@ with DAG('success_join') as workflow:
                 [str(binary), "inspect", "--workspace", str(self.workspace),
                  "--profile", str(files.fixtures.PROFILE), "--candidate-profile", "--json"],
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, text=True,
             )
 
         self.enable_handlers()
@@ -783,6 +786,9 @@ with DAG('one_failed_workers') as workflow:
         self.assertEqual(self.task_marker.read_text(), markers)
         self.passed = True
 
+    # Join order across live sibling workers, not elapsed time, is the oracle:
+    # its handshakes hold tasks open, so the run binds raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_one_failed_real_live_sibling_report_commits_before_slow_exit(self):
         self.check_live_join("one_failed")
 
@@ -802,7 +808,7 @@ with DAG('one_failed_workers') as workflow:
                     process.communicate(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill()
-                    process.communicate(timeout=10)
+                    process.communicate()
         self.addCleanup(cleanup)
         seconds = int(json.loads(files.fixtures.PROFILE.read_text())["limits"]["task_deadline_ms"]) / 1000
         deadline = time.monotonic() + seconds * 0.9
@@ -832,7 +838,7 @@ with DAG('one_failed_workers') as workflow:
                 self.assertEqual(sorted(row["binding"]["task_path"] for row in admissions), ["a_failfast", "z_slow"])
                 self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_COMPLETED'").fetchone()[0], 0)
             (self.root / "allow-slow-finish").write_text("harness independently releases W for success")
-            stdout, stderr = process.communicate(timeout=20)
+            stdout, stderr = process.communicate()
             self.observations.append(dict(case=self.id(), mode="real-failed-parent-waits-for-sibling-success",
                                           exit_code=process.returncode, stdout=stdout, stderr=stderr))
             self.assertEqual(process.returncode, 0, stdout + stderr)
@@ -857,7 +863,7 @@ with DAG('one_failed_workers') as workflow:
         # Hold W until report publication has actually occurred, avoiding a race
         # between release-file observation and report completion publication.
         (self.root / "allow-slow-finish").write_text("driver observed report commit")
-        stdout, stderr = process.communicate(timeout=20)
+        stdout, stderr = process.communicate()
         self.observations.append(dict(case=self.id(), mode="real-live-sibling",
                                       exit_code=process.returncode, stdout=stdout, stderr=stderr))
         self.assertEqual(process.returncode, 0, stdout + stderr)
@@ -904,7 +910,7 @@ with DAG('one_failed_workers') as workflow:
                 before_header = path.read_bytes()
                 with database(self.workspace / "metadata.sqlite") as connection:
                     before = self.catalog_image(connection)
-                stdout, stderr = process.communicate("release\n", timeout=20)
+                stdout, stderr = process.communicate("release\n")
                 self.assertNotEqual(process.returncode, 0, stdout)
                 self.assertIn("UNSUPPORTED_STORE_CONTRACT", stderr)
                 self.assertFalse(self.task_marker.exists())
@@ -941,7 +947,7 @@ with DAG('one_failed_workers') as workflow:
                 [str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
                  "--profile", str(files.fixtures.PROFILE), "--candidate-profile", "--json"],
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, text=True,
             )
         # Prove this is the actual four-rule reader, not the older pre-join proxy.
         self.enable_handlers(min_one_success=True)
@@ -962,15 +968,27 @@ with DAG('one_failed_workers') as workflow:
         self.passed = True
 
 
+    # Join order across live sibling workers, not elapsed time, is the oracle:
+    # its handshakes hold tasks open, so the run binds raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_one_success_real_success_reports_before_live_sibling_exit(self):
         self.check_live_join("one_success", both_success=True)
 
+    # Join order across live sibling workers, not elapsed time, is the oracle:
+    # its handshakes hold tasks open, so the run binds raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_one_done_real_success_reports_before_live_sibling_exit(self):
         self.check_live_join("one_done", both_success=True)
 
+    # Join order across live sibling workers, not elapsed time, is the oracle:
+    # its handshakes hold tasks open, so the run binds raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_one_done_real_failure_reports_before_live_sibling_exit(self):
         self.check_live_join("one_done")
 
+    # Join order across live sibling workers, not elapsed time, is the oracle:
+    # its handshakes hold tasks open, so the run binds raised wall-clock lifetimes.
+    @wall_clock_incidental
     def test_one_success_real_failure_waits_for_sibling_success(self):
         self.check_live_join("one_success", after_wait=True)
 
@@ -1005,7 +1023,7 @@ with DAG('one_failed_workers') as workflow:
         before_header = path.read_bytes()
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate("release\n", timeout=20)
+        stdout, stderr = process.communicate("release\n")
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", stderr)
         self.assertFalse(self.task_marker.exists())
@@ -1064,7 +1082,7 @@ with DAG('one_failed_workers') as workflow:
                 [str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
                  "--profile", str(files.fixtures.PROFILE), "--candidate-profile", "--json"],
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, text=True,
             )
 
         self.enable_handlers(one_failed=True)

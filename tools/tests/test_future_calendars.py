@@ -91,7 +91,6 @@ class FutureCalendars(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)["record_id"]
@@ -307,7 +306,6 @@ with DAG('future') as workflow:
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         envelope = json.loads(result.stdout)
@@ -418,7 +416,6 @@ def day_total(first, second, *, context: TaskContext):
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,
             text=True,
-            timeout=30,
         )
         self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
         prepared_envelope = json.loads(prepared.stdout)

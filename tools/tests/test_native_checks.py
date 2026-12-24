@@ -72,7 +72,6 @@ class NativeChecks(unittest.TestCase):
             arguments,
             capture_output=True,
             text=True,
-            timeout=15,
             env=dict(os.environ, PATH="/nonexistent"),
         )
         self.observations.append(

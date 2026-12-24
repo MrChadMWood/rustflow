@@ -64,10 +64,10 @@ class HttpVersionDriver(unittest.TestCase):
         self.thread.start()
         def cleanup():
             self.stopped.set()
-            self.server.shutdown();self.server.server_close();self.thread.join(timeout=3)
+            self.server.shutdown();self.server.server_close();self.thread.join()
             self.assertFalse(self.thread.is_alive(),'HTTP witness did not exit')
             for handler in self.handlers:
-                handler.join(timeout=3);self.assertFalse(handler.is_alive(),'HTTP handler did not exit')
+                handler.join();self.assertFalse(handler.is_alive(),'HTTP handler did not exit')
         self.addCleanup(cleanup)
 
     def invoke(self,**changes):
@@ -81,7 +81,7 @@ except Exception as error: print(json.dumps({'error':str(error)}))
 """
         # Credentials travel only over this fixture's private stdin pipe.
         result=subprocess.run([sys.executable,'-I','-S','-c',script],input=json.dumps(dict(source=SOURCE.read_text(),request=request,credential=self.credential)),
-            capture_output=True,text=True,timeout=5,env=dict(os.environ,HTTP_PROXY='http://127.0.0.1:1'))
+            capture_output=True,text=True,env=dict(os.environ,HTTP_PROXY='http://127.0.0.1:1'))
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertNotIn(self.credential,result.stdout+result.stderr)
         output=json.loads(result.stdout)

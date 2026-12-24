@@ -186,7 +186,26 @@ by the claimed lease.
 
 The mark belongs to the class whose workspace is built: a class that borrows
 another class's `setUp` (as `test_candidate_slot` borrows the source CLI
-setup) does not inherit that class's mark and needs its own.
+setup) does not inherit that class's mark and needs its own. A test that
+derives its own profile document applies `raise_wall_clock_limits` to it when
+marked (as `ParallelWorkflow.select_profile` does). A deadline-subject test
+may still raise the lifetimes outside its subject, so that its own deadline
+is the one that fires on a loaded host; a command's own invocation-policy
+budget whose expiry is not the oracle sits inside the raised owner lifetime.
+
+Developer modules (`tools/tests`, `tests/fake_service`) put no wall-clock
+`timeout=` on a wait for their own child, socket, thread or service: they
+wait for its exit, output, connection or EOF. After `SIGKILL` the reap is
+unbounded. A polling wait ends on the owner's liveness, not a fixed instant
+(`tools/tests/process_waits.py`: `observe_while_alive`, `accept_while_alive`,
+`wait_for_pidfds`), and a test that guards against a hang on a FIFO open
+detects the blocked open in the child's process tree
+(`communicate_unless_blocked_on_fifo`) instead of timing it out. Task bodies
+in fixtures wait for the stimulus the test releases, not for a sleep that a
+slow host can outlast. A timeout remains only where it is the subject (a
+product timeout argument, a refused connection, a rendezvous whose expiry is
+the serialization being detected) or as a cleanup grace that kills, never as
+a failure.
 
 Installed journeys (`tests/installed`) have no wall-clock deadline on a wait
 for a state that a process must reach, such as a barrier marker, a lock

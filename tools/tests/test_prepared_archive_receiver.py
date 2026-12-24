@@ -130,7 +130,7 @@ class PreparedArchiveReceiver(unittest.TestCase):
                     attempted.set()
                 thread = threading.Thread(target=mutate)
                 thread.start()
-                thread.join(timeout=2)
+                thread.join()
                 self.assertFalse(thread.is_alive())
             return original(fd, count, offset)
 

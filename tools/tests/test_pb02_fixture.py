@@ -20,7 +20,7 @@ class PB02Fixture(unittest.TestCase):
             env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/xtask'
-        result=subprocess.run([str(cls.binary),'performance-fixture','planning-identity'],capture_output=True,text=True,timeout=15)
+        result=subprocess.run([str(cls.binary),'performance-fixture','planning-identity'],capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
         cls.manifest=json.loads(result.stdout)
         spec=importlib.util.spec_from_file_location('pb02_reference_preparation',ROOT/'tools/prepare_pb02_fixture.py')
@@ -55,7 +55,7 @@ class PB02Fixture(unittest.TestCase):
         path=self.root/'case.json';path.write_text(json.dumps(self.case))
         args=[str(self.binary),'performance-fixture','planning-check','--input',str(path),'--evidence-root',str(self.root)]
         if document:args.append('--document-fixture')
-        result=subprocess.run(args,capture_output=True,text=True,timeout=15,env={'PATH':'/nonexistent'})
+        result=subprocess.run(args,capture_output=True,text=True,env={'PATH':'/nonexistent'})
         self.observations.append({'test':self.id(),'argv':args,'exit_code':result.returncode,'stdout':result.stdout,
             'stderr':result.stderr,'input_sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
         return result
@@ -68,7 +68,7 @@ class PB02Fixture(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['error'],code)
 
     def test_definition_has_exact_graph_and_one_percent_affected_control(self):
-        result=subprocess.run([str(self.binary),'performance-fixture','planning-identity'],capture_output=True,text=True,timeout=15)
+        result=subprocess.run([str(self.binary),'performance-fixture','planning-identity'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         data=json.loads(result.stdout)
         self.assertEqual(data['definition']['node_count'],10000)

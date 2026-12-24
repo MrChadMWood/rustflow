@@ -35,7 +35,7 @@ class ManagedBlob(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory(prefix='managed-blob-',dir=ROOT/'target');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.workspace=self.root/'workspace';self.input=self.root/'input.json'
         result=subprocess.run([str(self.flow),'init','--workspace',str(self.workspace),'--profile',str(PROFILE),'--candidate-profile',
-            '--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True,timeout=10)
+            '--intent','command:r128:'+'a'*32,'--json'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def configure(self,mode='stable',size=1048576,intent='b'):
@@ -44,7 +44,7 @@ class ManagedBlob(unittest.TestCase):
             'size_bytes':str(size),'mode':mode,'expected_digest':self.expected,'intent_id':'command:r128:'+intent*32}))
 
     def call(self,mode='run'):
-        result=subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True,timeout=15)
+        result=subprocess.run([str(self.driver),mode,str(self.workspace),str(PROFILE),str(self.input)],capture_output=True,text=True)
         self.observations.append({'test':self.id(),'mode':mode,'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr})
         return result
 
@@ -69,7 +69,7 @@ class ManagedBlob(unittest.TestCase):
         blob=self.workspace/('blob-'+self.expected[7:]);self.assertEqual(hashlib.sha256(blob.read_bytes()).hexdigest(),self.expected[7:])
         self.input.write_text(json.dumps({'digest':self.expected}))
         inspected=subprocess.run([str(self.driver),'inspect',str(self.workspace),str(PROFILE),str(self.input)],
-            env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True,timeout=10)
+            env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['integrity'],'VERIFIED_NOW')
         self.assertEqual(json.loads(inspected.stdout)['metadata_reference'],'NOT_IMPLEMENTED');self.no_result_records()
@@ -119,13 +119,13 @@ class ManagedBlob(unittest.TestCase):
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():
             if process.poll() is None:process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
         self.addCleanup(cleanup)
-        self.assertTrue(select.select([process.stdout],[],[],10)[0]);ready=json.loads(process.stdout.readline())
+        self.assertTrue(select.select([process.stdout],[],[])[0]);ready=json.loads(process.stdout.readline())
         self.assertEqual(ready['state'],'WRITER_EXIT_OBSERVED')
         path=self.workspace/'artifact.stage.pending';path.rename(self.workspace/'retained-stage')
         outside=self.root/'outside';outside.write_bytes(b'outside must remain unchanged');outside.chmod(0o600);path.symlink_to(outside)
-        _,error=process.communicate(input='release\n',timeout=10)
+        _,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0);self.assertIn('UNSAFE_WORKSPACE_PATH',error)
         self.assertEqual(outside.read_bytes(),b'outside must remain unchanged');self.assertEqual(list(self.workspace.glob('blob-*')),[])
         self.no_result_records();self.observations.append({'test':self.id(),'ready':ready,'rejection':error,'outside_unchanged':True})

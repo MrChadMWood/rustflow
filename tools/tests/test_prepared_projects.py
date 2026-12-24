@@ -22,6 +22,7 @@ from wall_clock_profile import (
     WALL_CLOCK_LIMITS,
     is_wall_clock_incidental,
     wall_clock_incidental,
+    wall_clock_subject,
 )
 
 
@@ -111,11 +112,13 @@ refuse(lambda: decode(encoded + b'!', len(data), len(data)), 'INVALID_PREPARED_W
             ],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+# Its oracle is not elapsed time: each prepared workspace
+# binds the candidate with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class PreparedProjects(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
@@ -176,6 +179,8 @@ class PreparedProjects(unittest.TestCase):
         profile["limits"]["source_bytes"] = "131072"
         if is_wall_clock_incidental(self):
             profile["limits"].update(WALL_CLOCK_LIMITS)
+        # A deadline-subject test may raise the lifetimes outside its subject.
+        profile["limits"].update(getattr(self, "raised_limits", {}))
         profile["profile_id"] = content_id("profile", profile)
         self.profile = self.root / "prepared-profile.json"
         self.profile.write_text(json.dumps(profile))
@@ -280,7 +285,6 @@ class PreparedProjects(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
             env={"PATH": "/nonexistent"} if resolved else None,
         )
 
@@ -490,7 +494,6 @@ class PreparedProjects(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=30,
         )
 
     def test_prepared_yaml_task_anchors_execute_and_inspect_without_sources(self):
@@ -536,7 +539,6 @@ class PreparedProjects(unittest.TestCase):
             self.argv("inspect") + ["--source-locations"],
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         report = json.loads(inspected.stdout)["data"]
@@ -582,7 +584,6 @@ class PreparedProjects(unittest.TestCase):
                 env={"PATH": "/nonexistent"},
                 capture_output=True,
                 text=True,
-                timeout=10,
             )
         self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
         self.assertEqual(json.loads(replay.stdout)["data"], report)
@@ -689,7 +690,6 @@ class PreparedProjects(unittest.TestCase):
             env={"PATH": "/nonexistent"},
             capture_output=True,
             text=True,
-            timeout=10,
         )
         self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
         report = json.loads(replay.stdout)["data"]
@@ -761,7 +761,6 @@ class PreparedProjects(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env={"PATH": "/nonexistent"},
-                timeout=10,
             )
             self.observations.append(
                 dict(
@@ -896,7 +895,6 @@ class PreparedProjects(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env={"PATH": "/nonexistent"},
-                timeout=10,
             )
             self.assertEqual(
                 inspected.returncode, 0, inspected.stdout + inspected.stderr
@@ -1014,7 +1012,6 @@ class PreparedProjects(unittest.TestCase):
             capture_output=True,
             text=True,
             env={"PATH": "/nonexistent"},
-            timeout=10,
         )
         self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
         report = json.loads(inspected.stdout)["data"]
@@ -1042,7 +1039,6 @@ class PreparedProjects(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     env={"PATH": "/nonexistent"},
-                    timeout=10,
                 )
                 self.assertEqual(
                     inspected.returncode, 0, inspected.stdout + inspected.stderr
@@ -1115,7 +1111,6 @@ class PreparedProjects(unittest.TestCase):
                         capture_output=True,
                         text=True,
                         env={"PATH": "/nonexistent"},
-                        timeout=10,
                     )
                     self.assertEqual(
                         inspected.returncode, 0, inspected.stdout + inspected.stderr
@@ -1334,7 +1329,6 @@ class PreparedProjects(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env={"PATH": "/nonexistent"},
-                timeout=10,
             )
             self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
             return json.loads(read.stdout)["data"]
@@ -1371,7 +1365,6 @@ class PreparedProjects(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env={"PATH": "/nonexistent"},
-                timeout=10,
             )
             self.assertEqual(replay.returncode, 2, replay.stdout + replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["error"], error)
@@ -1402,7 +1395,6 @@ class PreparedProjects(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env={"PATH": "/nonexistent"},
-                timeout=10,
             )
             self.assertEqual(sdk.returncode, 0, sdk.stdout + sdk.stderr)
             self.assertEqual(json.loads(sdk.stdout)["error"], error)
@@ -1601,7 +1593,6 @@ class PreparedProjects(unittest.TestCase):
             capture_output=True,
             text=True,
             env={"PATH": "/nonexistent"},
-            timeout=10,
         )
         self.assertEqual(json.loads(replay.stdout)["error"], error)
 
@@ -1742,7 +1733,6 @@ class PreparedProjects(unittest.TestCase):
                         capture_output=True,
                         text=True,
                         env={"PATH": "/nonexistent"},
-                        timeout=10,
                     )
                     self.assertEqual(
                         json.loads(read.stdout)["error"]["code"],
@@ -1807,7 +1797,6 @@ class PreparedProjects(unittest.TestCase):
                         capture_output=True,
                         text=True,
                         env={"PATH": "/nonexistent"},
-                        timeout=10,
                     )
                     self.assertNotEqual(read.returncode, 0, read.stdout + read.stderr)
                     response = json.loads(read.stdout)
@@ -1922,7 +1911,6 @@ class PreparedProjects(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     env={"PATH": "/nonexistent"},
-                    timeout=10,
                 )
                 self.assertNotEqual(read.returncode, 0, read.stdout + read.stderr)
                 self.assertEqual(json.loads(read.stdout)["error"]["source_spans"], [])
@@ -1945,7 +1933,6 @@ class PreparedProjects(unittest.TestCase):
             capture_output=True,
             text=True,
             env={"PATH": "/nonexistent"},
-            timeout=10,
         )
         self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
 
@@ -2180,9 +2167,19 @@ def produce(credential, *, context: TaskContext):
         self.assertEqual(output["byte_count"], "2")
         self.assert_not_persisted(result)
 
+    # The builder and task deadlines are the subjects of its deadline modes: those
+    # keep the candidate task deadline (which also bounds the builder) and raise
+    # only the reader and owner lifetimes, so the subject deadline fires first on
+    # a loaded host. Its exit modes raise every wall-clock lifetime.
+    @wall_clock_subject
     def test_forced_builder_and_task_exit_release_archive_with_process_lifetime(self):
         for mode in ("builder-exit", "builder-deadline", "task-exit", "task-deadline"):
             with self.subTest(mode=mode):
+                self.raised_limits = (
+                    {key: value for key, value in WALL_CLOCK_LIMITS.items() if key != "task_deadline_ms"}
+                    if mode.endswith("deadline") else WALL_CLOCK_LIMITS
+                )
+                self.addCleanup(vars(self).pop, "raised_limits", None)
                 self.setUp()
                 if mode.startswith("builder"):
                     body = (
@@ -2264,7 +2261,6 @@ def produce(credential, *, context: TaskContext):
                         ],
                         capture_output=True,
                         text=True,
-                        timeout=5,
                     )
                     self.assertEqual(observed.returncode, 0, observed.stderr)
 

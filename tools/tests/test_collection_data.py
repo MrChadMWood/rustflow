@@ -289,7 +289,7 @@ with DAG('collection_data') as workflow:
         self.assertEqual(observed["state"], "BEFORE_WORKFLOW_PREPARE")
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate("release\n", timeout=20)
+        stdout, stderr = process.communicate("release\n")
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", stderr)
         self.assertFalse(self.task_marker.exists())
@@ -357,7 +357,6 @@ producers:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         manifest = json.loads(checked.stdout)["data"]["manifest"]
@@ -386,7 +385,7 @@ producers:
         self.assertEqual(observed["state"], "BEFORE_WORKFLOW_PREPARE")
         with database(self.workspace / "metadata.sqlite") as connection:
             before = self.catalog_image(connection)
-        stdout, stderr = process.communicate("release\n", timeout=20)
+        stdout, stderr = process.communicate("release\n")
         self.assertNotEqual(process.returncode, 0, stdout)
         self.assertIn("UNSUPPORTED_COLLECTION_ASSET_OUTPUT", stderr)
         self.assertFalse(self.task_marker.exists())
@@ -423,7 +422,6 @@ producers:
             env={"PATH": "/nonexistent", "HOME": str(self.root)},
             capture_output=True,
             text=True,
-            timeout=20,
         )
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)

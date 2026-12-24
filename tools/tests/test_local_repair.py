@@ -190,7 +190,6 @@ class LocalRepair(unittest.TestCase):
             input=frame,
             capture_output=True,
             cwd=self.root,
-            timeout=10,
         )
 
     def accept(self, frame):

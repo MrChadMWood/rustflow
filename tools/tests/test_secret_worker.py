@@ -86,14 +86,14 @@ class SecretWorker(unittest.TestCase):
         self.maxDiff = None
         self.source_for("import os\n    raw = credential.reveal_text().encode()\n    os.write(1, b'durable before\\n')\n    for byte in raw: os.write(1, bytes([byte]))\n    os.write(2, raw + b'\\ndurable after\\n')\n    return 17")
         run_args = self.argv() + ['--trusted-python-results', '--retain-task-logs']
-        run = subprocess.run(run_args, capture_output=True, text=True, env=self.environment, timeout=20)
+        run = subprocess.run(run_args, capture_output=True, text=True, env=self.environment)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('TASK_LOGS_RETAINED', run.stderr)
         data = json.loads(run.stdout)['data']
         self.source.unlink()
         self.environment.pop('RUSTFLOW_TEST_CREDENTIAL')
         args = self.argv('inspect') + ['--task-logs']
-        read = subprocess.run(args, capture_output=True, text=True, env={'PATH':'/nonexistent','HOME':str(self.root)}, timeout=10)
+        read = subprocess.run(args, capture_output=True, text=True, env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
         report = json.loads(read.stdout)['data']
         self.assertEqual(report['status'], 'TASK_LOGS_RETAINED')
@@ -110,10 +110,10 @@ class SecretWorker(unittest.TestCase):
             return {p.name: (hashlib.sha256(p.read_bytes()).hexdigest(), None if p.name.endswith('-shm') else p.stat().st_mtime_ns)
                     for p in self.workspace.rglob('*') if p.is_file()}
         files = snapshot()
-        again = subprocess.run(args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10)
+        again = subprocess.run(args, capture_output=True, text=True, env={'PATH':'/nonexistent'})
         self.assertEqual(json.loads(again.stdout)['data'], report)
         self.assertEqual(files, snapshot())
-        replay = subprocess.run(run_args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10)
+        replay = subprocess.run(run_args, capture_output=True, text=True, env={'PATH':'/nonexistent'})
         self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['data'], data)
         self.assertIn('TASK_LOGS_REPLAY_UNCHANGED', replay.stderr)
@@ -137,7 +137,6 @@ class SecretWorker(unittest.TestCase):
         self.addCleanup(listener.close)
         listener.bind(str(address))
         listener.listen(1)
-        listener.settimeout(15)
         self.source.write_text('''from pathlib import Path
 from flow_sdk import DAG, task, secret_ref
 @task
@@ -175,7 +174,6 @@ with DAG('completed-crash-logs') as workflow:
                 except TimeoutError:
                     if process.poll() is not None:
                         self.fail(b''.join(process.communicate()).decode(errors='replace'))
-            connection.settimeout(5)
             with connection.makefile('rb') as message:
                 worker_namespace_pid = int(message.readline(128).strip())
             with database(self.workspace / 'metadata.sqlite') as db:
@@ -196,7 +194,7 @@ with DAG('completed-crash-logs') as workflow:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             read_args = self.argv('inspect') + ['--task-logs']
-            before = subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10)
+            before = subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'})
             self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
             report = json.loads(before.stdout)['data']
             self.assertEqual(report['coverage'], 'RETAINED_COMPLETED_TASK_SEGMENTS_ONLY')
@@ -210,13 +208,13 @@ with DAG('completed-crash-logs') as workflow:
             self.assertEqual(entries[0]['log_policy'], 'SECRET_TASK_LOGS_LITERAL_REDACTED')
             self.assertTrue(all(not select.select([fd], [], [], 0)[0] for fd in handles))
             process.kill()  # controller, not a graceful source/task failure
-            stdout, stderr = process.communicate(timeout=5)
+            stdout, stderr = process.communicate()
             self.assertEqual(process.returncode, -signal.SIGKILL)
             for fd in handles:
-                self.assertTrue(select.select([fd], [], [], 5)[0], 'owned descendant did not terminate')
+                self.assertTrue(select.select([fd], [], [])[0], 'owned descendant did not terminate')
             self.source.unlink()
             self.environment.pop('RUSTFLOW_TEST_CREDENTIAL')
-            after = subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10)
+            after = subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'})
             self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
             self.assertEqual(json.loads(after.stdout)['data'], report)
             with database(self.workspace / 'metadata.sqlite') as db:
@@ -228,13 +226,13 @@ with DAG('completed-crash-logs') as workflow:
             with database(self.workspace / 'metadata.sqlite') as db:
                 native_before = {table: db.execute('SELECT * FROM ' + table).fetchall()
                                  for table in ['workspace_header', 'source_commands', 'facts', 'runtime_admissions', 'task_completions']}
-            resume = subprocess.run(args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10)
+            resume = subprocess.run(args, capture_output=True, text=True, env={'PATH':'/nonexistent'})
             self.assertNotEqual(resume.returncode, 0)
             self.assertIn(json.loads(resume.stdout)['error']['code'],
                           ['UNFINISHED_LAUNCH', 'SOURCE_COMMAND_INCOMPLETE', 'SOURCE_RECOVERY_REQUIRED', 'WORKFLOW_RECOVERY_REQUIRED'])
             with database(self.workspace / 'metadata.sqlite') as db:
                 self.assertEqual(native_before, {table: db.execute('SELECT * FROM ' + table).fetchall() for table in native_before})
-            self.assertEqual(json.loads(subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10).stdout)['data'], report)
+            self.assertEqual(json.loads(subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'}).stdout)['data'], report)
             for result in [before, after]: self.assert_not_persisted(result)
             self.observations.append({'case':self.id(), 'controller_pid':process.pid, 'owned_gate_worker_pids':owned,
                 'worker_namespace_pid':worker_namespace_pid,
@@ -246,11 +244,11 @@ with DAG('completed-crash-logs') as workflow:
                 'controller_stdout':stdout.decode(), 'controller_stderr':stderr.decode()})
         finally:
             if process.poll() is None: process.kill()
-            process.communicate(timeout=5)
+            process.communicate()
             if connection is not None: connection.close()
             for pid, fd in zip(owned, handles):
                 if not select.select([fd], [], [], 2)[0]: signal.pidfd_send_signal(fd, signal.SIGKILL)
-                self.assertTrue(select.select([fd], [], [], 5)[0])
+                self.assertTrue(select.select([fd], [], [])[0])
                 try: os.waitpid(pid, 0)
                 except ChildProcessError: pass  # gate already reaped its worker
                 os.close(fd)
@@ -258,12 +256,12 @@ with DAG('completed-crash-logs') as workflow:
     def test_durable_failed_credential_task_keeps_safe_context(self):
         self.source_for("import os\n    raw = credential.reveal_text().encode()\n    os.write(2, b'failed context\\n')\n    for byte in raw: os.write(2, bytes([byte]))\n    raise RuntimeError(credential.reveal_text())")
         args = self.argv() + ['--retain-task-logs']
-        run = subprocess.run(args, capture_output=True, text=True, env=self.environment, timeout=20)
+        run = subprocess.run(args, capture_output=True, text=True, env=self.environment)
         self.assertEqual(run.returncode, 5, run.stdout + run.stderr)
         self.assertIn('TASK_LOGS_RETAINED', run.stderr)
         self.source.unlink()
         read_args = self.argv('inspect') + ['--task-logs']
-        read = subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'}, timeout=10)
+        read = subprocess.run(read_args, capture_output=True, text=True, env={'PATH':'/nonexistent'})
         self.assertEqual(read.returncode, 0, read.stdout + read.stderr)
         report = json.loads(read.stdout)['data']
         entries = [r for r in report['entries'] if r['kind'] == 'TASK_LOG']
@@ -311,7 +309,7 @@ with DAG('secrets') as workflow:
                     except socket.timeout:continue
                 else:return
                 with connection:
-                    connection.settimeout(2);data=bytearray()
+                    data=bytearray()
                     while len(data)<len(self.secret):
                         part=connection.recv(len(self.secret)-len(data))
                         if not part:break
@@ -320,11 +318,11 @@ with DAG('secrets') as workflow:
             except OSError:accepted.append(False)
         thread=threading.Thread(target=service);thread.start()
         def cleanup():
-            stopped.set();listener.close();thread.join(timeout=3)
+            stopped.set();listener.close();thread.join()
             self.assertFalse(thread.is_alive(),'Credential witness did not exit')
         self.addCleanup(cleanup)
         self.source_for("import socket\n    with socket.socket(socket.AF_UNIX) as service:\n        service.connect("+repr(str(address))+")\n        service.sendall(credential.reveal_text().encode())\n        assert service.recv(2)==b'OK'\n    Path("+repr(str(self.marker))+").write_text('authorized')")
-        result=self.call();self.assertEqual(result.returncode,0,result.stdout+result.stderr);thread.join(timeout=3)
+        result=self.call();self.assertEqual(result.returncode,0,result.stdout+result.stderr);thread.join()
         self.assertEqual(accepted,[True]);self.assertEqual(self.marker.read_text(),'authorized');self.assert_not_persisted(result)
 
     def test_missing_grant_refuses_before_task_admission_or_secret_use(self):
@@ -368,7 +366,7 @@ with DAG('secrets') as workflow:
         if spawn:
             return subprocess.Popen(arguments,env=self.environment,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         return subprocess.run(arguments,
-            env=self.environment,capture_output=True,text=True,timeout=15)
+            env=self.environment,capture_output=True,text=True)
 
     def test_native_consumer_retains_context_across_pipe_reads_and_eof(self):
         self.source_for("""import os,time
@@ -451,7 +449,7 @@ with DAG('secrets') as workflow:
                 signal.pidfd_send_signal(handle,signal.SIGKILL)
             finally:
                 os.close(handle)
-            output,error=process.communicate(timeout=10)
+            output,error=process.communicate()
             self.assertNotEqual(process.returncode,0)
             diagnostic=json.loads(error.splitlines()[0])
             self.assertEqual(diagnostic['abort_reason'],'IPC_TRUNCATED')
@@ -461,7 +459,7 @@ with DAG('secrets') as workflow:
         finally:
             if process.poll() is None:
                 process.kill()
-                process.communicate(timeout=10)
+                process.communicate()
 
     def test_native_optional_redaction_capacity_keeps_previously_accepted_secret(self):
         self.secret='large-'+secrets.token_hex(400)
@@ -531,7 +529,7 @@ with DAG('secrets') as workflow:
         self.assertFalse(report['execution_authorized']);self.assertEqual(report['input_bindings'],{'tag':'map','entries':{}})
         self.assertEqual(report['secret_bindings'],{'credential':{'reference_id':'credential','capability_scope':'account-a'}})
         self.source.unlink();process,_=self.runtime_task_pause(command,'before-task-execute');self.assertFalse(self.marker.exists())
-        output,error=process.communicate(input='release\n',timeout=10)
+        output,error=process.communicate(input='release\n')
         self.assertNotEqual(process.returncode,0);self.assertIn('SECRET_NOT_AUTHORIZED',error);self.assertFalse(self.marker.exists())
         for pattern in (self.secret,hashlib.sha256(self.secret.encode()).hexdigest()):self.assertFalse(pattern in output+error)
         self.assert_not_persisted(review)

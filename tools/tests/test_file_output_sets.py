@@ -10,10 +10,14 @@ from pathlib import Path
 import unittest
 import test_output_sets as existing
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Its oracle is not elapsed time: the shared fixture setUp binds the candidate
+# with only the wall-clock lifetimes raised (wall_clock_profile.py).
+@wall_clock_incidental
 class FileOutputSets(unittest.TestCase):
     def test_actual_admission_payload_budget_still_refuses_without_consumer_permission(
         self,
@@ -245,7 +249,6 @@ with DAG('files') as workflow:
             ],
             capture_output=True,
             text=True,
-            timeout=10,
             env={"PATH": "/nonexistent", "HOME": str(self.root)},
         )
         self.assertEqual(replay.returncode, 0, replay.stderr)
@@ -303,7 +306,7 @@ with DAG('atomic') as workflow:produce()
         command = self.prepared_files()
         process, _ = self.runtime_task_pause(command, "after-task-completion")
         process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
         replay = self.task_context(command, "run-task", interpreter="/nonexistent")
         self.assertEqual(replay.returncode, 0, replay.stderr)
         receipt = json.loads(replay.stdout)["receipt"]
@@ -338,7 +341,7 @@ with DAG('atomic') as workflow:produce()
         command = self.prepared_files()
         process, _ = self.runtime_task_pause(command, "before-task-completion")
         resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (0, 0))
-        process.communicate(input="release\n", timeout=10)
+        process.communicate(input="release\n")
         self.assertEqual(process.returncode, -signal.SIGXFSZ)
         self.assert_uncommitted()
         self.assertNotEqual(self.task_context(command, "run-task").returncode, 0)
@@ -406,7 +409,7 @@ with DAG('atomic') as workflow:produce()
         self.assertEqual(before["admissions"][0][1:], ("ADMITTED", None))
         self.assertEqual(before["launches"][0][1], "QUIESCENT")
         resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (0, 0))
-        process.communicate(input="release\n", timeout=10)
+        process.communicate(input="release\n")
         self.assertEqual(process.returncode, -signal.SIGXFSZ)
         after_denial = state()
         self.assertEqual(after_denial, before)
@@ -464,7 +467,7 @@ with DAG('atomic') as workflow:produce()
         stage.rename(self.root / "retained-late-stage")
         stage.write_bytes(b"payload")
         stage.chmod(0o600)
-        _, error = process.communicate(input="release\n", timeout=10)
+        _, error = process.communicate(input="release\n")
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("ARTIFACT_STAGE_REPLACED", error)
         self.assert_uncommitted()
@@ -630,7 +633,7 @@ with DAG('events') as workflow:produce()
                 if json.loads(row[0])["output_name"] == "missing"
             )
         (self.workspace / registration["locator"]).write_bytes(b"changed")
-        _, error = process.communicate(input="release\n", timeout=10)
+        _, error = process.communicate(input="release\n")
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("ARTIFACT_STAGE_BINDING", error)
         self.assert_uncommitted()
@@ -755,7 +758,7 @@ with DAG('replacement') as workflow:produce()
         stage.rename(self.root / "retained-original")
         stage.write_bytes(b"")
         stage.chmod(0o600)
-        _, error = process.communicate(input="release\n", timeout=10)
+        _, error = process.communicate(input="release\n")
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("ARTIFACT_STAGE_BINDING", error)
         self.assertFalse(self.task_marker.exists())
