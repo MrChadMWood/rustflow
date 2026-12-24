@@ -8,8 +8,9 @@ ships when it works end to end in the installed package.
 
 - Python tasks and DAGs, written with `@task` or in YAML, run from the `flow`
   command or the `flow_sdk.local` Python API.
-- Accepted task results are kept in a local SQLite database. `flow resume`
-  continues a stopped run without running finished tasks again.
+- Accepted task results are kept in a local SQLite database. Running the same
+  `flow run` command again continues a stopped run without running finished
+  tasks again, so a scheduled job can run one command every time.
 - Explicit retries, selected reruns, cancellation, and a held state for a task
   whose outcome is uncertain, instead of a silent repeat.
 - Passing Python values between tasks, with built-in JSON, trusted pickle or
@@ -19,7 +20,9 @@ ships when it works end to end in the installed package.
   groups and worker eligibility.
 - Inspection of runs, plans and limits without importing your workflow code,
   and a static catalog that works with RustFlow stopped.
-- CPython 3.11, 3.12, 3.13 and 3.14 on x86-64 Linux with glibc.
+- CPython 3.11, 3.12, 3.13 and 3.14 on x86-64 and ARM64 (aarch64) Linux with
+  glibc 2.28 or newer. The ARM64 build is checked under emulation, not yet on
+  ARM64 hardware.
 
 The [command-line](reference/cli/index.md) and
 [Python SDK](reference/python-sdk.md) references list the exact interface, and
@@ -47,12 +50,8 @@ refused today.
   and run catalog that reads a stopped deployment.
 - **One-command install.** A prebuilt wheel published as a release download,
   so you no longer need to build from source.
-- **One command for a scheduled job.** A job that a scheduler starts can run
-  the same command every time: it continues the unfinished run of the
-  workflow if there is one and starts a new run only when there is not, so the
-  job needs no knowledge of what the last run left.
-- **Commodity Linux machines.** Wheels for x86-64 and ARM64 (aarch64) Linux,
-  including the hosts serverless and batch services provide.
+- **ARM64 hardware verification.** The ARM64 wheel run on real ARM64
+  machines, including the hosts serverless and batch services provide.
 
 ## After the first beta
 
