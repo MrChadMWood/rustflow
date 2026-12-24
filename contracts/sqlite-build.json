@@ -56,7 +56,5 @@
   "sqlite_provenance_options": ["COMPILER"],
   "sqlite_c_sha3_256": "44fd61b9f93b4155105cb2d80c957ae6c64a8b5bd6ed51a4992f0dbd438e4e11",
   "upstream": "https://sqlite.org/releaselog/3_53_2.html",
-  "filesystem_magic": "2435016766",
-  "filesystem": "btrfs",
   "status": "INTERNAL_CANDIDATE_NOT_RELEASE_QUALIFIED"
 }

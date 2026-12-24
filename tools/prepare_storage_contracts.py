@@ -30,7 +30,6 @@ def main():
         'sqlite_version': linked['sqlite_version'], 'sqlite_source_id': linked['sqlite_source_id'],
         'sqlite_compile_options': linked['sqlite_compile_options'], 'sqlite_c_sha3_256': actual,
         'upstream': 'https://sqlite.org/releaselog/3_53_2.html',
-        'filesystem_magic': '2435016766', 'filesystem': 'btrfs',
         'status': 'INTERNAL_CANDIDATE_NOT_RELEASE_QUALIFIED',
     })
     profile = json.loads((ROOT / 'profiles/candidates/native-read.json').read_text())

@@ -21,9 +21,6 @@ const BELOW: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
 const IO: Error = Error("ARTIFACT_IO");
-// Linux filesystem magic values for known volatile filesystems (linux/magic.h).
-const TMPFS_MAGIC: fs::FsWord = 0x0102_1994;
-const RAMFS_MAGIC: fs::FsWord = 0x8584_58f6_u32 as fs::FsWord;
 
 /// A descriptor-relative handle to one workspace namespace below a private,
 /// operator-provisioned local root. No SQL handle or exclusive owner is needed.
@@ -71,12 +68,7 @@ impl LocalArtifacts {
             .map_err(path_error)?
             .into();
         safe_directory(&root)?;
-        if matches!(
-            fs::fstatfs(&root).map_err(path_error)?.f_type,
-            TMPFS_MAGIC | RAMFS_MAGIC
-        ) {
-            return Err(Error("UNSUPPORTED_ARTIFACT_FILESYSTEM"));
-        }
+        crate::storage_capability::admit(&root, Error("UNSUPPORTED_ARTIFACT_FILESYSTEM"), IO)?;
         let proc_fds = fs::open("/proc/self/fd", DIR, Mode::empty()).map_err(path_error)?;
         if fs::fstatfs(&proc_fds).map_err(path_error)?.f_type != fs::PROC_SUPER_MAGIC {
             return Err(Error("UNSUPPORTED_ARTIFACT_FILESYSTEM"));

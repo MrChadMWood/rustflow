@@ -60,7 +60,8 @@ URLs, extension data and raw events are retained, not redacted.
 The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
 uses both the public `flow` entry point and the SDK publisher from the same
 installed wheel. Run it from the repository root, with a private temporary
-directory on Btrfs:
+directory on a local filesystem that the store admits (see the
+[storage capabilities](../runbooks/storage.md#storage-capabilities)):
 
 ```sh
 FLOW_INSTALLED_OBSERVATION="$VENV/bin/flow" TMPDIR="$SCRATCH" \
@@ -130,7 +131,7 @@ that do not participate must be paused during the snapshot.
 
 The publisher hashes the whole previous completed prefix before selecting any
 new bytes. The file identity binds the directory and file device/inode
-coordinates and the basename; use a stable file in an owner-controlled Btrfs
+coordinates and the basename; use a stable file in an owner-controlled local
 directory. Locking does not authorize truncation, editing, or rotation within
 the registered generation.
 
@@ -287,8 +288,8 @@ The journey also checks that an invalid rename following a valid event, and
 conflicting reuse of an immutable locator, leave the accepted view and applied
 progress unchanged. These checks do not requalify the installed HTTPS fixture.
 
-The installed route admits the local journal's existing Linux x86-64
-Btrfs/SQLite boundary, with a fixed 16 KiB object and frame cap and bounded
+The installed route admits the local journal's Linux local-filesystem/SQLite
+boundary (see the [storage capabilities](../runbooks/storage.md#storage-capabilities)), with a fixed 16 KiB object and frame cap and bounded
 journal reads. Large histories can hit a resource limit. The workspace is
 separate from the ordinary task database. There is no background tail watcher,
 all-facet qualification, or native catalog/Parquet join on this route.

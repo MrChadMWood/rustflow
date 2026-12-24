@@ -22,12 +22,15 @@ retention pin, visibility decision, or read permission.
   owned by the effective user with mode `0400`. Special files are rejected
   before opening them for I/O.
 - This implementation uses Linux `openat2`, `O_TMPFILE`, procfs descriptor
-  operations, and file/directory sync. Unsupported operations fail closed;
-  there is no hostname, filesystem-magic allowlist for the content root, or
-  SQLite-build pin. Known volatile mounts (tmpfs and ramfs) are refused. This
-  does not attest that a mount is durable: provide persistent local storage.
-  Network filesystems and crash behavior across filesystems are not qualified
-  by the tests. Do not pass credentials or signed URLs as
+  operations, and file/directory sync. Unsupported operations fail closed
+  with `UNSUPPORTED_ARTIFACT_FILESYSTEM`; there is no hostname,
+  filesystem-magic allowlist for the content root, or SQLite-build pin.
+  Network, FUSE and FAT-family filesystems are refused, as listed in the
+  [storage capabilities](../runbooks/storage.md#storage-capabilities). tmpfs
+  and ramfs are admitted; their content lasts only as long as the mount. No
+  check attests that a mount is durable: provide persistent local storage
+  where the content must outlive the job. Crash behavior across filesystems
+  is not qualified by the tests. Do not pass credentials or signed URLs as
   artifact data. No error reports source paths, source errors, or payload bytes.
 
 ## Staging, durability, and reads

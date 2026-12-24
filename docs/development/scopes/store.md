@@ -2447,7 +2447,7 @@ materialization is accepted, and the destination is not applied again.
 For the positive split-UID check, run the following from the checkout with a
 fresh absolute `CARGO_TARGET_DIR`, a private absolute `TMPDIR`, and
 `installed_merge` set to the absolute path of the byte-verified sidecar built
-above. `TMPDIR` must be on a supported local CAS filesystem (not tmpfs). The
+above. `TMPDIR` must be on a supported local CAS filesystem. The
 launcher needs existing Linux unprivileged user/mount/PID/network
 namespaces and subordinate UID/GID mappings (`unshare --map-auto`), plus
 `mount`, `umount`, `ldd` and Python 3. It fails rather than substituting a

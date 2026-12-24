@@ -9,9 +9,47 @@
 
 This guide covers private initialization, one metadata owner, immutable record
 registration, and passive metadata snapshots. Admission, execution, and
-publication are distinct operations. The example selects the exploratory Linux
-x86-64 btrfs storage profile; it does not qualify other filesystems, arbitrary
-recovery, or a production default.
+publication are distinct operations. The example uses the candidate storage
+profile; it does not qualify arbitrary recovery or a production default.
+
+## Storage capabilities
+
+The store admits a directory by the capabilities it needs, not by machine,
+architecture or filesystem identity. It runs on x86-64 and ARM64 Linux. A
+workspace, a local artifact store (CAS) and an archive/report destination need
+a local filesystem that provides:
+
+- `openat`/`openat2` with no-follow resolution, and `/proc/self/fd` (procfs);
+- `renameat2` with `RENAME_NOREPLACE` for immutable installs;
+- `O_TMPFILE` and `linkat` for the CAS;
+- `fsync` of files and directories, POSIX owner and mode bits, hard links;
+- `flock`, and the shared memory and POSIX locks that SQLite WAL uses;
+- enough free space for each operation's reservation (`RESOURCE_LIMIT`).
+
+| Filesystem | Status |
+|---|---|
+| btrfs | verified: native store tests and the partition, mapping and observation installed journeys (x86-64) |
+| tmpfs | verified as above (x86-64), and one mapping journey on ARM64 under emulation; content lasts only as long as the mount |
+| ext4 | verified: the partition and mapping installed journeys in a container on a loop-mounted ext4 volume |
+| overlayfs (container root) | verified: the partition and mapping installed journeys in a container whose overlayfs root holds the store |
+| xfs, f2fs, zfs and other local filesystems | admitted, not verified |
+| NFS, SMB/CIFS, FUSE (sshfs, s3fs, gcsfuse, mountpoint-s3, fuse2fs), 9p, Ceph, AFS, Coda, NCP, Lustre, GPFS | refused: `UNSUPPORTED_FILESYSTEM` (CAS: `UNSUPPORTED_ARTIFACT_FILESYSTEM`) |
+| vfat, exFAT, NTFS | refused: no per-file owner, mode or link semantics |
+
+SQLite documents WAL as unsafe on network filesystems: its `-shm` index needs
+memory and locks shared by every process that opens the database. Use
+PostgreSQL for coordination across hosts; copying the SQLite files to a share
+or to object storage does not make a multi-host database.
+
+An operation that the filesystem lacks also refuses at its own syscall: a
+`RENAME_NOREPLACE` or `O_TMPFILE` that returns `EINVAL`, `EOPNOTSUPP` or
+`ENOSYS` reports `UNSUPPORTED_FILESYSTEM` (CAS: `UNSUPPORTED_ARTIFACT_FILESYSTEM`),
+never a silent fallback. overlayfs provides `O_TMPFILE` from Linux 6.6. An
+archive destination must be on the same filesystem as its private anchor
+directory. None of this attests power-loss durability of a device; tmpfs and
+ramfs content is lost with the mount, and a reference to lost bytes fails on
+read rather than returning other content. Cluster filesystems such as OCFS2
+and GFS2 are not refused and not verified.
 
 ## Commands
 
@@ -66,7 +104,8 @@ durability guarantee.
    built; inspection reports them beside the functional options.
    Its bundled C digest matches the upstream 3.53.2 release containing the
    WAL-reset fix. A newer unreviewed version is not sufficient.
-2. Acquire the private root and OS-held `owner.lock`; verify filesystem/capacity.
+2. Acquire the private root and OS-held `owner.lock`; check the filesystem's
+   [capabilities](#storage-capabilities) and free space.
    Hold the content guard before opening a short metadata transaction.
    Both are nonblocking `flock` locks on a fresh open file description. Each
    guard unlocks its description (`LOCK_UN`) when dropped rather than relying
@@ -226,9 +265,9 @@ The workspace binds the exact candidate schema. Incompatible schemas reject with
 workspace descriptor is distinct from standalone `lf/1` records.
 
 The observed fault model is process death and local filesystem operations on
-the actual development host. These results do not establish sudden-power-loss
-durability, a supported target/default matrix, complete hostile-database CPU/RSS
-containment, or isolation under a separate Linux user.
+the filesystems listed under [storage capabilities](#storage-capabilities).
+These results do not establish sudden-power-loss durability, complete
+hostile-database CPU/RSS containment, or isolation under a separate Linux user.
 
 Descriptor-relative application file operations retain no-follow checks.
 SQLite's VFS rejects `/proc/self/fd` links under `SQLITE_OPEN_NOFOLLOW`; the

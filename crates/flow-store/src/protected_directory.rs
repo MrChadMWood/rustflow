@@ -262,6 +262,8 @@ pub(crate) fn directory<T>(
         .map_err(|e| {
             if e == rustix::io::Errno::EXIST {
                 Error("ARCHIVE_DESTINATION_EXISTS")
+            } else if crate::storage_capability::unsupported_operation(e) {
+                crate::storage_capability::UNSUPPORTED
             } else {
                 Error("ARCHIVE_IO")
             }

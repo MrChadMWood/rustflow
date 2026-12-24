@@ -351,7 +351,7 @@ done
 ```
 
 For deeper source-level controls, run from the repository root with an offline dependency cache and a fresh
-private directory on a CAS-supported filesystem (not tmpfs):
+private directory on a CAS-supported local filesystem:
 
 ```sh
 scratch=$(mktemp -d /tmp/opencode/r32-p07.XXXXXX)

@@ -1,6 +1,7 @@
 //! Development directory publication under the adopted other-user/passive-input
 //! boundary. Private names are not a same-UID/root sandbox. No worker gets these
 //! handles. Public names are installed once and are never rollback targets.
+use crate::storage_capability;
 use flow_model::Error;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, Stat};
 use std::{
@@ -22,14 +23,15 @@ fn same(a: &Stat, b: &Stat) -> bool {
 }
 
 fn no_acl(file: &File) -> bool {
-    // Selected Linux/btrfs POSIX permission semantics. Refuse extended/default
-    // ACLs rather than assuming that a portable mode predicate describes them.
+    // POSIX permission semantics. Refuse extended/default ACLs rather than
+    // assuming that a portable mode predicate describes them. A filesystem or
+    // mount without xattr/ACL support (EOPNOTSUPP) cannot carry an ACL.
     ["system.posix_acl_access", "system.posix_acl_default"]
         .iter()
         .all(|name| {
             matches!(
                 fs::fgetxattr(file, *name, &mut [0u8; 256]),
-                Err(rustix::io::Errno::NODATA)
+                Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP)
             )
         })
 }
@@ -126,15 +128,17 @@ impl Destination {
         let (anchor, anchor_path) = anchor.ok_or(Error("ARCHIVE_PRIVATE_ANCHOR_REQUIRED"))?;
         let parent = fs::fstat(&directory).map_err(|_| Error("ARCHIVE_IO"))?;
         let owned = fs::fstat(&anchor).map_err(|_| Error("ARCHIVE_IO"))?;
-        let filesystem = fs::fstatfs(&directory).map_err(|_| Error("ARCHIVE_IO"))?;
-        let policy: serde_json::Value =
-            serde_json::from_str(include_str!("../../../contracts/sqlite-build.json"))
-                .map_err(|_| Error("UNSUPPORTED_FILESYSTEM"))?;
-        if parent.st_dev != owned.st_dev
-            || filesystem.f_type.to_string() != policy["filesystem_magic"].as_str().unwrap_or("")
-        {
-            return Err(Error("UNSUPPORTED_FILESYSTEM"));
+        // The anchor must share the destination's filesystem so the final
+        // RENAME_NOREPLACE is one atomic namespace change; the filesystem must
+        // not be a known-unsafe kind. No filesystem identity is pinned.
+        if parent.st_dev != owned.st_dev {
+            return Err(storage_capability::UNSUPPORTED);
         }
+        storage_capability::admit(
+            &directory,
+            storage_capability::UNSUPPORTED,
+            Error("ARCHIVE_IO"),
+        )?;
         Ok(Self {
             parent: directory,
             anchor,
@@ -261,6 +265,8 @@ fn destination_with_gate(
         .map_err(|error| {
             if error == rustix::io::Errno::EXIST {
                 Error("ARCHIVE_DESTINATION_EXISTS")
+            } else if storage_capability::unsupported_operation(error) {
+                storage_capability::UNSUPPORTED
             } else {
                 Error("ARCHIVE_IO")
             }
@@ -748,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn extended_default_acl_and_unqualified_filesystem_refuse_before_staging() {
+    fn extended_default_acl_and_unsafe_filesystem_refuse_before_staging() {
         // No private ancestor may serve as a fallback after the ACL refusal.
         let base = base_under(Path::new("/tmp"));
         let anchor = open_directory(&base).unwrap();
@@ -784,21 +790,35 @@ mod tests {
         fs::fremovexattr(&anchor, "system.posix_acl_default").unwrap();
         disk::remove_dir(base).unwrap();
 
-        // Prepared Linux tmpfs is deliberately outside the compiled filesystem
-        // policy. No staging may be created even with a private parent.
-        let other = PathBuf::from("/dev/shm").join(format!(
-            "archive-fs-{}",
-            crate::workspace::event_id("command").unwrap()
-        ));
-        disk::DirBuilder::new().mode(0o700).create(&other).unwrap();
+        // A known-unsafe filesystem (injected NFS) refuses before staging, even
+        // with a private parent.
+        let other = self::base();
+        let nfs = fs::FsWord::from(0x6969_u32);
         assert_eq!(
-            destination(&other.join("output"), "archive.lfar", |_| panic!(
-                "filesystem preflight"
+            storage_capability::with_injected_type(nfs, || destination(
+                &other.join("output"),
+                "archive.lfar",
+                |_| panic!("filesystem preflight")
             )),
             Err(Error("UNSUPPORTED_FILESYSTEM"))
         );
         empty(&other);
         disk::remove_dir(other).unwrap();
+
+        // tmpfs is an admitted local filesystem: no identity pin remains.
+        let shm = Path::new("/dev/shm");
+        if disk::metadata(shm).is_ok_and(|m| m.is_dir()) {
+            let other = base_under(shm);
+            let output = other.join("output");
+            destination(&output, "archive.lfar", |file| {
+                file.write_all(b"tmpfs").map_err(|_| Error("ARCHIVE_IO"))
+            })
+            .unwrap();
+            assert_eq!(disk::read(output.join("archive.lfar")).unwrap(), b"tmpfs");
+            disk::remove_file(output.join("archive.lfar")).unwrap();
+            disk::remove_dir(output).unwrap();
+            disk::remove_dir(other).unwrap();
+        }
     }
 
     #[test]

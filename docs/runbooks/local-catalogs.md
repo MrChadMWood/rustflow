@@ -101,7 +101,7 @@ flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" sales:Daily \
 ```
 
 The stock command opens the observation workspace with its installed profile
-on the same Btrfs/SQLite boundary as ingestion. It does not open producer
+on the same local filesystem/SQLite boundary as ingestion. It does not open producer
 files. Native and observation cuts are independent. **Observed endpoints**
 shows attributed claims and their original times; identical labels do not
 link observed endpoints to native assets. The page distinguishes the last

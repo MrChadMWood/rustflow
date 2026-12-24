@@ -26,6 +26,8 @@ pub mod publication_map;
 #[doc(hidden)]
 pub mod schedule_wake;
 pub mod sqlite;
+#[cfg(target_os = "linux")]
+mod storage_capability;
 pub mod storage_format;
 #[cfg(all(test, target_os = "linux"))]
 mod test_profiles;

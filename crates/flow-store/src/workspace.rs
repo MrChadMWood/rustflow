@@ -331,11 +331,8 @@ fn admit(profile: &OperationalProfile) -> Result<(), Error> {
     if profile.selected_store != "SQLITE_WAL" {
         return Err(Error("UNSUPPORTED_STORE_BRANCH"));
     }
-    if !cfg!(target_arch = "x86_64")
-        || profile.target_identity != "EXPLORATORY_LINUX_X86_64_BTRFS_STORE"
-    {
-        return Err(Error("UNSUPPORTED_PROFILE"));
-    }
+    // No architecture or target-identity pin: the store's directory is admitted
+    // by documented capabilities (storage_capability) when the root is acquired.
     let batch = profile.limit("transaction_batch_bytes")?;
     if profile.limit("metadata_batch_bytes")? < sqlite::SCHEMA.len()
         || batch < 8192

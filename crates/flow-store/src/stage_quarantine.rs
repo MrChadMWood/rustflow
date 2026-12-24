@@ -557,6 +557,8 @@ impl<'p> PreparedStageQuarantine<'p> {
                             Error("QUARANTINE_DESTINATION_EXISTS")
                         } else if matches!(e, rustix::io::Errno::NOSPC | rustix::io::Errno::DQUOT) {
                             Error("RESOURCE_LIMIT")
+                        } else if crate::storage_capability::unsupported_operation(e) {
+                            crate::storage_capability::UNSUPPORTED
                         } else {
                             Error("ARTIFACT_IO")
                         }

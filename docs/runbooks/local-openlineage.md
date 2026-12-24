@@ -6,8 +6,9 @@ Ingest OpenLineage events written by other tools and read sealed objects from S3
 ## Replay local OpenLineage segments
 
 The stock wheel can record OpenLineage 2-0-2 observations in a separate,
-owner-private SQLite journal. This route currently requires a local Btrfs
-workspace on Linux x86-64 and the journal's verified SQLite build. It uses
+owner-private SQLite journal. This route needs a workspace on a local Linux
+filesystem with the [storage capabilities](storage.md#storage-capabilities)
+and the journal's verified SQLite build. It uses
 fixed limits, including 16 KiB per source object or event frame. Use only
 authorized nonsecret bytes: raw events and extension facets are retained.
 

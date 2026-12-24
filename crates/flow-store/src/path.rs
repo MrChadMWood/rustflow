@@ -1,5 +1,6 @@
 //! Linux candidate: component-wise no-follow directory acquisition and private
 //! owned regular files. SQLite's VFS boundary is separately checked/documented.
+use crate::storage_capability;
 use flow_model::Error;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
@@ -27,6 +28,15 @@ fn path_error(error: Errno) -> Error {
         Errno::LOOP | Errno::NOTDIR | Errno::ACCESS | Errno::PERM => Error("UNSAFE_WORKSPACE_PATH"),
         Errno::NOSPC => Error("RESOURCE_LIMIT"),
         _ => Error("STORAGE_IO"),
+    }
+}
+
+/// `renameat2(RENAME_NOREPLACE)` is a required capability, not a transient error.
+fn install_error(error: Errno) -> Error {
+    if storage_capability::unsupported_operation(error) {
+        storage_capability::UNSUPPORTED
+    } else {
+        path_error(error)
     }
 }
 
@@ -174,13 +184,12 @@ impl Root {
     }
 
     pub fn filesystem(&self, required_free: usize) -> Result<(), Error> {
-        let filesystem = fs::fstatfs(&self.file).map_err(path_error)?;
-        let policy: serde_json::Value =
-            serde_json::from_str(include_str!("../../../contracts/sqlite-build.json"))
-                .map_err(|_| Error("UNVERIFIED_SQLITE_BUILD"))?;
-        if filesystem.f_type.to_string() != policy["filesystem_magic"].as_str().unwrap_or("") {
-            return Err(Error("UNSUPPORTED_FILESYSTEM"));
-        }
+        // Capability admission: no filesystem identity pin, only a refusal of
+        // known-unsafe kinds. Missing operations refuse at their own syscall.
+        storage_capability::admit_type(
+            storage_capability::filesystem_type(&self.file).map_err(path_error)?,
+            storage_capability::UNSUPPORTED,
+        )?;
         let space = fs::fstatvfs(&self.file).map_err(path_error)?;
         let available = u128::from(space.f_bavail) * u128::from(space.f_frsize);
         if available < required_free as u128 {
@@ -323,7 +332,7 @@ impl Root {
             name,
             RenameFlags::NOREPLACE,
         )
-        .map_err(path_error)?;
+        .map_err(install_error)?;
         self.sync()
     }
 
@@ -378,7 +387,7 @@ impl Root {
             name,
             RenameFlags::NOREPLACE,
         )
-        .map_err(path_error)?;
+        .map_err(install_error)?;
         self.sync()
     }
 

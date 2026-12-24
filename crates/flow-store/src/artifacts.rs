@@ -680,6 +680,9 @@ impl Store<'_> {
                     .map_err(io_error)?;
                 (true, stable_existing)
             }
+            Err(error) if crate::storage_capability::unsupported_operation(error) => {
+                return Err(crate::storage_capability::UNSUPPORTED);
+            }
             Err(error) => return Err(io_error(error)),
         };
         self.root.sync()?;

@@ -90,7 +90,7 @@ This selection is available on the managed path; omit
 `--capture-pins`. After publishing, both databases and the producer can be
 offline for static browsing.
 
-For two local Btrfs sources, register each source under a separate producer
+For two local sources, register each source under a separate producer
 root, then register both in one stock `flow observation catalog WORKSPACE
 CATALOG_INTENT FIRST_SOURCE SECOND_SOURCE`. Apply at least one turn for each
 source with the `flow observation step` command. Set `observation`
