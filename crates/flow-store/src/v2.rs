@@ -36,10 +36,52 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     /// Create a fresh, active deployment. An existing file is never adopted.
+    ///
+    /// The deployment is built under a private name beside `path` and linked
+    /// into place only once it is complete, so a concurrent opener sees
+    /// either no file or a whole deployment, never a half-initialized one;
+    /// of several concurrent initializers exactly one links its file, and
+    /// the others fail and leave no file behind.
     pub fn initialize(path: &Path, namespace: &str) -> StoreResult<Self> {
         if !valid_key(namespace) {
             return Err(corrupt("deployment namespace is not a valid key"));
         }
+        let backend = |error: std::io::Error| StoreError::Backend(Box::new(error));
+        let name = path
+            .file_name()
+            .ok_or_else(|| backend(std::io::ErrorKind::InvalidInput.into()))?;
+        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let serial = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut staged = std::ffi::OsString::from(".");
+        staged.push(name);
+        staged.push(format!(".init-{}-{serial}-{nonce:x}", std::process::id()));
+        let staged = path.with_file_name(staged);
+        let remove_staged = || {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut file = staged.clone().into_os_string();
+                file.push(suffix);
+                let _ = std::fs::remove_file(file);
+            }
+        };
+        let built = Self::build(&staged, namespace);
+        let linked = built.and_then(|()| std::fs::hard_link(&staged, path).map_err(backend));
+        remove_staged();
+        linked?;
+        if let Some(directory) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::File::open(directory)
+                .and_then(|dir| dir.sync_all())
+                .map_err(backend)?;
+        }
+        Self::open(path)
+    }
+
+    /// Write a complete deployment at `path`, a new file, with every page in
+    /// the main file (no write-ahead log left) so the file alone is the
+    /// deployment.
+    fn build(path: &Path, namespace: &str) -> StoreResult<()> {
         let mut file = OpenOptions::new();
         file.write(true).create_new(true);
         #[cfg(unix)]
@@ -80,7 +122,17 @@ impl SqliteStore {
         )
         .map_err(db)?;
         tx.commit().map_err(db)?;
-        Ok(Self { conn })
+        let (busy, _, _): (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(db)?;
+        if busy != 0 {
+            return Err(StoreError::Transient(
+                "the new deployment could not be checkpointed".to_owned(),
+            ));
+        }
+        conn.close().map_err(|(_, error)| db(error))
     }
 
     /// Open an existing v2 deployment. Refuses every other format by name

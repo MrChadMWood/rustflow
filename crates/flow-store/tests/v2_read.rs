@@ -197,3 +197,46 @@ fn the_reader_refuses_another_format_and_changes_nothing() {
     assert!(matches!(refused, Err(StoreError::Format { .. })));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// Concurrent first submissions race to create the deployment: an opener
+/// never sees a half-initialized file, exactly one initializer links its
+/// deployment, the others fail without leaving a file, and every opener
+/// then reads that one deployment.
+#[test]
+fn concurrent_initializers_link_one_whole_deployment() {
+    let scratch = Scratch::new("init-race");
+    let path = scratch.database();
+    let barrier = std::sync::Barrier::new(8);
+    let outcomes: Vec<(bool, bool)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|index| {
+                let (path, barrier) = (&path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    if index % 2 == 0 {
+                        let created = SqliteStore::initialize(path, "deployment").is_ok();
+                        (true, created)
+                    } else {
+                        // An opener that finds a file finds a whole deployment.
+                        let opened = !path.exists() || SqliteStore::open_read_only(path).is_ok();
+                        (false, opened)
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    let created = outcomes.iter().filter(|(init, ok)| *init && *ok).count();
+    assert_eq!(created, 1, "{outcomes:?}");
+    assert!(
+        outcomes.iter().all(|(init, ok)| *init || *ok),
+        "{outcomes:?}"
+    );
+    SqliteStore::open(&path).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().contains(".init-"))
+        .collect();
+    assert!(left.is_empty(), "staged files left: {left:?}");
+}

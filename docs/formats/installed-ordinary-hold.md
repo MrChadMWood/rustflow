@@ -9,7 +9,8 @@ even when it emits a version-1 report. This is not an accepted task failure.
 An installed `flow inspect` reads the same report after the run process exits,
 without the DAG source, and returns exit 0 if the report is readable. It does
 not rerun tasks or release the hold. Submitting `flow run` again against the
-same store is refused, not a resume. A hold is not evidence of external
+same store continues the held run without repeating the held task; it starts
+no new run. A hold is not evidence of external
 finality or permission to start the work in a new store.
 
 ## Check a built wheel

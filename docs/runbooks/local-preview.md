@@ -25,8 +25,8 @@ cp "$repo/examples/local_preview/scalars.py" ./scalars.py
 flow run scalars.py --db run.sqlite --workers 2
 ```
 
-A database can hold many runs: each `flow run` starts a new run in it, and
-earlier runs keep their results. The example at
+A database can hold many runs: `flow run` starts a new run in it when no
+run of the same source is unfinished, and earlier runs keep their results. The example at
 `examples/local_preview/scalars.py` defines `disabled`, `empty`,
 and `total`. The first two succeed with `false` and `null` in JSON. `total`
 checks that its Python inputs are exactly `False` and `None`, then succeeds with
@@ -43,8 +43,9 @@ flow inspect --db run.sqlite
 Inspect reads retained state without loading the source, starting workers, or
 rerunning task bodies. SQLite may create empty WAL and shared-memory sidecars
 for read coordination; inspection does not change the retained results.
-Running `flow run` against `run.sqlite` again starts a second run. Once the
-database holds several runs, `inspect`, `resume` and `cancel` need
+Running `flow run` against `run.sqlite` again continues the run if it is
+unfinished and otherwise starts a second run; `flow run --new-run` always
+starts one. Once the database holds several runs, `inspect`, `resume` and `cancel` need
 `--run-id NAME` to choose one; without it they refuse with
 `ENGINE_RUN_REQUIRED` and list the most recent runs.
 `flow runs list --db run.sqlite` lists them all. `flow resume` continues a run

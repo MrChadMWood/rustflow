@@ -635,6 +635,10 @@ _JOURNEY_GROUPS = (
             journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
             journey("many_runs"),
             postgres("many_runs"),
+            # A scheduled job repeats one plain `flow run`: it continues the
+            # one unfinished run or starts the next.
+            journey("ordinary_scheduled_reentry"),
+            postgres("ordinary_scheduled_reentry"),
             # The plan limit itself: 100,000 tasks admitted, inspected and
             # cancelled, 100,001 refused, 600 tasks drained by four workers.
             journey("many_runs", "--limit-boundary", name="plan_limit_boundary"),

@@ -28,7 +28,7 @@ PUBLIC_PAGES = {
     "Why RustFlow": "get-started/why.md",
     "Install": "get-started/install.md",
     "Concepts": "get-started/concepts.md",
-    "Run and resume your first workflow": "tutorials/first-workflow.md",
+    "Run and continue your first workflow": "tutorials/first-workflow.md",
     "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
     "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
     "Write Python tasks": "runbooks/local-python-tasks.md",

@@ -3580,18 +3580,21 @@ def _engine_report(result, *, running):
     return report
 
 
-def submit(source, db=None, *, postgres=False, run_id=None, yaml=None, assets=None):
+def submit(source, db=None, *, postgres=False, run_id=None, yaml=None, assets=None,
+           new_run=False):
     """Submit a scalar DAG to the execution engine without executing it.
 
     The plan must use only features the execution engine runs; otherwise
     PlanRefused or LocalCommandError names the features that it does not run
     yet. Many runs share one deployment: ``run_id`` names the run (the
-    same name and plan replay the submission), and without it the engine
-    generates one. Return the run report with every task's state.
+    same name and plan replay the submission). Without it, as with ``run``,
+    the one unfinished run of this plan revision is reported unchanged, or
+    a new run is admitted when there is none; ``new_run=True`` always
+    admits a new run. Return the run report with every task's state.
     """
     return _engine_report(
         _native(_run_request(source, db, 1, postgres=postgres, yaml=yaml, slots=0, run_id=run_id,
-                             assets=assets),
+                             assets=assets, new_run=new_run),
                 capture=True, diagnostic=True),
         running=False,
     )
@@ -3735,9 +3738,14 @@ def _run_request(
     run_id=None,
     assets=None,
     trust_codecs=False,
+    new_run=False,
 ):
     if type(trust_codecs) is not bool:
         raise ValueError("trust_codecs must be True or False")
+    if type(new_run) is not bool:
+        raise ValueError("new_run must be True or False")
+    if new_run and (command != "run" or run_id is not None):
+        raise ValueError("new_run applies to run without run_id")
     if expected_incarnation is not None and not _native_key(expected_incarnation):
         raise ValueError("expected_incarnation must be a native deployment incarnation ID")
     args, frame = request = _execution_request(
@@ -3760,6 +3768,8 @@ def _run_request(
         args.extend(("--expect-incarnation", expected_incarnation))
     if trust_codecs:
         args.append("--trust-codecs")
+    if new_run:
+        args.append("--new-run")
     return request
 
 
@@ -4472,6 +4482,7 @@ def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None,
     yaml=None, max_attempts=None, config=None, expected_incarnation=None, keyed_child=None,
     object_store=None, slots=None, run_id=None, assets=None, trust_codecs=False,
+    new_run=False,
 ):
     """Run a trusted UTF-8 source file with a SQLite path or postgres=True.
 
@@ -4494,7 +4505,14 @@ def run(
     A scalar plan runs on the execution engine: the SQLite file or
     PostgreSQL schema holds many runs, ``workers`` (or ``slots``) is 1 to
     64 concurrent task bodies, retries settle inside the run, and the
-    result is the engine run report. The rest of this description covers
+    result is the engine run report. Without ``run_id`` the call is safe to
+    repeat, for example from a scheduled job: it continues the one
+    unfinished run of this plan revision (tasks that succeeded do not run
+    again; held tasks stay held) and starts a new run only when there is
+    none. Several unfinished runs refuse with ``ENGINE_RUNS_UNFINISHED``.
+    The report's ``run`` names the run this call started or continued.
+    Pass ``new_run=True`` to start a new run regardless. The rest of this
+    description covers
     plans that use a feature the execution engine does not run yet (an
     artifact root, object store, deferral and others).
     PostgreSQL requires a dedicated fresh local database configured in the
@@ -4578,6 +4596,7 @@ def run(
         run_id=run_id,
         assets=assets,
         trust_codecs=trust_codecs,
+        new_run=new_run,
     )
     result = _native(request, capture=True, diagnostic=True)
     if _engine_requested(slots, run_id) or _engine_reply(result):
@@ -5833,7 +5852,7 @@ def resume(
     .report on incomplete work. This command does not wait for retry delays.
     """
     # An execution-engine run continues by name (or, without run_id, the
-    # deployment's one resumable run of this plan); nothing succeeded reruns.
+    # one unfinished run of this plan revision); nothing succeeded reruns.
     result = _native(_run_request(
         source, db, workers, postgres=postgres, command="resume", yaml=yaml,
         artifact_root=artifact_root, max_attempts=max_attempts,

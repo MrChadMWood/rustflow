@@ -268,11 +268,17 @@ _POSTGRES = ('native PostgreSQL store or CLI proof below the installed journeys;
 _FOCUSED = ('focused native proof of a component the installed journeys rely on; '
             'no acceptance command names its test')
 
+_SCHEDULED = ('the scheduled-job contract that one repeated plain `flow run` continues the '
+              'one unfinished run or starts the next (the decision that orchestration is '
+              'decoupled from scheduling); no r3.2 acceptance case states it yet')
+
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
 # case binding it. A new blocking lane must be bound by a case or added here,
 # and a lane that becomes bound must leave the list.
 UNBOUND_LANES = {
+    'installed/ordinary_scheduled_reentry': _SCHEDULED,
+    'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
     'native/format': _LINT,
     'native/clippy': _LINT,
     'native/clippy-aarch64': _LINT,

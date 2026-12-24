@@ -57,6 +57,10 @@ SDK_JOURNEYS = {
         "fault-paused-worker", "ordinary_durable_progress", "ordinary_deferral",
         "ordinary_provisional_yields",
     ),
+    # The repeated plain `flow run` goes through the lane's console entry
+    # point, and `python orders.py` repeats it through the lane's own
+    # `run(__file__)`.
+    "scheduled re-entry": ("ordinary_scheduled_reentry", "postgres-ordinary_scheduled_reentry"),
     "one PostgreSQL journey": ("postgres_preview",),
     "one S3 journey": ("ordinary_postgres_s3_objects",),
 }

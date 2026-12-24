@@ -208,10 +208,20 @@ pub fn check(phase: Phase, input: &Input) -> Vec<Diagnostic> {
 
 /// The engine dispatcher's run-selection refusal (`ENGINE_RUN_REQUIRED`).
 pub fn run_required() -> &'static Rule {
+    dispatcher_rule("ENGINE_RUN_REQUIRED")
+}
+
+/// The refusal of a plain `run` or `resume` that finds several unfinished
+/// runs of its plan revision (`ENGINE_RUNS_UNFINISHED`).
+pub fn runs_unfinished() -> &'static Rule {
+    dispatcher_rule("ENGINE_RUNS_UNFINISHED")
+}
+
+fn dispatcher_rule(code: &str) -> &'static Rule {
     RULES
         .iter()
-        .find(|rule| rule.code == "ENGINE_RUN_REQUIRED")
-        .expect("the ENGINE_RUN_REQUIRED row")
+        .find(|rule| rule.code == code)
+        .expect("a dispatcher row")
 }
 
 #[cfg(test)]
@@ -1905,6 +1915,19 @@ pub static RULES: &[Rule] = &[
         hint: "name one with --run-id RUN (`flow runs list` lists them)",
         // Decided by the engine dispatcher from the deployment's runs
         // (`engine::select_run`), never from a plan frame.
+        check: |_| None,
+    },
+    Rule {
+        code: "ENGINE_RUNS_UNFINISHED",
+        phase: Phase::Request,
+        kind: Kind::Usage,
+        removal: Removal::Semantic(
+            "a plain run continues the one unfinished run of its plan revision; with several it cannot choose",
+        ),
+        message: "a command without --run-id found several unfinished runs of this plan revision",
+        hint: "continue one with --run-id RUN, cancel the others with `flow cancel --run --run-id RUN`, or start another with `flow run --new-run`",
+        // Decided by the engine dispatcher from the deployment's runs
+        // (`engine::choose_run`), never from a plan frame.
         check: |_| None,
     },
     Rule {

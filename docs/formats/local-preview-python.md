@@ -104,10 +104,13 @@ rules](local-preview-native.md#execution-engine-dispatch). Many runs share one
 deployment, and each report is the engine run report (`state` per task). `slots`
 (CLI `--slots N`) bounds concurrent task bodies, 1 to 64; `workers` is its old
 spelling. `max_attempts` is any positive count; a run otherwise follows its
-retries to settlement. Without `run_id`, `resume` continues the one run of the
-same plan that is still active, and `inspect`, `cancel` and `cancel_run`
-address the deployment's only run; with several candidates they raise
-`ENGINE_RUN_REQUIRED`, listing recent runs. A plan with a later-stage facet
+retries to settlement. Without `run_id`, `run` and `submit` continue the one
+unfinished run of the same plan revision or start one when there is none,
+and `resume` continues it or reports the newest run of the plan; several
+unfinished runs raise `ENGINE_RUNS_UNFINISHED`. `new_run=True` (CLI
+`--new-run`) on `run` or `submit` always starts a new run. `inspect`,
+`cancel` and `cancel_run` address the deployment's only run; with several
+candidates they raise `ENGINE_RUN_REQUIRED`, listing recent runs. A plan with a later-stage facet
 (artifact root, object store, deferral, hooks, ...) keeps its old
 route with one or two workers. Every
 trigger rule combines with `inputs`, `retry` and `deadline_at_ms`; follow-up
@@ -115,7 +118,7 @@ hooks keep their `after`-only shape. A data input of a join whose rule
 tolerates a failed predecessor must be declared `x: T | None = None` (or,
 with a [dependency default](../runbooks/local-python-tasks-details.md#declare-an-input-with-a-parameter-default),
 `x: T | None = producer.output`) and then receives None. `submit(source, db,
-run_id=None)` submits without executing. `runs(db)` (`flow runs list`),
+run_id=None, new_run=False)` submits without executing. `runs(db)` (`flow runs list`),
 `inspect_run(run_id, db)` (`flow inspect --run-id`), `explain_run(run_id,
 task, db, worker=None)` (`flow explain --run-id R --task T`), `cancel(task,
 db, run_id=R)` and `cancel_run(db, run_id=R)` (`flow cancel --run-id R

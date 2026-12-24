@@ -62,7 +62,8 @@ refused feature combination before anything runs.
 
 A run is one execution of a DAG against a store. `flow run` creates it,
 `flow inspect` reports it, and `flow resume` continues it after the runner
-exits. One database can hold many runs: each `flow run` starts a new one, and
+exits. One database can hold many runs: `flow run` continues the unfinished
+run of the same source, or starts a new one when there is none, and
 `flow runs list` lists them. Within a run:
 
 - each task has one or more **attempts**;

@@ -105,9 +105,12 @@ only in your process. A call to `run` outside the block is refused with
 it again. `__file__` finds the file from any directory; a relative `db` and
 the files your tasks open are relative to the current directory.
 
-A database can hold many runs: each `flow run` starts a new one. Once it
-holds several, name one with `--run-id NAME` on `inspect`, `resume` and
-`cancel`; `flow runs list --db run.sqlite` lists them. The report names the
+A database can hold many runs. `flow run` continues the one unfinished run
+of the same source if there is one and otherwise starts a new run (see
+[Run from a scheduler](#run-from-a-scheduler)); `flow run --new-run` always
+starts one. Once the database holds several runs, name one with
+`--run-id NAME` on `inspect`, `resume` and `cancel`;
+`flow runs list --db run.sqlite` lists them. The report names the
 `run` and its `state`, and has a `tasks` object keyed by task name. Each task
 has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
 `failed`, `upstream_failed`, `cancelled` or `held`) and, once accepted, a
@@ -117,6 +120,59 @@ has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
 `2` when the command is refused. If a task raises an exception, it fails, its
 dependents are `upstream_failed` and unrelated tasks still run. A failure does
 not undo anything the task already did.
+
+## Run from a scheduler
+
+RustFlow has no scheduler of its own. A scheduled job (cron, a CI schedule,
+a cloud scheduler starting a batch job) repeats one command and needs no
+record of what the previous job did:
+
+```text
+*/30 * * * *  cd /srv/orders && flow run orders.py --db orders.sqlite
+```
+
+`python orders.py`, where the file calls `run(__file__, ...)`, behaves the
+same way. Each time, the command looks at the runs of this exact source in
+the database:
+
+| Runs of this source | What `flow run` does | Exit |
+| --- | --- | --- |
+| None, or all finished (succeeded, failed or cancelled) | Starts a new run and runs it | `0` if every task succeeded, otherwise `1` |
+| One unfinished | Continues it: tasks that succeeded do not run again, ready tasks run, held tasks stay held | `0` if the run is now succeeded, otherwise `1` |
+| Several unfinished | Refuses with `ENGINE_RUNS_UNFINISHED`, names them, writes nothing | `2` |
+
+A run is unfinished while it has work left that a runner could move or that
+waits on you: waiting, ready, running, deferred, retrying or
+[held](held-task.md) tasks. A run you cancelled, and a run whose failures have
+settled, are finished. When the command continues a run, or a continued run
+has nothing a runner can move (for example only a held task), it says so in
+one line on standard error, such as
+`flow-local: continued unfinished run run-9afdd3a9cfe0504b-1 (now succeeded)`.
+The report on standard output is the run report that `flow inspect` prints.
+
+- **A held task keeps the run unfinished.** Every scheduled job then continues
+  that run, reports it as `blocked` and exits `1`; it does not start a new run
+  around the hold. [Resolve the held task](held-task.md) to move on.
+- **Overlapping jobs are safe.** Two jobs that start at once choose the same
+  run: one admits it and the other joins it, and each task attempt is claimed
+  by one worker only.
+- **A changed source starts a new run.** A run keeps the exact source it was
+  admitted with, so after a deployment of new code the next job starts a run of
+  the new code. An unfinished run of the old code stays as it is; continue it
+  with the old source and `--run-id`, or cancel it with
+  `flow cancel --run --run-id RUN`.
+- **Several unfinished runs need a decision.** They arise only from
+  `--new-run` or from runs named with `--run-id`. Continue one with
+  `--run-id RUN` and cancel the others.
+- **One run per period.** To run at most once per period, name the run
+  after it, for example `flow run orders.py --db orders.sqlite --run-id
+  "orders-$(date +%F)"`. Repeating the command in the same period continues
+  that run, or reports it with nothing to do once it has finished.
+
+On PostgreSQL, use `--postgres` in place of `--db orders.sqlite`; jobs on
+different machines share the deployment in the same way. RustFlow's
+[`flow schedule`](../reference/cli/schedule.md) commands are a separate,
+SQLite-only preview and are not needed for this.
 
 ## Pass a Python object between tasks
 

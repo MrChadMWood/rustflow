@@ -10,7 +10,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | --- | --- |
 | [`flow plan`](plan.md) | show the static DAG without running it |
 | [`flow list`](list.md) | list tasks and direct dependencies from source |
-| [`flow run`](run.md) | run a local Python DAG |
+| [`flow run`](run.md) | run a local Python DAG, or continue its unfinished run |
 | [`flow inspect`](inspect.md) | read the stored report |
 | [`flow resume`](resume.md) | continue a submitted DAG, with or without a retry policy |
 | [`flow rerun`](rerun.md) | select tasks by name or declared asset key |

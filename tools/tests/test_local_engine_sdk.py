@@ -66,10 +66,19 @@ class EngineRequests(unittest.TestCase):
                     {"slots": 1, "max_attempts": 0}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 local._run_request(self.source, self.db, 1, **bad)
-        # A resume without a run name continues the deployment's one run;
-        # several runs refuse natively with ENGINE_RUN_REQUIRED.
+        # A resume without a run name continues the one unfinished run of
+        # the plan; several refuse natively with ENGINE_RUNS_UNFINISHED.
         args, _ = local._run_request(self.source, self.db, 1, command="resume", slots=1)
         self.assertNotIn("--run", args)
+        # A plain run does the same, or starts a run; new_run always starts one.
+        args, _ = local._run_request(self.source, self.db, 1)
+        self.assertNotIn("--new-run", args)
+        args, _ = local._run_request(self.source, self.db, 1, new_run=True)
+        self.assertIn("--new-run", args)
+        for bad in ({"new_run": 1}, {"new_run": True, "run_id": "r"},
+                    {"new_run": True, "command": "resume"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                local._run_request(self.source, self.db, 1, **bad)
 
     def test_only_optional_annotations_are_admitted(self):
         # A task's passive return annotation is admitted; parameter
@@ -138,6 +147,13 @@ class EngineRequests(unittest.TestCase):
                 _local_cli.main(["cancel", "--run", "--run-id", "r", "--db", str(self.db)])
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 _local_cli.main(["explain", "--run-id", "r", "--db", str(self.db)])
+            for argv in (
+                ["run", str(self.source), "--db", str(self.db), "--new-run", "--run-id", "r"],
+                ["resume", str(self.source), "--db", str(self.db), "--new-run"],
+            ):
+                with (self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()),
+                      self.assertRaises(SystemExit)):
+                    _local_cli.main(argv)
         native.assert_not_called()
 
 
@@ -155,7 +171,7 @@ class EngineVerbs(unittest.TestCase):
         self.assertEqual(first["counts"], {"ready": 2, "waiting": 1})
         self.assertEqual(first["tasks"]["c"]["trigger_rule"], "none_failed")
         self.assertEqual(local.submit(self.source, self.db, run_id="r1")["revision"], first["revision"])
-        generated = local.submit(self.source, self.db)["run"]
+        generated = local.submit(self.source, self.db, new_run=True)["run"]
         self.assertNotEqual(generated, "r1")
         page = local.runs(self.db, limit=1)
         self.assertEqual([row["run"] for row in page["runs"]], ["r1"])
@@ -177,6 +193,28 @@ class EngineVerbs(unittest.TestCase):
         with contextlib.redirect_stdout(stdout):
             self.assertEqual(_local_cli.main(["runs", "list", "--db", str(self.db)]), 0)
         self.assertEqual(len(json.loads(stdout.getvalue())["runs"]), 2)
+
+    def test_a_plain_run_continues_its_unfinished_run_and_new_run_starts_another(self):
+        stopped = local.submit(self.source, self.db)
+        self.assertEqual(stopped["state"], "active")
+        self.assertNotIn("action", stopped)
+        self.assertRegex(stopped["run"], r"^run-[0-9a-f]{16}-1$")
+        # The same call again reports the one unfinished run unchanged.
+        self.assertEqual(local.submit(self.source, self.db), stopped)
+        other = local.submit(self.source, self.db, new_run=True)
+        self.assertNotEqual(other["run"], stopped["run"])
+        for call in (lambda: local.submit(self.source, self.db),
+                     lambda: local.resume(self.source, self.db, slots=0)):
+            with self.assertRaisesRegex(local.LocalCommandError, "^ENGINE_RUNS_UNFINISHED") as refused:
+                call()
+            self.assertIn(stopped["run"], str(refused.exception))
+            self.assertIn(other["run"], str(refused.exception))
+        local.cancel_run(self.db, run_id=other["run"])
+        self.assertEqual(local.submit(self.source, self.db)["run"], stopped["run"])
+        # `flow run --new-run` passes the same request.
+        self.assertEqual(_local_cli.main(
+            ["run", str(self.source), "--db", str(self.db), "--slots", "0", "--new-run"]), 0)
+        self.assertEqual(len(local.runs(self.db)["runs"]), 3)
 
     def test_required_input_after_a_tolerated_failure_is_refused(self):
         self.source.write_text(

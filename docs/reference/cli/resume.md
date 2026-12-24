@@ -48,9 +48,10 @@ options:
                         concurrent task bodies (0 submits without executing);
                         refused for a plan that uses a feature the execution
                         engine does not run yet
-  --run-id RUN          execution-engine run name; many runs share one
-                        deployment (without it, resume continues the
-                        deployment's one resumable run of this plan)
+  --run-id RUN          execution-engine run name, a request key that is safe
+                        to repeat; many runs share one deployment (without it,
+                        run and resume continue the one unfinished run of this
+                        plan)
   --workers N           concurrent task bodies (1 to 64; 1 or 2 for a plan
                         that uses a feature the execution engine does not run
                         yet)

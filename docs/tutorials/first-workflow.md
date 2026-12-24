@@ -1,8 +1,8 @@
-# Run and resume your first workflow
+# Run and continue your first workflow
 
 Read a small orders export and total the paid orders with one Python file.
-Then stop a run after RustFlow saves the rows, and finish the report in a new
-runner after the CSV is gone. This tutorial uses the installed Alpha Preview
+Then stop a run after RustFlow saves the rows, and finish the report by
+repeating the same command after the CSV is gone. This tutorial uses the installed Alpha Preview
 and a SQLite file. It needs no server.
 
 ## Before you start
@@ -89,17 +89,25 @@ flow inspect --db stopped.sqlite
 
 The report shows `read_orders` as `succeeded`, with the saved rows under
 `value` and how they are stored under `outputs` (digest and size), and
-`paid_total` as `ready`, still to run. Move the CSV aside and resume with the same workflow
-file and database:
+`paid_total` as `ready`, still to run. Move the CSV aside and run the same
+command again, without `--max-attempts`:
 
 ```sh
 mv orders.csv orders.csv.saved
-flow resume orders.py --db stopped.sqlite
+flow run orders.py --db stopped.sqlite
 ```
 
-The resume command exits `0`. `paid_total` is now `succeeded` with
-`"value": 4000`. `read_orders` wasn't run again: the file it needs is absent,
-and its accepted rows are still available from the run's stored values.
+The command exits `0` and notes on standard error that it continued the
+unfinished run. `paid_total` is now `succeeded` with `"value": 4000`.
+`read_orders` wasn't run again: the file it needs is absent, and its accepted
+rows are still available from the run's stored values.
+
+`flow run` continues the one unfinished run of the workflow when there is
+one, and starts a new run only when there is none, so a scheduled job can
+repeat the same command; see
+[Run from a scheduler](../runbooks/local-python-tasks.md#run-from-a-scheduler).
+`flow resume` does the same but never starts a run, and `flow run --new-run`
+always starts one.
 
 ## Inspect without the workflow source
 
@@ -109,8 +117,9 @@ flow inspect --db stopped.sqlite
 ```
 
 You can still see which tasks succeeded and the total. Inspection reads the
-database without starting workers or importing the workflow. Keep the database if you want to resume work, and keep the
-original workflow source for exact resume.
+database without starting workers or importing the workflow. Keep the
+database if you want to continue work, and keep the original workflow source:
+a changed workflow is a new plan revision, and it starts a new run.
 
 ## Where to go next
 

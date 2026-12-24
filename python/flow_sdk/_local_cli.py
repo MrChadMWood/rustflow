@@ -147,6 +147,8 @@ def _configured_execution(options):
         or getattr(options, "object_store", None) is not None
     ):
         raise ValueError("--config requires an unconfigured Python run or resume on SQLite with --artifact-root")
+    if getattr(options, "new_run", False):
+        raise ValueError("--new-run applies to plans that run on the execution engine, not --config")
     config = _read_config(options.config[0])
     operation = local.run if options.command == "run" else local.resume
     try:
@@ -683,7 +685,7 @@ def build_parser():
     for verb, help_text, source_help, db_help in (
         (
             "run",
-            "run a local Python DAG",
+            "run a local Python DAG, or continue its unfinished run",
             "trusted UTF-8 Python file",
             "SQLite database that holds many runs (a new file for a plan that uses a feature "
             "the execution engine does not run yet)",
@@ -722,6 +724,11 @@ def build_parser():
                 "--expect-incarnation", metavar="ID", action="append",
                 help="explicit first run in the exact deployment from provision-postgres",
             )
+            run.add_argument(
+                "--new-run", action="store_true",
+                help="start a new run even when an unfinished run of this plan exists "
+                "(without it, run continues that run and starts one only when there is none)",
+            )
         _add_artifact_root(command)
         command.add_argument(
             "--object-store", metavar="FILE",
@@ -757,8 +764,9 @@ def build_parser():
         )
         command.add_argument(
             "--run-id", metavar="RUN",
-            help="execution-engine run name; many runs share one deployment (without it, "
-            "resume continues the deployment's one resumable run of this plan)",
+            help="execution-engine run name, a request key that is safe to repeat; many runs "
+            "share one deployment (without it, run and resume continue the one unfinished "
+            "run of this plan)",
         )
         command.add_argument(
             "--workers", type=int, metavar="N",
@@ -1374,12 +1382,14 @@ def main(argv=None):
                 "expect_incarnation", "object_store",
                 "keyed_child", "slots", "run_id",
             )
-        ):
+        ) or options.new_run:
             run.error("retained run requires exactly one name without run options")
         if options.expect_incarnation is not None and (
             len(options.expect_incarnation) != 1 or options.config is not None
         ):
             run.error("--expect-incarnation requires one ID and no --config")
+        if options.new_run and options.run_id is not None:
+            run.error("--new-run starts a run with a new name; omit --run-id")
     if options.command == "plan" and options.yaml is None and options.json:
         plan.error("--json requires --yaml")
     if options.command == "materialize":
@@ -1688,6 +1698,7 @@ def main(argv=None):
                 run_id=options.run_id,
                 assets=options.assets,
                 trust_codecs=options.trust_codecs,
+                new_run=getattr(options, "new_run", False),
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

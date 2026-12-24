@@ -262,15 +262,29 @@ loss policy `Hold`; there is no release command yet.
 On the engine, the fixed run name and fresh-database requirement are gone:
 many runs share one deployment (SQLite `--db PATH`, created on first submit;
 PostgreSQL schema `flow_native_v2` in the `RUSTFLOW_POSTGRES_DSN` database).
-`run` submits (the same `--run` name and plan replay the submission; without
-`--run` the engine names the run), then executes and follows it. `resume
---run NAME` requires the same plan revision (`ENGINE_RESUME_MISMATCH`) and
-continues the run; nothing succeeded reruns. Without `--run`, `resume`
-continues the deployment's one run of that revision that is still active, or
-its only run of that revision; `inspect`, `cancel TASK` and `cancel-run` (the
-old command forms) address the deployment's only run. When several runs could
-match, they refuse with `ENGINE_RUN_REQUIRED`, which lists the most recent runs;
-name one with `--run` (`flow runs list` lists them). `--max-attempts N` (any positive
+`run` submits (the same `--run` name and plan replay the submission), then
+executes and follows it. Without `--run`, `run` continues the one unfinished
+run of the plan revision, or, when there is none, admits a new run under the
+key `run-<first 16 hex digits of the revision digest>-<n>` (the smallest `n`
+not yet used), which concurrent plain runs of the same state also choose, so
+one admission wins and the others replay it. A run is unfinished unless its
+cancellation was requested or it is sealed with every task settled (no
+`waiting`, `ready`, `running`, `deferred`, `retry_wait` or `held` task).
+Several unfinished runs refuse with `ENGINE_RUNS_UNFINISHED`, which names
+them, before anything is written. `run --new-run` admits a new run under a
+generated name; it cannot be combined with `--run`. `resume --run NAME`
+requires the same plan revision (`ENGINE_RESUME_MISMATCH`) and continues the
+run; nothing succeeded reruns. Without `--run`, `resume` continues the one
+unfinished run of that revision, reports the newest run of that revision when
+none is unfinished, and refuses with `ENGINE_RUNS_UNFINISHED` when several
+are; it never admits a run. When `run` continued an existing run, or found
+nothing it could move, it writes one advisory line to stderr after the report
+(`flow-local: continued unfinished run RUN (now STATE)` or `flow-local:
+nothing to do: run RUN is STATE`); the report itself is the `inspect` report.
+`inspect`, `cancel TASK` and `cancel-run` (the old command forms) address the
+deployment's only run. When several runs could match, they refuse with
+`ENGINE_RUN_REQUIRED`, which lists the most recent runs; name one with `--run`
+(`flow runs list` lists them). `--max-attempts N` (any positive
 count) stops dispatching after N attempts. All seven trigger rules
 (`all_success`, `all_done`, `one_success`, `none_failed`,
 `none_failed_min_one_success`) combine with data inputs, `after`, the retry

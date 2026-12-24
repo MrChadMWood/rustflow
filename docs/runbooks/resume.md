@@ -3,7 +3,10 @@
 When a run stops before every task has finished, `flow resume` continues it in
 the same database and skips every task that already succeeded. Use it after the
 runner exits, crashes or is stopped, as long as you still have the exact source
-file the run started with.
+file the run started with. Repeating the original `flow run` command continues
+the run the same way; unlike `flow resume`, it starts a new run when nothing
+is left unfinished (see
+[Run from a scheduler](local-python-tasks.md#run-from-a-scheduler)).
 
 ## Inspect, then resume
 
@@ -55,9 +58,12 @@ flow inspect --db run.sqlite
   `flow run`; the database keeps the earlier run beside it. You can also
   [rerun selected tasks](rerun.md) as a new run that reuses earlier results.
 
-If the database holds several runs of the same source, `flow resume` needs
-`--run-id RUN` to know which one to continue; `flow runs list --db run.sqlite`
-lists them. `flow inspect` and `flow cancel` need `--run-id` as soon as the
+Without `--run-id`, `flow resume` continues the one unfinished run of this
+source. When every run of the source has finished, it prints the newest one's
+report and starts nothing. When several runs of the source are unfinished, it
+refuses with `ENGINE_RUNS_UNFINISHED` and names them: continue one with
+`--run-id RUN` (`flow runs list --db run.sqlite` lists them) or cancel the
+others. `flow inspect` and `flow cancel` need `--run-id` as soon as the
 database holds more than one run.
 
 From Python, `flow_sdk.local.resume("dag.py", db="run.sqlite")` returns the
@@ -141,6 +147,8 @@ task.
 
 ## What resume does not do
 
+- It does not start a run. `flow run` does, when nothing is unfinished;
+  `flow run --new-run` always does.
 - It does not apply a code change. Start a new run with `flow run`, or
   [rerun](rerun.md) selected tasks.
 - It does not repeat a held task. See [Resolve a held task](held-task.md).

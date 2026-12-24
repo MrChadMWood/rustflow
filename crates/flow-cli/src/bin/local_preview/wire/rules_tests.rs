@@ -1226,6 +1226,7 @@ const OLD_SITES: &[(&str, &[&str])] = &[
 /// old refusal site precedes them.
 const DISPATCHER_ROWS: &[&str] = &[
     "ENGINE_RUN_REQUIRED",
+    "ENGINE_RUNS_UNFINISHED",
     "OPTIONAL_INPUT_UNBOUND",
     "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
     "STRUCTURE_ROUTE_SCOPE",
