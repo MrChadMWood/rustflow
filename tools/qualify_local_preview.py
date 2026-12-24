@@ -2537,10 +2537,11 @@ def dry_run(args):
         print(f"native track/workspace: {WORKSPACE.name}: one build, then every harness on "
               f"{args.native_jobs} processes; split into {args.native_jobs} shards:",
               *sorted(WORKSPACE_SHARDS))
-    print("wheels/build: one native build for every lane")
+    lanes = ", ".join(minor for minor, _ in python_lanes(args))
+    print(f"wheels/build: one native build for every lane ({lanes})")
     for arch in CROSS_PLATFORMS:
-        print(f"wheels/{arch}: one cross-built native build packaged for every lane, then its "
-              "static platform checks (ELF machine, loader, libraries, glibc floor, tag)")
+        print(f"wheels/{arch}: one cross-built native build packaged for every lane ({lanes}), then "
+              "its static platform checks (ELF machine, loader, libraries, glibc floor, tag)")
     for minor, _ in python_lanes(args):
         lane = f"python{minor}"
         journeys = longest_first(lane_journeys(minor, tiers, full), durations)

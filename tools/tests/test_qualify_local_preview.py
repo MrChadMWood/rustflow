@@ -431,6 +431,17 @@ class QualificationTests(unittest.TestCase):
             qualify.main(["--list"])
         self.assertIn("installed/plan_100k_tasks: many_runs.py --tasks 100000 tier=scale",
                       output.getvalue())
+        # Every wheel platform is built for exactly the lanes the run has.
+        for extra, lanes in (([], "3.11, 3.14"), (["--publication"], "3.11, 3.12, 3.13, 3.14")):
+            with self.subTest(extra=extra), patch.object(subprocess, "run") as run:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(qualify.main(["--dry-run", *extra]), 0)
+                self.assertIn(f"wheels/build: one native build for every lane ({lanes})\n",
+                              output.getvalue())
+                self.assertIn(f"wheels/aarch64: one cross-built native build packaged for every lane "
+                              f"({lanes}), then", output.getvalue())
+                run.assert_not_called()
 
     def test_source_track_provisions_tools_then_runs_each_check_in_private_scratch(self):
         self.gate.args.python313, self.gate.args.python314 = "/mock/python313", "/usr/bin/python3.14"
