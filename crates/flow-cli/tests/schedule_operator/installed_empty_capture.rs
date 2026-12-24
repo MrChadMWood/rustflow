@@ -9,12 +9,11 @@ use flow_model::{
 use flow_runtime::orders_snapshot::{STREAM, V1, cursor, schema, window};
 use flow_store::native_task::CommandError;
 
-const GROUP: &str = "__daily_root_wheel_fixture";
 const NAMESPACE: &str = "workspace:r128:921aff948744423cb1710b8034272dee";
 const KEY: &str = "schedule-tick-v1:86400";
-const BINDING: &str = "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH";
-const NOT_CLAIMABLE: &str = "flow-local: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE";
-const OBSERVATION: &str = "flow-local: DAILY_EMPTY_FIXTURE_OBSERVATION_REFUSED";
+const BINDING: &str = "flow-daily-root-fixture: DAILY_ROOT_FIXTURE_BINDING_MISMATCH";
+const NOT_CLAIMABLE: &str = "flow-daily-root-fixture: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE";
+const OBSERVATION: &str = "flow-daily-root-fixture: DAILY_EMPTY_FIXTURE_OBSERVATION_REFUSED";
 
 #[test]
 #[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL"]
@@ -22,6 +21,13 @@ fn wheel_installed_timer_accepts_one_exact_empty_poll() {
     let flow = installed_flow();
     let binary = installed_binary();
     assert_eq!(flow.ancestors().nth(2), binary.ancestors().nth(6));
+    // The shipped engine has no fixture verb; the trusted test writer is the
+    // separate fixture binary, against the installed timer and schedule.
+    let refused = Command::new(&binary)
+        .args(["__daily_root_wheel_fixture", "cut-empty"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success() && refused.stdout.is_empty());
     for case in [
         Case::Accepted,
         Case::SnapshotSubstitution,
@@ -91,7 +97,7 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
             .to_string()
             .as_bytes(),
     );
-    let cut = run(binary, GROUP, "cut-empty", &poll, &[], true);
+    let cut = run_fixture("cut-empty", &poll, true);
     let text = |key: &str| cut[key].as_str().unwrap().to_owned();
     let fixture = initialize_fixture(
         scratch,
@@ -201,7 +207,7 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
     assert_eq!(admitted["request_key"], KEY);
     let id: InvocationId = serde_json::from_value(admitted["invocation"].clone()).unwrap();
     assert_eq!(cut.invocation(&id.run).unwrap().id, id);
-    let call = |mode, path: &Path, ok| run(binary, GROUP, mode, path, &[], ok);
+    let call = run_fixture;
     let inconclusive = json!({"status":"inconclusive","invocation":id});
     let observe_db = || SqliteTaskStore::open_read_only(&db).unwrap();
     let before = observe_db();
@@ -238,8 +244,8 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
             // Discard completion stdout. Reopen without the source and without
             // launching another attempt; find the original native receipt.
             assert!(
-                Command::new(binary)
-                    .args([GROUP, "launch-empty"])
+                Command::new(DAILY_ROOT_FIXTURE)
+                    .arg("launch-empty")
                     .arg(&binding)
                     .env_remove("PYTHONPATH")
                     .stdout(Stdio::null())
@@ -354,7 +360,7 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
                     writer.complete_bundle(&completion, &bundle).unwrap();
                     assert_eq!(
                         call("resolve-empty", &binding, false),
-                        "flow-local: DAILY_EMPTY_FIXTURE_NOT_CAPTURE"
+                        "flow-daily-root-fixture: DAILY_EMPTY_FIXTURE_NOT_CAPTURE"
                     );
                 }
                 Case::DigestOnly => {
@@ -363,7 +369,7 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
                     writer.complete(&completion).unwrap();
                     assert_eq!(
                         call("resolve-empty", &binding, false),
-                        "flow-local: DAILY_EMPTY_FIXTURE_NOT_CAPTURE"
+                        "flow-daily-root-fixture: DAILY_EMPTY_FIXTURE_NOT_CAPTURE"
                     );
                 }
                 Case::Stale => {

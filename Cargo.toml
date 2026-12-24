@@ -25,3 +25,13 @@ rustix = { version = "=1.1.5", features = ["fs", "process", "event"] }
 
 [patch.crates-io]
 saphyr-parser = { path = "third_party/saphyr-parser" }
+
+# The profile of the packaged engine (tools/build_local_preview.py). Plain
+# `--release` builds and tests keep Cargo's defaults. The link keeps symbols;
+# the builder splits them into a separate debug file and ships the engine fully
+# stripped. Unwinding stays: a panic must not change into an abort.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "none"

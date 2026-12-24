@@ -101,9 +101,6 @@ mod schedule_operator;
 #[cfg(target_os = "linux")]
 #[path = "../schedule_task.rs"]
 mod schedule_task;
-#[cfg(target_os = "linux")]
-#[path = "local_preview/trigger_launch_wheel.rs"]
-mod trigger_launch_wheel;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -186,7 +183,6 @@ fn main() -> std::process::ExitCode {
         Some("__catalog_ordinary_upstream") => ordinary_ancestry::execute,
         Some("__daily_schedule_operator") => schedule_task::execute,
         Some("__daily_backfill_operator") => backfill_operator::execute,
-        Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("sensor") => runner::trigger_launch::sensor_command,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,

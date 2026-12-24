@@ -329,8 +329,9 @@ trigger is held.
 
 ## Matching-wheel completed-empty handoff
 
-The legacy hidden `__daily_root_wheel_fixture` retains `cut-empty`, `launch-empty`
-and `resolve-empty` for the fixed `sample-orders-v1` poll: the initial
+The private test binary `flow-daily-root-fixture` (built by Cargo for the
+`flow-cli` tests; neither the wheel nor its `flow-local` contains it) retains
+`cut-empty`, `launch-empty` and `resolve-empty` for the fixed `sample-orders-v1` poll: the initial
 source checkpoint and sealed interval `(0, 1]` for the same `daily` tick
 `86400` and fixture namespace. It does not execute the scalar worker, accept
 caller code or turn any Python return value into capture. The compiled native
@@ -376,8 +377,12 @@ cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
   -- --ignored --exact --test-threads=1
 ```
 
-The test discards timer and completion replies, then removes the source and
-resolves the original durable receipt in a fresh process. It checks stable
+The installed timer and `flow schedule resolve` are the wheel's; the
+fixture actions run the test binary against the same store, and the test
+first checks that the installed `flow-local` refuses the old hidden
+`__daily_root_wheel_fixture` verb. The test discards timer and completion
+replies, then removes the source and resolves the original durable receipt in
+a fresh process. It checks stable
 admission and one task/attempt, one source advance, no landing materialization,
 and no changes on passive reopen. Separate disposable controls cover an
 alternate snapshot and re-pin, a changed seal/window, nonempty input, raw
@@ -393,7 +398,7 @@ or destination/consumption effects.
 
 ### Exact empty successor to the typed batch
 
-The same three hidden actions accept a second fixed test descriptor:
+The same three fixture actions accept a second fixed test descriptor:
 `{"version":2,"snapshot_digest":"…","predecessor_commit":"…"}`. It applies
 only in the existing fixture namespace, on `daily-empty-after-batch` at
 tick `172800`, using a separate registered cut and caller handoff. The test

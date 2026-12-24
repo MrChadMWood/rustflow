@@ -32,11 +32,19 @@ def fixture_identity(binary, arch):
     return {"arch": arch, "fixture": True}
 
 
+def fixture_debug(binary, debug, name=preview.NATIVE_DEBUG):
+    return {"file": name, "sha256": hashlib.sha256(debug).hexdigest(), "fixture": True}
+
+
 def objcopy(args, **kwargs):
-    """Stand in for ``llvm-objcopy --strip-debug IN OUT``: copy the bytes."""
-    assert args[:2] == ["fixture-objcopy", "--strip-debug"], args
-    shutil.copyfile(args[2], args[3])
-    shutil.copymode(args[2], args[3])
+    """Stand in for the two ``llvm-objcopy`` splits: the debug file, then the stripped engine."""
+    if args[:2] == ["fixture-objcopy", "--only-keep-debug"]:
+        Path(args[3]).write_bytes(b"symbols of " + Path(args[2]).read_bytes())
+        return subprocess.CompletedProcess(args, 0)
+    assert args[:2] == ["fixture-objcopy", "--strip-all"] and args[2].startswith("--add-gnu-debuglink="), args
+    assert Path(args[2].partition("=")[2]).is_file(), args
+    shutil.copyfile(args[3], args[4])
+    shutil.copymode(args[3], args[4])
     return subprocess.CompletedProcess(args, 0)
 
 
@@ -414,7 +422,8 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
         repo = self.root / "source"
         repo.mkdir()
         fixture = {
-            "Cargo.toml": '[workspace]\nmembers = ["crates/flow-cli"]\nresolver = "3"\n',
+            "Cargo.toml": ('[workspace]\nmembers = ["crates/flow-cli"]\nresolver = "3"\n'
+                           '[profile.dist]\ninherits = "release"\nstrip = "none"\n'),
             "crates/flow-cli/Cargo.toml": '[package]\nname = "flow-cli"\nversion = "0.0.0"\nedition = "2024"\n',
             "crates/flow-cli/src/bin/flow-local.rs": 'fn main() { println!("fixture native"); }\n',
             "python/flow_sdk/__init__.py": "from .client import protected\n",
@@ -515,6 +524,18 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertEqual(source["wheel_tag"], tag)
             self.assertEqual(source["cargo_lock_sha256"], hashlib.sha256((repo / "Cargo.lock").read_bytes()).hexdigest())
             self.assertEqual(source["native_sha256"], hashlib.sha256(package.read(preview.NATIVE)).hexdigest())
+            # A real link and split: the shipped engine is fully stripped and the
+            # debug file next to the wheel holds its symbols under one build ID.
+            native, debug = package.read(preview.NATIVE), (out / preview.NATIVE_DEBUG).read_bytes()
+            self.assertEqual(source["native_debug"], preview.native_debug(native, debug))
+            self.assertEqual(source["native_debug"]["sha256"], hashlib.sha256(debug).hexdigest())
+            self.assertRegex(source["native_debug"]["build_id"], "^[0-9a-f]{40}$")
+            self.assertRegex(source["native_unstripped_sha256"], "^[0-9a-f]{64}$")
+            self.assertEqual(source["profile"], "dist")
+            for shipped, symbols, reason in ((native, debug + b"\0", "CRC-32"), (native, native, "CRC-32"),
+                                             (debug, debug, "not fully stripped")):
+                with self.assertRaisesRegex(ValueError, reason):
+                    preview.native_debug(shipped, symbols)
             # A real cargo-zigbuild link: the static platform check holds for its bytes.
             identity = preview.native_identity(package.read(preview.NATIVE), "x86_64")
             self.assertEqual(source["native_platform"], identity)
@@ -614,7 +635,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertEqual(args[args.index("--target") + 1], "x86_64-unknown-linux-gnu.2.28")
             env, source = kwargs["env"], kwargs["cwd"]
             calls.append((args, source))
-            exe = Path(env["CARGO_TARGET_DIR"]) / preview.TARGET / "release/flow-local"
+            exe = Path(env["CARGO_TARGET_DIR"]) / preview.TARGET / "dist/flow-local"
             exe.parent.mkdir(parents=True, exist_ok=True)
             exe.write_bytes(native_bytes)
             exe.chmod(0o755)
@@ -636,6 +657,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                         mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
                         mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                         mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
+                        mock.patch.object(preview, "native_debug", side_effect=fixture_debug), \
                         mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                         mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
                         mock.patch.object(preview, "native_notices", wraps=preview.native_notices) as notices:
@@ -643,7 +665,8 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 self.assertEqual(len(calls), 1)
                 baseline, source = calls[0]
                 self.assertIn("--locked", baseline)
-                self.assertIn("--release", baseline)
+                self.assertEqual(baseline[baseline.index("--profile") + 1], "dist")
+                self.assertNotIn("--release", baseline)
                 self.assertIn("--offline", baseline)
                 self.assertNotIn("--features", baseline)
                 manifests = {source / "crates/flow-cli/Cargo.toml"}
@@ -666,7 +689,10 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                                      b"[console_scripts]\nflow = flow_sdk._local_cli:main\n")
                     prov = json.loads(archive.read(f"{info}/local-preview-source.json"))
                     self.assertEqual((prov["commit"], prov["tree"], prov["wheel_tag"]), (commit, tree, tag))
-                    self.assertEqual(prov["profile"], "release")
+                    self.assertEqual(prov["profile"], "dist")
+                    self.assertEqual(prov["native_debug"], fixture_debug(None, b"symbols of " + native_bytes))
+                    self.assertEqual(prov["native_unstripped_sha256"], hashlib.sha256(native_bytes).hexdigest())
+                    self.assertEqual((out / preview.NATIVE_DEBUG).read_bytes(), b"symbols of " + native_bytes)
                     self.assertEqual(prov["cargo"], "fixture cargo")
                     self.assertEqual(prov["rustc"], f"fixture rustc\nhost: {preview.TARGET}")
                     self.assertEqual((prov["target"], prov["glibc_floor"], prov["zig"], prov["cargo_zigbuild"]),
@@ -745,7 +771,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 return run(args, **kwargs)
             builds.append(args)
             self.assertEqual(args[args.index("--target") + 1], f"{target}.2.28")
-            exe = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / target / "release/flow-local"
+            exe = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / target / "dist/flow-local"
             exe.parent.mkdir(parents=True, exist_ok=True)
             # A second build would not reproduce these bytes.
             exe.write_bytes(header + f"build {len(builds)}".encode())
@@ -770,6 +796,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
                 mock.patch.object(preview, "toolchain", return_value=FIXTURE_TOOLS), \
                 mock.patch.object(preview, "native_sqlite", return_value=FIXTURE_SQLITE), \
                 mock.patch.object(preview, "native_identity", side_effect=fixture_identity), \
+                mock.patch.object(preview, "native_debug", side_effect=fixture_debug), \
                 mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                 mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")):
             wheels = preview.build(repo, None, offline=True, jobs=16, lanes=lanes, arch=arch)
@@ -795,7 +822,11 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             self.assertEqual(prov["native_sha256"], hashlib.sha256(native).hexdigest())
             source_archive = out / prov["source_archive"]
             self.assertEqual(prov["source_archive_sha256"], hashlib.sha256(source_archive.read_bytes()).hexdigest())
-            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted((wheel.name, source_archive.name)))
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             sorted((wheel.name, source_archive.name, preview.NATIVE_DEBUG)))
+            debug = (out / preview.NATIVE_DEBUG).read_bytes()
+            self.assertEqual(debug, b"symbols of " + header + b"build 1")
+            self.assertEqual(prov["native_debug"], fixture_debug(native, debug))
             natives.add(native)
             archives.add(source_archive.read_bytes())
         self.assertEqual(natives, {header + b"build 1"})

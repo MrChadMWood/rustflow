@@ -63,6 +63,25 @@ fn run(binary: &Path, group: &str, mode: &str, path: &Path, selector: &[&str], o
         .env_remove("PYTHONPATH")
         .output()
         .unwrap();
+    reply(output, ok)
+}
+
+/// The private completed-empty capture fixture. It is a separate test-only
+/// binary: neither the wheel nor its `flow-local` contains it.
+const DAILY_ROOT_FIXTURE: &str = env!("CARGO_BIN_EXE_flow-daily-root-fixture");
+
+fn run_fixture(mode: &str, path: &Path, ok: bool) -> Value {
+    let output = Command::new(DAILY_ROOT_FIXTURE)
+        .arg(mode)
+        .arg(path)
+        .current_dir(path.parent().unwrap())
+        .env_remove("PYTHONPATH")
+        .output()
+        .unwrap();
+    reply(output, ok)
+}
+
+fn reply(output: std::process::Output, ok: bool) -> Value {
     assert_eq!(
         output.status.success(),
         ok,

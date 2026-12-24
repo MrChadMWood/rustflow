@@ -22,6 +22,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
+import zlib
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -68,6 +69,13 @@ PYTHON_MODULES = (
 )
 NATIVE = "flow_sdk/_bin/flow-local"
 SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"
+# The packaged engine is fully stripped. Its symbol table and DWARF go to this
+# separate debug file, written next to each wheel and bound to the shipped
+# bytes by a GNU build ID and a .gnu_debuglink (file name and CRC-32).
+NATIVE_DEBUG = "flow-local.debug"
+SEMANTIC_YIELD_DEBUG = "flow-local-semantic-yield.debug"
+# The wheel's Cargo profile (workspace Cargo.toml); ``--release`` is unchanged.
+PROFILE = "dist"
 SEMANTIC_YIELD_FEATURE = "sqlite-semantic-yield-candidate"
 SEMANTIC_YIELD_MODULE = "_local_semantic_yield.py"
 SEMANTIC_YIELD_KIND = "private-semantic-yield-wheel"
@@ -374,15 +382,14 @@ def cargo_environment(private: Path) -> dict[str, str]:
     env.update(CARGO_HOME=str(home), CARGO_TARGET_DIR=str(private / "target"),
                CARGO_BUILD_BUILD_DIR=str(private / "build"), CARGO_INCREMENTAL="0",
                CARGO_ZIGBUILD_CACHE_DIR=str(private / "zigbuild"),
-               # Keep the symbol table (diagnostics and the x86_64 GDB oracles
-               # break on SQLite symbols); debug sections are removed after the
-               # link, because zig's linker treats strip-debug as strip-all.
-               CARGO_PROFILE_RELEASE_STRIP="none",
                # Build paths are private temporary directories; map them to
-               # fixed names so the same cut gives the same engine bytes.
+               # fixed names so the same cut gives the same engine bytes. The
+               # content-derived build ID ties the stripped engine to its debug
+               # file (GDB checks it on lookup) and is itself reproducible.
                CARGO_ENCODED_RUSTFLAGS="\x1f".join((
                    f"--remap-path-prefix={private / 'source'}=/rustflow",
                    f"--remap-path-prefix={home}=/cargo",
+                   "-Clink-arg=-Wl,--build-id=sha1",
                )))
     return env
 
@@ -424,12 +431,22 @@ def toolchain(source: Path, env: dict[str, str], arch: str) -> dict[str, str]:
             "objcopy": str(objcopy)}
 
 
+@dataclass(frozen=True)
+class NativeBuild:
+    """One linked engine: the bytes to ship and the symbols split from them."""
+
+    binary: bytes  # fully stripped, with a .gnu_debuglink to ``debug``
+    debug: bytes  # ``objcopy --only-keep-debug``: symbol table and DWARF
+    unstripped_sha256: str  # the linker's output, before the split
+    manifests: set[Path]
+
+
 def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | None, *,
                 arch: str = HOST_ARCH, objcopy: str = "llvm-objcopy",
-                semantic_yield: bool = False) -> tuple[bytes, set[Path]]:
+                semantic_yield: bool = False) -> NativeBuild:
     target = PLATFORMS[arch].target
     args = ["cargo", "zigbuild", "--locked", "-p", "flow-cli", "--bin", "flow-local",
-            "--target", zig_target(arch), "--message-format=json-render-diagnostics", "--release"]
+            "--target", zig_target(arch), "--message-format=json-render-diagnostics", "--profile", PROFILE]
     if semantic_yield:
         if not offline or jobs != 1:
             raise ValueError("semantic yield sidecar requires its own offline single-job release build")
@@ -444,14 +461,96 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     bins = [Path(msg["executable"]) for msg in artifacts if msg.get("executable")
             and msg["target"]["name"] == "flow-local" and msg["target"]["kind"] == ["bin"]
             and Path(msg["manifest_path"]) == source / "crates/flow-cli/Cargo.toml"]
-    expected = Path(env["CARGO_TARGET_DIR"]) / target / "release" / "flow-local"
+    expected = Path(env["CARGO_TARGET_DIR"]) / target / PROFILE / "flow-local"
     if bins != [expected]:
         raise ValueError("Cargo output is not the dedicated flow-local binary")
-    checked_binary(expected, arch)
+    unstripped = checked_binary(expected, arch)
+    debug = expected.with_name(SEMANTIC_YIELD_DEBUG if semantic_yield else NATIVE_DEBUG)
     stripped = expected.with_name("flow-local.packaged")
-    stripped.unlink(missing_ok=True)
-    subprocess.run([objcopy, "--strip-debug", str(expected), str(stripped)], cwd=source, env=env, check=True)
-    return checked_binary(stripped, arch), {Path(msg["manifest_path"]) for msg in artifacts}
+    for path in (debug, stripped):
+        path.unlink(missing_ok=True)
+    # Split rather than drop the symbols. The link keeps them (the profile's
+    # strip = "none"), because zig's linker treats strip-debug as strip-all.
+    subprocess.run([objcopy, "--only-keep-debug", str(expected), str(debug)], cwd=source, env=env, check=True)
+    subprocess.run([objcopy, "--strip-all", f"--add-gnu-debuglink={debug}", str(expected), str(stripped)],
+                   cwd=source, env=env, check=True)
+    return NativeBuild(checked_binary(stripped, arch), debug.read_bytes(), digest(unstripped),
+                       {Path(msg["manifest_path"]) for msg in artifacts})
+
+
+def elf_sections(binary: bytes) -> dict[str, tuple[int, bytes]]:
+    """An ELF64 LE file's named sections: name -> (sh_type, file bytes).
+
+    ``SHT_NOBITS`` sections, which a debug file uses for every section it
+    does not keep, have no file bytes.
+    """
+    try:
+        e_shoff = struct.unpack_from("<Q", binary, 40)[0]
+        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", binary, 58)
+        headers = [struct.unpack_from("<IIQQQQIIQQ", binary, e_shoff + index * e_shentsize)
+                   for index in range(e_shnum)]
+        names = headers[e_shstrndx]
+        table = binary[names[4]:names[4] + names[5]]
+        sections = {}
+        for name, kind, _, _, offset, size, *_ in headers[1:]:
+            label = table[name:table.index(b"\0", name)].decode()
+            body = b"" if kind == 8 else binary[offset:offset + size]
+            if label in sections or len(body) != (0 if kind == 8 else size):
+                raise ValueError(f"duplicate or truncated section {label!r}")
+            sections[label] = (kind, body)
+    except (struct.error, IndexError, UnicodeDecodeError) as error:
+        raise ValueError(f"unreadable ELF section headers: {error}") from None
+    return sections
+
+
+def elf_build_id(sections: dict[str, tuple[int, bytes]]) -> str | None:
+    """The GNU build ID note (``NT_GNU_BUILD_ID``), as lowercase hex."""
+    kind, note = sections.get(".note.gnu.build-id", (0, b""))
+    if kind != 7 or len(note) < 16:  # SHT_NOTE
+        return None
+    namesz, descsz, note_type = struct.unpack_from("<III", note)
+    start = 12 + (namesz + 3 & ~3)
+    if note_type != 3 or note[12:12 + namesz] != b"GNU\0" or descsz < 16 or start + descsz > len(note):
+        return None
+    return note[start:start + descsz].hex()
+
+
+def native_debug(binary: bytes, debug: bytes, name: str = NATIVE_DEBUG) -> dict:
+    """Check that ``binary`` is fully stripped and ``debug`` holds its symbols.
+
+    The packaged engine must carry no symbol table or DWARF, a GNU build ID,
+    and a ``.gnu_debuglink`` naming ``name`` with the debug file's CRC-32. The
+    debug file must be an ELF for the same machine with the same build ID and
+    a symbol table. GDB checks the same build ID (or CRC) when it loads the
+    debug file for the shipped bytes, so a debugger attached to the installed
+    engine sees exactly these symbols. Returns the binding for provenance.
+    """
+    def fail(reason: str):
+        raise ValueError(f"native engine and debug file do not match: {reason}")
+
+    if debug[:7] != b"\x7fELF\x02\x01\x01" or debug[18:20] != binary[18:20]:
+        fail("the debug file is not an ELF64 for the engine's machine")
+    try:
+        shipped, symbols = elf_sections(binary), elf_sections(debug)
+    except ValueError as error:
+        fail(str(error))
+    if kept := sorted(label for label, (kind, _) in shipped.items()
+                      if kind == 2 or label.startswith((".debug", ".zdebug"))):
+        fail(f"the packaged engine is not fully stripped: {kept}")
+    build_id = elf_build_id(shipped)
+    if build_id is None or elf_build_id(symbols) != build_id:
+        fail(f"build IDs differ or are absent ({build_id}, {elf_build_id(symbols)})")
+    kind, link = shipped.get(".gnu_debuglink", (0, b""))
+    end = link.find(b"\0")
+    crc = zlib.crc32(debug)
+    if (kind != 1 or end < 0 or len(link) != (end + 4 & ~3) + 4 or link[:end] != name.encode()
+            or struct.unpack_from("<I", link, len(link) - 4)[0] != crc):
+        fail(f"the engine's .gnu_debuglink does not name {name} with its CRC-32")
+    kind, table = symbols.get(".symtab", (0, b""))
+    if kind != 2 or len(table) < 2 * 24:  # SHT_SYMTAB with entries
+        fail("the debug file has no symbol table")
+    return {"file": name, "sha256": digest(debug), "bytes": len(debug), "build_id": build_id,
+            "debuglink_crc32": f"{crc:08x}"}
 
 
 def native_notices(source: Path, home: Path, manifests: set[Path]) -> tuple[dict[str, bytes], list[dict]]:
@@ -606,7 +705,9 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
     archive_name = f"rustflow-source-{source_version}.tar.gz"
     for tag, _, target_out in targets:
         target_out.mkdir(parents=True, exist_ok=True)
-        if any(os.path.lexists(target_out / name) for name in (f"{DIST}-{version}-{tag}.whl", archive_name)):
+        outputs = (f"{DIST}-{version}-{tag}.whl", archive_name, NATIVE_DEBUG,
+                   *((SEMANTIC_YIELD_DEBUG,) if semantic_yield else ()))
+        if any(os.path.lexists(target_out / name) for name in outputs):
             raise ValueError("output already exists; use a fresh --out-dir")
 
     with tempfile.TemporaryDirectory(prefix="rustflow-local-build-") as work, ExitStack() as stages:
@@ -624,25 +725,31 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
             raise ValueError(f"commit {commit} lacks preview Python modules: {', '.join(missing)}")
         env = cargo_environment(work)
         if semantic_yield:
-            env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
+            env[f"CARGO_PROFILE_{PROFILE.upper()}_DEBUG"] = "0"
         rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, env=env, text=True).strip()
         if f"host: {TARGET}" not in rustc.splitlines():
             raise ValueError(f"build requires a {TARGET} host Rust toolchain")
         cargo = subprocess.check_output(["cargo", "--version"], cwd=source, env=env, text=True).strip()
         tools = toolchain(source, env, arch)
-        binary, manifests = cargo_build(source, env, offline, jobs, arch=arch, objcopy=tools["objcopy"])
+        stock = cargo_build(source, env, offline, jobs, arch=arch, objcopy=tools["objcopy"])
+        binary, manifests = stock.binary, set(stock.manifests)
         identity = native_identity(binary, arch)
         sqlite_build = native_sqlite(binary, source)
+        debug_files = {NATIVE_DEBUG: stock.debug}
+        debug_binding = native_debug(binary, stock.debug, NATIVE_DEBUG)
         executables = (NATIVE,)
         payload = preview_payload(source, binary)
         if semantic_yield:
-            sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, arch=arch,
-                                                     objcopy=tools["objcopy"], semantic_yield=True)
+            built = cargo_build(source, env, offline, jobs, arch=arch,
+                                objcopy=tools["objcopy"], semantic_yield=True)
+            sidecar = built.binary
             native_identity(sidecar, arch)
             native_sqlite(sidecar, source)
+            sidecar_debug = native_debug(sidecar, built.debug, SEMANTIC_YIELD_DEBUG)
+            debug_files[SEMANTIC_YIELD_DEBUG] = built.debug
             if binary == sidecar:
                 raise ValueError("the semantic yield sidecar must differ from the default binary")
-            manifests |= sidecar_manifests
+            manifests |= built.manifests
             payload[SEMANTIC_YIELD_NATIVE] = sidecar
             payload[f"flow_sdk/{SEMANTIC_YIELD_MODULE}"] = (
                 source / "packaging/local-preview" / SEMANTIC_YIELD_MODULE
@@ -658,7 +765,8 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
             ))
             provenance = {
                 "commit": commit, "tree": tree, "cargo_lock_sha256": digest((source / "Cargo.lock").read_bytes()),
-                "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": "release",
+                "native_sha256": digest(binary), "target": PLATFORMS[arch].target, "profile": PROFILE,
+                "native_debug": debug_binding, "native_unstripped_sha256": stock.unstripped_sha256,
                 "rustc": rustc, "cargo": cargo, "zig": tools["zig"], "cargo_zigbuild": tools["cargo_zigbuild"],
                 "glibc_floor": ".".join(map(str, GLIBC_FLOOR)), "native_platform": identity,
                 "native_sqlite": sqlite_build, "libc": libc, "cpython": cpython, "wheel_tag": tag,
@@ -670,16 +778,19 @@ def build(repo: Path, out: Path | None, *, offline: bool, jobs: int | None,
                     kind=SEMANTIC_YIELD_KIND,
                     features={NATIVE: [], SEMANTIC_YIELD_NATIVE: [SEMANTIC_YIELD_FEATURE]},
                     payload_sha256={name: digest(body) for name, body in payload.items()},
+                    semantic_yield_debug=sidecar_debug,
                 )
             wheel = stage / f"{DIST}-{version}-{tag}.whl"
             package(wheel, info, version, tag, requires_python, payload, licenses, provenance, executables)
             shutil.copyfile(archive, stage / archive_name)
+            for name, body in debug_files.items():
+                (stage / name).write_bytes(body)
             staged.append((stage, target_out, wheel.name))
         # Every deliverable is complete before exposing any. Never clobber a prior cut.
         published = []
         try:
             for stage, target_out, wheel_name in staged:
-                for name in (archive_name, wheel_name):
+                for name in (archive_name, *debug_files, wheel_name):
                     os.link(stage / name, target_out / name)
                     published.append(target_out / name)
         except OSError:
