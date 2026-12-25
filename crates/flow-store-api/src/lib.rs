@@ -5,6 +5,7 @@
 //! and write. `ARCHITECTURE.md` beside this crate states the contract a
 //! backend must meet, including the canonical lock order.
 
+pub mod history;
 pub mod lineage;
 pub mod memory;
 pub mod read;

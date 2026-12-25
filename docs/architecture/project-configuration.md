@@ -333,8 +333,9 @@ names each: `unfinished_task`, `held_task`, `deferred_task`, `open_hold`,
 `active_reservation`, `pinned` (`flow retention pin RUN_ID [--reason
 TEXT]`, removed with `flow retention unpin RUN_ID`), `linked_rerun` (a
 retained linked rerun names the run as parent or binds one of its
-acceptances), when a history destination is declared,
-`unexported_history` (the history export itself is PC-07), and, while run
+acceptances), while history is exported to a history destination,
+`unexported_history` (no acknowledged history batch holds the run's
+manifest; PC-07), and, while run
 events are emitted to a lineage destination, `unemitted_lineage` (the run's
 terminal event is in no acknowledged lineage batch; PC-10). The rules give
 `keep_for`, `keep_last`, `failed_keep_for` or `no_rule`.
@@ -365,6 +366,11 @@ and the catalog publish a keyed version ID of a value instead of its
 content digest ("Version IDs" in
 [local-preview-native.md](../formats/local-preview-native.md)). A store of
 an earlier format has no upgrade path; it is refused as before.
+
+Store format 214 adds `history_run_batch` and the run table `history_run`
+(PC-07), removed before `event_outbox`, and replaces the retention fact
+"unexported events" with the run's acknowledged history batch. (Format 213
+is G-05's.)
 
 Store format 212 adds the run tables `materialization` (one row per asset
 and partition that an accepted success of a `record_assets` task
@@ -457,6 +463,80 @@ Format 209 also gives every maintenance kind of section 6.7 its job row
 (`MaintenanceKind::implemented`) is listed by `flow maintenance status`
 and never claimed.
 
+## PC-07 history export
+
+The maintenance job `history.export` (role family `history`; the code is
+`flow_engine::history`, `flow_store_api::history` and the worker's step in
+`flow worker`) exports the deployment's history to the applied history
+destination, exactly as `flow history export-engine DIR (--db PATH |
+--postgres)` does, and run retention removes a run only once its history
+is exported. A project declares at most one `history` destination; `flow
+project apply` stores its absolute `directory` as for a catalog
+destination (a URL location is refused at plan). The job follows
+`lineage.emit`:
+
+- It is due only while `generate.history.export` resolves true and a
+  history destination is applied (`auto` resolves true only when one is
+  declared). With history export off, `flow project show` and the plan carry
+  the warning `HISTORY_NOT_ARCHIVED` while `retention.runs` has an explicit
+  rule: a run it removes keeps only its tombstone.
+- A worker probes read-only whether an outcome is unreserved, a batch is
+  open or a finished run's manifest is unreserved, at most once per history
+  interval (60 seconds, `flow_engine::history::DEFAULT_HISTORY_INTERVAL_MS`)
+  and again before it exits idle after running a task, so the single
+  scheduled-job command exports its runs before it exits.
+- Only a worker holding `history` (or `maintenance`, `all`,
+  `maintenance:history.export`) claims it; a tasks-only worker never does.
+  A profile that declares `destinations` must list the history destination
+  (`destination_not_held`).
+- It deletes nothing (`MaintenanceKind::deletes` is false), so a worker with
+  the default roles takes it while `auto-maintenance` is off, and `flow
+  maintenance run --job history.export` is refused with `MAINTENANCE_JOB`
+  (LC-01).
+- The step runs outside any store transaction while the worker renews its
+  lease, and reports the batches it acknowledged or a stable error code:
+  `HISTORY_ARCHIVE_FAILED` (the directory cannot be created or written),
+  `HISTORY_BATCH_DIVERGED` (the destination holds other bytes under a
+  batch's name), `DEPLOY_PERMISSION` or `HISTORY_EXPORT_FAILED`.
+
+One export runs two series. First the accepted outcomes, unchanged: under
+`HISTORY_LOCK` `read::reserve_history` reserves `event_outbox` outcome
+events under a `history_batch`, the publisher writes `outcomes-<hex>.parquet`
+and `batch-<hex>.json` (`rustflow.native-outcome-batch.v1`) and
+`read::acknowledge_history` pins the manifest. Then the run manifests,
+through store format 214: under the lock `rustflow/history-runs`,
+`history::reserve_runs` resumes the single open `history_run_batch` (index
+`history_run_batch_open`), or reserves, in run order, finished runs (sealed,
+every invocation terminal) without a manifest whose every accepted outcome is
+in an acknowledged outcome batch: at most 256 runs, stopping once the batch
+holds 4,096 invocations. Each member is a `history_run` row with the SHA-256
+of its manifest's fields, and the batch is named by the digest of its
+incarnation and members. The exporter renders the batch from the members'
+rows, each checked against its digest, as `runs-<hex>.json`
+(`rustflow.history-runs/1`: per run its flow, revision, outcome, created and
+finished times, task count, every invocation's final state, epoch and
+retries, and every accepted outcome with its outcome digest and the outcome
+batch holding it), writes it as a synced temporary file hard-linked into
+place (never replacing a file; an existing file must hold the same bytes)
+and `history::acknowledge_runs` records its SHA-256 and size (idempotent;
+another pin is a conflict). A finished run's rows no longer change, so a stop
+between write and acknowledgement leaves the batch open and the next export
+writes the same bytes. `RUSTFLOW_HISTORY_CRASH=after-write` stops the command
+there (exit 86), for tests.
+
+While history is exported, run retention keeps a finished run until an
+acknowledged batch holds its manifest (`unexported_history`), and the
+tombstone it leaves records that batch as `archive_batch`.
+`history_run_batch` is never deleted; `history_run` rows go with their run.
+`flow deploy inspect` of a removed run answers from its tombstone and adds
+`archive`: the run's manifest read from the one file its batch names in the
+applied history destination, checked against the batch's pin, or the
+`error` (`HISTORY_BATCH_UNAVAILABLE`, `HISTORY_BATCH_DIVERGED`,
+`HISTORY_DESTINATION_UNAVAILABLE`) when it cannot be read; no other batch is
+read. The file layout is in
+[docs/formats/local-preview-native.md](../formats/local-preview-native.md)
+(engine history export).
+
 ## LC-01 local cleanup
 
 Decision (25 December 2026): a local deployment can clean up on demand, with
@@ -466,9 +546,9 @@ unseen for `retention.workers.idle`, default `1d`, with no attempt),
 `retention.runs` (with its `retention.plans` phase and tombstones kept),
 `retention.values` and `artifacts.sweep` (off unless
 `retention.orphans.sweep`); `catalog.export` also prunes generations beyond
-`retention.catalog.keep-generations` (default 2). `lineage.emit` deletes
-nothing; `contracts.generate`, `history.compact` and `history.export` have no
-step. Before the decision every `flow worker` and `flow run --target` worker
+`retention.catalog.keep-generations` (default 2). `lineage.emit` and
+`history.export` delete nothing; `contracts.generate` and `history.compact`
+have no step. Before the decision every `flow worker` and `flow run --target` worker
 on SQLite took all of them when due (`workers.reap` at once, the others only
 under a rule); plain `flow run SOURCE` never ran maintenance.
 
@@ -598,6 +678,12 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC09-1 class only | With `failure-text.store: class`, a failing task's stored report has the class and none of the message: the message's marker is in no database file (SQLite) and nowhere in the PostgreSQL data directory, nor in a catalog or lineage export with `--failure-messages` |
 | PC09-2 overrides reduce | An override applies to matching flows only, and cannot enable what the deployment disables: with `attempt-report.resources: false` no flow keeps a measurement, an `hr.*` override keeps only the class for `hr.payroll`, and an override that would widen is refused |
 | PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `flow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and an explicit setting this build does not apply carries `GENERATION_NOT_APPLIED` |
+| PC07-1 export off | Without a history destination no `history.export` job is due or claimed and nothing is written; with `retention.runs` set and export off, `flow project show` and the plan carry `HISTORY_NOT_ARCHIVED`, and a removed run's tombstone names no batch |
+| PC07-2 export before delete | With a history destination, a finished run is kept (`unexported_history`) and `flow maintenance run` removes nothing until a batch holding its manifest is acknowledged; then it is removed and its tombstone names that batch |
+| PC07-3 inspect from the archive | After removal, `flow deploy inspect` of the run answers from its tombstone and its batch's one file, with every task's final state and outcome, while every other batch file is absent |
+| PC07-4 replayed batch | An export stopped between writing a run batch and acknowledging it (`RUSTFLOW_HISTORY_CRASH=after-write`) leaves the batch open and the run kept; the next export writes the same file byte for byte and acknowledges it |
+| PC07-5 history role | A tasks-only worker, or one whose declared destinations omit the history destination, never claims `history.export`; a default worker that exits after its tasks exports them, also with `auto-maintenance` off; `flow maintenance run --job history.export` is refused with `MAINTENANCE_JOB` |
+| PC07-6 every store | Engine conformance on the memory, SQLite and PostgreSQL stores: due only with a destination, claimed only by the `history` family, the `unexported_history` guard; on SQLite and PostgreSQL run batches resume, acknowledge once, release their runs and survive them in the tombstone |
 | LC01-1 derived default | `flow project show` lists `targets.T.auto-maintenance` derived `false` for SQLite and `true` for PostgreSQL; `flow maintenance status` reports the same |
 | LC01-2 nothing by default | On SQLite, repeated `flow run --target`, an idle `flow worker` and `flow run tasks.py` past every rule's age and interval delete no run, registration, object or catalog generation; on PostgreSQL workers take the kinds that delete on their own |
 | LC01-3 dry run | `flow maintenance run --target T --dry-run` names what would be removed and the deployment, artifact and catalog directories are unchanged |

@@ -738,6 +738,8 @@ _JOURNEY_GROUPS = (
             # stopped emission replayed to identical segments.
             journey("lineage_emit_job"),
             postgres("lineage_emit_job"),
+            journey("history_export_job"),
+            postgres("history_export_job"),
             # Generation settings on SQLite and socket-only PostgreSQL:
             # class-only failure text in no database file or export, the
             # resource switch, and flow overrides that only reduce.

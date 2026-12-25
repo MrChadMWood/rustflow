@@ -388,7 +388,7 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | Command (`flow` spelling) | Reply |
 | --- | --- |
 | `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
-| `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
+| `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, archive, batches:[{manifest, sha256, size}], run_batches:[{batch, file, sha256, size, runs}], pending, archived:{batches, runs}, open_run_batch}` |
 | `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
 | `lineage-emit --to DIR [--to DIR ...] [--events FAMILIES] [--limit N] [--failure-messages]` (`flow lineage emit --to DIR`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
 | `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report, generate}]}], workers}` (`generate`: the settings the attempt ran under, `{generation, flow_generation, failure_text, resources}`) |
@@ -402,7 +402,42 @@ whose transaction commits after a later one (no allocation-order watermark);
 a batch published but not acknowledged is reserved again with the same
 members and identity and acknowledged once, against the same manifest pin.
 `--limit` bounds outcomes per batch (at most 256, the default); one command
-publishes until nothing is pending.
+publishes until nothing is pending. The archive directory is created
+owner-private when absent (its parent must exist).
+
+Then, from store format 214, `history` archives every finished run (sealed,
+every invocation terminal) whose accepted outcomes are all in acknowledged
+outcome batches: the `history.export` maintenance job runs the same export
+(project-configuration PC-07). Runs are reserved under a `history_run_batch`
+(at most 256 runs and, past the first run, 4,096 invocations) and written as
+one file per batch:
+
+```text
+ARCHIVE/runs-<hex>.json   rustflow.history-runs/1, <hex> the batch digest
+```
+
+```json
+{"batch":"sha256:...","incarnation":"...","namespace":"...","reserved_at_ms":0,
+ "runs":[{"run":"...","flow":"etl.orders","revision":"sha256:...","outcome":"succeeded",
+   "created_at_ms":0,"finished_at_ms":0,"tasks":2,"digest":"sha256:...",
+   "invocations":[{"task":"extract","state":"succeeded","epoch":1,"retries_used":0}],
+   "outcomes":[{"event":"COMMIT","task":"extract","epoch":1,"status":"succeeded",
+     "outcome_digest":"sha256:...","batch":"sha256:..."}]}],
+ "schema":"rustflow.history-runs/1"}
+```
+
+Keys are sorted and the file ends with one newline. `digest` is the
+SHA-256 the reservation recorded over the run's fields, `batch` of an
+outcome the outcome batch whose `batch-<hex>.json` holds it. The file is
+rendered from the runs' rows, written to a synced temporary file and linked
+into place without replacing a file; a file already there must hold the
+same bytes (else `HISTORY_BATCH_DIVERGED`). The store then records the
+file's SHA-256 and size once. A stop between the two
+(`RUSTFLOW_HISTORY_CRASH=after-write` exits 86 there, for tests) leaves the
+batch open and the next export writes the same bytes. A run removed by
+retention names its batch in its tombstone (`archive_batch`), and `flow
+deploy inspect` reads the run back from that one file, checked against the
+recorded pin, as `archive: {batch, destination, file, sha256, size, run}`.
 
 `openlineage` writes the declared layer of the exported runs' plans as
 static JobEvents and DatasetEvents (`declared`, see

@@ -23,6 +23,7 @@ missing mutation, and belongs in this crate.
 | `src/memory.rs` | The reference implementation: serial, deterministic clock and identifiers |
 | `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
 | `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, history reservations over `event_outbox`, and the deployment's `VersionKey` (redacted `Debug`, never serialized) that keys the published value and outcome IDs |
+| `src/history.rs` | History run manifests over the same `Session` (format 214): `reserve_runs` resumes the one open `history_run_batch` or reserves the manifests of finished runs whose every outcome is in an acknowledged outcome batch, under the lock `rustflow/history-runs`; `batch_manifests` renders them from the members' rows, checked against the reserved digests; `acknowledge_runs` pins the batch's file once; `runs_pin` answers for a removed run's tombstone |
 | `src/lineage.rs` | Lineage reservations over the same `Session`: `reserve_lineage` resumes the one open `lineage_batch` or reserves the next offered event identities under the lock `rustflow/lineage-emit`; `acknowledge_lineage` pins the batch's manifest once |
 
 Readers (catalog export, history, OpenLineage, inspect) do not go through `Store`: a
@@ -57,7 +58,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (212). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (214). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -261,6 +262,8 @@ queries read a fresh READ COMMITTED snapshot.
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `lineage_batch` | `batch`; open index where no manifest | a reserved lineage emission batch: incarnation, reservation time and, once acknowledged, the manifest's SHA-256 and size (both or neither); never deleted |
 | `lineage_event` | `event`; `(batch, event)`, `(run, last)` | one reserved OpenLineage event identity: its run (`NULL` for a static event), whether it is the run's terminal event, its batch; deleted with its run |
+| `history_run_batch` | `batch`; open index where no manifest | a reserved history run-manifest batch: incarnation, reservation time and, once acknowledged, the file's SHA-256 and size (both or neither); never deleted, so a removed run's tombstone (`archive_batch`) still finds it |
+| `history_run` | `run`; `(batch, run)` | one finished run whose manifest a history batch holds, with the manifest's digest; deleted with its run |
 | `version_key` | `singleton` (= 1) | the deployment's secret version key, 32 random bytes as 64 hexadecimal digits made at init; copied by a restore; read only as `read::VersionKey`, whose `id` and `outcome` give the keyed IDs exports publish; never deleted |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
 | `scope_generation` | `(kind, name)` | the last generation handed out for that name |

@@ -188,7 +188,7 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | `retention` | the `retention.runs` and `workers.reap` maintenance jobs |
 | `catalog` | the `catalog.export` maintenance job |
 | `lineage` | the `lineage.emit` maintenance job |
-| `history` | a maintenance family with no job yet |
+| `history` | the `history.export` maintenance job |
 | `maintenance` | every maintenance family |
 | `maintenance:KIND` | exactly one maintenance job, such as `maintenance:workers.reap` |
 | `all` | every role; the default |
@@ -312,7 +312,7 @@ skips them (`workers inspect` reports the kind with `not_automatic`), a
 worker that declares its roles takes those its roles allow, and `flow
 maintenance run` runs them on demand; see "Clean up a local deployment" in
 [Keep and remove old runs, values and artifacts](retention.md).
-`catalog.export` and `lineage.emit` run as before.
+`catalog.export`, `lineage.emit` and `history.export` run as before.
 
 A job is claimed under a lease on the database clock and an epoch fence, like
 a task attempt. Exactly one worker holds a job at a time. A worker that stops
@@ -322,7 +322,7 @@ from the earlier worker is refused and changes nothing. Each step removes at
 most a bounded batch of items and only rolls forward; a step that leaves work
 keeps the job due.
 
-Six jobs have a step so far. **`retention.runs`** removes finished runs that
+Seven jobs have a step so far. **`retention.runs`** removes finished runs that
 the project's `retention.runs` policy no longer keeps (and, with
 `retention.plans`, plan revisions only removed runs used),
 **`retention.values`** lets go the values that `retention.values` no longer
@@ -412,6 +412,22 @@ server that deduplicates by the key above. This release never removes a
 segment (`retention.lineage-segments` is recorded but not yet applied);
 remove those you have loaded.
 
+**`history.export`** archives the deployment's history to the project's
+history destination (`destinations.NAME.kind: history`, a local directory;
+at most one) as `flow history export-engine DIR` would: every accepted
+outcome as Parquet batches, then, for each finished run whose outcomes are
+all written, the run's manifest in a `runs-<hex>.json` batch file. Like
+`lineage.emit` it is due only while the destination is applied and
+`generate.history.export` resolves true (`auto` is true exactly when a
+history destination is declared), a worker probes read-only before it claims
+and exports its runs before it exits, and only a worker holding the
+`history` role claims it. A batch is acknowledged in the store only once its
+file is in place, and a worker stopped in between leaves it reserved: the
+next export writes the same bytes. Run retention removes a run only once a
+batch holding its manifest is acknowledged (reason `unexported_history`),
+and the removed run's tombstone names the batch, which `flow deploy inspect`
+reads the run back from. Its `items` are the batches acknowledged.
+
 ```console
 $ flow maintenance status --backend team --json
 {"version":1,"now_ms":…,"jobs":[{"kind":"workers.reap","scope":"deployment","state":"idle","epoch":12,
@@ -428,7 +444,7 @@ inspect` lists the jobs a worker currently holds. A worker's `exited` event
 reports `maintenance_checks` and each step it took (`kind`, `epoch`, `items`,
 and `refused` for a late completion). For `catalog.export`, the
 "items removed" fields count generations published, and for `lineage.emit`
-batches acknowledged.
+and `history.export` batches acknowledged.
 
 Start a worker with `--no-maintenance` (or `--role tasks`) to keep it from
 claiming any job, for example on a node that must only run tasks. At least one

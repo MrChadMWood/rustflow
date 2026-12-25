@@ -14,6 +14,7 @@ pub mod decide;
 pub mod eligibility;
 pub mod envelope;
 pub mod generation;
+pub mod history;
 pub mod lineage;
 pub mod link;
 pub mod maintenance;

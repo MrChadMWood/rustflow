@@ -57,6 +57,11 @@ mod engine_checkpoint;
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "engine_read.rs"]
 pub(crate) mod engine_read;
+// The installed binary's `history` command and `history.export` step, and
+// `deploy inspect`'s archived run.
+#[cfg_attr(test, allow(dead_code))]
+#[path = "history_export.rs"]
+pub(crate) mod history_export;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "keyed.rs"]

@@ -45,8 +45,8 @@ _YAML_LIMIT = 256 * 1024
 _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
 # Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
-_MAINTENANCE_KINDS = ("artifacts.sweep", "catalog.export", "lineage.emit", "retention.runs",
-                      "retention.values", "workers.reap")
+_MAINTENANCE_KINDS = ("artifacts.sweep", "catalog.export", "history.export", "lineage.emit",
+                      "retention.runs", "retention.values", "workers.reap")
 _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
 _LINEAGE_EVENTS = ("run", "job", "dataset")
 _DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
@@ -553,6 +553,11 @@ def _destinations(document):
                 resolved[field] = _leaf(_text(child, f"{path}.location"), "explicit", child.where)
         kinds.setdefault(resolved["kind"]["value"], []).append((name, entry.file, line))
         out[name] = resolved
+    history = kinds.get("history", [])
+    if len(history) > 1:
+        (_, file, line), (name, *_rest) = history[1], history[0]
+        raise ProjectError(f"{file}:{line}: a project declares at most one history destination; "
+                           f"{name} is one")
     return out, kinds
 
 
@@ -1067,6 +1072,20 @@ def _overrides(document, flows):
     return patterns
 
 
+def _history_warnings(settings, warnings):
+    """``HISTORY_NOT_ARCHIVED`` when run retention has an explicit rule (so
+    ``retention.runs`` can remove runs) and history export resolves off: a
+    removed run then keeps only its tombstone."""
+    runs = settings["retention"]["runs"]
+    rules = [runs["keep-for"], runs["keep-last"], runs["failed"]["keep-for"]]
+    explicit = [leaf for leaf in rules if leaf["origin"] == "explicit"]
+    if explicit and settings["generate"]["history"]["export"]["value"] is not True:
+        warnings.append({"code": "HISTORY_NOT_ARCHIVED", "setting": "generate.history.export",
+                         "source": explicit[0]["source"],
+                         "message": "runs removed by retention.runs are not archived; declare "
+                                    "a history destination to keep their history"})
+
+
 def _generation_warnings(generate, patterns, warnings):
     """``GENERATION_NOT_APPLIED`` for each explicit setting this build stores
     but does not apply."""
@@ -1101,6 +1120,7 @@ def load(path=None, *, target=None):
     _flow_settings(merged, flows, config_paths, root)
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
+    _history_warnings(settings, warnings)
     settings["flows"]["settings"] = {
         name: {field: flow[field] for field, *_ in FLOW_FIELDS} for name, flow in flows.items()
     }
@@ -1337,16 +1357,17 @@ def _target(document, target):
 
 def _destination_values(destinations, root):
     """The applied destinations, as values of the ``generation`` resource
-    (what generation writes where). A catalog or lineage destination is a
+    (what generation writes where). A catalog, lineage or history destination is a
     local directory: its location, relative to the project root, resolves to
     the absolute ``directory`` the ``catalog.export`` or ``lineage.emit``
-    maintenance job writes to."""
+    maintenance job writes to, and so is a history destination for
+    ``history.export``."""
     values = []
     for name, fields in sorted(destinations.items()):
         path = f"destinations.{name}"
         values += [_entry(f"{path}.{field}", fields[field]) for field in ("kind", "location")]
         kind = fields["kind"]["value"]
-        if kind in ("catalog", "lineage"):
+        if kind in ("catalog", "lineage", "history"):
             location = fields["location"]
             if "://" in location["value"]:
                 raise ProjectError(f"{location['source']}: {path}.location must be a local "

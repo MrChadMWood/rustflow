@@ -154,7 +154,11 @@ the file count, and a run stays while any of `keep-for`, `keep-last` (per
 registered flow) or, for a failed run, `failed.keep-for` keeps it; a run no
 set rule covers, and every run while none is set, is kept forever. A removed
 run leaves a small tombstone. `maintenance.max-items` bounds the rows one
-maintenance step deletes (at most 256).
+maintenance step deletes (at most 256). With a `history` destination a run
+is removed only once the `history.export` job has archived it, and its
+tombstone names the archive batch; while a `retention.runs` rule is set and
+history export is off, `flow project show` and the plan carry the warning
+`HISTORY_NOT_ARCHIVED`.
 
 `retention.values` lets the values of finished runs go while their runs,
 acceptances and output heads (contract, size, digest) stay: a value goes
@@ -238,23 +242,25 @@ are written.
 | `location` | text | `null` | where it is written; required |
 | `credentials` | secret reference | `null` | `{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}` |
 
-A `catalog` or `lineage` destination is a local directory: a relative
-`location` is resolved against the project root, and a URL is refused.
-`flow project apply` stores each destination's `kind` and `location`, and a
-catalog or lineage destination's absolute `directory`, which the
-`catalog.export` or `lineage.emit` maintenance job writes to (see
+A `catalog`, `lineage` or `history` destination is a local directory: a
+relative `location` is resolved against the project root, and a URL is
+refused. `flow project apply` stores each destination's `kind` and
+`location`, and a catalog, lineage or history destination's absolute
+`directory`, which the `catalog.export`, `lineage.emit` or `history.export`
+maintenance job writes to (see
 [Run workers on a shared deployment](../runbooks/shared-deployments.md)).
 Lineage emission is off until a `lineage` destination is declared:
 `generate.lineage.emit: auto` is then true, and `false` turns it off with
-the destination kept.
+the destination kept. History export is the same with one `history`
+destination (a project declares at most one) and `generate.history.export`.
 
 ### Worker profiles
 
 `workers.profiles.NAME`. Roles are `tasks`, `automation`, `retention`,
 `history`, `lineage`, `catalog`, `maintenance` (the last four together),
 `all`, and `maintenance:KIND` for one job (`artifacts.sweep`,
-`catalog.export`, `lineage.emit`, `retention.runs`, `retention.values` or
-`workers.reap`). A profile that lists `destinations`
+`catalog.export`, `history.export`, `lineage.emit`, `retention.runs`,
+`retention.values` or `workers.reap`). A profile that lists `destinations`
 lets its workers write only those; without the field they may write every
 destination. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
 `workers.routes.groups.NAME` gives a group's `pools` and `queues`. Every task,

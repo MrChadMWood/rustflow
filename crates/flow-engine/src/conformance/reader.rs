@@ -26,6 +26,10 @@ where
             lineage_reservations,
         ),
         (
+            "history_run_batches_archive_finished_runs_and_their_tombstones_name_the_batch",
+            history_run_batches,
+        ),
+        (
             "snapshot_shows_an_expiring_run_only_as_its_tombstone",
             super::retention::snapshot_of_an_expiring_run,
         ),
@@ -552,4 +556,187 @@ where
         .collect();
     assert!(!pending(&mut store, &surviving));
     assert_eq!(reserve(&mut store, &surviving, 10).unwrap(), None);
+}
+
+fn history_run_batches<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use crate::retention::{Decision, Reason};
+    use flow_store_api::history::{self, HistoryRunsPin, RunsBatch};
+    story(h);
+    let mut e = h.engine();
+    super::lineage::apply(
+        &mut e,
+        super::history::with_destination(),
+        super::history::keep_none(),
+    );
+    let guarded = |e: &mut E<B>, run: &str| {
+        let mut report = e.explain_retention(Some(run), None, 1).unwrap().unwrap();
+        match report.runs.remove(0).decision {
+            Decision::Kept(reasons) => reasons.contains(&Reason::UnexportedHistory),
+            Decision::Due(_) => false,
+        }
+    };
+    assert!(guarded(&mut e, "r-one") && guarded(&mut e, "r-two"));
+    let mut store = h.connect();
+    let reserve = |store: &mut B::Store| {
+        read::session(store, Intent::Write, |s| {
+            history::reserve_runs(s, history::MAX_RUNS_BATCH)
+        })
+        .unwrap()
+    };
+    let pending = |store: &mut B::Store| {
+        read::session(store, Intent::Read, |s| {
+            Ok((history::pending_outcomes(s)?, history::pending_runs(s)?))
+        })
+        .unwrap()
+    };
+    // A run is archived only once every one of its outcomes is exported.
+    assert_eq!(pending(&mut store), (true, false));
+    assert_eq!(reserve(&mut store), None);
+    let outcomes = |store: &mut B::Store, limit, sha| {
+        let batch = read::session(store, Intent::Write, |s| read::reserve_history(s, limit))
+            .unwrap()
+            .unwrap();
+        let mut published = batch.clone();
+        published.manifest = Some(pin_of(&batch, sha));
+        read::session(store, Intent::Write, |s| {
+            read::acknowledge_history(s, &published)
+        })
+        .unwrap();
+        batch.batch_id
+    };
+    let first = outcomes(&mut store, 3, 'a');
+    assert_eq!(
+        reserve(&mut store),
+        None,
+        "report-1 and two-extract-1 are not"
+    );
+    let second = outcomes(&mut store, 10, 'b');
+    assert_eq!(pending(&mut store), (false, true));
+
+    let batch = reserve(&mut store).expect("both finished runs");
+    assert_eq!(
+        batch
+            .members
+            .iter()
+            .map(|m| m.run.as_str())
+            .collect::<Vec<_>>(),
+        ["r-one", "r-two"]
+    );
+    assert_eq!(
+        batch.batch_id,
+        RunsBatch::identity(&batch.incarnation, &batch.members)
+    );
+    let manifests = read::session(&mut store, Intent::Read, |s| {
+        history::batch_manifests(s, &batch)
+    })
+    .unwrap();
+    let one = &manifests[0];
+    assert_eq!((one.outcome, one.tasks), (RunOutcome::Failed, 5));
+    assert_eq!(
+        one.invocations
+            .iter()
+            .map(|i| (i.task.as_str(), i.state, i.epoch, i.retries_used))
+            .collect::<Vec<_>>(),
+        [
+            ("audit", InvocationState::Succeeded, 2, 1),
+            ("clean", InvocationState::Succeeded, 1, 0),
+            ("extract", InvocationState::Succeeded, 1, 0),
+            ("notify", InvocationState::UpstreamFailed, 0, 0),
+            ("report", InvocationState::Failed, 1, 0),
+        ]
+    );
+    assert_eq!(
+        one.outcomes
+            .iter()
+            .map(|o| (o.event.as_str(), o.succeeded, o.batch.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("audit-2", true, first.as_str()),
+            ("clean-1", true, first.as_str()),
+            ("extract-1", true, first.as_str()),
+            ("report-1", false, second.as_str()),
+        ]
+    );
+    assert_eq!(manifests[1].outcome, RunOutcome::Succeeded);
+    assert!(
+        manifests
+            .iter()
+            .zip(&batch.members)
+            .all(|(m, member)| m.digest() == member.digest)
+    );
+    // Acknowledgement lost: the open batch is resumed, and still guards.
+    assert_eq!(reserve(&mut store).as_ref(), Some(&batch));
+    assert!(guarded(&mut e, "r-one"));
+    let ack = |store: &mut B::Store, batch: &str, sha: char| {
+        let pin = HistoryRunsPin {
+            sha256: format!("sha256:{}", sha.to_string().repeat(64)),
+            size: 640,
+        };
+        read::session(store, Intent::Write, |s| {
+            history::acknowledge_runs(s, batch, &pin)
+        })
+    };
+    ack(&mut store, &batch.batch_id, 'c').unwrap();
+    ack(&mut store, &batch.batch_id, 'c').unwrap();
+    assert!(matches!(
+        ack(&mut store, &batch.batch_id, 'd'),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        ack(&mut store, &format!("sha256:{}", "f".repeat(64)), 'c'),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(pending(&mut store), (false, false));
+    assert_eq!(reserve(&mut store), None);
+    assert!(!guarded(&mut e, "r-one") && !guarded(&mut e, "r-two"));
+
+    // Retention removes both; each tombstone names the batch, whose pin
+    // answers after its members' rows are gone.
+    let worker = e.register_worker("retainer", "host").unwrap();
+    h.controls.advance(
+        e.maintenance_settings()
+            .interval_ms(MaintenanceKind::RetentionRuns),
+    );
+    let mut removed = Vec::new();
+    while let Some(claim) = e
+        .claim_maintenance(&worker, &[MaintenanceKind::RetentionRuns], LEASE)
+        .unwrap()
+    {
+        let step = e.complete_maintenance(&claim.fence).unwrap();
+        removed.extend(step.items);
+        if !step.more {
+            break;
+        }
+    }
+    assert_eq!(removed, ["r-one", "r-two"]);
+    for run in ["r-one", "r-two"] {
+        let tombstone = e.tombstone(run).unwrap().unwrap();
+        assert_eq!(
+            tombstone.archive_batch.as_deref(),
+            Some(batch.batch_id.as_str())
+        );
+    }
+    let (export, pin) = e.history_archive(&batch.batch_id).unwrap();
+    assert_eq!(export.map(|x| x.directory).as_deref(), Some("/srv/history"));
+    assert_eq!(pin.map(|p| p.size), Some(640));
+    let rows = read::session(&mut store, Intent::Read, |s| {
+        let statement = read::Statement {
+            sql: read::render(
+                &s.dialect(),
+                "SELECT (SELECT count(*) FROM @history_run),
+                    (SELECT count(*) FROM @history_run_batch)",
+            ),
+            columns: vec![
+                flow_store_api::schema::Type::Int,
+                flow_store_api::schema::Type::Int,
+            ],
+        };
+        s.query(&statement, &[])
+    })
+    .unwrap();
+    assert_eq!(rows, [vec![read::Cell::Int(0), read::Cell::Int(1)]]);
+    assert_eq!(pending(&mut store), (false, false));
 }

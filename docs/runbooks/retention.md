@@ -55,7 +55,7 @@ Whatever the policy says, a run stays while it has:
 | `active_reservation` | a write-scope reservation that is not released |
 | `pinned` | an operator pin (below) |
 | `linked_rerun` | a retained rerun that names it as parent or uses one of its results |
-| `unexported_history` | history not yet exported, when a history destination is declared |
+| `unexported_history` | the run's history not yet archived, while a history destination is declared (below) |
 | `unemitted_lineage` | the run's last OpenLineage event not yet acknowledged, while run events are emitted to a lineage destination |
 
 A run kept by a policy rule shows `keep_for`, `keep_last` or
@@ -121,6 +121,34 @@ count, created and finished times, the rule that removed it and when. Neither
 ever shows the rows that are left of a run being removed. Submitting a run
 with a removed run id, or rerunning from a removed parent, is refused with
 `RUN_EXPIRED` and writes nothing. Tombstones are kept.
+
+## Archive runs before they are removed
+
+Without a history destination a removed run keeps only its tombstone, and
+`flow project show` and `flow project plan` warn `HISTORY_NOT_ARCHIVED`
+while a `retention.runs` rule is set. Declare one to keep every removed
+run's history:
+
+```yaml title="rflow_project.yml"
+destinations:
+  archive:
+    kind: history
+    location: history
+```
+
+The `history.export` job (the `history` role; it deletes nothing, so it also
+runs on a SQLite target, and a worker exports its runs before it exits)
+writes every accepted outcome to Parquet batches and, once a run has
+finished and all its outcomes are written, the run's manifest to a
+`runs-<hex>.json` batch file in that directory. A run is removed only after
+a batch holding its manifest is in place; until then `flow retention
+explain` shows `unexported_history`. The tombstone names the batch
+(`archive_batch`), and `flow deploy inspect --run-id RUN` of the removed run
+adds `archive`: the run, each task's final state and each accepted outcome,
+read from that one file. Keep the directory: a removed run whose batch file
+is gone answers `archive: {error: "HISTORY_BATCH_UNAVAILABLE"}`. `flow
+history export-engine DIR (--db PATH | --postgres)` runs the same export by
+hand.
 
 ## Let old values go
 

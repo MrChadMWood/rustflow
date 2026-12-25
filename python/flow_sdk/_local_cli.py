@@ -1216,10 +1216,11 @@ def build_parser():
             operation.add_argument("page", metavar="PAGE_SHA256", help="exact sha256: digest of the plan page")
     export_engine_history = history_commands.add_parser(
         "export-engine",
-        help="export every accepted execution-engine outcome to Parquet batches",
+        help="export every accepted execution-engine outcome to Parquet batches and every finished run's manifest",
         allow_abbrev=False,
     )
-    export_engine_history.add_argument("archive", metavar="ARCHIVE", help="unmanaged archive directory")
+    export_engine_history.add_argument("archive", metavar="ARCHIVE",
+                                       help="unmanaged archive directory (created when absent)")
     _add_backend(export_engine_history, db_help="existing execution-engine SQLite database")
     export_engine_history.add_argument(
         "--limit", type=int, metavar="N", help="most outcomes per batch (default and most 256)",
