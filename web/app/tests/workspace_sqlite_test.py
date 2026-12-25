@@ -45,15 +45,15 @@ from flow_sdk.local import task
 
 @task
 def extract():
-    """Count the source rows."""
+    '''Count the source rows.'''
     return 3
 
 @task(inputs={"rows": "extract"}, retry={"delay_ms": 1000})
 def clean(rows):
-    """Add the late row.
+    '''Add the late row.
 
     Retried once after a second.
-    """
+    '''
     return rows + 1
 
 @task(inputs={"rows": "clean"})
