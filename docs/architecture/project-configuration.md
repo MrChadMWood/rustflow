@@ -273,6 +273,10 @@ and the `generate.*` overrides stored with the run's registered flow
 - `generate.attempt-report.resources`: true (the default) keeps the
   worker-measured body start and finish, CPU time and peak memory; false
   keeps none of them.
+- `generate.observed-schema`: true (the default) records the schema the
+  worker observes when it encodes an `arrow/1` or `npy/1` value ("Observed
+  schemas" in [local-preview-native.md](../formats/local-preview-native.md));
+  false records none. A flow override may turn it off.
 - `generate.overrides`: a flow whose name matches a pattern takes the
   pattern's values. An override only reduces: the effective value is the
   more restrictive of the deployment's and the flow's, so a flow cannot keep
@@ -291,7 +295,8 @@ sent. The attempt's `placement` record keeps the settings with where they
 came from, as its `generate` member: `generation` (the project generation
 that last changed the `generation` resource, 0 when none is applied),
 `flow_generation` (the generation of the flow row whose overrides were read,
-`null` for a run without one), `failure_text` and `resources`. `flow inspect
+`null` for a run without one), `failure_text`, `resources` and
+`observed_schema` (a record without it reads as true). `flow inspect
 --run-id R --attempts` shows it for every attempt, and a later apply never
 changes the record of an attempt that already ran. No store format change:
 the record is part of the existing canonical `attempt.placement` document.
@@ -307,12 +312,11 @@ changes.
 Not yet applied, and accepted rather than refused: settings whose subject
 this build does not generate are stored and shown, and an explicit one
 carries the warning `GENERATION_NOT_APPLIED` (with the setting and its
-source) in `project show` and the plan. These are `observed-schema`
-(observed schemas come with G-05), `catalog.contracts` (generated contracts,
+source) in `project show` and the plan. These are `catalog.contracts` (generated contracts,
 G-09), `source-in-exports` (no export carries task source) and
 `lineage.include-maintenance` (maintenance is never emitted as lineage), and
-every override other than `failure-text.store` and
-`attempt-report.resources`: the lineage, catalog and history jobs and
+every override other than `failure-text.store`,
+`attempt-report.resources` and `observed-schema`: the lineage, catalog and history jobs and
 `failure-text.export` apply the deployment's values to every flow.
 
 ## PC-05 run retention
@@ -383,6 +387,15 @@ acceptance's transaction and removed with their run, and the
 invocation column `assets`: the task's stored asset declaration (`{}` when
 it has none), which the completion is checked against ("Asset
 materializations and checks" in
+[local-preview-native.md](../formats/local-preview-native.md)).
+
+Store format 213 adds `observed_schema` (one row per schema digest: its
+format, `arrow/1` or `npy/1`, and canonical body of field names, types and
+nullability or dtype; kept for the deployment's life) and the run table
+`output_schema` (per accepted output with an observed schema: commit,
+slot, run, task, schema digest, row count or shape), written in the
+acceptance's transaction under `generate.observed-schema` and removed with
+the run ("Observed schemas" in
 [local-preview-native.md](../formats/local-preview-native.md)).
 
 ### Values, orphan objects and plan revisions (PC-06)

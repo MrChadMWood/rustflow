@@ -16,7 +16,7 @@ plain static GET server opens the app, reads one old run from its index leaf
 and its pack, opens the engine run's timeline, attempts and DATA inputs,
 finds one stock run ID in two deployments and the engine run by its ID,
 inspects civil-day partitions, shows the engine asset's materialization
-and check verdicts (passed, failed, not run), follows three lineage hops, opens a worker,
+and check verdicts (passed, failed, not run) and its observed schema, follows three lineage hops, opens a worker,
 refuses a damaged pack, and runs the app's full real-export journey with axe
 in both themes.
 """
@@ -83,10 +83,25 @@ assert ENGINE_DAG.count("dw:orders") == 2
 DAG_TASKS = ("clean", "enrich", "extract", "report")
 # R32-G04: a recording task on the execution engine materializes one asset
 # with three checks: one passes, one fails and the warn check reports
-# nothing (not run). A verdict never fails the task.
+# nothing (not run). A verdict never fails the task. R32-G05: its value is
+# a polars.DataFrame (a stand-in writing a stream Polars 2.2.0 recorded, so
+# no Polars is needed), whose schema the worker observes.
 SUMMARY = "dw:summary"
+ORDERS_V1 = ROOT / "crates" / "flow-engine" / "src" / "observed" / "fixtures" / "orders_v1.arrows"
 ASSETS = """\
+from pathlib import Path
+
 from flow_sdk.local import AssetResult, task
+
+
+class DataFrame:
+    __module__ = "polars"
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write_ipc_stream(self, sink):
+        sink.write(self.stream)
 
 @task
 def count():
@@ -96,8 +111,9 @@ def count():
       checks={"positive": "dw:summary", "balanced": "dw:summary",
               "labelled": {"asset": "dw:summary", "severity": "warn"}})
 def summary(rows):
-    return AssetResult({"dw:summary": bytes(rows)}, checks={"positive": True, "balanced": False})
-"""
+    return AssetResult({"dw:summary": DataFrame(Path(FIXTURE).read_bytes())},
+                       checks={"positive": True, "balanced": False})
+""".replace("FIXTURE", repr(str(ORDERS_V1)))
 DAYS = ("civil-day:1730592000", "civil-day:1730764800")
 
 
@@ -243,6 +259,11 @@ def check_export(catalog, sources, runs, reply):
     assert re.fullmatch(r"[0-9a-f]{32}", m["version"]) and m["metadata"]["bytes"] > 0, m
     assert "digest" not in m and "digest" not in m["metadata"], m
     assert summary["latest_materialization"]["id"] == m["id"], summary
+    assert m["metadata"]["rows"] == 3, m
+    [observed] = ex.listing(summary["links"]["schema_history"])
+    assert [(f["name"], f["type"]) for f in observed["fields"]] == [
+        ("order_id", "int64"), ("region", "string_view"), ("amount", "int64")], observed
+    assert observed["provenance"] == "observed" and observed["materialization"]["id"] == m["id"]
     assert m["producer"]["task"] == "summary" and m["coordinate"] == "asset_00", m
     verdicts = sorted((c["check"], c["severity"], c["verdict"], c["outcome"])
                       for c in ex.listing(summary["links"]["check_results"]))
@@ -484,6 +505,15 @@ def journey(catalog, root, inc, hops, runs, evidence):
             for name, word in (("positive", "Passed"), ("balanced", "Failed"), ("labelled", "Not run")):
                 expect(results.locator("tr", has_text=name)).to_contain_text(word)
             s.shot("engine-asset-checks")
+            # R32-G05: the schema the worker observed, with no cell value.
+            visit(s, "#/assets/dw%3Asummary/schema")
+            browser_test.wait_ready(page)
+            schema = page.get_by_test_id("asset-schema")
+            for field, kind in (("order_id", "int64"), ("region", "string_view"), ("amount", "int64")):
+                expect(schema.locator("tr", has_text=field)).to_contain_text(kind)
+            expect(page.get_by_test_id("asset-schema-history")).to_contain_text("3 rows")
+            expect(main).not_to_contain_text("cell-")
+            s.shot("engine-asset-schema")
 
             # Three lineage hops from the materialized asset's producer task,
             # then back through the browser history.

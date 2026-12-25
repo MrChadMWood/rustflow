@@ -515,7 +515,9 @@ or `observed` (the deployment recorded it).
 | `parent` | every attempt run | `ParentRunFacet` 1-1-0 | the RustFlow run and its job `DAG`, and the same as `root` | standard |
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
 | `version` | every value dataset with a recorded value, and every materialized asset output | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's keyed version ID (below), never its content digest | standard |
-| `outputStatistics` | every materialized asset output (`outputFacets`) | `OutputStatisticsOutputDatasetFacet` 1-0-2 | `size`: the stored value's bytes; no `rowCount` or `fileCount`, which the engine does not know | standard (accepted) |
+| `outputStatistics` | every materialized asset output, and every output with an observed `arrow/1` schema (`outputFacets`) | `OutputStatisticsOutputDatasetFacet` 1-0-2 | `size`: the stored value's bytes; `rowCount` when the worker observed an `arrow/1` value's rows (below); never `fileCount` | standard (accepted; `rowCount` observed) |
+| `schema` | every `COMPLETE` output with an observed `arrow/1` schema | `SchemaDatasetFacet` 1-2-0 | `fields`: each observed field's `name` and `type` (nested `fields` for struct, list and map children), as the worker read them from the encoded stream | standard (observed) |
+| `rflow_schema` | every `COMPLETE` output with an observed schema | `urn:rustflow:openlineage:facet:rflow_schema:1-0-0` (`RflowSchemaDatasetFacet-1-0-0.json`) | `format` (`arrow/1` or `npy/1`), the schema `digest`, and each Arrow field's `name` and `nullable`, or an `npy/1` value's `dtype` and `shape` | `observed` |
 | `dataQualityAssertions` | a materialized asset output with an evaluated check | `DataQualityAssertionsDatasetFacet` 1-0-2 | one assertion per declared check over it whose verdict is `pass` or `fail`: `assertion` (the check name), `success` (`false` for `fail`) and `severity` (`error` or `warn`); a check that was not evaluated (`error`, `not_run`) has none | standard (accepted) |
 | `rflow_materialization` | every materialized asset output | `urn:rustflow:openlineage:facet:rflow_materialization:1-0-0` (`RflowMaterializationDatasetFacet-1-0-0.json`) | `asset`, `partition` when partitioned, `materialization` ID, `commit`, `slot` and every declared check over it (`name`, `severity`, `verdict`: `pass`, `fail`, `error` or `not_run`) | `accepted` |
 | `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
@@ -552,8 +554,9 @@ rerun checks use it. The key protects what leaves the store, not the store:
 a login that may read the store (on PostgreSQL also the `<prefix>_read`
 group role) can read the key, as it can read the values themselves. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
-eventType, eventTime)`. This export does not emit value schemas, row counts
-or column-to-column lineage.
+eventType, eventTime)`. Value schemas and row counts are only those the
+worker observed ([Observed schemas](#observed-schemas)); this export infers
+none and emits no column-to-column lineage.
 
 #### Declared events
 
@@ -667,6 +670,69 @@ reason `asset` and lets a superseded one follow the value rules (PC-06).
   history with keyed versions and bytes, its check results, and a status
   rollup that a failed `error` check makes `check_failed` and a later
   passing verdict makes `healthy`.
+
+#### Observed schemas
+
+When the worker encodes an accepted output with the default codec it
+records what the encoded bytes state, nothing more (store format 213):
+
+- an `arrow/1` value (a `pyarrow.Table` or `RecordBatch`, a pandas frame or
+  series, a `polars.DataFrame`): each field's name, type and nullability,
+  in order, with struct, list and map children, and the row count (the sum
+  of the stream's record batch lengths);
+- an `npy/1` value (a `numpy.ndarray`): its dtype and shape.
+
+The worker reads the stream's schema and record batch headers, never a
+buffer of values: no cell value is read back, stored with the schema or
+exported. A `value/1` (JSON) value, a pickled value, a value of a declared
+or custom codec, a structured NumPy dtype and a stream the worker cannot
+parse record nothing; a schema is never inferred from a value or a
+declaration. Types use the Arrow names (`int64`, `double`, `string_view`,
+`timestamp[us, tz=UTC]`, `list<int64>`, `dictionary<values=string,
+indices=int32>`).
+
+The schema body is the canonical JSON of `format` and `fields` (Arrow) or
+`format`, `dtype` (npy); its `digest` is `sha256:` over
+`rustflow/observed-schema/v1`, a NUL byte and that body. The digest covers
+names, types and nullability only, no count or value, so it is published
+as is. Each schema is stored once
+per digest (`observed_schema`, kept for the deployment's life) and linked
+to the output, with its row count or shape, in the transaction that accepts
+the attempt (`output_schema`, removed with its run). A column type change
+gives a second digest; both stay linked to the outputs they describe.
+`generate.observed-schema: false` in the deployment or a flow override
+records nothing for later attempts ([project configuration](../architecture/project-configuration.md)).
+A completion the engine reconciles after a lost worker stores no schema.
+
+The read model shows the schema on each invocation output (`schema`, null
+when none was observed), the row count in a materialization's
+`metadata.rows`, and each asset's `schema_history` (one observation per
+digest, newest first, linked to the latest materialization with it);
+see [read model v2](read-model-v2.md#observed-schemas). `COMPLETE` carries
+`schema`, `outputStatistics.rowCount` and `rflow_schema` for an observed
+output.
+
+##### Acceptance cases
+
+- R32-G05-1 Recorded at encode time: an accepted output of an `arrow/1`
+  value links one stored schema with its field names, types and
+  nullability and its row count, and an `npy/1` value its dtype and shape,
+  in the acceptance's transaction, on SQLite and PostgreSQL; a `value/1`
+  value links none.
+- R32-G05-2 One schema per digest: equal schemas are stored once; a column
+  type change gives a second digest, and both remain stored and visible.
+- R32-G05-3 Lineage: an Arrow output's `COMPLETE` carries the standard
+  `schema` facet and `outputStatistics.rowCount`, and `rflow_schema`; a
+  JSON output carries none; every event validates against the pinned
+  official schemas and the RustFlow facet schemas.
+- R32-G05-4 Read model: the invocation output and the asset's schema
+  history show the same schema and digests as the store, and each
+  materialization its row count.
+- R32-G05-5 No cell value: no cell value of an observed value appears in the
+  stored schema, the lineage events or any file of the read-model export.
+- R32-G05-6 Setting: `generate.observed-schema: false` (deployment or flow
+  override) records no schema for later attempts and keeps the earlier
+  ones; it is applied, with no `GENERATION_NOT_APPLIED` warning.
 
 ### Durable OpenLineage emission
 

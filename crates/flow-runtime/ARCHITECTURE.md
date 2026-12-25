@@ -161,7 +161,10 @@ pub trait Program: Send + Sync {
 
 A task has output slots (`TaskSpec.outputs`). An output value is the bytes the program
 returned for the slot, stored inline under the slot's declared codec contract; the worker
-fills in the contract from the plan and never inspects the bytes. `PythonPrograms` uses one
+fills in the contract from the plan. The one exception is the default codec: under
+`generate.observed-schema` the worker hands a tagged `arrow/1` or `npy/1` value to
+`flow_engine::observed::observe`, which reads only the stream's schema and batch headers
+(or the npy header), and sends the observation with the output; no value buffer is read. `PythonPrograms` uses one
 slot, `return`, whose bytes are the compact JSON of the scalar reply value.
 
 For each edge the body receives an `InputValue`. A data edge whose predecessor succeeded

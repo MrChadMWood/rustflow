@@ -606,7 +606,7 @@ fn npy(file: &[u8]) -> Option<Observed> {
                 &inner[end + 1..]
             }
             "fortran_order" => {
-                let end = after.find(|c: char| c == ',' || c == '}')?;
+                let end = after.find([',', '}'])?;
                 if !matches!(after[..end].trim(), "True" | "False") {
                     return None;
                 }

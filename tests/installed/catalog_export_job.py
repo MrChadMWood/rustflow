@@ -593,7 +593,7 @@ def facts(case):
         require(invocation["outputs"] == [{"slot": slot, "bytes": size,
                                            "version": version_id(key, digest),
                                            "codec": "default/1", "representation": "inline",
-                                           "format": "value/1"}],
+                                           "format": "value/1", "schema": None}],
                 f"{invocation['task']} values: {invocation['outputs']}")
     [run] = export.collection("runs")
     require(run["job"] == "tasks", f"job of a plain run: {run['job']}")
