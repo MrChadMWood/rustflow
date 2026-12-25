@@ -278,7 +278,12 @@ applied policy again. Resolution and once-admission records outlive
 their runs.
 
 Store format 211 adds `lineage_batch` and `lineage_event` (PC-10) and the
-run table `lineage_event`, removed before `event_outbox`.
+run table `lineage_event`, removed before `event_outbox`. It also adds
+`version_key`, the deployment's secret version key made at init: lineage
+and the catalog publish a keyed version ID of a value instead of its
+content digest ("Version IDs" in
+[local-preview-native.md](../formats/local-preview-native.md)). A store of
+an earlier format has no upgrade path; it is refused as before.
 
 ### Values, orphan objects and plan revisions (PC-06)
 

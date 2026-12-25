@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,19 @@ class Case:
         stdout = self.command("lineage emit", "lineage", "emit", "--to", self.destination,
                               *self.store, env=env, code=code)
         return json.loads(stdout) if code == 0 else None
+
+    def secrets(self):
+        """Every content and outcome digest and the version key: never emitted."""
+        query = ("SELECT digest FROM {0}output UNION ALL SELECT outcome FROM {0}acceptance"
+                 " UNION ALL SELECT key FROM {0}version_key")
+        if self.postgres:
+            rows = self.journey.sql(DATABASE, query.format(f"{SCHEMA}.")).split()
+        else:
+            db = self.store[1]
+            with sqlite3.connect(Path(db).as_uri() + "?mode=ro", uri=True) as conn:
+                rows = [row for (row,) in conn.execute(query.format(""))]
+        require(len(rows) > 1, f"no values to check: {rows}")
+        return [row.removeprefix("sha256:") for row in rows]
 
     def exported(self):
         stdout = self.command("openlineage export", "catalog", "openlineage-engine", *self.store)
@@ -317,6 +331,10 @@ def crash(case):
             and files(case.destination) == after, f"emitted after the replay: {again}")
     require(canonical(emitted(case.destination)) == canonical(case.exported()["events"]),
             "the deployment's events are not each emitted once")
+    # Version IDs only: no value's content digest and not the version key.
+    written = b"".join(files(case.destination).values()).decode()
+    for secret in case.secrets():
+        require(secret not in written, f"emitted a content digest or the version key: {secret}")
 
 
 def switched_off(case):

@@ -561,6 +561,16 @@ impl PostgresStore {
             &[&namespace, &FORMAT],
         )
         .map_err(db)?;
+        // 256 bits from the server's strong random source.
+        tx.execute(
+            &format!(
+                "INSERT INTO \"{schema}\".version_key (singleton, key)
+                 VALUES (1, encode(sha256(convert_to(gen_random_uuid()::text
+                     || gen_random_uuid()::text || gen_random_uuid()::text, 'UTF8')), 'hex'))"
+            ),
+            &[],
+        )
+        .map_err(db)?;
         tx.execute(
             &format!(
                 "INSERT INTO \"{schema}\".deployment_incarnation (incarnation, activated_at_ms)

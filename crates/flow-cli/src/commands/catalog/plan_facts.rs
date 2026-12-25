@@ -115,7 +115,8 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
             commit: output.commit.clone(),
             slot: output.slot.clone(),
             bytes: u64::try_from(output.size).map_err(|_| UNAVAILABLE)?,
-            digest: output.digest.clone(),
+            // The published version ID, never the content digest.
+            version: snapshot.versions.id(&output.digest),
             codec: label(&output.codec_contract),
             representation: output.representation.as_str(),
             format,

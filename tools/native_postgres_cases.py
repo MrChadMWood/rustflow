@@ -283,6 +283,7 @@ SOCKET = (
             "postgres_store_passes_every_reader_conformance_case",
             "engine_history_on_postgres_replays_a_lost_acknowledgement",
             "an_exporter_never_skips_an_event_committed_after_a_later_one",
+            "the_version_key_survives_a_restore_and_activation_and_differs_between_deployments",
         )
     ),
 )

@@ -116,6 +116,11 @@ impl SqliteStore {
             params![namespace, FORMAT],
         )
         .map_err(db)?;
+        tx.execute(
+            "INSERT INTO version_key (singleton, key) VALUES (1, lower(hex(randomblob(32))))",
+            [],
+        )
+        .map_err(db)?;
         let now_ms = host_now_ms();
         tx.execute(
             "INSERT INTO deployment_incarnation (incarnation, activated_at_ms)

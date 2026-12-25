@@ -147,7 +147,7 @@ export interface TaskRole {
 }
 /** Metadata of one accepted value; never its bytes. */
 export interface ValueMeta {
-  slot: string; bytes: number; digest: string; codec: string | null;
+  slot: string; bytes: number; version: string; codec: string | null;
   representation: "inline" | "external" | string; format: string | null;
 }
 

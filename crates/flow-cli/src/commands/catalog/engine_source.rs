@@ -238,7 +238,9 @@ pub(crate) fn source(
                 attempt: r.attempt.clone(),
                 epoch: r.epoch,
                 commit: r.commit.clone(),
-                outcome: r.outcome.clone(),
+                // Keyed: the outcome digest is computed from the values'
+                // content digests.
+                outcome: snapshot.versions.outcome(&r.outcome),
                 succeeded: r.status == OutcomeStatus::Succeeded,
                 worker: attempt.worker_incarnation.clone(),
                 cutoff_accepted_at_ms: None,

@@ -225,11 +225,11 @@ export function AttemptPanel({ a, workers }: { a: Attempt; workers: Map<string, 
       <Show a={values} what="Reading values">{v => v && v.length ? <>
         <h4>Values</h4>
         <table data-testid="attempt-values"><caption class="sr-only">Accepted values</caption>
-          <thead><tr><th scope="col">Slot</th><th scope="col" class="r">Size</th><th scope="col">Digest</th><th scope="col">Codec</th><th scope="col">Format</th></tr></thead>
+          <thead><tr><th scope="col">Slot</th><th scope="col" class="r">Size</th><th scope="col">Version</th><th scope="col">Codec</th><th scope="col">Format</th></tr></thead>
           <tbody>{v.map(x => <tr key={x.slot}>
             <td class="mono">{x.slot}</td>
             <td class="r num" title={`${x.bytes} bytes`}>{bytes(x.bytes)}</td>
-            <td class="mono" title={x.digest}>{shortId(x.digest, 18)}</td>
+            <td class="mono" title={x.version}>{x.version}</td>
             <td>{x.codec ?? <NR />}</td>
             <td>{x.format ?? (x.representation === "external" ? <span class="faint">external</span> : <NR />)}</td>
           </tr>)}</tbody></table>

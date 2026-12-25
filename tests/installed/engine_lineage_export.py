@@ -58,6 +58,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -395,9 +396,26 @@ def identities(events, dag, tasks):
         if e["eventType"] == "COMPLETE":
             require(attempt["outputs"]["level"] == "accepted", attempt)
             for output in e["outputs"]:
-                require(output["facets"]["version"]["datasetVersion"], output)
+                # The deployment's keyed version ID, not a content digest.
+                version = output["facets"]["version"]["datasetVersion"]
+                require(re.fullmatch(r"[0-9a-f]{32}", version), output)
         else:
             require("outputs" not in attempt, attempt)
+
+
+def versions(events):
+    return {o["facets"]["version"]["datasetVersion"] for e in events for o in e.get("outputs", [])}
+
+
+# Every content and outcome digest and the version key of a SQLite store: none
+# of them is ever exported.
+def stored_secrets(db):
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        digests = [d.removeprefix("sha256:") for (d,) in conn.execute(
+            "SELECT digest FROM output UNION ALL SELECT outcome FROM acceptance")]
+        [(key,)] = conn.execute("SELECT key FROM version_key")
+    require(digests, f"no values in {db}")
+    return [*digests, key]
 
 
 def failed(events):
@@ -513,10 +531,14 @@ def journey(work, env):
             "run IDs differ between deployments")
 
     # Names, digests and numbers only: no incarnation, host, path or value.
+    # The same values in two deployments carry different version IDs.
+    require(versions(fan_in) and not versions(fan_in) & versions(elsewhere),
+            "version IDs differ between deployments")
     incarnation = json.loads(first)["deployment"]
     text = json.dumps(deployment) + json.dumps(elsewhere)
+    secrets = stored_secrets(work / "runs.sqlite") + stored_secrets(other / "runs.sqlite")
     for leak in (incarnation, json.dumps(socket.gethostname()), str(work), str(work.parent), SSN,
-                 '"amount"', "bad row"):
+                 '"amount"', "bad row", *secrets):
         require(leak not in text, f"exported {leak!r}")
 
     # Only the failure class leaves the deployment by default.

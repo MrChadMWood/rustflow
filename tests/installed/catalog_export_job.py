@@ -69,6 +69,8 @@ PostgreSQL and the memory store.
 
 import argparse
 import gzip
+import hashlib
+import hmac
 import json
 import sqlite3
 import subprocess
@@ -521,6 +523,12 @@ def bodies(directory, generation):
     return b"\n".join(out)
 
 
+# The documented keyed version ID of a value with content `digest`.
+def version_id(key, digest):
+    message = b"rustflow/value-version/v1\0" + bytes.fromhex(digest.removeprefix("sha256:"))
+    return hmac.new(bytes.fromhex(key), message, hashlib.sha256).hexdigest()[:32]
+
+
 def facts(case):
     # 9. R32-G01: the facts the store already holds, and nothing else.
     work = case.root / "facts"
@@ -537,6 +545,8 @@ def facts(case):
         for commit, slot, size, digest in conn.execute(
                 "SELECT commit_id, slot, size, digest FROM output ORDER BY commit_id, slot"):
             stored[commit] = (slot, size, digest)
+        [(key,)] = conn.execute("SELECT key FROM version_key")
+        outcomes = [o for (o,) in conn.execute("SELECT outcome FROM acceptance")]
     catalog, twin = case.root / "facts-site", case.root / "facts-twin"
     catalog.mkdir(mode=0o700)
     twin.mkdir(mode=0o700)
@@ -577,15 +587,18 @@ def facts(case):
     require(len(invocations) == 3, f"invocations: {invocations}")
     for invocation in invocations:
         slot, size, digest = stored[invocation["commit"]]
-        require(invocation["outputs"] == [{"slot": slot, "bytes": size, "digest": digest,
+        require(invocation["outputs"] == [{"slot": slot, "bytes": size,
+                                           "version": version_id(key, digest),
                                            "codec": "default/1", "representation": "inline",
                                            "format": "value/1"}],
                 f"{invocation['task']} values: {invocation['outputs']}")
     [run] = export.collection("runs")
     require(run["job"] == "tasks", f"job of a plain run: {run['job']}")
     exported = bodies(catalog, first["generation"])
+    digests = [digest.removeprefix("sha256:").encode()
+               for digest in [d for _, _, d in stored.values()] + outcomes]
     for needle in (SECRET, SECRET.upper(), b"never-exported-source-text",
-                   str(case.root).encode(), str(work).encode()):
+                   str(case.root).encode(), str(work).encode(), key.encode(), *digests):
         require(needle not in exported, f"exported {needle!r}")
 
 

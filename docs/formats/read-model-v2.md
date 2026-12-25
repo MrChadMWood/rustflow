@@ -266,9 +266,14 @@ ran; `code.revision` names it.
 - `roles` lists, per parameter bound to a structured asset in that
   revision, `{parameter, asset, roles, uses, uses_origin}` (R32-SC23).
 
-An invocation has `outputs`: one `{slot, bytes, digest, codec,
+An invocation has `outputs`: one `{slot, bytes, version, codec,
 representation, format}` per value its accepted commit stored, from the
-output rows; `[]` when nothing was accepted. `representation` is `inline` or
+output rows; `[]` when nothing was accepted. `version` is the deployment's
+keyed version ID of the value (32 hexadecimal digits; see "Version IDs" in
+[local-preview-native.md](local-preview-native.md)), never its content
+digest, and an engine source's `outcome_digest` is the keyed outcome ID of
+the same form. Equal values of one deployment share a `version`; versions
+of two deployments never match, and no reader can check bytes against one. `representation` is `inline` or
 `external`. `format` is the encoding an inline default-codec value announces
 in its leading tag (`arrow/1`, `npy/1`), `value/1` for one without a tag, and
 null for an external value or a declared codec. The tag is compared inside

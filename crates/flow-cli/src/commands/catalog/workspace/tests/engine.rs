@@ -585,8 +585,9 @@ fn two_runs_of_one_workflow_are_one_job_and_dataset_set_with_a_run_id_each() {
             let [output] = e["outputs"].as_array().unwrap().as_slice() else {
                 panic!("one output: {e}");
             };
-            let version = &output["facets"]["version"];
-            assert!(version["datasetVersion"].as_str().unwrap().len() > 32);
+            // The keyed version ID: 32 hexadecimal digits, no digest.
+            let version = version_text(&output["facets"]["version"]["datasetVersion"]);
+            assert!(version.len() == 32 && version.bytes().all(|b| b.is_ascii_hexdigit()));
         } else {
             assert_eq!(
                 (&e["eventType"], attempt.get("outputs")),
@@ -630,6 +631,30 @@ fn the_namespace_differs_between_deployments_and_survives_a_new_activation() {
     facts_runs(&b, "workspace:scratch", &["orders-1"]);
     let (first, other) = (lineage_of(&a), lineage_of(&b));
     assert_ne!(first.namespace, other.namespace);
+    // The same values in two deployments: different version IDs, and no
+    // content digest in either export.
+    let dataset_versions = |events: &[Value]| -> Vec<String> {
+        events
+            .iter()
+            .flat_map(|e| e["outputs"].as_array().cloned().unwrap_or_default())
+            .map(|o| version_text(&o["facets"]["version"]["datasetVersion"]).to_owned())
+            .collect()
+    };
+    let (ours, theirs) = (
+        dataset_versions(&first.events),
+        dataset_versions(&other.events),
+    );
+    assert!(!ours.is_empty() && ours.len() == theirs.len());
+    assert!(ours.iter().zip(&theirs).all(|(a, b)| a != b));
+    for (db, events) in [(&a, &first.events), (&b, &other.events)] {
+        let text = serde_json::to_string(events).unwrap();
+        for digest in stored_digests(db) {
+            assert!(
+                !text.contains(&digest[7..]),
+                "a content digest was exported"
+            );
+        }
+    }
     assert_ne!(
         first.events[0]["run"]["runId"],
         other.events[0]["run"]["runId"]
@@ -859,8 +884,9 @@ fn an_engine_export_states_code_location_docstring_retry_and_value_metadata() {
         .into_iter()
         .map(|i| (i["task"].as_str().unwrap().to_owned(), i["outputs"].clone()))
         .collect();
+    let key = versions(&db);
     let expect = |bytes: &[u8], codec: &str, format: Value| {
-        json!([{"slot":"return","bytes":bytes.len(),"digest":identity::blob_digest(bytes),
+        json!([{"slot":"return","bytes":bytes.len(),"version":key.id(&identity::blob_digest(bytes)),
             "codec":codec,"representation":"inline","format":format}])
     };
     assert_eq!(
@@ -907,8 +933,40 @@ fn an_engine_export_states_code_location_docstring_retry_and_value_metadata() {
     assert!(!contains(b"secret-value"), "a value byte was exported");
     assert!(!contains(b"keep_this_row"), "source text was exported");
     assert!(!contains(b"rustflow:arrow"), "a value tag was exported");
+    for digest in stored_digests(&db) {
+        assert!(
+            !contains(digest.as_bytes()) && !contains(&digest.as_bytes()[7..]),
+            "a value's content digest was exported"
+        );
+    }
     assert!(
         !contains(dir.0.to_str().unwrap().as_bytes()),
         "a local path was exported"
     );
+}
+
+/// The version key of the store at `db`.
+fn versions(db: &Path) -> read::VersionKey {
+    let mut store = SqliteStore::open(db).unwrap();
+    read::session(&mut store, Intent::Read, read::version_key).unwrap()
+}
+
+/// Every content and outcome digest in the store at `db`: never exported.
+fn stored_digests(db: &Path) -> Vec<String> {
+    let store = SqliteStore::open(db).unwrap();
+    let connection = store.connection();
+    let mut statement = connection
+        .prepare("SELECT digest FROM output UNION ALL SELECT outcome FROM acceptance")
+        .unwrap();
+    let digests: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(!digests.is_empty());
+    digests
+}
+
+fn version_text(value: &Value) -> &str {
+    value.as_str().expect("a version ID")
 }

@@ -442,7 +442,7 @@ reader of the store.
 | Task | job `DAG.TASK`, whose `parent` and `root` are the RustFlow run of job `DAG` |
 | RustFlow run | run ID derived from `ID` and the run ID |
 | Attempt | run ID derived from `ID` and the attempt ID |
-| Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's digest is its `version` |
+| Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's keyed version ID is its `version` |
 | Bound asset | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
 
 `DAG` is the registered flow the run was submitted as (`flow deploy submit
@@ -478,7 +478,7 @@ or `observed` (the deployment recorded it).
 | `jobType` | every job | `JobTypeJobFacet` 2-0-3 | `processingType: BATCH`, `integration: RFLOW`, `jobType: DAG` or `TASK` | standard |
 | `parent` | every attempt run | `ParentRunFacet` 1-1-0 | the RustFlow run and its job `DAG`, and the same as `root` | standard |
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
-| `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's content digest | standard |
+| `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's keyed version ID (below), never its content digest | standard |
 | `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
 | `documentation` | declared DAG and task jobs with a docstring | `DocumentationJobFacet` 1-1-0 | the plan module's (DAG) or the task function's docstring, as the catalog shows it; `contentType: text/plain` | `declared` |
 | `documentation` | described asset dataset | `DocumentationDatasetFacet` 1-1-0 | the declared `description`, `contentType: text/plain` | standard (declared) |
@@ -491,9 +491,25 @@ or `observed` (the deployment recorded it).
 
 An event carries names, digests, numbers and times only: no host or worker
 name, local path, parameter value, value byte, source text or (by default)
-failure text. A value's `version` is its content digest, the one the catalog
-also shows; anyone who can guess a small value (`1`, `true`) can confirm the
-guess against it, so treat the export like the catalog. Replaying the same store with the same product version gives
+failure text. A value's `version` is its keyed version ID, the one the
+catalog also shows, never its content digest: a content digest would let
+anyone who can guess a small value (`1`, `true`) confirm the guess.
+
+**Version IDs.** Each deployment holds a secret version key: 32 random
+bytes made when its store is initialized (table `version_key`, format 211),
+copied by a restore, unchanged by a new activation, and never shown by the
+read model, a CLI command or an export. A value's published version ID is
+HMAC-SHA256 under that key of `rustflow/value-version/v1`, a NUL byte and
+the 32 bytes of its `sha256:` content digest, as the first 32 lowercase
+hexadecimal digits (128 bits). It works on the digest, never on the value's
+bytes. The catalog's `outcome_digest` of an engine acceptance is keyed the
+same way under `rustflow/outcome-version/v1`, since an outcome digest is
+computed from its values' content digests. Equal values in one deployment
+share an ID, across replays and activations; the IDs of two deployments do
+not match, even for equal values; and a reader outside the deployment
+cannot check bytes against an ID. Inside the deployment the content digest
+stays the identity: deduplication, artifact keys, `flow runs inspect` and
+rerun checks use it. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
 eventType, eventTime)`. This export does not emit materializations or
 checks, value schemas, row counts or column-to-column lineage.
@@ -605,6 +621,11 @@ that holds other bytes under that name fails with
 - R32-G06-4 Emitted before removal: while run events are emitted, run
   retention keeps a finished run (`unemitted_lineage`) until its terminal
   event is acknowledged, then removes it with its lineage rows.
+- R32-G06-5 Keyed version IDs: lineage `datasetVersion`, the catalog's value
+  `version` and an engine `outcome_digest` are the deployment's keyed IDs,
+  stable across replay, a new activation and a restore and different
+  between deployments; no content digest, outcome digest or the version key
+  appears in any event, segment or catalog export.
 
 ## Limits
 

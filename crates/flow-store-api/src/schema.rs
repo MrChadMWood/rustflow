@@ -181,6 +181,18 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Never,
     },
+    // The deployment's secret version key (format 211): 32 random bytes,
+    // hex, made at init. It keys the version IDs exports publish instead of
+    // a value's content digest ([`crate::read::VersionKey`]); it is copied
+    // by a restore and never leaves the store.
+    Table {
+        name: "version_key",
+        columns: &[col("singleton", Int), col("key", Text)],
+        primary_key: &["singleton"],
+        indexes: &[],
+        checks: &["singleton = 1", "length(key) = 64"],
+        deletable: Deletion::Never,
+    },
     Table {
         name: "plan",
         columns: &[col("revision", Text), col("document", Bytes)],

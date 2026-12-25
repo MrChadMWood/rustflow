@@ -571,7 +571,7 @@ pub(crate) fn events(
                     .values_of(&producer.commit)
                     .iter()
                     .find(|v| v.slot == slot)
-                    .map(|v| v.digest.as_str());
+                    .map(|v| v.version.as_str());
                 inputs.push(value_dataset(&datasets, name, digest));
             }
             let inputs = if inputs.is_empty() {
@@ -626,7 +626,7 @@ pub(crate) fn events(
                                 value_dataset(
                                     &datasets,
                                     format!("{}/{task}/{}", dag.0, v.slot),
-                                    Some(&v.digest),
+                                    Some(&v.version),
                                 )
                             })
                             .collect();

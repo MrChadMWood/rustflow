@@ -22,7 +22,7 @@ missing mutation, and belongs in this crate.
 | `src/schema.rs` | The table description, its SQLite and PostgreSQL renderings, the format marker |
 | `src/memory.rs` | The reference implementation: serial, deterministic clock and identifiers |
 | `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
-| `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, and history reservations over `event_outbox` |
+| `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, history reservations over `event_outbox`, and the deployment's `VersionKey` (redacted `Debug`, never serialized) that keys the published value and outcome IDs |
 | `src/lineage.rs` | Lineage reservations over the same `Session`: `reserve_lineage` resumes the one open `lineage_batch` or reserves the next offered event identities under the lock `rustflow/lineage-emit`; `acknowledge_lineage` pins the batch's manifest once |
 
 Readers (catalog export, history, OpenLineage, inspect) do not go through `Store`: a
@@ -259,6 +259,7 @@ queries read a fresh READ COMMITTED snapshot.
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `lineage_batch` | `batch`; open index where no manifest | a reserved lineage emission batch: incarnation, reservation time and, once acknowledged, the manifest's SHA-256 and size (both or neither); never deleted |
 | `lineage_event` | `event`; `(batch, event)`, `(run, last)` | one reserved OpenLineage event identity: its run (`NULL` for a static event), whether it is the run's terminal event, its batch; deleted with its run |
+| `version_key` | `singleton` (= 1) | the deployment's secret version key, 32 random bytes as 64 hexadecimal digits made at init; copied by a restore; read only as `read::VersionKey`, whose `id` and `outcome` give the keyed IDs exports publish; never deleted |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
 | `scope_generation` | `(kind, name)` | the last generation handed out for that name |
 | `reservation` | `(run, task, epoch, kind, name, slice)` | generation, state `reserved`, `held` or `released` |
