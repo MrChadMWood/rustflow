@@ -606,7 +606,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
             let bin = workspace.join("flow_sdk/_bin");
             fs::create_dir_all(&bin).unwrap();
             let binary = bin.join("flow-local");
-            fs::copy(engine, &binary).unwrap();
+            crate::executable::copy_executable(engine, &binary);
             (binary, bin)
         };
         let config = bin.join(".check");

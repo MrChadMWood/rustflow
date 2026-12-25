@@ -18,7 +18,7 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
+        fs::DirBuilderExt,
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
@@ -41,14 +41,7 @@ impl FixtureDir {
 
     fn script(&self, script: &str) -> PathBuf {
         let path = self.0.join("child");
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o700)
-            .open(&path)
-            .unwrap()
-            .write_all(script.as_bytes())
-            .unwrap();
+        crate::test_executable::write_executable(&path, script.as_bytes());
         path
     }
 }

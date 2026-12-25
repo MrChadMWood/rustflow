@@ -254,20 +254,11 @@ fn authored_checkpoint_boundary_across_processes() {
 
 /// A stand-in interpreter: `send` launches it directly with `-I -m MODULE`.
 fn fake_python(name: &str, body: &str) -> PathBuf {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let path = env::temp_dir().join(format!(
         "flow-authored-deferral-{name}-{}",
         std::process::id()
     ));
-    let mut script = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o700)
-        .open(&path)
-        .unwrap();
-    script
-        .write_all(format!("#!/bin/sh\n{body}").as_bytes())
-        .unwrap();
+    crate::test_executable::write_executable(&path, format!("#!/bin/sh\n{body}").as_bytes());
     path
 }
 

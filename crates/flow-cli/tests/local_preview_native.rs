@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "fixtures/executable.rs"]
+mod executable;
+
 use flow_model::{
     identity::blob_digest,
     native_task::{Invocation, InvocationId, LossPolicy, TaskCommands},
@@ -14,10 +17,7 @@ use std::{
     fs::{self, DirBuilder},
     io::{self, Write},
     net::TcpListener,
-    os::unix::{
-        fs::{DirBuilderExt, PermissionsExt},
-        net::UnixListener,
-    },
+    os::unix::{fs::DirBuilderExt, net::UnixListener},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -142,8 +142,15 @@ if sys.argv[1:] == ["-I", "-m", "flow_sdk._engine_worker"]:
 
     atexit.register(engine_reply)
 "#;
-        fs::write(&file, format!("#!/usr/bin/python3 -I\n{preflight}{body}")).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        // Replace, not rewrite, a fixture an earlier step may still execute.
+        match fs::remove_file(&file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            removed => removed.unwrap(),
+        }
+        executable::write_executable(
+            &file,
+            format!("#!/usr/bin/python3 -I\n{preflight}{body}").as_bytes(),
+        );
     }
 
     fn db(&self) -> PathBuf {
