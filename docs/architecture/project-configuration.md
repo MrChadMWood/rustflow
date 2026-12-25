@@ -456,7 +456,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC06-6 store again | A completion naming a condemned object is told to store it again, then succeeds with the object present |
 | PC06-7 plan revision | A plan revision used only by removed runs is removed under `retention.plans`; one a retained run uses stays |
 | PC06-8 defaults | `flow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |
-| AZ01-1 conformance as runtime | The engine conformance suite (94 cases) passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
+| AZ01-1 conformance as runtime | The engine conformance suite (96 cases) passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
 | AZ01-2 runtime limits | As a runtime member, `TRUNCATE`, disabling or dropping a trigger, and creating or dropping a table are refused by PostgreSQL; deleting an attempt is refused by its trigger |
 | AZ01-3 read member | As a read member, `project plan`, run inspection and a catalog export succeed; submit, a worker's registration and `project apply` get `DEPLOY_PERMISSION`, nothing written |
 | AZ01-4 scheduled job as runtime | `flow run --target T FLOW` as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member |
