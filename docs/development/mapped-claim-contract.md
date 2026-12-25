@@ -212,7 +212,11 @@ different target conflicts. Cursor CAS, intent links, catalog publication and
 the evaluator receipt use the existing atomic completion transaction.
 
 `SqliteTaskStore::complete_mapped_catalog_sensor` returns the receipt and
-condition report. For replay, obtain the original native cursor with
+condition report. It consumes the Snapshot and closes it once the
+cut-pinned evidence is read, before CAS verification and the durable native
+commit, so the reader lifetime and content guard cover only that read; the
+write transaction fences on the invocation commitment, retained invocation,
+attempt fence, cursor revision and target pins. For replay, obtain the original native cursor with
 `catalog_sensor_cursor` and reopen the original workspace `at` and `since`
 on a Snapshot. Both workspace cuts must authenticate and the reconstructed
 report must match the original invocation commitment; the current native
