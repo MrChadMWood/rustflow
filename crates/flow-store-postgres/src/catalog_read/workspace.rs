@@ -213,6 +213,7 @@ fn read_workspace_at(
         plan_budgets,
         structures: Vec::new(),
         run_flows: BTreeMap::new(),
+        facts: Default::default(),
     };
     validate(source.validate())?;
     for n in bundled {

@@ -110,11 +110,36 @@ export interface Partition extends Resource {
 export interface Task extends Resource {
   type: "task"; id: string; deployment?: Ref | null;
   group?: string | null; owners?: string[] | null;
-  code?: { ref?: string; revision?: string | null } | null;
-  retry_policy?: { max_retries?: number } | null;
+  code?: TaskCode | null;
+  /** Since 2.3: the function's docstring. */
+  description?: string | null;
+  retry_policy?: RetryPolicy | null;
   recovery?: string | null;
-  inputs?: Ref[] | null; outputs?: Ref[] | null;
+  inputs?: TaskInput[] | null; outputs?: TaskOutput[] | null;
+  roles?: TaskRole[] | null;
   placement_selector?: Record<string, unknown> | null;
+}
+
+/** Where a task's function is; `file` is relative to the source bundle root. */
+export interface TaskCode {
+  ref?: string; revision?: string | null;
+  kind?: string; module?: string; function?: string;
+  file?: string | null; line?: number | null; bundle?: string | null;
+}
+export interface RetryPolicy {
+  max_retries?: number; delay_ms?: number; backoff?: string;
+  max_delay_ms?: number | null; jitter_permille?: number; retry_on?: unknown;
+}
+export interface TaskInput { parameter: string; task: Ref; slot: string | null; optional: boolean }
+export interface TaskOutput { slot: string; required: boolean; codec: string | null }
+export interface TaskRole {
+  parameter: string; asset: Ref; roles: Record<string, string[]>;
+  uses: Record<string, string[]>; uses_origin: string;
+}
+/** Metadata of one accepted value; never its bytes. */
+export interface ValueMeta {
+  slot: string; bytes: number; digest: string; codec: string | null;
+  representation: "inline" | "external" | string; format: string | null;
 }
 
 export interface Invocation extends Resource {
@@ -123,6 +148,8 @@ export interface Invocation extends Resource {
   accepted_attempt?: Ref | null; commit?: string | null; outcome_digest?: string | null; input_route?: string | null;
   counts?: Record<string, number> | null;
   predecessors?: InvocationRef[] | null;
+  /** Since 2.3: the accepted commit's values; absent when not recorded. */
+  outputs?: ValueMeta[];
 }
 
 export interface Run extends Resource {

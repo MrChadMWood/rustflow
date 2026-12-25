@@ -3,7 +3,7 @@
   "$id": "urn:rustflow:read:2",
   "title": "rustflow.read/2 read model (static export and future read API)",
   "description": "Every body of a static export, and every body a future GET /v1/... returns, is one of the envelopes below; a static export stores bodies in gzip packs (pack_file). Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v2.md.",
-  "x-format-version": "2.2",
+  "x-format-version": "2.3",
   "oneOf": [
     {"$ref": "#/$defs/root_file"},
     {"$ref": "#/$defs/resource_file"},
@@ -422,11 +422,53 @@
         "deployment": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "group": {"type": ["string", "null"]},
         "owners": {"type": ["array", "null"], "items": {"type": "string"}},
-        "code": {"type": ["object", "null"], "properties": {"ref": {"type": "string"}, "revision": {"type": ["string", "null"]}}},
-        "retry_policy": {"type": ["object", "null"], "properties": {"max_retries": {"$ref": "#/$defs/count"}}},
+        "code": {
+          "description": "Where the task's function is. Since 2.3 an engine source adds kind, module, function, file, line and bundle: ref is file:line when the line is known, else module.function; file is relative to the source bundle root, never a local path; bundle is the source bundle's digest (null for an installed module). Source text is never exported here.",
+          "type": ["object", "null"],
+          "properties": {
+            "ref": {"type": "string"}, "revision": {"type": ["string", "null"]},
+            "kind": {"type": "string", "x-open": true, "x-known": ["python-bundle/1", "python-installed/1"]},
+            "module": {"type": "string"}, "function": {"type": "string"},
+            "file": {"type": ["string", "null"]}, "line": {"type": ["integer", "null"], "minimum": 1},
+            "bundle": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]}
+          }
+        },
+        "description": {"description": "since 2.3: the function's docstring, cleaned as inspect.cleandoc does, at most 4096 bytes; null when it has none or its source is not in the bundle.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "retry_policy": {
+          "description": "The declared retry policy. Since 2.3 an engine source exports the whole stored policy, and {\"max_retries\": 0} when none is declared.",
+          "type": ["object", "null"],
+          "properties": {
+            "max_retries": {"$ref": "#/$defs/count"}, "delay_ms": {"$ref": "#/$defs/count"},
+            "backoff": {"type": "string", "x-open": true, "x-known": ["fixed", "exponential"]},
+            "max_delay_ms": {"type": ["integer", "null"], "minimum": 0},
+            "jitter_permille": {"$ref": "#/$defs/count"}, "retry_on": {}
+          }
+        },
         "recovery": {"type": ["string", "null"]},
-        "inputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
-        "outputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},
+        "inputs": {
+          "description": "since 2.3: the declared DATA inputs in plan order: the parameter, the producing task and its slot.",
+          "type": ["array", "null"],
+          "items": {"type": "object", "required": ["parameter", "task", "slot", "optional"], "properties": {"parameter": {"type": "string"}, "task": {"$ref": "#/$defs/ref"}, "slot": {"type": ["string", "null"]}, "optional": {"type": "boolean"}}}
+        },
+        "outputs": {
+          "description": "since 2.3: the declared output slots and each slot's codec (id/version).",
+          "type": ["array", "null"],
+          "items": {"type": "object", "required": ["slot", "required", "codec"], "properties": {"slot": {"type": "string"}, "required": {"type": "boolean"}, "codec": {"type": ["string", "null"]}}}
+        },
+        "roles": {
+          "description": "since 2.3: the asset roles each parameter of this task binds, from the plan revision named by code.revision.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["parameter", "asset", "roles", "uses", "uses_origin"],
+            "properties": {
+              "parameter": {"type": "string"}, "asset": {"$ref": "#/$defs/ref"},
+              "roles": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+              "uses": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+              "uses_origin": {"type": "string", "x-open": true, "x-known": ["python", "yaml", "none"]}
+            }
+          }
+        },
         "placement_selector": {"type": ["object", "null"]},
         "definitions": {"description": "native definition digests of the retained invocations of this task.", "type": ["array", "null"], "items": {"type": "string"}},
         "counts": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/count"}},
@@ -453,6 +495,19 @@
         "started_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
+        "outputs": {
+          "description": "since 2.3: metadata of each value the accepted commit stored, by slot, never its bytes; empty when nothing was accepted; absent when the source does not record values. format is the encoding a default-codec inline value announces (arrow/1, npy/1, value/1), else null.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["slot", "bytes", "digest", "codec", "representation", "format"],
+            "properties": {
+              "slot": {"type": "string"}, "bytes": {"$ref": "#/$defs/count"}, "digest": {"$ref": "#/$defs/digest"},
+              "codec": {"type": ["string", "null"]}, "representation": {"enum": ["inline", "external"]},
+              "format": {"type": ["string", "null"], "x-open": true, "x-known": ["arrow/1", "npy/1", "value/1"]}
+            }
+          }
+        },
         "links": {"description": "attempts, inputs (lineage edges into this invocation), consumers (since 2.1: lineage edges out of it, the receipts that read its outcome) and materializations, the first page each; an empty relation is omitted and counted zero.", "$ref": "#/$defs/links"}
       }
     },
@@ -462,7 +517,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/native_id"},
         "deployment": {"$ref": "#/$defs/ref"},
-        "job": {"type": ["string", "null"]},
+        "job": {"description": "since 2.3: the registered flow the run was submitted as, else the module of its plan's code; null when neither is recorded.", "type": ["string", "null"]},
         "trigger": {"type": ["object", "null"], "properties": {"kind": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["schedule", "sensor", "manual", "backfill"]}, "source": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]}, "actor": {"type": ["string", "null"]}}},
         "partition_key": {"type": ["string", "null"]},
         "status": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/lifecycle_status"}]},

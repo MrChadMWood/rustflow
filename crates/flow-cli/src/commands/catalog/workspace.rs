@@ -37,7 +37,7 @@ const PAGE_ROWS: usize = 500;
 const RELATION_ROWS: usize = 200;
 const DAY_MS: i64 = 86_400_000;
 const SELECTION: &str = "rustflow.sqlite-workspace-catalog/1";
-const FORMAT_VERSION: &str = "2.2";
+const FORMAT_VERSION: &str = "2.3";
 const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
@@ -1161,7 +1161,7 @@ fn project_into(
                     p.asset.clone().unwrap_or_else(|| p.binding.clone())
                 })
                 .collect();
-            let data = json!({"type":"task","id":task,"deployment":deployment_ref(inc),
+            let mut data = json!({"type":"task","id":task,"deployment":deployment_ref(inc),
                 "group":null,"owners":null,"code":null,
                 "definitions":definitions,
                 "retry_policy":if retry.len() == 1 {json!({"max_retries":retry.first()})} else {Value::Null},
@@ -1171,6 +1171,7 @@ fn project_into(
                 "counts":{"invocations":members.len(),"attempts":tries.len(),
                     "produced_assets":outputs.len()},
                 "links":{"attempts":cursor(attempts_first)}});
+            declared_task(&mut data, s, inc, task, members);
             let body = files.resource(&data)?;
             add_index("tasks", &tref, body);
             task_rows.push(data);
@@ -1695,6 +1696,70 @@ fn project_into(
     })
 }
 
+/// The declared facts of `task` from the newest plan revision its retained
+/// invocations ran (by submission, then run), when the source records them:
+/// its code location, docstring, retry policy, DATA inputs, output slots and
+/// the asset roles its parameters bind. A source without plan facts keeps
+/// the run-graph fields alone.
+fn declared_task(
+    data: &mut Value,
+    s: &CatalogWorkspaceSource,
+    inc: &str,
+    task: &str,
+    members: &[usize],
+) {
+    let newest = members
+        .iter()
+        .map(|n| &s.invocations[*n])
+        .max_by(|a, b| (a.submitted_at_ms, &a.id.run).cmp(&(b.submitted_at_ms, &b.id.run)));
+    let Some(revision) = newest.map(|inv| inv.id.revision.as_str()) else {
+        return;
+    };
+    let Some(facts) = s.facts.task(revision, task) else {
+        return;
+    };
+    data["code"] = match &facts.code {
+        Some(code) => {
+            let reference = match (&code.file, code.line) {
+                (Some(file), Some(line)) => format!("{file}:{line}"),
+                _ => format!("{}.{}", code.module, code.function),
+            };
+            json!({"ref":reference,"revision":revision,"kind":code.kind,"module":code.module,
+                "function":code.function,"file":code.file,"line":code.line,
+                "bundle":code.bundle})
+        }
+        None => Value::Null,
+    };
+    data["description"] = json!(facts.description);
+    // No declared policy is no retries: the engine runs the body once.
+    data["retry_policy"] = facts
+        .retry_policy
+        .clone()
+        .unwrap_or_else(|| json!({"max_retries":0}));
+    data["inputs"] = facts
+        .inputs
+        .iter()
+        .map(|i| {
+            json!({"parameter":i.parameter,"task":task_ref(inc, &i.task),"slot":i.slot,
+                "optional":i.optional})
+        })
+        .collect();
+    data["outputs"] = facts
+        .outputs
+        .iter()
+        .map(|o| json!({"slot":o.slot,"required":o.required,"codec":o.codec}))
+        .collect();
+    let mut roles = Vec::new();
+    for st in s.structures.iter().filter(|st| st.revision == revision) {
+        for b in st.bound.iter().filter(|b| b.task == task) {
+            roles.push(json!({"parameter":b.parameter,"asset":asset_ref(&st.asset),
+                "roles":st.roles,"uses":b.uses,"uses_origin":b.uses_origin}));
+        }
+    }
+    roles.sort_by(|a, b| a["parameter"].as_str().cmp(&b["parameter"].as_str()));
+    data["roles"] = Value::Array(roles);
+}
+
 fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Value, Error> {
     let s = src.s;
     let inv = &s.invocations[n];
@@ -1727,6 +1792,21 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
             "consumers":src.consumers.get(&n).map_or(0, Vec::len),
             "materializations":src.outputs.get(&n).map_or(0, |ks| ks.iter()
                 .filter(|k| s.partitions[**k].kind == WorkspaceOutputKind::Materialized).count())}});
+    // Accepted values: metadata only, from the accepted commit's output rows.
+    if s.facts.values_recorded {
+        data["outputs"] = receipt
+            .map(|r| {
+                s.facts
+                    .values_of(&r.commit)
+                    .iter()
+                    .map(|v| {
+                        json!({"slot":v.slot,"bytes":v.bytes,"digest":v.digest,"codec":v.codec,
+                            "representation":v.representation,"format":v.format})
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+    }
     if let Some(links) = links {
         data["links"] = links.clone();
     }
@@ -1777,7 +1857,7 @@ fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Er
                 "staging_ms":b.staging_ms})
         });
     let mut data = json!({"type":"run","id":run.name,"deployment":deployment_ref(src.inc),
-        "job":null,"trigger":trigger,"partition_key":null,"revisions":revisions,
+        "job":s.facts.run_jobs.get(run.name),"trigger":trigger,"partition_key":null,"revisions":revisions,
         "plan_budgets":budgets,
         "status":run.status,"coverage":"complete",
         "created_at":at(run.created)?,"started_at":at(run.started)?,

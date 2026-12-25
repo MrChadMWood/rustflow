@@ -60,7 +60,9 @@ fn story<B: Backend>(h: &mut Harness<B>) {
     e.complete(&succeed(&a, "extract-1")).unwrap();
     drain(&mut e);
     let a = admit(&mut e, &worker, &at("clean"));
-    e.complete(&succeed(&a, "clean-1")).unwrap();
+    let mut tagged = succeed(&a, "clean-1");
+    tagged.outputs = vec![Output::inline("return", &codec(), NPY.to_vec())];
+    e.complete(&tagged).unwrap();
     let a = admit(&mut e, &worker, &at("audit"));
     e.complete(&fail(&a, "audit-1", "error")).unwrap();
     assert_eq!(state(&mut e, &at("audit")), InvocationState::RetryWait);
@@ -79,8 +81,15 @@ fn story<B: Backend>(h: &mut Harness<B>) {
         .submit(&plan_of(vec![task("extract")]), &request("r-two"))
         .unwrap();
     let a = admit(&mut e, &worker, &id(&two, "extract"));
-    e.complete(&succeed(&a, "two-extract-1")).unwrap();
+    let mut tagged = succeed(&a, "two-extract-1");
+    tagged.outputs = vec![Output::inline("return", &codec(), ARROW.to_vec())];
+    e.complete(&tagged).unwrap();
 }
+
+/// Values that start with the default registry's binary tags; the reader
+/// names their format without returning a byte of them.
+const NPY: &[u8] = b"\0rustflow:npy/1\0rows";
+const ARROW: &[u8] = b"\0rustflow:arrow/1\0";
 
 fn snapshot<S: Sessions>(store: &mut S, scope: Scope<'_>) -> Snapshot {
     read::session(store, Intent::Read, |session| {
@@ -186,14 +195,21 @@ where
     let outputs: Vec<_> = s
         .outputs
         .iter()
-        .map(|o| (o.commit.as_str(), o.slot.as_str(), o.size))
+        .map(|o| {
+            (
+                o.commit.as_str(),
+                o.slot.as_str(),
+                o.size,
+                o.format.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(
         outputs,
         [
-            ("audit-2", "return", 4),
-            ("clean-1", "return", 4),
-            ("extract-1", "return", 4),
+            ("audit-2", "return", 4, None),
+            ("clean-1", "return", NPY.len() as i64, Some("npy/1")),
+            ("extract-1", "return", 4, None),
         ]
     );
     let mut events: Vec<_> = s
@@ -225,6 +241,12 @@ where
     );
     assert_eq!(all.invocations.len(), 6);
     assert_eq!(all.acceptances.len(), 5);
+    let two = all.outputs_of("two-extract-1");
+    assert_eq!(two.len(), 1);
+    assert_eq!(
+        (two[0].size, two[0].format.as_deref()),
+        (ARROW.len() as i64, Some("arrow/1"))
+    );
     // A bound below the row count refuses instead of truncating.
     let refused = read::session(&mut store, Intent::Read, |session| {
         read::snapshot(session, Scope::Deployment, 3)

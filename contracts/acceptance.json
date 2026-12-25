@@ -4771,6 +4771,94 @@
       }
     },
     {
+      "acceptance_id": "R32-G01-1",
+      "family": "PROJECT",
+      "source_case_id": "G01-1",
+      "title": "Three-task facts",
+      "expected_result": "A three-task engine export states, per task, the bundle-relative file and def line of its function, its docstring, its retry policy and declared slots, and per accepted value its slot, size and digest",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G01-1 Three-task facts"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "Case 9 of the installed journey: a three-task flow run store (source file moved away before export) exported with flow catalog export-engine; every task's code is python-bundle/1 with file tasks.py and the line of its def, the bundle digest, the cleaned docstring (null without one), retry_policy {max_retries: 0} without a declaration and the stored policy with one, declared DATA inputs and output slots with codec default/1; every invocation's outputs equal the stored output row's slot, size and digest, with codec default/1, representation inline and format value/1; runs submitted by flow name name it as job. The flow-cli unit case an_engine_export_states_code_location_docstring_retry_and_value_metadata covers a declared json codec, an Arrow-tagged value (format arrow/1), a multi-line decorated def and the plain-run job (the plan's module); the scanner cases cover strings, comments, brackets, raw and escaped docstrings, f-strings, async def, methods, rebinding and truncation. The local H/I/J browser chain workspace_sqlite_test.py shows the code location, docstring, retry policy, declared parameters and per-value size and digest on the task and run pages.",
+        "limitations": "The journey runs on SQLite; the PostgreSQL source shares the one reader (read::snapshot), whose output statement matches the value tag with each dialect's literal, and backend_parity exercises it. flow run takes no run parameters, so the parameter value case is the stored parameter digest only. A function that is not a top-level def of its module's own file (a nested, generated or re-exported function) and an installed module export code without file and line.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G01-2",
+      "family": "PROJECT",
+      "source_case_id": "G01-2",
+      "title": "Repeatable export",
+      "expected_result": "Two exports of one store name one generation with the same packs; the bodies differ only in capture time",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G01-2 Repeatable export"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "Case 9 of the installed journey exports the facts store into two directories: both replies name the same generation and cut, and both generations hold the same content-addressed packs. The flow-cli unit case reads the store twice and projects identical packs and roots apart from captured_at, and the same generation ID.",
+        "limitations": "The journey runs on SQLite; the PostgreSQL source shares the one reader (read::snapshot), whose output statement matches the value tag with each dialect's literal, and backend_parity exercises it. flow run takes no run parameters, so the parameter value case is the stored parameter digest only. A function that is not a top-level def of its module's own file (a nested, generated or re-exported function) and an installed module export code without file and line.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G01-3",
+      "family": "PROJECT",
+      "source_case_id": "G01-3",
+      "title": "Unchanged identity",
+      "expected_result": "With unchanged evidence the content-identified generation is unchanged, as PC08-1 requires",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G01-3 Unchanged identity"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "Case 9 of the installed journey re-exports the unchanged facts store into its directory: the reply is unchanged: true with the same generation. The plan and value facts are part of the source cut, so PC08-1 (cases 1-8, whose stores now carry facts) keeps holding; a source without facts keeps its earlier cut.",
+        "limitations": "The journey runs on SQLite; the PostgreSQL source shares the one reader (read::snapshot), whose output statement matches the value tag with each dialect's literal, and backend_parity exercises it. flow run takes no run parameters, so the parameter value case is the stored parameter digest only. A function that is not a top-level def of its module's own file (a nested, generated or re-exported function) and an installed module export code without file and line.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G01-4",
+      "family": "PROJECT",
+      "source_case_id": "G01-4",
+      "title": "No values",
+      "expected_result": "No value byte, parameter value, source text or local path appears in any exported body",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G01-4 No values"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "Case 9 of the installed journey returns a value computed at run time (in no source line or docstring) and searches the head and every decompressed pack of the generation for the value, its derived value, a source-only literal and the absolute work and journey paths: none appears. The flow-cli unit case does the same over an inline JSON value, a declared-codec value and an Arrow-tagged value, including the tag bytes.",
+        "limitations": "The journey runs on SQLite; the PostgreSQL source shares the one reader (read::snapshot), whose output statement matches the value tag with each dialect's literal, and backend_parity exercises it. flow run takes no run parameters, so the parameter value case is the stored parameter digest only. A function that is not a top-level def of its module's own file (a nested, generated or re-exported function) and an installed module export code without file and line.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
       "acceptance_id": "R32-PC05-1",
       "family": "PROJECT",
       "source_case_id": "PC05-1",

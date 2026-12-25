@@ -59,6 +59,24 @@ can run while engines commit; OpenLineage events replay byte-identically.
 An event larger than the export's 64 KiB limit is listed under `skipped` in
 the reply instead of failing the export.
 
+### See where each task's code is and what it produced
+
+An engine export shows, on each task's page, where its function is (the
+file relative to the source bundle the plan carries, the `def` line and the bundle's
+digest), its docstring, its retry policy and the parameters and output
+slots it declares. The run page names the run's job (the registered flow,
+or the module of a plain `flow run`), and each accepted attempt lists its
+values by slot with their size, digest, codec and format. Nothing new is
+declared: the export reads the plan and the output rows the store already
+holds, and it works the same with the source file moved or deleted.
+
+Only names, digests, sizes and line numbers are exported: never a value,
+a parameter value, source text or a path on your machine. An old-route
+database records none of these facts, so its tasks show them as not
+exported. A run outside the export window keeps its status and counts but
+not its attempts; re-export with a wider `--days` or `--runs-per-flow` to
+see them.
+
 ### Choose whether failure messages leave the deployment
 
 A failure message can quote the data that failed, such as

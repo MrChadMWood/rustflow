@@ -119,7 +119,7 @@ so those collections are empty.
 | --- | --- |
 | `deployments` | `deployment`; relation `runs` (refs) |
 | `runs` | `run` (status, trigger, revisions, `created_at`/`started_at`/`finished_at`, counts, `by_status`, `plan_budgets`); relations `invocations` (full invocation resources in revision and task order) and `attempts` |
-| `tasks` | `task` (one per deployment and task name: definition digests, retry budget, counts); relation `attempts`, newest first |
+| `tasks` | `task` (one per deployment and task name: definition digests, retry policy, counts; on an engine source also code location, description, declared inputs, outputs and roles); relation `attempts`, newest first |
 | `workers` | `worker` (logical ID, runtime, host, capacity, registration, last activity); relation `attempts`, newest first |
 | `assets` | `asset` (partitioning, producer, checks, `summary`); relations `materializations`, `coverage_records`, `partitions`, `check_results` |
 | `materializations`, `coverage_records` | accepted outputs, with `version`, bytes and `accepted_at` |
@@ -233,11 +233,73 @@ rows), not with the bytes written. Measured peak resident memory above the
 read sources: 0.36 GB at 20,000 runs and 0.71 GB at 100,000 runs with
 1,000,000 attempts (sources 0.29 GB and 1.40 GB).
 
+### Plan and value facts
+
+Since 2.3 an execution-engine source also exports what its stored plans and
+output rows already state. One function of the reader snapshot derives them
+(`plan_facts::facts` in `flow-cli`), so a lineage or contract reader of the
+same snapshot reuses it rather than reading the store again. Each fact is a
+name, digest, size or line number: never a value, a parameter value, source
+text or a local path.
+
+A task's facts come from the newest plan revision its retained invocations
+ran; `code.revision` names it.
+
+- `code` is `{ref, revision, kind, module, function, file, line, bundle}`.
+  `kind` is `python-bundle/1` or `python-installed/1`. `file` is relative
+  to the source bundle root and `line` is the 1-based line of the `def`,
+  found by a passive scan of the module's own file in the bundle the plan
+  carries; nothing is imported or run. `ref` is `file:line`, or
+  `module.function` when the function is not a top-level definition of the
+  module's file or the module is installed (then `file`, `line` and
+  `bundle` are null). `bundle` is the source bundle's digest.
+- `description` is the function's docstring, cleaned as `inspect.cleandoc`
+  does and cut at 4,096 bytes (marked ` [truncated]`); null when there is
+  none.
+- `retry_policy` is the stored policy (`max_retries`, `delay_ms`,
+  `backoff`, `max_delay_ms`, `jitter_permille`, `retry_on`), or
+  `{"max_retries": 0}` when the task declares none.
+- `inputs` lists the declared DATA inputs in plan order as `{parameter,
+  task, slot, optional}`; `outputs` lists the declared slots as `{slot,
+  required, codec}`, where `codec` is the descriptor's `id/version`
+  (`default/1`, `json/1`, `pickle/1` or a custom codec).
+- `roles` lists, per parameter bound to a structured asset in that
+  revision, `{parameter, asset, roles, uses, uses_origin}` (R32-SC23).
+
+An invocation has `outputs`: one `{slot, bytes, digest, codec,
+representation, format}` per value its accepted commit stored, from the
+output rows; `[]` when nothing was accepted. `representation` is `inline` or
+`external`. `format` is the encoding an inline default-codec value announces
+in its leading tag (`arrow/1`, `npy/1`), `value/1` for one without a tag, and
+null for an external value or a declared codec. The tag is compared inside
+the reader's statement, so no value byte leaves the store.
+
+A run's `job` is the registered flow it was submitted as (`flow deploy
+submit --flow`), else the module of its plan's code.
+
+The facts are part of the source cut, so an unchanged store keeps its
+generation, and two exports of one store differ only in their capture time.
+An old-route source records none of them: its tasks keep `code`,
+`description`, `inputs` and `outputs` null and its invocations have no
+`outputs`.
+
+#### Acceptance cases
+
+- R32-G01-1 Three-task facts: a three-task engine export states each task's
+  bundle-relative file and `def` line, its docstring, its retry policy and
+  declared slots, and each accepted value's slot, size and digest.
+- R32-G01-2 Repeatable export: two exports of one store name one generation
+  with the same packs, differing only in capture time.
+- R32-G01-3 Unchanged identity: with unchanged evidence the content-identified
+  generation is unchanged (`unchanged: true`), as PC08-1 requires.
+- R32-G01-4 No values: no value byte, parameter value, source text or local
+  path appears in any exported body.
+
 ### Not recorded
 
 The exporter writes `null` rather than inventing: run `job` and
-`partition_key`, task groups, owners, code, declared inputs and outputs,
-worker pools, labels and admission, attempt placement explanations, check
+`partition_key` (an engine run records `job`), task groups and owners, an
+old-route task's code and declared inputs and outputs, worker pools, labels and admission, attempt placement explanations, check
 severity where the route did not retain the declaration, automation specs,
 enabled state and due times, and evaluation instants. Lifecycle instants,
 attempt errors and resources come from the
@@ -263,7 +325,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.2`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`). Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

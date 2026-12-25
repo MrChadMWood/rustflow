@@ -32,6 +32,13 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   const index: Record<string, { key: string; ref: J; resource: ContentRef }[]> = {};
   const addIndex = (c: string, key: string, ref: J, resource: ContentRef) => (index[c] ??= []).push({ key, ref, resource });
   const taskById = new Map(sim.tasks.map(t => [t.id, t]));
+  // A task's code: `file:line` in its source bundle, as an engine export states it.
+  const taskCode = (t: { id: string; code: string; revision: string }) => {
+    const [file, line] = t.code.split(":");
+    const module = file.replace(/\.py$/, "").replaceAll("/", ".");
+    return { ref: t.code, revision: t.revision, kind: "python-bundle/1", module, function: t.id, file, line: Number(line), bundle: digest("bundle:" + file) };
+  };
+  const humanizeId = (id: string) => id.charAt(0).toUpperCase() + id.slice(1).replaceAll("_", " ");
 
   // ------------------------------------------------------------------ attempts
   const attemptJson = (a: SimAttempt): J => ({
@@ -163,9 +170,13 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   const taskRows = sim.tasks.map(t => {
     const atts = (attemptsByTask.get(t.id) ?? []).slice().sort(byNewest);
     const data = {
-      type: "task", id: t.id, group: t.group, owners: [t.owner], code: { ref: t.code, revision: t.revision },
-      retry_policy: { max_retries: t.retries }, recovery: t.protected ? "once_only_manual" : "automatic",
-      inputs: t.inputs.map(assetRef), outputs: t.outputs.map(assetRef), placement_selector: { task_group: t.group },
+      type: "task", id: t.id, group: t.group, owners: [t.owner], code: taskCode(t),
+      description: `${humanizeId(t.id)}: reads ${t.inputs.join(", ") || "nothing"} and writes ${t.outputs.join(", ")}.`,
+      retry_policy: t.retries ? { max_retries: t.retries, delay_ms: 30_000, backoff: "exponential", max_delay_ms: 600_000, jitter_permille: 0, retry_on: "any" } : { max_retries: 0 },
+      recovery: t.protected ? "once_only_manual" : "automatic",
+      inputs: t.inputs.flatMap(key => { const p = sim.assets.find(a => a.key === key)?.producer; return p ? [{ parameter: key.split(".").pop(), task: taskRef(p), slot: "return", optional: false }] : []; }),
+      outputs: [{ slot: "return", required: true, codec: "default/1" }],
+      roles: [], placement_selector: { task_group: t.group },
       links: { attempts: w.relation(taskRef(t.id), "attempts", atts.map(a => attemptRows.get(a)), REL) },
     };
     addIndex("tasks", t.id, taskRef(t.id), w.resource(data));
@@ -206,6 +217,8 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
           epoch: tries.length, accepted_attempt: last.status === "succeeded" || last.status === "failed" ? attRef(last.id) : null,
           commit: last.status === "succeeded" ? "commit-" + last.id : null, outcome_digest: last.finished ? digest(last.id) : null,
           input_route: "ordinary_inputs",
+          outputs: last.status === "succeeded" ? [{ slot: "return", bytes: 512 + (parseInt(digest(last.id).slice(7, 13), 16) % 4_000_000),
+            digest: digest(last.id + ":return"), codec: "default/1", representation: "inline", format: "arrow/1" }] : [],
           links: {
             attempts: w.relation(iref, "attempts", tries.map(a => attemptRows.get(a)), REL),
             inputs: w.relation(iref, "inputs", inputs, REL),
@@ -437,7 +450,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
   };
 
   const root = {
-    type: "export", id: sim.generation, format: { name: "rustflow.read", version: "2.1" }, namespace: sim.namespace,
+    type: "export", id: sim.generation, format: { name: "rustflow.read", version: "2.3" }, namespace: sim.namespace,
     captured_at: iso(sim.cut), published_at: iso(sim.published), previous_generation: sim.previousGeneration,
     window: { from: iso(sim.start), to: iso(sim.cut) },
     cut: { kind: "selected_native_sha256", digest: digest(sim.generation + "|cut"), sources: [{

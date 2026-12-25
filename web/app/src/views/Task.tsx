@@ -1,10 +1,11 @@
+import type { ComponentChildren } from "preact";
 import { useApp, useAsync, type App } from "../app/context.ts";
 import { href, refParam } from "../app/router.ts";
 import { Card, Copy, Empty, Head, KV, NR, RefLink, Show, Spark, St, Stat } from "../components/ui.tsx";
 import { cmd } from "../model/commands.ts";
 import * as data from "../model/data.ts";
 import { ago, count, duration, humanize, pct, shortId } from "../model/format.ts";
-import { refKey, type Attempt, type LineageEdge, type Ref, type Task } from "../source/types.ts";
+import { refKey, type Attempt, type LineageEdge, type Ref, type RetryPolicy, type Task, type TaskCode } from "../source/types.ts";
 
 async function loadTask(app: App, id: string, deployment: string | null) {
   const ref: Ref = deployment ? { type: "task", id, deployment } : { type: "task", id };
@@ -69,11 +70,13 @@ export function TaskView({ id, deployment }: { id: string; deployment: string | 
             </Card>
             <div class="stack">
               <Card title="Definition">
+                {task?.description && <p class="task-description" data-testid="task-description">{task.description}</p>}
                 {task ? <KV rows={[
                   ["Group", task.group ?? <NR />],
                   ["Owners", task.owners ? task.owners.join(", ") || <NR kind="none" /> : <NR />],
-                  ["Code", task.code?.ref ? <span class="mono">{task.code.ref}{task.code.revision ? " @ " + task.code.revision : ""}</span> : <NR />],
-                  ["Retries", task.retry_policy ? String(task.retry_policy.max_retries ?? 0) : <NR />],
+                  ["Code", task.code?.ref ? <CodeLocation code={task.code} /> : <NR />],
+                  ...(task.code?.bundle ? [["Source bundle", <span class="mono" title={task.code.bundle}>{shortId(task.code.bundle, 18)}</span>]] as [string, ComponentChildren][] : []),
+                  ["Retries", task.retry_policy ? <span data-testid="task-retry">{retrySummary(task.retry_policy)}</span> : <NR />],
                   ["Recovery", task.recovery ? humanize(task.recovery) : <NR />],
                   ["Placement", task.placement_selector ? <span class="mono">{JSON.stringify(task.placement_selector)}</span> : <NR />],
                 ]} /> : <p><NR kind="not exported" /></p>}
@@ -81,6 +84,7 @@ export function TaskView({ id, deployment }: { id: string; deployment: string | 
               <Card title="Inputs and outputs">
                 <h4>Inputs</h4><Edges es={d.inputs} dir="from" />
                 <h4>Outputs</h4><Edges es={d.outputs} dir="to" />
+                {task && (task.inputs || task.outputs) && <Declared task={task} />}
               </Card>
               <Card title="Rerun (on an authorized host)"><Copy cmd={cmd.rerunDry(id)} /></Card>
             </div>
@@ -88,6 +92,40 @@ export function TaskView({ id, deployment }: { id: string; deployment: string | 
         </>
       );
     }}</Show>
+  );
+}
+
+function CodeLocation({ code }: { code: TaskCode }) {
+  const where = code.file && code.line ? `${code.file}:${code.line}` : code.ref;
+  return <span class="mono" data-testid="task-code" title={code.module ? `${code.module}.${code.function ?? ""}` : undefined}>
+    {where}{code.function && code.file ? <span class="faint"> {code.function}()</span> : null}{code.revision ? <span class="faint"> @ {shortId(code.revision, 18)}</span> : null}
+  </span>;
+}
+
+/** "2 · fixed 500 ms" or "none". */
+export function retrySummary(p: RetryPolicy): string {
+  const n = p.max_retries ?? 0;
+  if (!n) return "none";
+  const parts = [String(n)];
+  if (p.delay_ms != null) parts.push(`${p.backoff ?? "fixed"} ${duration(p.delay_ms) ?? p.delay_ms + " ms"}`);
+  if (p.max_delay_ms != null) parts.push(`at most ${duration(p.max_delay_ms)}`);
+  if (p.jitter_permille) parts.push(`jitter ${p.jitter_permille / 10}%`);
+  return parts.join(" · ");
+}
+
+/** The inputs, output slots and asset roles the plan declares. */
+function Declared({ task }: { task: Task }) {
+  return (
+    <div data-testid="task-declared">
+      <h4>Declared parameters</h4>
+      {task.inputs?.length ? <ul class="edge-list">{task.inputs.map(i => <li key={i.parameter}><span class="mono">{i.parameter}</span> ← <RefLink r={i.task} />{i.slot && i.slot !== "return" ? <span class="mono faint"> .{i.slot}</span> : null}{i.optional ? <span class="faint"> optional</span> : null}</li>)}</ul> : <p class="faint">none declared</p>}
+      <h4>Declared output slots</h4>
+      {task.outputs?.length ? <ul class="edge-list">{task.outputs.map(o => <li key={o.slot}><span class="mono">{o.slot}</span>{o.codec ? <span class="faint"> {o.codec}</span> : null}{o.required ? null : <span class="faint"> optional</span>}</li>)}</ul> : <p class="faint">none declared</p>}
+      {task.roles && task.roles.length > 0 && <>
+        <h4>Asset roles</h4>
+        <ul class="edge-list">{task.roles.map(r => <li key={r.parameter + refKey(r.asset)}><span class="mono">{r.parameter}</span> → <RefLink r={r.asset} /> <span class="faint">{Object.keys(r.roles).join(", ")}</span></li>)}</ul>
+      </>}
+    </div>
   );
 }
 
