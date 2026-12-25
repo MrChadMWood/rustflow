@@ -116,7 +116,7 @@ impl<'p> Store<'p> {
             .ok_or(Error("RESOURCE_LIMIT"))
     }
     fn check_compile_time(&self) -> Result<(), Error> {
-        if Instant::now() >= self.compile_deadline()? {
+        if crate::deadline_clock::now() >= self.compile_deadline()? {
             return Err(Error("APPROVAL_EXPIRED"));
         }
         Ok(())

@@ -921,7 +921,7 @@ fn terminal_join_keeps_document_admission_before_export_and_expired_outer_failur
     let operation =
         read_operation::Operation::begin(&reader.connection, &p, Instant::now()).unwrap();
     load(&reader.connection, &id, &p).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(
+    crate::deadline_clock::elapse(std::time::Duration::from_millis(
         p.limit("reader_lifetime_ms").unwrap() as u64 + 1,
     ));
     let result = load(&reader.connection, &id, &p).map(|_| ());

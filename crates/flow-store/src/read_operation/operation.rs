@@ -123,7 +123,7 @@ impl Allowance {
         if let Some(error) = self.failure() {
             return Err(error);
         }
-        let now = Instant::now();
+        let now = crate::deadline_clock::now();
         #[cfg(test)]
         let now = if self.advance_clock_to_deadline.load(Ordering::Relaxed) {
             now.max(self.deadline)

@@ -21,11 +21,52 @@ fn profile() -> OperationalProfile {
     .unwrap()
 }
 
-fn fresh(p: &OperationalProfile, successor: bool) -> PathBuf {
+/// A fresh `retention-fixture-*` workspace. It is removed together with its
+/// sibling `backup-anchor-*` directory when the test succeeds, and retained on
+/// failure (or under `FLOW_RETENTION_TEST_OUTPUT_ROOT`), like `test_scratch`.
+pub(super) struct Fixture(PathBuf);
+
+impl std::ops::Deref for Fixture {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Fixture {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let anchor = backup_composition::anchor(&self.0);
+        if std::thread::panicking() {
+            eprintln!("failed retention fixture: {}", self.0.display());
+            return;
+        }
+        if std::env::var_os("FLOW_RETENTION_TEST_OUTPUT_ROOT").is_some() {
+            return;
+        }
+        for path in [&self.0, &anchor] {
+            if let Err(error) = std::fs::remove_dir_all(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!(
+                    "could not remove retention fixture {}: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+fn fresh(p: &OperationalProfile, successor: bool) -> Fixture {
     fresh_contracts(p, successor, false)
 }
 
-fn fresh_contracts(p: &OperationalProfile, successor: bool, effects: bool) -> PathBuf {
+fn fresh_contracts(p: &OperationalProfile, successor: bool, effects: bool) -> Fixture {
     fresh_selected(p, successor, effects, false)
 }
 
@@ -34,7 +75,7 @@ fn fresh_selected(
     successor: bool,
     effects: bool,
     recovery: bool,
-) -> PathBuf {
+) -> Fixture {
     let path = std::env::var_os("FLOW_RETENTION_TEST_OUTPUT_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -101,7 +142,7 @@ fn fresh_selected(
         file.sync_all().unwrap();
     }
     init.finish().unwrap();
-    path
+    Fixture(path)
 }
 
 fn install(path: &Path, p: &OperationalProfile, bytes: &[u8]) -> String {
@@ -1290,7 +1331,7 @@ fn retention_deletion_process_kill_each_durable_boundary() {
                 "workspace::deletion::tests::retention_deletion_crash_child",
                 "--nocapture",
             ])
-            .env("RF_RETENTION_CHILD_ROOT", &path)
+            .env("RF_RETENTION_CHILD_ROOT", &*path)
             .env("RF_RETENTION_CHILD_PHASE", phase)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -457,7 +457,7 @@ mod tests {
             }
             assert!(snapshot.virtual_alias_proposal(intent, &input).is_ok());
             let mut expired = Snapshot::open(&path, &p).unwrap();
-            expired.opened_at = Instant::now()
+            expired.opened_at = crate::deadline_clock::now()
                 - Duration::from_millis(p.limit("reader_lifetime_ms").unwrap() as u64 + 1);
             assert!(matches!(
                 expired.virtual_alias_proposal(intent, &input),

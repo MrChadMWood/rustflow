@@ -261,7 +261,7 @@ mod tests {
                 resolved
             );
             let mut expired = Snapshot::open(&path, &p).unwrap();
-            expired.opened_at = Instant::now()
+            expired.opened_at = crate::deadline_clock::now()
                 - Duration::from_millis(p.limit("reader_lifetime_ms").unwrap() as u64 + 1);
             assert_eq!(
                 expired.resolve_asset_binding(&alias),

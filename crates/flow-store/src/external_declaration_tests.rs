@@ -74,7 +74,7 @@ fn external_preparation_retains_cut_work_scaling_deadline_and_reply_guards() {
         operation.finish(&snapshot.connection, Ok(())).unwrap();
         assert!(larger_cost > cost);
         let mut expired = Snapshot::open(&path, &p).unwrap();
-        expired.opened_at = Instant::now()
+        expired.opened_at = crate::deadline_clock::now()
             - Duration::from_millis(p.limit("reader_lifetime_ms").unwrap() as u64 + 1);
         assert!(matches!(
             expired.external_asset_proposal(intent, &input),

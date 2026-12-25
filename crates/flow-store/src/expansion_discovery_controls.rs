@@ -2093,7 +2093,7 @@ fn seal_controls(store: &mut Store<'_>, workflow: &str, discovery: &str) {
         store.profile,
     )
     .unwrap();
-    expired.opened_at = Instant::now()
+    expired.opened_at = crate::deadline_clock::now()
         .checked_sub(std::time::Duration::from_millis(
             store.profile.limit("reader_lifetime_ms").unwrap() as u64 + 1,
         ))

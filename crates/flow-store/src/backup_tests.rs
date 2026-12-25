@@ -261,6 +261,10 @@ fn published_sync_error_never_rolls_back_public_backup_and_collision_preserves_i
 
 #[test]
 fn real_elapsed_deadline_aborts_without_renewal_or_complete_seal() {
+    // Real-clock opt-in (see `deadline_clock`): the backup budget must expire on
+    // real elapsed time. Either way the copy refuses with BACKUP_DEADLINE, so a
+    // loaded setup cannot turn this into a false success or failure.
+    let _clock = crate::deadline_clock::real_clock();
     let (base, p) = fixture();
     let lifetime = Duration::from_millis(p.limit("invocation_deadline_ms").unwrap() as u64 + 5);
     assert_eq!(

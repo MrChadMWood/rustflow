@@ -1488,7 +1488,7 @@ impl Snapshot<'_> {
             .opened_at
             .checked_add(duration)
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         Ok(())

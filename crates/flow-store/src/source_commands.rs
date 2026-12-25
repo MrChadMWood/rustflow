@@ -47,6 +47,8 @@ pub(super) fn take_begin_preparation_remaining() -> Option<usize> {
         _ => None,
     })
 }
+/// Elapse `duration` on this thread's test deadline clock at the prepared
+/// boundary, as if the preparation had taken that long.
 #[cfg(test)]
 pub(super) fn delay_begin_preparation(duration: std::time::Duration) {
     BEGIN_PREPARATION_PROBE
@@ -80,7 +82,7 @@ fn begin_preparation_probe(c: &Connection) -> Result<(), Error> {
             Ok(())
         }
         Some(BeginPreparationProbe::Delay(duration)) => {
-            std::thread::sleep(duration);
+            crate::deadline_clock::elapse(duration);
             let remaining = read_operation::remaining_work(c);
             BEGIN_PREPARATION_PROBE.with(|probe| {
                 *probe.borrow_mut() = Some(BeginPreparationProbe::Reached(remaining))
@@ -2639,7 +2641,7 @@ impl Store<'_> {
         #[cfg(test)]
         begin_preparation_probe(&tx)?;
         self._owner.verify(&self.root)?;
-        if std::time::Instant::now() >= owner_deadline {
+        if crate::deadline_clock::now() >= owner_deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         // All native/namespace/encoding/quota checks precede this boundary.

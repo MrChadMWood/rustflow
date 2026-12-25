@@ -1,11 +1,17 @@
 //! Native lifecycle composition: no SQL-created positive histories.
 use super::*;
 
-pub(super) fn destination(source: &Path, label: &str) -> PathBuf {
-    let anchor = source.with_file_name(format!(
+/// The private sibling directory that holds a source fixture's backups and
+/// restores; [`super::Fixture`] removes it with the source on success.
+pub(super) fn anchor(source: &Path) -> PathBuf {
+    source.with_file_name(format!(
         "backup-anchor-{}",
         source.file_name().unwrap().to_str().unwrap()
-    ));
+    ))
+}
+
+pub(super) fn destination(source: &Path, label: &str) -> PathBuf {
+    let anchor = anchor(source);
     if !anchor.exists() {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
@@ -121,9 +127,11 @@ fn backup_retention_real_deletion_guard_and_final_cut_restart() {
         )
         .unwrap()
     });
-    let source = case.as_ref().map_or_else(
-        || fresh(&p, true),
-        |case| PathBuf::from(case["workspace"].as_str().unwrap()),
+    // An optional case's workspace is owned by its caller and never removed.
+    let fixture = case.is_none().then(|| fresh(&p, true));
+    let source = fixture.as_deref().map_or_else(
+        || PathBuf::from(case.as_ref().unwrap()["workspace"].as_str().unwrap()),
+        Path::to_path_buf,
     );
     let digest = install(&source, &p, b"GC candidate at online cut");
     let plan = preview(&source, &p, &digest);
@@ -371,9 +379,10 @@ fn backup_retention_copied_cut_inherits_reader_deadline() {
         backup::backup_with_step(&source, &expired, &p, |round, remaining| {
             if round == 1 {
                 // Expire the reader during page copy, before the copied-cut
-                // proof begins. Do not inject the error or change either clock.
+                // proof begins. Do not inject the error: elapse the lifetime
+                // on the test clock so the ordinary deadline check finds it.
                 assert!(remaining > 0);
-                std::thread::sleep(lifetime);
+                crate::deadline_clock::elapse(lifetime);
                 paused_during_copy = true;
             }
             Ok(())

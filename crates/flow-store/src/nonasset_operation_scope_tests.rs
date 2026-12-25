@@ -192,7 +192,7 @@ fn public_policy_observes_snapshot_lifetime_after_early_argument_validation() {
     let p = profile();
     let (_scratch, root, _, policy) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
-    snapshot.opened_at = Instant::now()
+    snapshot.opened_at = crate::deadline_clock::now()
         .checked_sub(std::time::Duration::from_millis(
             p.limit("reader_lifetime_ms").unwrap() as u64 + 1,
         ))

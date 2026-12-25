@@ -63,7 +63,7 @@ pub(crate) fn verify_stream(
 }
 
 fn check_deadline(deadline: Instant) -> Result<(), Error> {
-    if Instant::now() >= deadline {
+    if crate::deadline_clock::now() >= deadline {
         return Err(Error("ARTIFACT_DEADLINE"));
     }
     Ok(())

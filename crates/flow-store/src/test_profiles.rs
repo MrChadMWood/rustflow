@@ -1,5 +1,12 @@
 //! Private operational profiles for long native debug fixtures.
 //!
+//! Lib tests no longer depend on these profiles to survive load: under
+//! `cfg(test)` every reader-lifetime and owner-deadline check samples the frozen
+//! test clock of `crate::deadline_clock`. These profiles are kept unchanged for
+//! the fixtures already bound to them, whose workspace identity must keep
+//! matching, and for fixtures a shipped binary also opens: that binary runs on
+//! the real clock.
+//!
 //! Candidate profiles bound a reader at `reader_lifetime_ms` (1024 ms) and an
 //! owner at `invocation_deadline_ms`, both measured on the wall clock from the
 //! Snapshot/Store opening. A composed debug fixture keeps one reader or writer
@@ -13,10 +20,10 @@
 //! header and every reader use that profile's own identity. Work, byte, row,
 //! node, depth and other limits are unchanged. Deadline oracles inside the
 //! fixtures stay deterministic: they back-date a reader's opening anchor
-//! (`opened_at - lifetime`) or advance an active operation's clock sample to its
+//! (`deadline_clock::now() - lifetime`) or advance an active operation's clock sample to its
 //! deadline, so the ordinary deadline check still discovers and latches the
-//! refusal. Real elapsed-time expiry remains covered by the short-lifetime
-//! read-operation, launch and source tests that sleep past an explicit bound.
+//! refusal. Real elapsed-time expiry is covered by the few real-clock opt-in
+//! tests listed in `crate::deadline_clock`.
 use flow_model::{identity, profile, profile::OperationalProfile};
 
 /// Finite reader lifetime for composed debug fixtures (5 minutes).

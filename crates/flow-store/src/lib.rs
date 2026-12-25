@@ -7,6 +7,7 @@ pub mod artifact_verification;
 #[cfg(target_os = "linux")]
 mod capture_prefix;
 mod ddl;
+mod deadline_clock;
 pub mod destination_inbox;
 pub mod expansion_spool;
 #[cfg(target_os = "linux")]

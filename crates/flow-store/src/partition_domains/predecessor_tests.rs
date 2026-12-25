@@ -328,7 +328,7 @@ fn native_predecessor_warmed_proofs_still_obey_the_real_reader_deadline() {
     let preview = snapshot
         .partition_predecessors(&fixture.binding, range())
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(
+    crate::deadline_clock::elapse(std::time::Duration::from_millis(
         p.limit("reader_lifetime_ms").unwrap() as u64,
     ));
     assert_eq!(

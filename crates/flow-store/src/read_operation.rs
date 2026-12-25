@@ -3051,7 +3051,7 @@ mod tests {
     fn nested_begin_keeps_deadline_and_dropped_outer_leaves_sqlite_inert() {
         let c = Connection::open_in_memory().unwrap();
         let p = profile(100);
-        let expired_start = Instant::now()
+        let expired_start = crate::deadline_clock::now()
             - Duration::from_millis(u64::try_from(p.limit("reader_lifetime_ms").unwrap()).unwrap());
         let outer = Operation::begin(&c, &p, Instant::now()).unwrap();
         let guard = current_invocation_guard(&c).unwrap();
@@ -3181,6 +3181,10 @@ mod tests {
 
     #[test]
     fn native_phase_rechecks_real_deadline_on_success_and_error() {
+        // Real-clock opt-in (see `deadline_clock`): the allowance and its SQLite
+        // progress interrupt observe a real elapsed short lifetime. The window
+        // holds no work before the phase sleeps past it.
+        let _clock = crate::deadline_clock::real_clock();
         let c = Connection::open_in_memory().unwrap();
         let mut p = profile(0);
         p.payload["limits"]["reader_lifetime_ms"] = "200".into();
@@ -3223,7 +3227,7 @@ mod tests {
         p.payload["limits"]["reader_lifetime_ms"] = "200".into();
         let operation = Operation::begin(&c, &p, Instant::now()).unwrap();
         commit_handoff(&c).unwrap();
-        std::thread::sleep(Duration::from_millis(250));
+        crate::deadline_clock::elapse(Duration::from_millis(250));
         assert_eq!(native_phase(&c, || Ok(7)), Ok(7));
         assert_eq!(
             native_phase::<()>(&c, || Err(Error("IO"))),
@@ -3242,7 +3246,7 @@ mod tests {
             memo(&c, "proof", || Ok(Some(object!({"stored":true})))).unwrap(),
             Some(object!({"stored":true}))
         );
-        std::thread::sleep(Duration::from_millis(250));
+        crate::deadline_clock::elapse(Duration::from_millis(250));
         assert_eq!(
             memo(&c, "proof", || panic!("expired cache must not reload")),
             Err(Error("ARTIFACT_DEADLINE"))
@@ -3855,7 +3859,7 @@ mod tests {
         expiring.payload["limits"]["reader_lifetime_ms"] = "200".into();
         let operation = Operation::begin(&c, &expiring, Instant::now()).unwrap();
         let proof = load().unwrap();
-        std::thread::sleep(Duration::from_millis(250));
+        crate::deadline_clock::elapse(Duration::from_millis(250));
         assert_eq!(
             proof.into_source_command(&c, key),
             Err(Error("ARTIFACT_DEADLINE"))
@@ -4038,7 +4042,7 @@ mod tests {
         let operation = Operation::begin(&c, &expiring, Instant::now()).unwrap();
         let proof = load().unwrap();
         let reader = proof.clone();
-        std::thread::sleep(Duration::from_millis(250));
+        crate::deadline_clock::elapse(Duration::from_millis(250));
         assert_eq!(
             proof.into_workflow_terminal_shared(&c, key),
             Err(Error("ARTIFACT_DEADLINE"))
@@ -4593,7 +4597,7 @@ mod tests {
         tx.execute("INSERT INTO committed VALUES(1)", []).unwrap();
         commit_handoff(&tx).unwrap();
         tx.commit().unwrap();
-        std::thread::sleep(Duration::from_millis(250));
+        crate::deadline_clock::elapse(Duration::from_millis(250));
         assert_eq!(
             operation.finish(&c, Ok("durable receipt")),
             Ok("durable receipt")

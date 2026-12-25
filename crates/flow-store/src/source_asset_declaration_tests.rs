@@ -1140,7 +1140,7 @@ fn source_finish_historical_owner_refusal_preserves_passive_replay_and_sql_state
     expiring.payload["limits"]["reader_lifetime_ms"] = "200".into();
     let operation =
         read_operation::Operation::begin(&store.connection, &expiring, Instant::now()).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    crate::deadline_clock::elapse(std::time::Duration::from_millis(250));
     let result = store.finish_source_command(source);
     assert_eq!(result, Err(Error("ARTIFACT_DEADLINE")));
     assert_eq!(
@@ -1360,27 +1360,23 @@ fn source_begin_checks_original_owner_deadline_after_preparation() {
     let mut store = open_owner(&root, &profile);
     let (command, children, source_id, environment) = source_begin_inputs(&store, &profile, source);
     let before = source_write_image(&store.connection);
-    // Measure the owner bound from the end of fixture setup, which a loaded
-    // host can stretch arbitrarily; the owner still starts before the reader.
-    store.owner_started = Instant::now();
-    let original_start = store.owner_started;
     // Separate owner and reader start times without changing the owner
-    // deadline. The reader starts well after the owner, so a begin that
-    // measured the owner bound from the reader start would not refuse here.
-    // The fixture reader lifetime outlives the owner deadline, so the refusal
-    // below can only come from the original owner bound. The 2 s lead keeps
-    // the opening owner check before the deadline on a loaded host; the
-    // prepared boundary itself always waits past it.
+    // deadline: the owner started all but a 2 s lead of its bound before the
+    // reader, so a begin that measured the owner bound from the reader start
+    // would not refuse here. The fixture reader lifetime outlives the owner
+    // deadline, so the refusal below can only come from the original owner
+    // bound. The prepared boundary elapses past the owner deadline on the test
+    // clock, so host load moves neither check.
     // This fixture never retries after owner expiry.
-    let owner_deadline = original_start
-        + std::time::Duration::from_millis(profile.limit("invocation_deadline_ms").unwrap() as u64);
+    let owner_bound =
+        std::time::Duration::from_millis(profile.limit("invocation_deadline_ms").unwrap() as u64);
+    let lead = std::time::Duration::from_secs(2);
+    store.owner_started = Instant::now().checked_sub(owner_bound - lead).unwrap();
+    let original_start = store.owner_started;
+    let owner_deadline = original_start + owner_bound;
     let reader_lifetime =
         std::time::Duration::from_millis(profile.limit("reader_lifetime_ms").unwrap() as u64);
-    let reader_start = owner_deadline
-        .checked_sub(std::time::Duration::from_secs(2))
-        .unwrap();
-    assert!(reader_start + reader_lifetime > owner_deadline + std::time::Duration::from_secs(60));
-    std::thread::sleep(reader_start.saturating_duration_since(Instant::now()));
+    assert!(reader_lifetime > lead + std::time::Duration::from_secs(60));
     let operation =
         read_operation::Operation::begin(&store.connection, &profile, Instant::now()).unwrap();
     let delay = owner_deadline.saturating_duration_since(Instant::now())

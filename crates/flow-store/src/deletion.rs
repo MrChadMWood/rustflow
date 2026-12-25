@@ -328,7 +328,9 @@ impl<'p> BlobDeletion<'p> {
             .check(&self.connection)?;
         self.owner.verify(&self.root)?;
         self.guard.verify(&self.root)?;
-        if self.started.elapsed().as_millis()
+        if crate::deadline_clock::now()
+            .saturating_duration_since(self.started)
+            .as_millis()
             >= self.profile.limit("invocation_deadline_ms")? as u128
         {
             return Err(Error("ARTIFACT_DEADLINE"));
