@@ -280,7 +280,7 @@ of two deployments never match, and no reader can check bytes against one. `repr
 in its leading tag (`arrow/1`, `npy/1`), `value/1` for one without a tag, and
 null for an external value or a declared codec. The tag is compared inside
 the reader's statement, so no value byte leaves the store. `schema` is the
-schema the worker observed when it encoded the value (store format 213; see
+schema the worker observed when it encoded the value (store format 215; see
 [Observed schemas](#observed-schemas)), else null; a value whose bytes
 were not read takes its `format` from it.
 
@@ -382,7 +382,7 @@ materialized: it has no `materializations`.
 
 ### Observed schemas
 
-Since store format 213 the worker records the schema of each accepted
+Since store format 215 the worker records the schema of each accepted
 `arrow/1` and `npy/1` default-codec value as it encodes it (field names,
 types, nullability and rows; dtype and shape), stored once per digest; the
 rules, including what records nothing, are in
@@ -437,7 +437,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 213: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too, as are observed schemas (store format 215: invocation output `schema`, materialization `metadata.rows`, the asset relation `schema_history` and the coverage code `observed_only`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

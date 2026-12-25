@@ -636,7 +636,7 @@ pub struct CheckResultRow {
     pub accepted_at_ms: i64,
 }
 
-/// One observed schema (format 213): the field names and types an encoded
+/// One observed schema (format 215): the field names and types an encoded
 /// `arrow/1` value states in its IPC schema message, or the dtype of an
 /// `npy/1` value, as canonical JSON `body`. Stored once per `digest` (the
 /// digest of the body) and shared by every output that has it; immutable.
@@ -649,7 +649,7 @@ pub struct ObservedSchemaRow {
     pub body: String,
 }
 
-/// The observed schema of one accepted output (format 213), written in its
+/// The observed schema of one accepted output (format 215), written in its
 /// acceptance's transaction: which schema, and the counts the encoded
 /// value's metadata states (an Arrow value's rows, an npy value's shape).
 /// Immutable; deleted with its run.

@@ -674,7 +674,7 @@ reason `asset` and lets a superseded one follow the value rules (PC-06).
 #### Observed schemas
 
 When the worker encodes an accepted output with the default codec it
-records what the encoded bytes state, nothing more (store format 213):
+records what the encoded bytes state, nothing more (store format 215):
 
 - an `arrow/1` value (a `pyarrow.Table` or `RecordBatch`, a pandas frame or
   series, a `polars.DataFrame`): each field's name, type and nullability,

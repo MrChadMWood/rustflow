@@ -412,7 +412,7 @@ pub struct CatalogWorkspaceValue {
     /// declared codec names it.
     pub format: Option<String>,
     /// The schema the worker observed when it encoded the value (store
-    /// format 213), when it observed one.
+    /// format 215), when it observed one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<CatalogWorkspaceSchema>,
 }

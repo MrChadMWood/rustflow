@@ -147,7 +147,7 @@ export interface TaskRole {
 }
 /** One observed field: a name and type, never a value. */
 export interface ObservedField { name: string; type?: string | null; nullable?: boolean | null; fields?: ObservedField[] | null }
-/** What the worker observed when it encoded a value (store format 213). */
+/** What the worker observed when it encoded a value (store format 215). */
 export interface ObservedSchema {
   digest: string; format: string; fields: ObservedField[];
   dtype?: string | null; rows?: number | null; shape?: number[] | null;

@@ -510,7 +510,7 @@
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "outputs": {
-          "description": "since 2.3: metadata of each value the accepted commit stored, by slot, never its bytes or content digest (version is the keyed version ID); empty when nothing was accepted; absent when the source does not record values. format is the encoding a default-codec inline value announces (arrow/1, npy/1, value/1), or that its observed schema names, else null. schema (store format 213) is what the worker observed when it encoded the value, null when it observed nothing (value/1, a declared codec, observed-schema off).",
+          "description": "since 2.3: metadata of each value the accepted commit stored, by slot, never its bytes or content digest (version is the keyed version ID); empty when nothing was accepted; absent when the source does not record values. format is the encoding a default-codec inline value announces (arrow/1, npy/1, value/1), or that its observed schema names, else null. schema (store format 215) is what the worker observed when it encoded the value, null when it observed nothing (value/1, a declared codec, observed-schema off).",
           "type": "array",
           "items": {
             "type": "object",
@@ -674,7 +674,7 @@
     "schema_observation": {
       "type": "object",
       "required": ["type", "id", "fields"],
-      "description": "One observed schema of an asset: since store format 213 an engine asset's schema_history lists one per digest, newest first, from its newest materialization with that digest; additive to 2.3.",
+      "description": "One observed schema of an asset: since store format 215 an engine asset's schema_history lists one per digest, newest first, from its newest materialization with that digest; additive to 2.3.",
       "properties": {
         "observed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/observed_field"}},

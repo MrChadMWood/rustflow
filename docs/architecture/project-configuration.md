@@ -389,7 +389,7 @@ it has none), which the completion is checked against ("Asset
 materializations and checks" in
 [local-preview-native.md](../formats/local-preview-native.md)).
 
-Store format 213 adds `observed_schema` (one row per schema digest: its
+Store format 215 adds `observed_schema` (one row per schema digest: its
 format, `arrow/1` or `npy/1`, and canonical body of field names, types and
 nullability or dtype; kept for the deployment's life) and the run table
 `output_schema` (per accepted output with an observed schema: commit,

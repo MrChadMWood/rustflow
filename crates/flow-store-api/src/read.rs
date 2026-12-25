@@ -399,7 +399,7 @@ pub struct Snapshot {
     pub materializations: Vec<MaterializationRow>,
     /// Check results, ascending by `(run, task, check)`.
     pub check_results: Vec<CheckResultRow>,
-    /// Observed schemas of accepted outputs (format 213), ascending by
+    /// Observed schemas of accepted outputs (format 215), ascending by
     /// `(commit, slot)`.
     pub output_schemas: Vec<OutputSchemaRow>,
     /// The observed schemas `output_schemas` name, by digest.

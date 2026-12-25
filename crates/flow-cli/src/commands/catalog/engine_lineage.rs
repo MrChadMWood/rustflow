@@ -20,7 +20,7 @@
 //! An asset a task only binds (structural columns) is never an output.
 //!
 //! An output whose value the worker observed when it encoded it (store
-//! format 213, [`flow_engine::observed`]) also carries what was observed:
+//! format 215, [`flow_engine::observed`]) also carries what was observed:
 //! an `arrow/1` value the standard `schema` facet (field names and types)
 //! and `outputStatistics.rowCount`, and every observed value the RustFlow
 //! facet `rflow_schema` (`observed`: the format, the schema digest, each

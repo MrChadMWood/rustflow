@@ -438,7 +438,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: OF_RUN,
     },
-    // One observed schema (format 213): the canonical field names and types
+    // One observed schema (format 215): the canonical field names and types
     // of an `arrow/1` value, or the dtype of an `npy/1` value, stored once
     // per digest and shared by every output that has it. Names and types
     // only, never a value. Immutable and kept: it outlives the runs whose
@@ -455,7 +455,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Never,
     },
-    // The observed schema of one accepted output (format 213), written with
+    // The observed schema of one accepted output (format 215), written with
     // the acceptance: the schema's digest and the counts the value's own
     // metadata states. Immutable; removed with its run.
     Table {
