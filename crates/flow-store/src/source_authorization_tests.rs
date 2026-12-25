@@ -1208,6 +1208,9 @@ fn first_finalization_control(scenario: &str) {
     );
     assert_eq!(store.connection.total_changes(), writes);
     assert_eq!(image(&store.connection), before);
+    // The elapsed clock would keep counting the owner's real age against its
+    // invocation deadline; the fault probes below are not deadline oracles.
+    crate::deadline_clock::resume();
     // An update hook observes the TEMP marker even though RAISE rolls its row
     // back. Thus STORAGE_IO alone cannot masquerade as reaching the named DML.
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

@@ -1149,6 +1149,8 @@ fn source_finish_historical_owner_refusal_preserves_passive_replay_and_sql_state
     );
     assert_eq!(store.connection.total_changes(), writes);
     assert_eq!(source_write_image(&store.connection), before);
+    // Later refusals of the same owner are not deadline oracles.
+    crate::deadline_clock::resume();
     let stamp = store.stamp.clone();
     store.stamp.generation += 1;
     assert_eq!(
