@@ -163,13 +163,27 @@ fn a_declared_owner_reaches_catalog_and_lineage_as_declared_and_omitted_fields_s
     .unwrap()
     .unwrap();
     use crate::commands::catalog::engine_lineage::{Options, events};
-    let events = events(&snapshot, None, Options::default()).unwrap().events;
-    let datasets: Vec<&Value> = events
+    let export = events(&snapshot, None, Options::default()).unwrap();
+    assert!(export.events.iter().all(|e| e.get("dataset").is_none()));
+    let datasets: BTreeMap<&str, &Value> = export
+        .declared
         .iter()
-        .filter(|e| e.get("dataset").is_some())
+        .filter_map(|e| Some((e.get("dataset")?["name"].as_str()?, e)))
         .collect();
-    assert_eq!(datasets.len(), 1, "only the described asset: {datasets:?}");
-    let event = datasets[0];
+    assert_eq!(
+        datasets.keys().copied().collect::<Vec<_>>(),
+        ["dw:orders", "dw:plain"],
+        "one event per bound asset"
+    );
+    let plain_facets = datasets["dw:plain"]["dataset"]["facets"]
+        .as_object()
+        .unwrap();
+    assert_eq!(
+        plain_facets.keys().collect::<Vec<_>>(),
+        ["rflow_asset"],
+        "an omitted field stays absent"
+    );
+    let event = datasets["dw:orders"];
     assert_eq!(
         event["schemaURL"],
         "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent"
@@ -190,7 +204,16 @@ fn a_declared_owner_reaches_catalog_and_lineage_as_declared_and_omitted_fields_s
         facets["rflow_asset"],
         json!({"_producer":crate::commands::catalog::engine_lineage::PRODUCER,
             "_schemaURL":"urn:rustflow:openlineage:facet:rflow_asset:1-0-0#/$defs/RflowAssetDatasetFacet",
-            "level":"declared","asset":"dw:orders","planRevision":declared["revision"]})
+            "level":"declared","asset":"dw:orders","planRevision":declared["revision"],
+            "roles":{"key":["order_id"]},
+            "bindings":[{"job":facets["rflow_asset"]["bindings"][0]["job"],
+                "parameter":"orders","usesOrigin":"none"}]})
+    );
+    assert!(
+        facets["rflow_asset"]["bindings"][0]["job"]
+            .as_str()
+            .unwrap()
+            .ends_with(".load")
     );
     let namespace = crate::commands::catalog::engine_lineage::Namespace::of(&snapshot).jobs();
     assert_eq!(event["dataset"]["namespace"], namespace.as_str());

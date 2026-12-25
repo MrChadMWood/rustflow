@@ -4876,7 +4876,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
         "covers": "The installed journey runs fan_in.py twice (fan-in, fan-in-again) on one SQLite deployment and exports both: the jobs are exactly fan_in and fan_in.TASK for its four tasks, each with two distinct run IDs; the value datasets are exactly fan_in/TASK/return in the rflow-value namespace; every job has jobType BATCH/RFLOW with DAG or TASK, every attempt a parent whose root is the same run and job, rflow_task level declared with dag fan_in, dagSource module and the bundle-relative file and line, and rflow_attempt level observed with inputs {level: supplied} exactly when the event lists inputs and outputs {level: accepted, commit} with a version on every output of a COMPLETE. The flow-cli unit case two_runs_of_one_workflow_are_one_job_and_dataset_set_with_a_run_id_each covers the same on a three-task bundled plan run twice (pipelines.orders), including that an input names the version its producer's accepted value has; an_engine_run_replays_as_identical_standard_openlineage_events covers a plan without code (jobs named by the run, dagSource run), a retried and a failed task.",
-        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Only run events are emitted: JobEvents and DatasetEvents for the declared graph, assets, checks, value schemas, row counts and column lineage are later items (G-03 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Declared JobEvents and DatasetEvents are R32-G03; materializations, checks, value schemas and row counts are later items (G-04 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
       }
     },
@@ -4898,7 +4898,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
         "covers": "The installed journey validates every event of each run, of the whole deployment, of the --failure-messages export and of a second deployment against the pinned RunEvent 2-0-2, ParentRunFacet 1-1-0, ErrorMessageRunFacet 1-0-1, JobTypeJobFacet 2-0-3 and DatasetVersionDatasetFacet 1-0-1 schemas (SHA-256 pinned in the test) and the RflowAttemptRunFacet and RflowTaskJobFacet 1-0-0 schemas in schemas/openlineage/, with a draft 2020-12 evaluator for the keywords they use; the producer and every facet's _producer is urn:rustflow:flow-engine:VERSION. Each event also passes the product's standard parser before it is written, within MAX_EVENT_BYTES; the unit case a_wide_attempt_stays_under_the_event_bound shows an attempt with 64 inputs and 64 outputs under 128-byte names fits.",
-        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Only run events are emitted: JobEvents and DatasetEvents for the declared graph, assets, checks, value schemas, row counts and column lineage are later items (G-03 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Declared JobEvents and DatasetEvents are R32-G03; materializations, checks, value schemas and row counts are later items (G-04 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
       }
     },
@@ -4920,7 +4920,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
         "covers": "The installed journey compares two whole-deployment exports of the unchanged store byte for byte. The flow-cli unit cases compare two reads of one store, and the_namespace_differs_between_deployments_and_survives_a_new_activation records a new deployment incarnation (as an activation of a restored copy does) and gets the same namespace and byte-identical events.",
-        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Only run events are emitted: JobEvents and DatasetEvents for the declared graph, assets, checks, value schemas, row counts and column lineage are later items (G-03 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Declared JobEvents and DatasetEvents are R32-G03; materializations, checks, value schemas and row counts are later items (G-04 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
       }
     },
@@ -4942,7 +4942,95 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
         "covers": "The installed journey runs fan_in.py in a second scratch directory: the same job names under another rflow:// namespace and no shared run ID; the exports contain neither deployment's incarnation, the host name, the work or journey path, a returned value, nor (by default) the failure text. The flow-cli unit cases cover two stores with the same namespace word and search the events for a value computed at run time, the worker host, the scratch path, source-only text, the first incarnation and the namespace word.",
-        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Only run events are emitted: JobEvents and DatasetEvents for the declared graph, assets, checks, value schemas, row counts and column lineage are later items (G-03 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. A restore is exercised as a new activation of the same store (a new deployment_incarnation row and deployment incarnation), not through a restore command. Declared JobEvents and DatasetEvents are R32-G03; materializations, checks, value schemas and row counts are later items (G-04 to G-06). The official schemas are vendored copies; nothing is fetched at test time.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G03-1",
+      "family": "PROJECT",
+      "source_case_id": "G03-1",
+      "title": "Declared uses are indirect influences",
+      "expected_result": "A plan with Uses(match=, order=, write=) yields a JobEvent per DAG and per task and a DatasetEvent per bound asset, and its column lineage is only INDIRECT entries described as declared, on the written asset",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G03-1 Declared uses are indirect influences"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
+        "covers": "The installed journey runs customers.py, whose load binds dw:dim_customer with Uses(match=\"key\", order=\"valid_from\", write=[\"key\", \"valid_from\"]), and exports it: the declared section holds JobEvents of customers, customers.extract and customers.load and a DatasetEvent of dw:dim_customer with its rflow_asset roles; load's outputs are customers/load/return and dw:dim_customer; every columnLineage transformation is INDIRECT with a description starting \"declared: Uses(\" and the subtypes are exactly JOIN and SORT; the run events name no asset. The flow-cli unit case declared_uses_are_indirect_dataset_influences_only adds Uses(group=) on a read-only binding (GROUP_BY on that task's sole output, one entry per role column), a binding without uses (an input, no influence), the rflow_structure tasks and DATA and CONTROL edges, the module and task docstrings and the asset's bindings.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. Column lineage is only the declared dataset-level influence of match, filter, order and group uses; no field-level (fields) or value lineage is claimed, and a task with several outputs carries no read-only influence. Asset roles are not emitted as a schema facet. Emitting the events to a destination is G-06; the asset description, owners and tags facets are G-07. The official schemas are vendored copies; nothing is fetched at test time.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G03-2",
+      "family": "PROJECT",
+      "source_case_id": "G03-2",
+      "title": "No uses, no column lineage",
+      "expected_result": "A plan without Uses yields its JobEvents with their declared inputs, outputs and docstrings and no columnLineage facet",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G03-2 No uses, no column lineage"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
+        "covers": "The installed journey exports the fan-in run: the declared section holds JobEvents of fan_in and its four tasks, build_sales_summary declares three value inputs and one output, and no dataset carries columnLineage. The flow-cli unit case a_plan_without_uses_has_no_column_lineage covers the three-task bundled plan run twice: four JobEvents and no DatasetEvent, the module docstring as the DAG's documentation facet, a task docstring, the declared value inputs and outputs without version, the first run's creation time as eventTime, and no value, host, path or source-only text.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. Column lineage is only the declared dataset-level influence of match, filter, order and group uses; no field-level (fields) or value lineage is claimed, and a task with several outputs carries no read-only influence. Asset roles are not emitted as a schema facet. Emitting the events to a destination is G-06; the asset description, owners and tags facets are G-07. The official schemas are vendored copies; nothing is fetched at test time.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G03-3",
+      "family": "PROJECT",
+      "source_case_id": "G03-3",
+      "title": "No field-level lineage",
+      "expected_result": "No declared event has a fields entry or an inputFields list, and every declared event validates against the pinned official schemas and the RustFlow facet schemas",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G03-3 No field-level lineage"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
+        "covers": "The installed journey asserts that every columnLineage facet of each declared section has fields {} and that no declared section contains inputFields, and validates every declared event against the pinned JobEvent and DatasetEvent 2-0-2, JobTypeJobFacet 2-0-3, DocumentationJobFacet 1-1-0 and ColumnLineageDatasetFacet 1-2-0 schemas (SHA-256 pinned in the test) and the RflowTaskJobFacet, RflowStructureJobFacet and RflowAssetDatasetFacet 1-0-0 schemas in schemas/openlineage/. Both flow-cli unit cases assert fields {} and no inputFields on every columnLineage facet. Each declared event also passes the product's standard parser before it is written, within MAX_EVENT_BYTES.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. Column lineage is only the declared dataset-level influence of match, filter, order and group uses; no field-level (fields) or value lineage is claimed, and a task with several outputs carries no read-only influence. Asset roles are not emitted as a schema facet. Emitting the events to a destination is G-06; the asset description, owners and tags facets are G-07. The official schemas are vendored copies; nothing is fetched at test time.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-G03-4",
+      "family": "PROJECT",
+      "source_case_id": "G03-4",
+      "title": "Byte-identical declared events",
+      "expected_result": "Two exports of the same plan's store are byte-identical, declared events included",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G03-4 Byte-identical declared events"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::engine_lineage catalog::workspace::tests::engine",
+        "covers": "The installed journey compares two whole exports of the fan-in store and of the customers store byte for byte, declared section included. The flow-cli unit case declared_uses_are_indirect_dataset_influences_only compares the declared events of two reads of one store.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and the one generator, and backend_parity exercises that reader. Column lineage is only the declared dataset-level influence of match, filter, order and group uses; no field-level (fields) or value lineage is claimed, and a task with several outputs carries no read-only influence. Asset roles are not emitted as a schema facet. Emitting the events to a destination is G-06; the asset description, owners and tags facets are G-07. The official schemas are vendored copies; nothing is fetched at test time.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
       }
     },
@@ -4963,7 +5051,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace && RUSTFLOW_LOCAL_ENGINE=\"$CARGO_TARGET_DIR/debug/flow-local\" PYTHONPATH=python:tools/tests python3 -B -m unittest tools/tests/test_local_structure.py",
-        "covers": "Case 10 of the catalog journey runs a flow run store whose bound asset dw:orders declares a description, two owners (one with type MAINTAINER) and two tags: the exported asset has owners [team:sales, user:jdoe], tags [pii, tier:gold], the description, and a declared object with origin declared, the deployment, the plan revision and the owners and tags as written. The engine lineage journey exports one DatasetEvent for dw:orders whose documentation, ownership and tags facets validate against the pinned DocumentationDatasetFacet 1-1-0, OwnershipDatasetFacet 1-0-1 and TagsDatasetFacet 1-0-0 schemas (tags source declared, a key-only tag valued true), named by the asset key in the deployment's rflow://ID job namespace, with an rflow_asset facet of level declared that validates against schemas/openlineage/RflowAssetDatasetFacet-1-0-0.json, and the catalog of that store shows the same owners as declared. The flow-cli unit case a_declared_owner_reaches_catalog_and_lineage_as_declared_and_omitted_fields_stay_absent covers the same over a submitted plan; the local H/I/J browser chain shows the owners and tags marked declared on the asset page.",
+        "covers": "Case 10 of the catalog journey runs a flow run store whose bound asset dw:orders declares a description, two owners (one with type MAINTAINER) and two tags: the exported asset has owners [team:sales, user:jdoe], tags [pii, tier:gold], the description, and a declared object with origin declared, the deployment, the plan revision and the owners and tags as written. The engine lineage journey exports the one declared DatasetEvent of dw:orders, whose documentation, ownership and tags facets validate against the pinned DocumentationDatasetFacet 1-1-0, OwnershipDatasetFacet 1-0-1 and TagsDatasetFacet 1-0-0 schemas (tags source declared, a key-only tag valued true), named by the asset key in the deployment's rflow://ID job namespace, with an rflow_asset facet of level declared that validates against schemas/openlineage/RflowAssetDatasetFacet-1-0-0.json, and the catalog of that store shows the same owners as declared. The flow-cli unit case a_declared_owner_reaches_catalog_and_lineage_as_declared_and_omitted_fields_stay_absent covers the same over a submitted plan; the local H/I/J browser chain shows the owners and tags marked declared on the asset page.",
         "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
       }
@@ -4985,7 +5073,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace && RUSTFLOW_LOCAL_ENGINE=\"$CARGO_TARGET_DIR/debug/flow-local\" PYTHONPATH=python:tools/tests python3 -B -m unittest tools/tests/test_local_structure.py",
-        "covers": "In both journeys and the flow-cli unit case the undescribed asset dw:plain, bound by the same task, has no declared object, null description, owners and tags, and no DatasetEvent; runs without described assets export no dataset event. The Python cases check the plan entry of an undescribed asset holds its roles only, and the refusal cases refuse an empty description, owners list or tags list.",
+        "covers": "In both journeys and the flow-cli unit case the undescribed asset dw:plain, bound by the same task, has no declared object, null description, owners and tags, and its one declared DatasetEvent (R32-G03) carries only the rflow_asset facet, with no documentation, ownership or tags facet; no run event is a dataset event. The Python cases check the plan entry of an undescribed asset holds its roles only, and the refusal cases refuse an empty description, owners list or tags list.",
         "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
       }

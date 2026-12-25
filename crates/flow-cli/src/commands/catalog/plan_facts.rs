@@ -3,6 +3,8 @@
 //! slot, size, digest, codec and representation (the `output` rows), and,
 //! from each stored plan revision, every task's code location, docstring,
 //! retry policy and declared inputs and outputs, and each run's job.
+//! [`plans`] and [`module_description`] give the parsed plans and a plan
+//! module's docstring to the readers of its declared structure.
 //!
 //! This is the one place these facts are derived. The workspace catalog
 //! projects them; a lineage or contract reader of the same snapshot uses the
@@ -36,13 +38,7 @@ const VALUE_FORMAT: &str = "value/1";
 /// parse as a code reference only leaves its tasks' `code` unknown.
 pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_model::Error> {
     let default_contract = default_codec_contract();
-    let mut plans = BTreeMap::new();
-    for (revision, document) in &snapshot.plans {
-        plans.insert(
-            revision.as_str(),
-            PlanSpec::parse(document).ok_or(UNAVAILABLE)?,
-        );
-    }
+    let plans = plans(snapshot)?;
     // Codec labels by contract, per revision, and across revisions for an
     // output row (which names its contract, not its plan).
     let mut labels = BTreeMap::from([(default_contract.clone(), codec_label(DEFAULT_CODEC))]);
@@ -144,6 +140,35 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
         tasks,
         run_jobs,
     })
+}
+
+/// Every stored plan revision of `snapshot`, parsed. A plan that does not
+/// parse refuses.
+pub(crate) fn plans(snapshot: &Snapshot) -> Result<BTreeMap<&str, PlanSpec>, flow_model::Error> {
+    snapshot
+        .plans
+        .iter()
+        .map(|(revision, document)| {
+            Ok((
+                revision.as_str(),
+                PlanSpec::parse(document).ok_or(UNAVAILABLE)?,
+            ))
+        })
+        .collect()
+}
+
+/// The docstring of the module a plan's code names, read passively from the
+/// bundle it carries; `None` for installed code or a module without one.
+pub(crate) fn module_description(plan: &PlanSpec) -> Option<String> {
+    let code = PlanCode::parse(plan.code.as_deref()?).ok()?;
+    let CodeRef::Bundle { module, files, .. } = &code.code else {
+        return None;
+    };
+    let path = module.replace('.', "/");
+    [format!("{path}.py"), format!("{path}/__init__.py")]
+        .iter()
+        .find_map(|name| files.get(name))
+        .and_then(|source| python::module(source))
 }
 
 /// `id/version` of a canonical codec descriptor; `None` if it is not one.

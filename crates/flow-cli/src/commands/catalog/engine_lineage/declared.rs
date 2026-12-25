@@ -1,32 +1,258 @@
-//! Bound assets as standard OpenLineage 2-0-2 `DatasetEvent`s (R32-G07).
+//! The declared layer as static OpenLineage 2-0-2 events: what each plan
+//! revision the exported runs used states, before anything ran.
 //!
-//! An asset is the dataset named by its key in the deployment's job
-//! namespace `rflow://ID` ([`super::Namespace::jobs`]). For each plan
-//! revision a selected run ran, every bound asset whose declaration says what
-//! it is or who owns it gets one `DatasetEvent` at the revision's first run
-//! creation in the selection, with the standard `documentation`, `ownership`
-//! and `tags` dataset facets for the fields it declares and the RustFlow
-//! `rflow_asset` facet (`level: declared`). An asset that declares none of
-//! them gets no event, so an omitted field is absent.
+//! Per `(DAG, plan revision)` of those runs:
+//! - a JobEvent of the job `DAG` with `jobType`, `rflow_structure` (its
+//!   tasks and DATA and CONTROL edges) and, when the plan's module has one,
+//!   a `documentation` facet from its docstring; its inputs and outputs are
+//!   the assets its tasks read and write;
+//! - a JobEvent of each task job `DAG.TASK` with `jobType`, the same
+//!   `rflow_task` facet as its run events and, when its function has one, a
+//!   `documentation` facet from its docstring. Its inputs are the value
+//!   datasets of its DATA edges and the assets it reads; its outputs are its
+//!   declared slots and the assets it writes.
 //!
-//! [`asset_event`] is the one builder of a per-asset `DatasetEvent`: further
-//! asset facets are added to the map it takes, not emitted as a second event.
-use super::{PRODUCER, Pending, standard, time};
-use flow_engine::structure::AssetStructure;
+//! and per bound asset and plan revision, exactly one DatasetEvent of the
+//! asset, named by its key in the job namespace `rflow://ID`
+//! ([`asset_event`]): the `rflow_asset` facet (its declared roles and the
+//! task parameters bound to it) and, for what its declaration says about
+//! it (R32-G07), the standard `documentation`, `ownership` and `tags`
+//! dataset facets ([`descriptive_facets`]). A field it does not declare
+//! is absent.
+//!
+//! A binding reads its asset unless it only says `write`; it writes the
+//! asset when it says `write`. Declared `match`, `filter`, `order` and
+//! `group` uses are the only column lineage: `columnLineage.dataset`
+//! entries of type `INDIRECT` (subtype `JOIN`, `FILTER`, `SORT` or
+//! `GROUP_BY`), each described as declared, on one output only where the
+//! declaration names it: a written asset carries the uses of its own
+//! binding, and the uses of read-only bindings go to the task's output when
+//! it has exactly one. `fields` is always empty: no declaration says which
+//! input column a value column comes from, so none is claimed. A plan
+//! without uses has no column lineage.
+//!
+//! Each event's `eventTime` is the creation time of the first exported run
+//! of its DAG and revision, so the events are a pure function of the
+//! snapshot and replay byte-identically.
+use super::plan_facts;
+use super::{
+    Namespace, PRODUCER, Pending, Skip, UNAVAILABLE, dag, job_type, standard, task_facet, time,
+};
+use flow_engine::structure::{AssetBinding, AssetStructure, Structure};
+use flow_store::native_task::CatalogWorkspaceFacts;
+use flow_store_api::EdgeKind;
 use flow_store_api::read::Snapshot;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-const SCHEMA: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent";
-const DOCUMENTATION: &str = "https://openlineage.io/spec/facets/1-1-0/DocumentationDatasetFacet.json#/$defs/DocumentationDatasetFacet";
+const JOB_EVENT: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobEvent";
+const DATASET_EVENT: &str =
+    "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent";
+const DOCUMENTATION: &str = "https://openlineage.io/spec/facets/1-1-0/DocumentationJobFacet.json#/$defs/DocumentationJobFacet";
+const DATASET_DOCUMENTATION: &str = "https://openlineage.io/spec/facets/1-1-0/DocumentationDatasetFacet.json#/$defs/DocumentationDatasetFacet";
 const OWNERSHIP: &str = "https://openlineage.io/spec/facets/1-0-1/OwnershipDatasetFacet.json#/$defs/OwnershipDatasetFacet";
 const TAGS: &str =
     "https://openlineage.io/spec/facets/1-0-0/TagsDatasetFacet.json#/$defs/TagsDatasetFacet";
+const COLUMN_LINEAGE: &str = "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet";
+/// `schemas/openlineage/RflowStructureJobFacet-1-0-0.json`.
+pub(crate) const RFLOW_STRUCTURE: &str =
+    "urn:rustflow:openlineage:facet:rflow_structure:1-0-0#/$defs/RflowStructureJobFacet";
 /// `schemas/openlineage/RflowAssetDatasetFacet-1-0-0.json`.
 pub(crate) const RFLOW_ASSET: &str =
     "urn:rustflow:openlineage:facet:rflow_asset:1-0-0#/$defs/RflowAssetDatasetFacet";
+
+/// The `Uses` clauses that influence a whole output, with their standard
+/// `INDIRECT` subtype, in clause order.
+const INDIRECT: [(&str, &str); 4] = [
+    ("filter", "FILTER"),
+    ("group", "GROUP_BY"),
+    ("match", "JOIN"),
+    ("order", "SORT"),
+];
 /// The value of a tag declared as a key alone, as the tags facet's example.
 const KEY_ONLY: &str = "true";
+
+/// The declared events of the plan revisions of `snapshot`'s runs (or of
+/// `run` alone), unordered: each with its event time and a stable key.
+pub(super) fn events(
+    snapshot: &Snapshot,
+    facts: &CatalogWorkspaceFacts,
+    ns: &Namespace,
+    run: Option<&str>,
+) -> Result<Vec<Pending>, flow_model::Error> {
+    let plans = plan_facts::plans(snapshot)?;
+    // (DAG, revision) to its DAG source and first run's creation time.
+    let mut pairs: BTreeMap<(&str, &str), (&'static str, i64)> = BTreeMap::new();
+    for r in snapshot
+        .runs
+        .iter()
+        .filter(|r| run.is_none_or(|run| r.run == run))
+    {
+        let (name, source) = dag(facts, r);
+        let at = pairs
+            .entry((name, r.revision.as_str()))
+            .or_insert((source, r.created_at_ms));
+        at.1 = at.1.min(r.created_at_ms);
+    }
+    let jobs = ns.jobs();
+    let mut out = Vec::new();
+    // (asset, revision) to its first time and the jobs bound to it.
+    let mut assets: BTreeMap<(&str, &str), (i64, Vec<Value>)> = BTreeMap::new();
+    for (&(name, revision), &(source, at)) in &pairs {
+        let plan = plans.get(revision).ok_or(UNAVAILABLE)?;
+        let structure = &plan.structure;
+        let when = time(at)?;
+        let mut dag_inputs: Vec<Value> = Vec::new();
+        let mut dag_outputs: Vec<Value> = Vec::new();
+        let mut edges = Vec::new();
+        for (n, spec) in plan.tasks.iter().enumerate() {
+            let task = spec.task.as_str();
+            let job = format!("{name}.{task}");
+            for edge in &spec.after {
+                let mut e = Map::new();
+                e.insert("from".into(), json!(edge.predecessor));
+                e.insert("to".into(), json!(task));
+                e.insert(
+                    "kind".into(),
+                    json!(if edge.kind == EdgeKind::Data {
+                        "data"
+                    } else {
+                        "control"
+                    }),
+                );
+                if let Some(parameter) = &edge.parameter {
+                    e.insert("parameter".into(), json!(parameter));
+                }
+                if let Some(slot) = &edge.slot {
+                    e.insert("slot".into(), json!(slot));
+                }
+                e.insert("optional".into(), json!(edge.optional));
+                edges.push(Value::Object(e));
+            }
+            // DATA inputs once each, as the run events name them.
+            let mut inputs: Vec<Value> = Vec::new();
+            for edge in spec.after.iter().filter(|e| e.kind == EdgeKind::Data) {
+                let slot = edge.slot.as_deref().unwrap_or_default();
+                let value = format!("{name}/{}/{slot}", edge.predecessor);
+                if !inputs.iter().any(|d| d["name"] == value.as_str()) {
+                    inputs.push(json!({"namespace":ns.values(),"name":value}));
+                }
+            }
+            let mut outputs: Vec<(Value, Vec<Value>)> = spec
+                .outputs
+                .iter()
+                .map(|slot| {
+                    let value = format!("{name}/{task}/{}", slot.slot);
+                    (json!({"namespace":ns.values(),"name":value}), Vec::new())
+                })
+                .collect();
+            let mut read_only = Vec::new();
+            for binding in structure.of(task) {
+                let asset = json!({"namespace":ns.assets(),"name":binding.asset});
+                let writes = binding.uses.contains_key("write");
+                let influences = influences(ns, structure, binding);
+                if !writes || INDIRECT.iter().any(|(c, _)| binding.uses.contains_key(*c)) {
+                    push_once(&mut inputs, &asset);
+                    push_once(&mut dag_inputs, &asset);
+                }
+                if writes {
+                    push_once(&mut dag_outputs, &asset);
+                    outputs.push((asset, influences));
+                } else {
+                    read_only.extend(influences);
+                }
+                let mut bound = json!({"job":job,"parameter":binding.parameter,
+                    "usesOrigin":binding.uses_origin.as_str()});
+                if !binding.uses.is_empty() {
+                    bound["uses"] = json!(binding.uses);
+                }
+                assets
+                    .entry((binding.asset.as_str(), revision))
+                    .or_insert((at, Vec::new()))
+                    .1
+                    .push(bound);
+            }
+            if let [(_, influences)] = outputs.as_mut_slice() {
+                for entry in read_only {
+                    merge(influences, entry);
+                }
+            }
+            let outputs: Vec<Value> = outputs
+                .into_iter()
+                .map(|(mut dataset, influences)| {
+                    if !influences.is_empty() {
+                        dataset["facets"] = json!({"columnLineage":standard(COLUMN_LINEAGE,
+                            json!({"fields":{},"dataset":influences}))});
+                    }
+                    dataset
+                })
+                .collect();
+            let mut facets = json!({"jobType":job_type("TASK"),
+                "rflow_task":task_facet((name, source), revision, task,
+                    facts.task(revision, task))});
+            if let Some(text) = facts
+                .task(revision, task)
+                .and_then(|t| t.description.as_ref())
+            {
+                facets["documentation"] = documentation(text);
+            }
+            let mut event = json!({"eventTime":when,"producer":PRODUCER,"schemaURL":JOB_EVENT,
+                "job":{"namespace":jobs,"name":job,"facets":facets}});
+            if !inputs.is_empty() {
+                event["inputs"] = json!(inputs);
+            }
+            if !outputs.is_empty() {
+                event["outputs"] = json!(outputs);
+            }
+            out.push((
+                at,
+                format!("{name}\0{revision}\0{:06}", n + 1),
+                event,
+                Skip::Static("JobEvent", job),
+            ));
+        }
+        let mut facets = json!({"jobType":job_type("DAG"),
+            "rflow_structure":standard(RFLOW_STRUCTURE, json!({"level":"declared","dag":name,
+                "dagSource":source,"planRevision":revision,
+                "tasks":plan.tasks.iter().map(|t| t.task.as_str()).collect::<Vec<_>>(),
+                "edges":edges}))});
+        if let Some(text) = plan_facts::module_description(plan) {
+            facets["documentation"] = documentation(&text);
+        }
+        let mut event = json!({"eventTime":when,"producer":PRODUCER,"schemaURL":JOB_EVENT,
+            "job":{"namespace":jobs,"name":name,"facets":facets}});
+        if !dag_inputs.is_empty() {
+            event["inputs"] = json!(dag_inputs);
+        }
+        if !dag_outputs.is_empty() {
+            event["outputs"] = json!(dag_outputs);
+        }
+        out.push((
+            at,
+            format!("{name}\0{revision}\0{:06}", 0),
+            event,
+            Skip::Static("JobEvent", name.to_owned()),
+        ));
+    }
+    for ((key, revision), (at, bound)) in assets {
+        let plan = plans.get(revision).ok_or(UNAVAILABLE)?;
+        let asset = plan.structure.assets.get(key);
+        let mut declared = Map::new();
+        declared.insert(
+            "roles".into(),
+            asset.map(|a| json!(a.roles)).unwrap_or_else(|| json!({})),
+        );
+        declared.insert("bindings".into(), Value::Array(bound));
+        let facets = asset.map(descriptive_facets).unwrap_or_default();
+        out.push((
+            at,
+            format!("\u{10ffff}{key}\0{revision}"),
+            asset_event(&ns.assets(), key, revision, at, facets, declared)?,
+            Skip::Static("DatasetEvent", key.to_owned()),
+        ));
+    }
+    Ok(out)
+}
 
 /// The standard facets of what an asset declares about itself: empty when
 /// it declares no description, owner or tag.
@@ -36,7 +262,7 @@ pub(crate) fn descriptive_facets(asset: &AssetStructure) -> Map<String, Value> {
         facets.insert(
             "documentation".into(),
             standard(
-                DOCUMENTATION,
+                DATASET_DOCUMENTATION,
                 json!({"description":description,"contentType":"text/plain"}),
             ),
         );
@@ -69,67 +295,85 @@ pub(crate) fn descriptive_facets(asset: &AssetStructure) -> Map<String, Value> {
     facets
 }
 
-/// The `DatasetEvent` of the asset `key` as plan `revision` declares it, at
-/// `at`: `facets` plus the `rflow_asset` facet.
+/// The one `DatasetEvent` of the asset `key` as plan `revision` declares
+/// it, at `at`: `facets` plus the `rflow_asset` facet (`level`, `asset`,
+/// `planRevision` and the `declared` fields, such as its roles and
+/// bindings). Every further per-asset facet is added here, never emitted
+/// as a second event.
 pub(crate) fn asset_event(
     namespace: &str,
     key: &str,
     revision: &str,
     at: i64,
     mut facets: Map<String, Value>,
+    declared: Map<String, Value>,
 ) -> Result<Value, flow_model::Error> {
+    let mut body = Map::new();
+    body.insert("level".into(), json!("declared"));
+    body.insert("asset".into(), json!(key));
+    body.insert("planRevision".into(), json!(revision));
+    body.extend(declared);
     facets.insert(
         "rflow_asset".into(),
-        standard(
-            RFLOW_ASSET,
-            json!({"level":"declared","asset":key,"planRevision":revision}),
-        ),
+        standard(RFLOW_ASSET, Value::Object(body)),
     );
     Ok(
-        json!({"eventTime":time(at)?,"producer":PRODUCER,"schemaURL":SCHEMA,
+        json!({"eventTime":time(at)?,"producer":PRODUCER,"schemaURL":DATASET_EVENT,
         "dataset":{"namespace":namespace,"name":key,"facets":facets}}),
     )
 }
 
-/// The dataset events of the described assets of every plan revision that
-/// a run of `runs` ran, as pending events in `namespace`.
-pub(super) fn events<'a>(
-    snapshot: &Snapshot,
-    namespace: &str,
-    runs: impl Iterator<Item = &'a flow_store_api::RunRow>,
-) -> Result<Vec<Pending>, flow_model::Error> {
-    #[derive(serde::Deserialize)]
-    struct Document {
-        #[serde(default)]
-        structure: flow_engine::structure::Structure,
+/// The standard `documentation` job facet of a docstring.
+fn documentation(text: &str) -> Value {
+    standard(
+        DOCUMENTATION,
+        json!({"description":text,"contentType":"text/plain"}),
+    )
+}
+
+fn push_once(datasets: &mut Vec<Value>, dataset: &Value) {
+    if !datasets.contains(dataset) {
+        datasets.push(dataset.clone());
     }
-    let mut first = BTreeMap::<&str, i64>::new();
-    for run in runs {
-        let at = first
-            .entry(run.revision.as_str())
-            .or_insert(run.created_at_ms);
-        *at = (*at).min(run.created_at_ms);
-    }
-    let mut out = Vec::new();
-    for (revision, at) in first {
-        let Some(document) = snapshot.plans.get(revision) else {
-            continue;
-        };
-        let structure = serde_json::from_slice::<Document>(document)
-            .map_err(|_| super::UNAVAILABLE)?
-            .structure;
-        for (key, asset) in &structure.assets {
-            let facets = descriptive_facets(asset);
-            if facets.is_empty() {
-                continue;
+}
+
+/// The declared `INDIRECT` influences of one binding: one entry per column
+/// of each role its `match`, `filter`, `order` and `group` uses name.
+fn influences(ns: &Namespace, structure: &Structure, binding: &AssetBinding) -> Vec<Value> {
+    let roles = structure.assets.get(&binding.asset).map(|a| &a.roles);
+    let mut entries = Vec::new();
+    for (clause, subtype) in INDIRECT {
+        for role in binding.uses.get(clause).into_iter().flatten() {
+            for column in roles.and_then(|r| r.get(role)).into_iter().flatten() {
+                merge(
+                    &mut entries,
+                    json!({"namespace":ns.assets(),"name":binding.asset,"field":column,
+                        "transformations":[{"type":"INDIRECT","subtype":subtype,
+                            "description":format!("declared: Uses({clause}={role})"),
+                            "masking":false}]}),
+                );
             }
-            out.push((
-                at,
-                format!("\0dataset\0{key}\0{revision}"),
-                asset_event(namespace, key, revision, at, facets)?,
-                [Value::Null, Value::Null, Value::Null],
-            ));
         }
     }
-    Ok(out)
+    entries
+}
+
+/// Add one influence entry, joining an existing entry of the same field.
+fn merge(entries: &mut Vec<Value>, entry: Value) {
+    let same = |e: &&mut Value| {
+        (&e["namespace"], &e["name"], &e["field"])
+            == (&entry["namespace"], &entry["name"], &entry["field"])
+    };
+    match entries.iter_mut().find(same) {
+        Some(existing) => {
+            for t in entry["transformations"].as_array().into_iter().flatten() {
+                if let Some(list) = existing["transformations"].as_array_mut()
+                    && !list.contains(t)
+                {
+                    list.push(t.clone());
+                }
+            }
+        }
+        None => entries.push(entry),
+    }
 }

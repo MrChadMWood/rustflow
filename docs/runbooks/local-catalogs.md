@@ -104,10 +104,11 @@ recorded; nothing is inferred.
 In the export they are the asset's `description`, `owners` and `tags`, and
 its `declared` object, which names the deployment and plan revision and
 keeps each owner's type and each tag's value. `flow catalog
-openlineage-engine` sends the same fields as one OpenLineage `DatasetEvent`
-per described asset and plan revision, with the standard `documentation`,
-`ownership` and `tags` dataset facets and an `rflow_asset` facet whose
-`level` is `declared`; the dataset is named by the asset key in the same
+openlineage-engine` sends the same fields on the one OpenLineage
+`DatasetEvent` of each bound asset and plan revision (in its `declared`
+section), as the standard `documentation`, `ownership` and `tags` dataset
+facets beside an `rflow_asset` facet whose `level` is `declared`; a field
+the asset does not declare is absent; the dataset is named by the asset key in the same
 `rflow://ID` namespace as the deployment's jobs. A key-only tag is sent with
 the value `true`.
 
