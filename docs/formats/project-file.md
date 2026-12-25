@@ -193,7 +193,7 @@ resolved against the project root, and a URL is refused. `flow project
 apply` stores each destination's `kind` and `location`, and a catalog
 destination's absolute `directory`, which the `catalog.export` maintenance
 job publishes to (see
-[project configuration](../architecture/project-configuration.md#pc-08-catalog-generations)).
+[Run workers on a shared deployment](../runbooks/shared-deployments.md)).
 
 ### Worker profiles
 

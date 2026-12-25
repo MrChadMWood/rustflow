@@ -270,8 +270,7 @@ claimed.
 **`catalog.export`** publishes the deployment's catalog to the project's
 catalog destinations (`destinations.NAME.kind: catalog`, a local directory)
 with the applied `generate.catalog.window` and
-`retention.catalog.keep-generations`, as `flow catalog export-engine` would;
-see [Browse catalogs](local-catalogs.md#publish-from-the-deployments-workers).
+`retention.catalog.keep-generations`, as `flow catalog export-engine` would.
 Without a catalog destination it is never due. A worker probes read-only
 before it claims, so an unchanged store is no work and writes nothing; an
 idle resident worker probes at most once a minute, and a worker about to exit
