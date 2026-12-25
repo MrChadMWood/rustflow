@@ -7,8 +7,16 @@ import test_asset_authoring as authoring
 import test_predecessor_execution as ordinary
 import test_time_axes as axes
 from store_fixtures import database
+from wall_clock_profile import wall_clock_incidental
 
 
+# Each journey's `run` executes six Python tasks under one store owner, whose
+# candidate `invocation_deadline_ms` (10 s, anchored at Store::open) covers
+# the whole invocation. The oracles are refusal, restatement, replay and
+# retained history, not elapsed time, so each workspace binds the candidate
+# with only its wall-clock lifetimes raised (wall_clock_profile.py). Work
+# limits are unchanged, so the 100k case still refuses on `parser_work`.
+@wall_clock_incidental
 class PredecessorGroupsExecution(unittest.TestCase):
     # Complete positive journey; original 100k refusal is tested separately.
     profile = (

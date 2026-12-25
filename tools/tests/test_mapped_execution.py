@@ -14,6 +14,7 @@ import test_asset_registry as registry
 import test_time_axes as axes
 from store_fixtures import database
 from reader_fixtures import bind_reader, reader_workspace
+from wall_clock_profile import is_wall_clock_incidental, write_wall_clock_profile
 
 
 ROOT = authoring.fixture.ROOT
@@ -45,6 +46,12 @@ class MappedExecution(unittest.TestCase):
         self.profile = getattr(
             self, "profile", ROOT / "profiles/candidates/prepared-python-linux.json"
         )
+        if is_wall_clock_incidental(self):
+            # As in source_journey.setup_workspace: a marked class binds the
+            # selected candidate with only its wall-clock lifetimes raised.
+            self.profile = write_wall_clock_profile(
+                self.profile, self.root / "wall-clock-profile.json"
+            )
         self.next_intent = 100
         self.validator = Draft202012Validator(
             json.loads((ROOT / "schemas/records.schema.json").read_bytes())
