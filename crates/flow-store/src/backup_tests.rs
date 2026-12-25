@@ -38,6 +38,23 @@ fn fixture() -> (Scratch, OperationalProfile) {
     (base, p)
 }
 
+/// A fresh fixture bound to the private finite profile of `test_profiles`: only
+/// the reader and owner wall-clock lifetimes are raised. For composed
+/// registration proofs that keep one reader open across many unoptimized
+/// phases and assert rows, bytes and refusals, never elapsed time, so a loaded
+/// host cannot expire them before the oracle under test is reached.
+fn long_fixture() -> (Scratch, OperationalProfile) {
+    let p = crate::test_profiles::fixture_profile(include_bytes!(
+        "../../../profiles/candidates/builder-linux-dx008.json"
+    ));
+    let tmp = std::env::temp_dir().canonicalize().unwrap();
+    let path = tmp.join(format!("rustflow-backup-{}", event_id("command").unwrap()));
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let base = Scratch(path);
+    initialize(&base.join("source"), &event_id("command").unwrap(), &p).unwrap();
+    (base, p)
+}
+
 #[test]
 fn opaque_authentication_uses_one_exact_processed_byte_allowance_and_shared_native_work() {
     let (base, p) = fixture();
