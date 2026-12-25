@@ -202,11 +202,17 @@ def receipt_journey(flow, work):
     invocations = {i["task"]: i for i in first.related(run, "invocations")}
     assert sorted(invocations) == sorted(receipts)
     upstream, downstream = set(), set()
+    # An engine outcome is published as the deployment's keyed outcome ID,
+    # never as the receipt's raw digest; equal outcomes share one ID.
+    outcome_ids = {}
     for task, receipt in receipts.items():
         node = invocations[task]
         assert node["status"] == "succeeded" and node["revision"] == revision
-        assert (node["accepted_attempt"]["id"], node["commit"], node["outcome_digest"]) == (
-            receipt["attempt"], receipt["commit"], receipt["outcome"])
+        assert (node["accepted_attempt"]["id"], node["commit"]) == (receipt["attempt"], receipt["commit"])
+        keyed = node["outcome_digest"]
+        assert len(keyed) == 32 and all(c in "0123456789abcdef" for c in keyed), keyed
+        assert keyed != receipt["outcome"]
+        assert outcome_ids.setdefault(receipt["outcome"], keyed) == keyed
         for edge in first.related(node, "inputs"):
             assert edge["to"]["task"] == task and edge["to_commit"] == receipt["commit"]
             assert edge["from_commit"] == receipts[edge["from"]["task"]]["commit"]

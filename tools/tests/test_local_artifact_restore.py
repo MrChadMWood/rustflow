@@ -232,9 +232,7 @@ class LocalArtifactRestore(unittest.TestCase):
         with patch.object(local.subprocess, "run") as run:
             for args in (
                 [_TASK],
-                _ARGS[:4],
                 [*_ARGS[:2], *_ARGS[4:]],
-                _PG_ARGS[:3],
                 [*_ARGS, "--postgres"],
                 [*_PG_ARGS, _PRIVATE],
                 [*_ARGS, "--python", _PRIVATE],

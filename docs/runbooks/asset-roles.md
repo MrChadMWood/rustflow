@@ -177,8 +177,7 @@ enters the plan.
 
 The plan records the fields as written. A field you leave out is absent from
 the plan, the catalog and lineage; it is never filled with an empty value or
-guessed. The catalog shows them on the asset page, marked **declared** (see
-[Browse catalogs](local-catalogs.md#see-what-an-asset-declares-about-itself)),
+guessed. The catalog shows them on the asset page, marked **declared**,
 and `flow catalog openlineage-engine` exports them as OpenLineage
 `documentation`, `ownership` and `tags` dataset facets.
 
