@@ -31,7 +31,7 @@ use super::engine;
 use super::wire::Plan;
 use super::{Error, Result, write_response};
 use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
-use flow_engine::{Engine, MaintenanceSettings};
+use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
 use flow_runtime::exec::{ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit};
 use flow_store_api::{MaintenanceJobRow, MaintenanceState, Store, StoreError, WorkerRow};
@@ -402,6 +402,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "domains"
                 | "maintenance"
                 | "project"
+                | "retention"
         )
     )
 }
@@ -430,6 +431,12 @@ struct Options {
     /// maintenance ordering hook (`flow_runtime::exec::Maintenance::hold`).
     reap_idle_ms: Option<i64>,
     maintenance_hold: Option<PathBuf>,
+    /// Test options: the first claim the hold stops, and the interval of
+    /// `retention.runs` passes.
+    maintenance_hold_from: Option<u32>,
+    retention_interval_ms: Option<i64>,
+    /// `retention pin --reason`.
+    reason: Option<String>,
     /// `flow worker --role R`, `--max-wall`, `--max-items`: narrow the
     /// worker's profile (stored in its capability).
     roles: Vec<String>,
@@ -592,6 +599,28 @@ fn parse(
                         .ok_or(Error::Usage)?,
                 );
             }
+            "--maintenance-hold-step" => {
+                options.maintenance_hold_from = Some(
+                    u32::try_from(number(value)?)
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--retention-interval-ms" => {
+                options.retention_interval_ms = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| *ms >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--reason" => {
+                if value.len() > MAX_EXPLANATION_BYTES || value.chars().any(char::is_control) {
+                    return Err(Error::Usage);
+                }
+                options.reason = Some(value);
+            }
             "--maintenance-hold-file" => {
                 let path = PathBuf::from(value);
                 if !path.is_absolute() {
@@ -742,6 +771,8 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--no-maintenance",
                 "--reap-idle-ms",
                 "--maintenance-hold-file",
+                "--maintenance-hold-step",
+                "--retention-interval-ms",
                 "--role",
                 "--max-wall",
                 "--max-items",
@@ -771,6 +802,69 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                             .map(|job| maintenance_job_json(job, status.now_ms))
                             .collect::<Vec<_>>(),
                     }))?;
+                    Ok(0)
+                }
+                _ => Err(Error::Usage),
+            }
+        }
+        Some("retention") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("explain") => {
+                    let mut options =
+                        parse(args, &with_flags(&["--json", "--after", "--limit"]), true)?;
+                    let run = options.positional.take();
+                    let (after, limit) = (options.after.take(), options.limit.take());
+                    let profile = options.profile()?;
+                    let report = with_profile!(profile, |engine| engine
+                        .explain_retention(
+                            run.as_deref(),
+                            after.as_deref(),
+                            limit.unwrap_or(MAX_DISCOVERY_PAGE)
+                        )
+                        .map_err(project_error))?;
+                    let Some(report) = report else {
+                        return Err(refused(
+                            "RUN_NOT_FOUND",
+                            format!(
+                                "no run {} in this deployment",
+                                run.as_deref().unwrap_or_default()
+                            ),
+                        ));
+                    };
+                    let mut json = report.json();
+                    json["deployment"] = profile.describe();
+                    write_response(&json)?;
+                    Ok(0)
+                }
+                Some(verb @ ("pin" | "unpin")) => {
+                    let allowed = if verb == "pin" {
+                        with_flags(&["--json", "--reason"])
+                    } else {
+                        with_flags(&["--json"])
+                    };
+                    let mut options = parse(args, &allowed, true)?;
+                    let run = options.positional.take().ok_or(Error::Usage)?;
+                    let reason = options.reason.take();
+                    let profile = options.profile()?;
+                    let response = if verb == "pin" {
+                        let pin = with_profile!(profile, |engine| engine
+                            .pin_run(&run, reason.as_deref())
+                            .map_err(project_error))?;
+                        json!({
+                            "version": 1,
+                            "run": run,
+                            "pinned": true,
+                            "reason": pin.reason,
+                            "pinned_at_ms": pin.pinned_at_ms,
+                        })
+                    } else {
+                        let existed = with_profile!(profile, |engine| engine
+                            .unpin_run(&run)
+                            .map_err(project_error))?;
+                        json!({"version": 1, "run": run, "pinned": false, "was_pinned": existed})
+                    };
+                    write_response(&response)?;
                     Ok(0)
                 }
                 _ => Err(Error::Usage),
@@ -876,6 +970,8 @@ pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, now_ms: i64) -> Valu
     json!({
         "kind": job.kind.as_str(),
         "scope": job.scope,
+        // A kind this build has no step for is listed and never claimed.
+        "implemented": job.kind.implemented(),
         "state": job.state.as_str(),
         "epoch": job.epoch,
         "lease": leased.then(|| json!({
@@ -1010,9 +1106,17 @@ fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
                 engine::Choice::Start(key) => lowered.request.run = Some(key),
             }
         }
-        let submitted = engine
-            .submit(&lowered.plan, &lowered.request)
-            .map_err(engine_error)?;
+        let submitted =
+            engine
+                .submit(&lowered.plan, &lowered.request)
+                .map_err(|error| match error {
+                    flow_engine::Error::Invalid(found)
+                        if found.first().is_some_and(|d| d.code == "RUN_EXPIRED") =>
+                    {
+                        refused("RUN_EXPIRED", &found[0].message)
+                    }
+                    other => engine_error(other),
+                })?;
         let action = match (continued, submitted.replayed) {
             (true, _) => "continued",
             (false, true) => "replayed",
@@ -1486,7 +1590,10 @@ fn worker(mut options: Options) -> Result<u8> {
     let settings = MaintenanceSettings {
         worker_idle_ms: options.reap_idle_ms.unwrap_or(applied.worker_idle_ms),
         strict: options.maintenance_strict || applied.strict,
-        ..MaintenanceSettings::default()
+        batch: applied.batch,
+        retention_interval_ms: options
+            .retention_interval_ms
+            .unwrap_or(applied.retention_interval_ms),
     };
     // `--once` does what is available now: a short idle exit by default.
     let idle_exit = options.idle_exit.or(options.once.then_some(ONCE_IDLE_EXIT));
@@ -1525,6 +1632,7 @@ fn worker(mut options: Options) -> Result<u8> {
         maintenance: (!options.no_maintenance).then(|| Maintenance {
             settings,
             hold: options.maintenance_hold.take(),
+            hold_from: options.maintenance_hold_from.unwrap_or(1),
             ..Maintenance::default()
         }),
         ..ExecOptions::default()

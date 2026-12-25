@@ -203,7 +203,74 @@ vocabulary! {
     /// A duty of engine maintenance: native housekeeping claimed like a
     /// task but never a task (`flow-engine/src/maintenance.rs`).
     MaintenanceKind {
+        // In stored-name order, so the enum's order is the rows' order.
+        ArtifactsSweep => "artifacts.sweep",
+        CatalogExport => "catalog.export",
+        ContractsGenerate => "contracts.generate",
+        HistoryCompact => "history.compact",
+        HistoryExport => "history.export",
+        LineageEmit => "lineage.emit",
+        RetentionRuns => "retention.runs",
+        RetentionValues => "retention.values",
         WorkersReap => "workers.reap",
+    }
+}
+
+impl MaintenanceKind {
+    /// The engine has a step for this kind. A kind without one is seeded
+    /// like every other but is never due and never claimed.
+    pub const fn implemented(self) -> bool {
+        matches!(self, Self::RetentionRuns | Self::WorkersReap)
+    }
+}
+
+vocabulary! {
+    /// A removed run's tombstone. `Expiring`: removal is decided and its
+    /// rows may be deleted (the schema's delete guards admit exactly
+    /// those); readers answer from the tombstone. `Removed`: every row of
+    /// the run is gone.
+    TombstoneState {
+        Expiring => "expiring",
+        Removed => "removed",
+    }
+}
+
+vocabulary! {
+    /// How a terminal run ended: `failed` when any task failed or failed
+    /// upstream, else `cancelled` when any was cancelled, else `succeeded`.
+    RunOutcome {
+        Cancelled => "cancelled",
+        Failed => "failed",
+        Succeeded => "succeeded",
+    }
+}
+
+vocabulary! {
+    /// What a retention pin holds. Only runs so far.
+    PinKind {
+        Run => "run",
+    }
+}
+
+vocabulary! {
+    /// The tables that hold a run's rows, in the order a removal deletes
+    /// them: rows found through a commit id (`output`, `input_unavailable`)
+    /// before the attempts that name the commit, the run row last.
+    RunTable {
+        Output => "output",
+        InputUnavailable => "input_unavailable",
+        Acceptance => "acceptance",
+        Checkpoint => "checkpoint",
+        Binding => "binding",
+        RunLink => "run_link",
+        EventOutbox => "event_outbox",
+        Edge => "edge",
+        Reservation => "reservation",
+        Hold => "hold",
+        Propagation => "propagation",
+        Attempt => "attempt",
+        Invocation => "invocation",
+        Run => "run",
     }
 }
 
@@ -780,6 +847,57 @@ impl MaintenanceJobRow {
             changed_at_ms: now_ms,
         }
     }
+}
+
+/// The small indexed summary a removed run leaves (`run_tombstone`). Its
+/// run identifier is never reused: a submission of it answers
+/// `RUN_EXPIRED`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTombstoneRow {
+    pub run: String,
+    pub flow: Option<String>,
+    pub revision: String,
+    pub outcome: RunOutcome,
+    pub tasks: i64,
+    pub created_at_ms: i64,
+    pub finished_at_ms: i64,
+    /// The keep rule under which the run became removable.
+    pub rule: String,
+    /// `changed_generation` of the `retention_policy` resource applied.
+    pub policy_generation: i64,
+    pub decided_at_ms: i64,
+    pub state: TombstoneState,
+    pub removed_at_ms: Option<i64>,
+    /// The history batch holding the run's events (history export).
+    pub archive_batch: Option<String>,
+}
+
+/// An operator's retention pin: the item is kept whatever the rules say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionPinRow {
+    pub kind: PinKind,
+    pub name: String,
+    pub reason: Option<String>,
+    pub pinned_at_ms: i64,
+}
+
+/// What retention needs to know about one run without a tombstone: every
+/// fact a guard or a keep rule reads, from one load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionFacts {
+    pub run: RunRow,
+    /// Invocation count per state, ascending by state, positive only.
+    pub states: Vec<(InvocationState, i64)>,
+    /// The time of the run's last event, else its creation time.
+    pub finished_at_ms: i64,
+    pub open_holds: i64,
+    /// Reservations in `reserved` or `held`.
+    pub active_reservations: i64,
+    pub pin: Option<RetentionPinRow>,
+    /// Runs without a tombstone that link to this run as their parent or
+    /// bind one of its accepted outcomes.
+    pub linked_runs: i64,
+    pub unexported_events: i64,
 }
 
 /// One applied project plan: append-only; the greatest generation is the

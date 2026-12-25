@@ -19,6 +19,7 @@ mod linked;
 mod maintenance;
 mod project;
 mod protected;
+mod retention;
 
 use crate::*;
 use flow_model::identity::blob_digest;
@@ -120,6 +121,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(checkpoints::cases::<B>());
     cases.extend(maintenance::cases::<B>());
     cases.extend(project::cases::<B>());
+    cases.extend(retention::cases::<B>());
     cases
 }
 

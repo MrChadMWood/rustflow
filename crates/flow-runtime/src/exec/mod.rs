@@ -88,6 +88,9 @@ pub struct Maintenance {
     /// Test ordering hook: after each claim, write the claim as JSON to
     /// `<hold>.claimed` and complete only once `hold` exists, without renewing.
     pub hold: Option<PathBuf>,
+    /// With `hold`: the first claim of this worker that the hook stops; the
+    /// claims before it complete at once. `1` (and `0`) stop every claim.
+    pub hold_from: u32,
 }
 
 impl Default for Maintenance {
@@ -96,6 +99,7 @@ impl Default for Maintenance {
             kinds: MaintenanceKind::ALL.to_vec(),
             settings: MaintenanceSettings::default(),
             hold: None,
+            hold_from: 1,
         }
     }
 }

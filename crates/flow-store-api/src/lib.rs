@@ -7,6 +7,7 @@
 
 pub mod memory;
 pub mod read;
+pub mod retention;
 pub mod rows;
 pub mod schema;
 pub mod testkit;

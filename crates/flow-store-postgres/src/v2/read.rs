@@ -12,9 +12,20 @@ use flow_store_api::{Intent, StoreError, StoreResult};
 use postgres::types::ToSql;
 use postgres::{IsolationLevel, Transaction};
 
-struct PostgresSession<'t, 'c> {
-    tx: &'t mut Transaction<'c>,
-    schema: &'t str,
+pub(super) struct PostgresSession<'t, 'c> {
+    pub(super) tx: &'t mut Transaction<'c>,
+    pub(super) schema: &'t str,
+    /// The store's count of exchanges, when the session runs inside a
+    /// [`super::PostgresTx`].
+    pub(super) exchanges: Option<&'t mut u64>,
+}
+
+impl PostgresSession<'_, '_> {
+    fn exchange(&mut self) {
+        if let Some(count) = self.exchanges.as_deref_mut() {
+            *count += 1;
+        }
+    }
 }
 
 /// Owned parameter values, borrowed as `ToSql` for one statement.
@@ -22,7 +33,27 @@ enum Bound {
     Text(String),
     Int(i64),
     Bool(bool),
-    Null(Option<String>),
+    Null(Null),
+}
+
+/// SQL NULL of whatever type the statement gives its parameter.
+#[derive(Debug)]
+struct Null;
+
+impl ToSql for Null {
+    fn to_sql(
+        &self,
+        _: &postgres::types::Type,
+        _: &mut postgres::types::private::BytesMut,
+    ) -> Result<postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(postgres::types::IsNull::Yes)
+    }
+
+    fn accepts(_: &postgres::types::Type) -> bool {
+        true
+    }
+
+    postgres::types::to_sql_checked!();
 }
 
 impl Bound {
@@ -31,7 +62,7 @@ impl Bound {
             Param::Text(text) => Self::Text(text.to_owned()),
             Param::Int(value) => Self::Int(value),
             Param::Bool(value) => Self::Bool(value),
-            Param::Null => Self::Null(None),
+            Param::Null => Self::Null(Null),
         }
     }
 
@@ -70,6 +101,7 @@ impl Session for PostgresSession<'_, '_> {
         statement: &Statement,
         params: &[Param<'_>],
     ) -> StoreResult<Vec<Vec<Cell>>> {
+        self.exchange();
         let bound = bind(params);
         let refs: Vec<&(dyn ToSql + Sync)> = bound.iter().map(Bound::sql).collect();
         let rows = self.tx.query(&statement.sql, &refs).map_err(db)?;
@@ -104,6 +136,7 @@ impl Session for PostgresSession<'_, '_> {
     }
 
     fn execute(&mut self, sql: &str, params: &[Param<'_>]) -> StoreResult<u64> {
+        self.exchange();
         let bound = bind(params);
         let refs: Vec<&(dyn ToSql + Sync)> = bound.iter().map(Bound::sql).collect();
         self.tx.execute(sql, &refs).map_err(db)
@@ -143,6 +176,7 @@ impl Sessions for PostgresStore {
         body(&mut PostgresSession {
             tx: &mut tx,
             schema: &self.schema,
+            exchanges: None,
         })?;
         tx.commit().map_err(db)
     }

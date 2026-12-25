@@ -120,7 +120,7 @@ pub fn render(dialect: &Dialect, sql: &str) -> String {
 }
 
 /// Every column of `table` in description order, and their types.
-fn columns(table: &str) -> (String, Vec<Type>) {
+pub(crate) fn columns(table: &str) -> (String, Vec<Type>) {
     let table = schema::table(table).expect("described table");
     let names = table
         .columns
@@ -135,7 +135,7 @@ fn columns(table: &str) -> (String, Vec<Type>) {
 }
 
 /// `SELECT <all columns> FROM @table <tail>` for `dialect`.
-fn select(dialect: &Dialect, table: &str, tail: &str) -> Statement {
+pub(crate) fn select(dialect: &Dialect, table: &str, tail: &str) -> Statement {
     let (names, types) = columns(table);
     Statement {
         sql: render(dialect, &format!("SELECT {names} FROM @{table} {tail}")),
@@ -148,54 +148,54 @@ fn corrupt(what: &str) -> StoreError {
 }
 
 /// Typed access to one result row.
-struct Cells(std::vec::IntoIter<Cell>);
+pub(crate) struct Cells(std::vec::IntoIter<Cell>);
 
 impl Cells {
-    fn new(row: Vec<Cell>) -> Self {
+    pub(crate) fn new(row: Vec<Cell>) -> Self {
         Self(row.into_iter())
     }
-    fn next(&mut self) -> StoreResult<Cell> {
+    pub(crate) fn next(&mut self) -> StoreResult<Cell> {
         self.0.next().ok_or_else(|| corrupt("short result row"))
     }
-    fn text(&mut self) -> StoreResult<String> {
+    pub(crate) fn text(&mut self) -> StoreResult<String> {
         match self.next()? {
             Cell::Text(text) => Ok(text),
             _ => Err(corrupt("expected text")),
         }
     }
-    fn opt_text(&mut self) -> StoreResult<Option<String>> {
+    pub(crate) fn opt_text(&mut self) -> StoreResult<Option<String>> {
         match self.next()? {
             Cell::Text(text) => Ok(Some(text)),
             Cell::Null => Ok(None),
             _ => Err(corrupt("expected text")),
         }
     }
-    fn int(&mut self) -> StoreResult<i64> {
+    pub(crate) fn int(&mut self) -> StoreResult<i64> {
         match self.next()? {
             Cell::Int(value) => Ok(value),
             _ => Err(corrupt("expected integer")),
         }
     }
-    fn opt_int(&mut self) -> StoreResult<Option<i64>> {
+    pub(crate) fn opt_int(&mut self) -> StoreResult<Option<i64>> {
         match self.next()? {
             Cell::Int(value) => Ok(Some(value)),
             Cell::Null => Ok(None),
             _ => Err(corrupt("expected integer")),
         }
     }
-    fn bool(&mut self) -> StoreResult<bool> {
+    pub(crate) fn bool(&mut self) -> StoreResult<bool> {
         match self.next()? {
             Cell::Bool(value) => Ok(value),
             _ => Err(corrupt("expected boolean")),
         }
     }
-    fn bytes(&mut self) -> StoreResult<Vec<u8>> {
+    pub(crate) fn bytes(&mut self) -> StoreResult<Vec<u8>> {
         match self.next()? {
             Cell::Bytes(value) => Ok(value),
             _ => Err(corrupt("expected bytes")),
         }
     }
-    fn word<T>(&mut self, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
+    pub(crate) fn word<T>(&mut self, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
         let text = self.text()?;
         parse(&text).ok_or_else(|| StoreError::Corrupt(format!("unknown stored word {text:?}")))
     }
@@ -495,7 +495,7 @@ pub fn snapshot(
     }))
 }
 
-fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
+pub(crate) fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
     let mut c = Cells::new(row);
     Ok(RunRow {
         run: c.text()?,

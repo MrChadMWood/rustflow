@@ -25,6 +25,13 @@
 //! default; with [`MaintenanceSettings::strict`] only a worker that declared
 //! its roles claims maintenance.
 //!
+//! Every kind of the deployment's housekeeping has its job row from
+//! initialization ([`MaintenanceKind::ALL`]). A kind whose step this build
+//! does not have ([`MaintenanceKind::implemented`]) is never claimed, and
+//! `retention.runs` is claimed only while it has something to do: a run
+//! retention policy with an explicit rule, or a run still expiring
+//! ([`crate::retention`]).
+//!
 //! `workers.reap` deletes worker registrations that are drained or unseen
 //! for [`MaintenanceSettings::worker_idle_ms`] and that no attempt names
 //! and no domain owns. The schema's delete guard on `worker` refuses any
@@ -39,6 +46,9 @@ pub const DEFAULT_WORKER_IDLE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DEFAULT_MAINTENANCE_BATCH: u32 = 256;
 /// Longest interval between two completed `workers.reap` steps.
 pub const MAX_REAP_INTERVAL_MS: i64 = 60 * 60 * 1000;
+/// Default interval between two `retention.runs` passes that found nothing
+/// more to do.
+pub const DEFAULT_RETENTION_INTERVAL_MS: i64 = 15 * 60 * 1000;
 
 /// What maintenance does and how much at a time. Compiled defaults until
 /// deployment settings supply them.
@@ -46,8 +56,10 @@ pub const MAX_REAP_INTERVAL_MS: i64 = 60 * 60 * 1000;
 pub struct MaintenanceSettings {
     /// A registration unseen this long, and unreferenced, is reaped.
     pub worker_idle_ms: i64,
-    /// Rows one step examines.
+    /// Rows one step examines, or deletes (`maintenance.max-items`).
     pub batch: u32,
+    /// How long after a finished `retention.runs` pass it is due again.
+    pub retention_interval_ms: i64,
     /// `maintenance.strict`: a worker holding its roles only by default
     /// claims no maintenance job; it must declare a role that holds it.
     pub strict: bool,
@@ -58,6 +70,7 @@ impl Default for MaintenanceSettings {
         Self {
             worker_idle_ms: DEFAULT_WORKER_IDLE_MS,
             batch: DEFAULT_MAINTENANCE_BATCH,
+            retention_interval_ms: DEFAULT_RETENTION_INTERVAL_MS,
             strict: false,
         }
     }
@@ -133,11 +146,22 @@ impl MaintenanceSettings {
             MaintenanceKind::WorkersReap => {
                 (self.worker_idle_ms / 4).clamp(1, MAX_REAP_INTERVAL_MS)
             }
+            MaintenanceKind::RetentionRuns => self.retention_interval_ms,
+            // Never due: no step yet.
+            MaintenanceKind::ArtifactsSweep
+            | MaintenanceKind::CatalogExport
+            | MaintenanceKind::ContractsGenerate
+            | MaintenanceKind::HistoryCompact
+            | MaintenanceKind::HistoryExport
+            | MaintenanceKind::LineageEmit
+            | MaintenanceKind::RetentionValues => MAX_REAP_INTERVAL_MS,
         }
     }
 
     fn valid(&self) -> bool {
-        self.worker_idle_ms > 0 && (1..=MAX_DISCOVERY_PAGE).contains(&self.batch)
+        self.worker_idle_ms > 0
+            && self.retention_interval_ms > 0
+            && (1..=MAX_DISCOVERY_PAGE).contains(&self.batch)
     }
 }
 
@@ -181,9 +205,9 @@ pub struct MaintenanceStatus {
 }
 
 impl MaintenanceStatus {
-    /// Due now and not leased by anyone.
+    /// Due now, not leased by anyone, and of a kind this build performs.
     pub fn claimable(&self, job: &MaintenanceJobRow) -> bool {
-        claimable(job, self.now_ms)
+        job.kind.implemented() && claimable(job, self.now_ms)
     }
 }
 
@@ -208,14 +232,16 @@ pub(crate) fn seen(
         })
 }
 
-/// The most overdue claimable job among `kinds`.
+/// The most overdue claimable job among `kinds`. A kind this build has no
+/// step for is never picked.
 pub fn pick<'a>(
     jobs: &'a [MaintenanceJobRow],
     kinds: &[MaintenanceKind],
     now_ms: i64,
 ) -> Option<&'a MaintenanceJobRow> {
     jobs.iter()
-        .filter(|job| kinds.contains(&job.kind) && claimable(job, now_ms))
+        .filter(|job| job.kind.implemented() && kinds.contains(&job.kind))
+        .filter(|job| claimable(job, now_ms))
         .min_by(|a, b| (a.due_at_ms, a.kind, &a.scope).cmp(&(b.due_at_ms, b.kind, &b.scope)))
 }
 
@@ -315,11 +341,14 @@ impl<S: Store> Engine<S> {
                 WorkerProfile::parse(&doc)
             });
         let settings = self.maintenance;
-        let held: Vec<MaintenanceKind> = kinds
+        let mut held: Vec<MaintenanceKind> = kinds
             .iter()
             .copied()
-            .filter(|kind| refusal(&profile, &settings, *kind).is_none())
+            .filter(|kind| kind.implemented() && refusal(&profile, &settings, *kind).is_none())
             .collect();
+        if held.contains(&MaintenanceKind::RetentionRuns) && !crate::retention::due(&mut tx)? {
+            held.retain(|kind| *kind != MaintenanceKind::RetentionRuns);
+        }
         let jobs = tx.load_maintenance()?;
         let Some(job) = pick(&jobs, &held, now_ms) else {
             return Ok(None);
@@ -392,25 +421,33 @@ impl<S: Store> Engine<S> {
         let jobs = tx.load_maintenance()?;
         let job = live(&jobs, fence, now_ms)?.clone();
         let settings = self.maintenance;
-        let (items, cursor) = match job.kind {
+        let (items, cursor, more, mut mutations) = match job.kind {
             MaintenanceKind::WorkersReap => {
                 let page = tx.load_unreferenced_workers(job.cursor.as_deref(), settings.batch)?;
-                reapable(&page, &fence.worker_incarnation, &settings, now_ms)
+                let (items, cursor) = reapable(&page, &fence.worker_incarnation, &settings, now_ms);
+                let mutations = items
+                    .iter()
+                    .map(|incarnation| Mutation::DeleteWorker {
+                        incarnation: incarnation.clone(),
+                    })
+                    .collect();
+                let more = cursor.is_some();
+                (items, cursor, more, mutations)
             }
+            MaintenanceKind::RetentionRuns => {
+                let step =
+                    crate::retention::step(&mut tx, &settings, job.cursor.as_deref(), now_ms)?;
+                (step.items, step.cursor, step.more, step.mutations)
+            }
+            // `pick` never leases a kind without a step.
+            _ => return Err(Rejection::Stale.into()),
         };
-        let more = cursor.is_some();
         let due_at_ms = if more {
             now_ms
         } else {
             now_ms + settings.interval_ms(job.kind)
         };
         let count = items.len() as i64;
-        let mut mutations: Vec<Mutation> = items
-            .iter()
-            .map(|incarnation| Mutation::DeleteWorker {
-                incarnation: incarnation.clone(),
-            })
-            .collect();
         mutations.push(Mutation::UpdateMaintenanceJob {
             expect_epoch: job.epoch,
             row: MaintenanceJobRow {

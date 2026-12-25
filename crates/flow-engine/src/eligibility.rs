@@ -649,7 +649,13 @@ const FAMILIES: &[&str] = &["retention", "history", "lineage", "catalog"];
 /// The role family that holds a maintenance kind.
 pub fn role_family(kind: MaintenanceKind) -> &'static str {
     match kind {
-        MaintenanceKind::WorkersReap => "retention",
+        MaintenanceKind::RetentionRuns
+        | MaintenanceKind::RetentionValues
+        | MaintenanceKind::ArtifactsSweep
+        | MaintenanceKind::WorkersReap => "retention",
+        MaintenanceKind::HistoryExport | MaintenanceKind::HistoryCompact => "history",
+        MaintenanceKind::LineageEmit => "lineage",
+        MaintenanceKind::CatalogExport | MaintenanceKind::ContractsGenerate => "catalog",
     }
 }
 

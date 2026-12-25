@@ -1997,6 +1997,9 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
             .map_err(engine_error)?;
         let Some(found) = page.run else {
+            if let Some(report) = tombstone_report(engine, run)? {
+                return Ok(report);
+            }
             return Err(Error::Engine(format!(
                 "ENGINE_RUN_NOT_FOUND: no run {run} in this deployment"
             )));
@@ -2019,6 +2022,12 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             Some((last, _)) if full => after = Some(last.id.task.clone()),
             _ => break,
         }
+    }
+    // Read after the rows: a tombstone is never removed, and none existed
+    // while the pages were read unless it exists now. A run being removed
+    // answers from its tombstone, never from what is left of its rows.
+    if let Some(report) = tombstone_report(engine, run)? {
+        return Ok(report);
     }
     let row = row.expect("a found run");
     let mut json = run_json(&row);
@@ -2051,6 +2060,31 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
         json,
         all_succeeded: all_succeeded && row.sealed,
     })
+}
+
+/// What `inspect` answers for a run with a retention tombstone: the
+/// tombstone's summary, with no tasks.
+fn tombstone_report<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Option<Report>> {
+    let Some(tombstone) = engine.tombstone(run).map_err(engine_error)? else {
+        return Ok(None);
+    };
+    Ok(Some(Report {
+        json: json!({
+            "version": 1,
+            "route": "engine",
+            "run": tombstone.run,
+            "revision": tombstone.revision,
+            "created_at_ms": tombstone.created_at_ms,
+            "task_count": tombstone.tasks,
+            "state": match tombstone.state {
+                flow_store_api::TombstoneState::Expiring => "expiring",
+                flow_store_api::TombstoneState::Removed => "removed",
+            },
+            "outcome": tombstone.outcome.as_str(),
+            "tombstone": flow_engine::retention::tombstone_json(&tombstone),
+        }),
+        all_succeeded: false,
+    }))
 }
 
 /// The open input-unavailability records (guard 8) that consumers of `run`

@@ -10,8 +10,8 @@ use flow_store_api::{Intent, StoreError, StoreResult};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, TransactionBehavior, params_from_iter};
 
-struct SqliteSession<'c> {
-    conn: &'c Connection,
+pub(super) struct SqliteSession<'c> {
+    pub(super) conn: &'c Connection,
 }
 
 fn value(param: &Param<'_>) -> Value {

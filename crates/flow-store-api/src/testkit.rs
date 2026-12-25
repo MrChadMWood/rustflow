@@ -262,6 +262,45 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_unfinished_runs(flow)
     }
 
+    fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {
+        self.inner.load_tombstone(run)
+    }
+
+    fn load_tombstones(
+        &mut self,
+        after: Option<&str>,
+        state: Option<TombstoneState>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunTombstoneRow>> {
+        self.inner.load_tombstones(after, state, limit)
+    }
+
+    fn load_retention_facts(
+        &mut self,
+        after: Option<&str>,
+        only: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RetentionFacts>> {
+        self.inner.load_retention_facts(after, only, limit)
+    }
+
+    fn load_newest_terminal(
+        &mut self,
+        flow: Option<&str>,
+        revision: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        self.inner.load_newest_terminal(flow, revision, limit)
+    }
+
+    fn load_run_extent(&mut self, run: &str) -> StoreResult<Vec<(RunTable, i64)>> {
+        self.inner.load_run_extent(run)
+    }
+
+    fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>> {
+        self.inner.load_pin(kind, name)
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)
     }

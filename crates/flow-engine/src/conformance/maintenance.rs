@@ -3,7 +3,7 @@
 //! delete guard, on every backend.
 
 use super::*;
-use crate::maintenance::{DEFAULT_WORKER_IDLE_MS, MaintenanceSettings};
+use crate::maintenance::{DEFAULT_WORKER_IDLE_MS, MAX_REAP_INTERVAL_MS, MaintenanceSettings};
 use std::collections::BTreeSet;
 
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -44,7 +44,58 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "with_strict_maintenance_only_a_declared_role_claims_a_job",
             strict_maintenance,
         ),
+        (
+            "every_maintenance_kind_has_a_job_and_kinds_without_a_step_are_never_claimed",
+            unimplemented_never_claimed,
+        ),
     ]
+}
+
+fn unimplemented_never_claimed<B: Backend>(h: &mut Harness<B>) {
+    let mut e = engine(h);
+    let worker = e.register_worker("w", "h").unwrap();
+    let status = e.maintenance().unwrap();
+    let kinds: Vec<MaintenanceKind> = status.jobs.iter().map(|job| job.kind).collect();
+    assert_eq!(
+        kinds,
+        MaintenanceKind::ALL,
+        "one job per kind, in kind order"
+    );
+    let unimplemented: Vec<MaintenanceKind> = MaintenanceKind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| !kind.implemented())
+        .collect();
+    assert_eq!(unimplemented.len(), 7);
+    for job in &status.jobs {
+        // Due from init, but never claimable without a step.
+        assert!(job.due_at_ms <= status.now_ms);
+        assert_eq!(
+            status.claimable(job),
+            job.kind.implemented(),
+            "{:?}",
+            job.kind
+        );
+    }
+    // Asked for only those kinds, or for every kind, across due times.
+    assert_eq!(
+        e.claim_maintenance(&worker, &unimplemented, LEASE).unwrap(),
+        None
+    );
+    for _ in 0..3 {
+        while let Some(claim) = e
+            .claim_maintenance(&worker, MaintenanceKind::ALL, LEASE)
+            .unwrap()
+        {
+            assert!(claim.fence.kind.implemented(), "{:?}", claim.fence.kind);
+            e.complete_maintenance(&claim.fence).unwrap();
+        }
+        h.controls.advance(MAX_REAP_INTERVAL_MS + SLACK);
+    }
+    let after = e.maintenance().unwrap();
+    for job in after.jobs.iter().filter(|job| !job.kind.implemented()) {
+        assert_eq!((job.epoch, job.state), (0, MaintenanceState::Idle));
+    }
 }
 
 const REAP: &[MaintenanceKind] = &[MaintenanceKind::WorkersReap];
@@ -67,7 +118,11 @@ fn engine<B: Backend>(h: &mut Harness<B>) -> E<B> {
 fn job<S: Store>(e: &mut Engine<S>) -> MaintenanceJobRow {
     let status = e.maintenance().unwrap();
     assert_eq!(status.jobs.len(), MaintenanceKind::ALL.len());
-    status.jobs[0].clone()
+    status
+        .jobs
+        .into_iter()
+        .find(|job| job.kind == MaintenanceKind::WorkersReap)
+        .expect("a workers.reap job")
 }
 
 fn stale<T: std::fmt::Debug>(result: Result<T>) {
@@ -419,8 +474,11 @@ fn inspected<S: Store>(e: &mut Engine<S>, worker: &str) -> Option<&'static str> 
         .inspect_worker(worker, None, None, 1)
         .unwrap()
         .expect("registered");
-    let (kind, refusal) = &found.maintenance[0];
-    assert_eq!(*kind, MaintenanceKind::WorkersReap);
+    let (_, refusal) = found
+        .maintenance
+        .iter()
+        .find(|(kind, _)| *kind == MaintenanceKind::WorkersReap)
+        .expect("every kind is inspected");
     refusal.as_ref().map(crate::MaintenanceRefusal::code)
 }
 

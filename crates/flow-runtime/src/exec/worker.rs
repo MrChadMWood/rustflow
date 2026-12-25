@@ -774,7 +774,10 @@ impl<S: Store> Worker<'_, S> {
             Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => return Ok(false),
             Err(error) => return Err(error.into()),
         };
-        if let Some(hold) = &maintenance.hold {
+        let ordinal = self.report.maintenance.len() + 1;
+        if let Some(hold) = &maintenance.hold
+            && ordinal >= maintenance.hold_from as usize
+        {
             held(hold, &claim)?;
         }
         let (more, outcome) = match self.engine.complete_maintenance(&claim.fence) {
