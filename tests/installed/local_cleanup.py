@@ -23,7 +23,8 @@ orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
    registration, the orphan object and every catalog generation stays, no
    worker takes a step that deletes, and the worker names each kind it
    leaves with ``not_automatic``. On PostgreSQL the same workers take the
-   kinds that delete (``workers.reap``) on their own;
+   kinds that delete on their own once due; two more runs with
+   ``--no-maintenance`` and a second orphan are left for the steps below;
 3. (R32-LC01-3) ``flow maintenance run --target local --dry-run --json``
    names the runs, registrations, orphan and generations that would go and
    writes nothing: the deployment (every row) and the artifact and catalog
@@ -31,8 +32,8 @@ orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
 4. (R32-LC01-4) ``flow maintenance run --target local --json`` removes
    exactly what the dry run named of the runs and generations, condemns the
    orphan (a later run deletes it once it stayed unreferenced for the sweep
-   interval, here the test-only ``--sweep-interval-ms 1``), and names all
-   of it; a removed run answers with its tombstone, the kept run stays;
+   interval, one hour by default; there the test-only ``--sweep-interval-ms
+   1``), and names all of it; a removed run answers with its tombstone, the kept run stays;
    ``--job artifacts.sweep`` then deletes the orphan and runs nothing else,
    and a ``--job`` that deletes nothing is refused;
 5. (R32-LC01-5, SQLite) with ``auto-maintenance: true`` applied, ``flow
@@ -170,8 +171,7 @@ class Case:
 
     def maintenance(self, *args, code=0, error=None):
         stdout = self.flow(f"maintenance run {' '.join(args)}", "maintenance", "run", "--target",
-                           "local", *args, "--json", "--sweep-interval-ms", "1",
-                           code=code, error=error)
+                           "local", *args, "--json", code=code, error=error)
         if code != 0:
             return None
         report = json.loads(stdout)
@@ -207,8 +207,8 @@ class Case:
         directory = self.site / "generations"
         return sorted(p.name for p in directory.iterdir()) if directory.is_dir() else []
 
-    def orphan(self):
-        data = b"an object no value names"
+    def orphan(self, name):
+        data = f"an object no value names: {name}".encode()
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         hexes = digest.removeprefix("sha256:")
         path = self.cas / "sha256" / hexes[:2] / hexes[2:]
@@ -241,7 +241,7 @@ def steps(case, postgres):
             f"status automatic: {status['automatic']}")
     require({job["kind"] for job in status["jobs"] if job["deletes"]} == DELETING,
             f"deleting kinds: {status['jobs']}")
-    digest, orphan = case.orphan()
+    digest, orphan = case.orphan("first")
 
     # 2. Repeated past every interval: nothing goes on SQLite.
     exits = [case.scheduled(f"r{n}") for n in (1, 2, 3)]
@@ -257,7 +257,18 @@ def steps(case, postgres):
         require(any(deleting_steps(e) for e in exits),
                 f"PostgreSQL took no deleting step on its own: {exits}")
         require(all(reasons[kind] is None for kind in DELETING), f"reasons: {reasons}")
+        # What the on-demand run below removes: two more runs whose workers
+        # take no maintenance (and whatever the retention interval left),
+        # and another orphan.
+        for run_id in ("r4", "r5"):
+            case.flow(f"flow run {run_id}", "run", "--target", "local", "daily", "--run-id",
+                      run_id, "--no-maintenance")
+        digest, orphan = case.orphan("second")
+        states = case.retained()
+        due, kept = sorted(run for run, state in states.items() if state == "due"), "r5"
+        require({"r3", "r4"} <= set(due) and states[kept] == "kept", f"before: {states}")
     else:
+        due, kept = ["r1", "r2"], "r3"
         require(not any(deleting_steps(e) for e in exits), f"a deleting step ran: {exits}")
         require(all(reasons[kind] == {"code": "not_automatic"} for kind in DELETING),
                 f"reasons: {reasons}")
@@ -285,7 +296,7 @@ def steps(case, postgres):
     workers = set(case.workers())
     planned = by_kind(case.maintenance("--dry-run"))
     require(sorted(planned) == RUN_KINDS, f"dry-run kinds: {sorted(planned)}")
-    require(planned["retention.runs"]["removed"] == ["r1", "r2"],
+    require(sorted(planned["retention.runs"]["removed"]) == due,
             f"dry-run runs: {planned['retention.runs']}")
     require(planned["artifacts.sweep"]["condemned"] == [digest]
             and planned["artifacts.sweep"]["removed"] == [],
@@ -304,19 +315,18 @@ def steps(case, postgres):
     report = case.maintenance()
     done = by_kind(report)
     require(report["dry_run"] is False and report["worker"] is not None, f"run: {report}")
-    require(done["retention.runs"]["removed"] == ["r1", "r2"], f"runs: {done['retention.runs']}")
+    require(sorted(done["retention.runs"]["removed"]) == due, f"runs: {done['retention.runs']}")
     require(done["catalog.export"]["removed"] == pruned, f"catalog: {done['catalog.export']}")
     require(reaped <= set(done["workers.reap"]["removed"]), f"reap: {done['workers.reap']}")
     require(done["artifacts.sweep"]["condemned"] == [digest] and orphan.is_file(),
             f"sweep: {done['artifacts.sweep']}")
     require(len(case.generations()) == 1, f"generations: {case.generations()}")
-    require(case.retained() == {"r1": "removed", "r2": "removed", "r3": "kept"},
-            f"after the run: {case.retained()}")
-    view = case.json("explain r1", "retention", "explain", "r1", "--profile",
+    require(case.retained() == {kept: "kept"}, f"after the run: {case.retained()}")
+    view = case.json(f"explain {due[0]}", "retention", "explain", due[0], "--profile",
                      case.profile, "--json")["runs"][0]
-    require(view["tombstone"]["rule"] == "keep_last", f"r1: {view}")
+    require(view["tombstone"]["rule"] == "keep_last", f"{due[0]}: {view}")
     time.sleep(0.1)
-    swept = case.maintenance("--job", "artifacts.sweep")
+    swept = case.maintenance("--job", "artifacts.sweep", "--sweep-interval-ms", "1")
     require([job["kind"] for job in swept["jobs"]] == ["artifacts.sweep"]
             and swept["jobs"][0]["removed"] == [digest] and not orphan.exists(),
             f"second sweep: {swept}")
