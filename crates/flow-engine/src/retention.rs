@@ -256,6 +256,10 @@ fn outcome(facts: &RetentionFacts) -> Option<RunOutcome> {
 }
 
 /// The guards that keep a run whatever the policy says.
+pub(crate) fn guards_of(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
+    guards(facts, policy)
+}
+
 fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     let mut found = Vec::new();
     let count = |states: &[InvocationState]| {
@@ -429,13 +433,24 @@ pub(crate) fn step<T: Tx + ?Sized>(
     {
         return finish(tx, settings, expiring, cursor, now_ms);
     }
+    if let Some(after) = crate::values::plan_phase(cursor) {
+        let step = crate::values::plan_step(tx, settings, after, now_ms)?;
+        return Ok(Step {
+            mutations: step.mutations,
+            items: step.items,
+            cursor: step.cursor,
+            more: step.more,
+        });
+    }
     let policy = policy(tx)?;
+    // After the last page of runs, or without a run rule, the plan phase.
+    let plans = crate::values::plans_due(tx)?;
     if !policy.active() {
         return Ok(Step {
             mutations: Vec::new(),
             items: Vec::new(),
-            cursor: None,
-            more: false,
+            cursor: plans.then(crate::values::plan_phase_start),
+            more: plans,
         });
     }
     let page = tx.load_retention_facts(cursor, None, settings.batch)?;
@@ -463,9 +478,12 @@ pub(crate) fn step<T: Tx + ?Sized>(
         }
     }
     let full = page.len() >= settings.batch as usize;
-    let next = full
+    let mut next = full
         .then(|| page.last().map(|facts| facts.run.run.clone()))
         .flatten();
+    if next.is_none() && mutations.is_empty() && plans {
+        next = Some(crate::values::plan_phase_start());
+    }
     let more = next.is_some() || !mutations.is_empty();
     Ok(Step {
         mutations,
@@ -526,7 +544,8 @@ pub(crate) fn due<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<bool> {
     Ok(!tx
         .load_tombstones(None, Some(TombstoneState::Expiring), 1)?
         .is_empty()
-        || policy(tx)?.active())
+        || policy(tx)?.active()
+        || crate::values::plans_due(tx)?)
 }
 
 fn refusal(code: &'static str, message: impl Into<String>) -> Error {

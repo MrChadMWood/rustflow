@@ -1131,17 +1131,30 @@ pub fn decide_return(
         let Some(output) = output else {
             return Err(Rejection::Conflict);
         };
-        let reports = claim
+        let known = claim
             .inputs
             .unavailable
             .iter()
-            .find(|known| known.commit == output.commit && known.slot == output.slot)
-            .map_or(0, |known| known.reports);
+            .find(|known| known.commit == output.commit && known.slot == output.slot);
+        let reports = known.map_or(0, |known| known.reports);
+        // An expired value stays expired: a read of its object, which the
+        // orphan sweep may have removed, does not change why it is gone.
+        let expired = known
+            .filter(|known| known.state == InputFaultState::Open)
+            .and_then(|known| known.policy_generation);
+        if report.fault == InputFault::Expired && expired.is_none() {
+            return Err(Rejection::Invalid);
+        }
         mutations.push(Mutation::PutInputUnavailable(InputUnavailableRow {
             commit: output.commit.clone(),
             slot: output.slot.clone(),
             state: InputFaultState::Open,
-            fault: report.fault,
+            fault: if expired.is_some() {
+                InputFault::Expired
+            } else {
+                report.fault
+            },
+            policy_generation: expired,
             run: row.id.run.clone(),
             task: row.id.task.clone(),
             epoch: row.epoch,

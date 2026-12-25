@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 209;
+pub const FORMAT: i64 = 210;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -187,7 +187,13 @@ pub const TABLES: &[Table] = &[
         primary_key: &["revision"],
         indexes: &[],
         checks: &[],
-        deletable: Deletion::Never,
+        // Plan retention (`retention.runs`) removes a revision only once
+        // no run and no registered flow names it: what is left of its use
+        // is the tombstones of removed runs.
+        deletable: Deletion::Unreferenced(&[
+            names("run", "revision", "revision"),
+            names("flow", "revision", "revision"),
+        ]),
     },
     Table {
         name: "run",
@@ -205,7 +211,11 @@ pub const TABLES: &[Table] = &[
         ],
         primary_key: &["run"],
         // A registered flow's unfinished runs (`flow project plan`).
-        indexes: &[index("run_flow", &["flow", "run"]).where_present("flow")],
+        indexes: &[
+            index("run_flow", &["flow", "run"]).where_present("flow"),
+            // The plan delete guard and plan retention.
+            index("run_revision", &["revision"]),
+        ],
         checks: &["tasks >= 0"],
         deletable: OF_RUN,
     },
@@ -331,17 +341,27 @@ pub const TABLES: &[Table] = &[
             col("representation", Text).one_of(Representation::NAMES),
             // Identity of the artifact store of an external value.
             col("store", Text).null(),
-            // The value when inline; empty when external.
-            col("bytes", Bytes),
+            // The value when inline; empty when external or expired.
+            // Changes only when value retention lets an inline value go
+            // and when a restore puts the same bytes back.
+            col("bytes", Bytes).mutable(),
             col("size", Int),
             col("digest", Text),
+            // When value retention let the value go (`retention.values`).
+            col("expired_at_ms", Int).null().mutable(),
         ],
         primary_key: &["commit_id", "slot"],
-        indexes: &[],
+        indexes: &[
+            // The orphan sweep and the completion check: which unexpired
+            // outputs name an object.
+            index("output_object", &["store", "digest"]).where_present("store"),
+        ],
         checks: &[
             "size >= 0",
             "(representation = 'external') = (store IS NOT NULL)",
             "representation = 'inline' OR length(bytes) = 0",
+            "expired_at_ms IS NULL OR length(bytes) = 0",
+            "expired_at_ms IS NOT NULL OR representation = 'external' OR length(bytes) = size",
         ],
         deletable: OF_COMMIT,
     },
@@ -365,7 +385,11 @@ pub const TABLES: &[Table] = &[
             col("committed_at_ms", Int),
         ],
         primary_key: &["run", "task", "epoch"],
-        indexes: &[index("checkpoint_commit", &["commit_id"]).unique()],
+        indexes: &[
+            index("checkpoint_commit", &["commit_id"]).unique(),
+            // The orphan sweep: which checkpoints name an object.
+            index("checkpoint_object", &["store", "digest"]).where_present("store"),
+        ],
         checks: &[
             "epoch > 0",
             "size >= 0",
@@ -390,13 +414,19 @@ pub const TABLES: &[Table] = &[
             col("reported_at_ms", Int).mutable(),
             col("reports", Int).mutable(),
             col("cleared_at_ms", Int).null().mutable(),
+            // The value retention policy generation of an `expired` record.
+            col("policy_generation", Int).null().mutable(),
         ],
         primary_key: &["commit_id", "slot"],
         // Listing of what blocks consumers now.
         indexes: &[
             index("input_unavailable_open", &["commit_id", "slot"]).where_in("state", &["open"])
         ],
-        checks: &["epoch > 0", "reports > 0"],
+        checks: &[
+            "epoch > 0",
+            "reports > 0",
+            "(fault = 'expired') = (policy_generation IS NOT NULL)",
+        ],
         deletable: OF_COMMIT,
     },
     Table {
@@ -787,6 +817,25 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Always,
     },
+    // Objects of an artifact store the orphan sweep is removing
+    // (`artifacts.sweep`). A completion or deferral naming one is told to
+    // store the object again before it is accepted. Rebuildable: a lost
+    // row only delays a removal by one pass.
+    Table {
+        name: "artifact_condemned",
+        columns: &[
+            col("store", Text),
+            col("digest", Text),
+            col("size", Int),
+            col("state", Text).mutable().one_of(CondemnedState::NAMES),
+            col("condemned_at_ms", Int),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["store", "digest"],
+        indexes: &[],
+        checks: &["size >= 0"],
+        deletable: Deletion::Always,
+    },
 ];
 
 pub fn table(name: &str) -> Option<&'static Table> {
@@ -1107,19 +1156,22 @@ mod tests {
                 guarded
             );
         }
-        // Only `worker` admits a delete while unreferenced.
+        // Only `plan` and `worker` admit a delete while unreferenced.
         let conditional: Vec<_> = TABLES
             .iter()
             .filter(|table| matches!(table.deletable, Deletion::Unreferenced(_)))
             .map(|table| table.name)
             .collect();
-        assert_eq!(conditional, ["worker"]);
+        assert_eq!(conditional, ["plan", "worker"]);
         let always: Vec<_> = TABLES
             .iter()
             .filter(|table| table.deletable == Deletion::Always)
             .map(|table| table.name)
             .collect();
-        assert_eq!(always, ["propagation", "retention_pin"]);
+        assert_eq!(
+            always,
+            ["propagation", "retention_pin", "artifact_condemned"]
+        );
         // Exactly a run's rows are deletable, and only while it expires.
         let mut of_run: Vec<_> = TABLES
             .iter()

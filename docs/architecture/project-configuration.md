@@ -210,8 +210,75 @@ expiring or removed run from its tombstone, never from what is left of its
 rows, and a submission with a tombstoned run id, or a rerun of a tombstoned
 parent, is refused with `RUN_EXPIRED` and writes nothing. A policy
 loosened after a claim keeps the run, because the marking step reads the
-applied policy again. Plan revisions are not removed (PC-06), and
-resolution and once-admission records outlive their runs.
+applied policy again. Resolution and once-admission records outlive
+their runs.
+
+### Values, orphan objects and plan revisions (PC-06)
+
+Store format 210 adds what value expiry and the orphan sweep need.
+`output.expired_at_ms` marks an output whose value retention let go: the
+output row (contract, representation, size, digest, store) and its
+acceptance stay, an inline value's bytes are emptied (checks: an expired
+output has no bytes; an unexpired inline one has exactly `size`), and the
+output's guard-8 `input_unavailable` record is opened with fault `expired`
+and `policy_generation`, the project generation of the applied
+`retention_policy values` (a check ties the two together). Consumers wait
+on the record like any unavailable input; a linked rerun whose unselected
+predecessor's value is expired is refused with `RERUN_INPUT_EXPIRED`
+naming the generation, and `--upstream` runs the producer again.
+`flow artifact-restore` takes the exact bytes (size and digest checked),
+puts an inline value back in its row or stores an external object, and
+clears the record in the same transaction (`Engine::restore_value`).
+
+`retention.values` (maintenance job `retention.values`, role family
+`retention`, the `retention.runs` interval) pages finished runs under the
+exclusive deployment lock and expires the unexpired values of each run the
+policy lets go, at most `maintenance.max-items` values a step and always
+whole runs. Only explicit rules count: `keep-for` (from acceptance),
+`keep-last` (the newest finished runs of a flow, or of a plan revision
+without one), and `store-expiry`, which is not a keep rule but a fact: an
+external value older than the store's own expiry is expired whatever keeps
+it. The run guards (`unfinished_task`, `held_task`, `deferred_task`,
+`open_hold`, `active_reservation`, `pinned`, `linked_rerun`) keep every
+value of their run. A value bound to an asset is never expired:
+`flow_engine::values::asset_bound` is the hook asset-version retention
+(G-04) replaces, and until then it keeps every value of a task with a
+write scope. A restored value of a run the policy still lets go is
+expired again by the next step unless the run is pinned.
+
+`artifacts.sweep` (role family `retention`) is an external step: the
+worker lists its publication store (`ArtifactStore::list`, digest order,
+pages of at most `maintenance.max-items`, at most 1000) and the engine
+decides each page under the exclusive deployment lock
+(`Engine::sweep_page`). The table `artifact_condemned` (store, digest,
+size, state `condemned`/`deleting`/`deleted`, times) records the sweep's
+decisions. An object no unexpired output and no checkpoint names (indexes
+`output_object`, `checkpoint_object` on store and digest), last written
+more than `retention.orphans.grace` before (default 7 days, by the store's
+clock), is `condemned`; at the end of a later pass, at least one sweep
+interval (an hour) after, a still-unreferenced condemned object goes
+`deleting`, the worker deletes it (`ArtifactStore::delete`, idempotent)
+and records it `deleted` (`Engine::sweep_deleted`); a `deleted` row is
+dropped once older than the grace. A completion, deferral or restore whose
+external value names an object with a sweep row writes nothing and is
+answered `Error::StoreAgain` with the rows: the worker probes the object
+in its store and records it stored again (`Engine::stored_again`, which
+removes the row only if it is unchanged and not `deleting`), then
+completes; an object already `deleting` fails the attempt with class
+`artifact_store`. Because every completion and every sweep decision read
+the rows under the deployment lock (the sweep's exclusively), a completion
+is either seen as a reference or sees the row. The sweep runs only while
+`retention.orphans.sweep` is true (default false). It removes every
+unreferenced object under its store identity, so a store and prefix
+belong to one deployment.
+
+Plan retention is a phase of `retention.runs`, after its run pages, while
+`retention_policy plans` has an explicit rule: a plan revision that no run
+and no flow names and that removed runs used (a tombstone names it) is
+deleted once `keep-for` (from its newest removed run's finish) and
+`keep-last` (the newest revisions of its flow) let it go. `plan` is
+deletable only while unreferenced by `run.revision` and `flow.revision`
+(index `run_revision`), so the schema refuses any other delete.
 
 Format 209 also gives every maintenance kind of section 6.7 its job row
 (`artifacts.sweep`, `catalog.export`, `contracts.generate`,
@@ -261,3 +328,11 @@ and never claimed.
 | PC05-5 expired id | Resubmitting a removed run id answers `RUN_EXPIRED` and creates nothing |
 | PC05-6 loosened policy | Loosening the policy between selection and deletion keeps the run |
 | PC05-7 guarded delete | A direct `DELETE` on `attempt` of a run without an `expiring` tombstone fails on SQLite and PostgreSQL |
+| PC06-1 expired head | An expired inline value keeps its run, acceptance and output head; the output reports `expired` with the policy generation |
+| PC06-2 rerun | A rerun needing an expired value is refused with `RERUN_INPUT_EXPIRED` and the generation; with `--upstream` it runs the producer |
+| PC06-3 restore | `artifact-restore` with the exact bytes puts the value back and clears the `expired` record; other bytes are refused |
+| PC06-4 shared object | An object two outputs name survives until both values are expired |
+| PC06-5 grace | An unreferenced object older than the grace is removed; a younger one is kept |
+| PC06-6 store again | A completion naming a condemned object is told to store it again, then succeeds with the object present |
+| PC06-7 plan revision | A plan revision used only by removed runs is removed under `retention.plans`; one a retained run uses stays |
+| PC06-8 defaults | `flow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |

@@ -12,14 +12,22 @@
 //! alone. A consumer that waits for the bytes (guard 8) is dispatched by the
 //! next `resume`, which verifies them again.
 //!
+//! An output whose value retention let go (`found: "expired"`) is restored
+//! in the deployment as well: an inline value's verified bytes are put back
+//! in its row (no store is needed), an external value's object is stored
+//! first, and the output's `expired` record is cleared in the same
+//! transaction ([`Engine::restore_value`]). A value of a run the policy
+//! still lets go is expired again by the next `retention.values` pass; pin
+//! the run (`flow retention pin`) to keep it.
+//!
 //! [`upstream`] answers `flow catalog upstream DB TASK ATTEMPT` for an
 //! engine deployment: from one accepted attempt, the accepted (or, in a
 //! linked run, bound) outcome of every task whose value it received, and
 //! each DATA edge with the output slot it read, at one read snapshot.
 
 use super::{
-    Error, Outcome, Result, SocketEndpoint, Target, engine_error, open_postgres, open_sqlite_read,
-    select_run, wire,
+    Error, Outcome, Result, SocketEndpoint, Target, engine_error, open_postgres, open_sqlite,
+    open_sqlite_read, select_run, wire,
 };
 use flow_engine::{Engine, PlanSpec};
 use flow_model::identity::BlobHasher;
@@ -284,13 +292,8 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
         options.storage.artifact_root.clone(),
         options.storage.object_store.clone(),
     );
-    if root.is_none() && config.is_none() {
-        return Err(usage(
-            "name the store with --artifact-root or --object-store",
-        ));
-    }
     let target = Target::from_backend(options.sqlite.clone(), options.postgres)?;
-    let (run, outputs) = with_reader!(&target, |engine| {
+    let (run, commit, outputs) = with_reader!(&target, |engine| {
         let run = match options.run.clone() {
             Some(run) => run,
             None => select_run(engine, None)?,
@@ -305,7 +308,8 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
                 ),
             ));
         };
-        (run, engine.outputs(&commit).map_err(engine_error)?)
+        let outputs = engine.outputs(&commit).map_err(engine_error)?;
+        (run, commit, outputs)
     })?;
     let names = || {
         outputs
@@ -335,6 +339,28 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
             },
         )
     })?;
+    let expired = output.expired_at_ms.is_some();
+    if expired && output.representation == Representation::Inline {
+        let mut copy = verified_copy(&file, output)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(output.size).unwrap_or(0));
+        copy.read_to_end(&mut bytes)
+            .map_err(|_| refused("MISMATCH", format!("{} could not be read", file.display())))?;
+        with_engine!(&target, false, |engine| engine
+            .restore_value(&commit, &output.slot, &bytes)
+            .map_err(|error| match error {
+                flow_engine::Error::Rejected(_) => refused(
+                    "MISMATCH",
+                    format!("{} changed while it was copied", file.display()),
+                ),
+                other => engine_error(other),
+            })?)?;
+        return Ok(reply(&run, &task, output, "expired"));
+    }
+    if root.is_none() && config.is_none() {
+        return Err(usage(
+            "name the store with --artifact-root or --object-store",
+        ));
+    }
     let artifact = output.artifact().ok_or_else(|| {
         refused(
             "INLINE",
@@ -367,15 +393,11 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
     let mut copy = verified_copy(&file, output)?;
     let unreachable =
         |error: ArtifactError| refused("STORE", format!("the artifact store failed: {error}"));
-    let found = match store.verify(&artifact) {
-        Ok(()) => "intact",
-        Err(ArtifactError::Missing) => "missing",
-        Err(ArtifactError::Corrupt) => "corrupt",
-        Err(error) => return Err(unreachable(error)),
-    };
-    if found != "intact" {
-        let size = u64::try_from(artifact.size).map_err(|_| unreachable(ArtifactError::Corrupt))?;
-        match store.put(&artifact.digest, size, &mut copy) {
+    let size = u64::try_from(artifact.size).map_err(|_| unreachable(ArtifactError::Corrupt))?;
+    let put = |copy: &mut File| -> Result<()> {
+        copy.rewind()
+            .map_err(|_| refused("MISMATCH", format!("{} could not be read", file.display())))?;
+        match store.put(&artifact.digest, size, copy) {
             Ok(_) => {}
             // The copy changed after it was checked.
             Err(ArtifactError::Corrupt) => {
@@ -386,9 +408,46 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
             }
             Err(error) => return Err(unreachable(error)),
         }
-        store.verify(&artifact).map_err(unreachable)?;
+        store.verify(&artifact).map_err(unreachable)
+    };
+    let found = match store.verify(&artifact) {
+        Ok(()) => "intact",
+        Err(ArtifactError::Missing) => "missing",
+        Err(ArtifactError::Corrupt) => "corrupt",
+        Err(error) => return Err(unreachable(error)),
+    };
+    if found != "intact" {
+        put(&mut copy)?;
     }
-    Ok(Outcome::Reply(
+    if !expired {
+        return Ok(reply(&run, &task, output, found));
+    }
+    // The object is in place; record the value back. While the orphan
+    // sweep is removing the object, store it again and record that first.
+    with_engine!(&target, false, |engine| {
+        let mut rounds = 0;
+        loop {
+            match engine.restore_value(&commit, &output.slot, &[]) {
+                Ok(restored) => break restored,
+                Err(flow_engine::Error::StoreAgain(rows)) if rounds < 3 => {
+                    rounds += 1;
+                    put(&mut copy)?;
+                    for row in rows {
+                        engine.stored_again(&row).map_err(engine_error)?;
+                    }
+                }
+                Err(error) => return Err(engine_error(error)),
+            }
+        }
+    })?;
+    Ok(reply(&run, &task, output, "expired"))
+}
+
+/// `found`: `intact`, `missing` or `corrupt` for the store's object, or
+/// `expired` when the value was restored in the deployment too (a value
+/// restored concurrently by another command also answers `expired`).
+fn reply(run: &str, task: &str, output: &OutputRow, found: &str) -> Outcome {
+    Outcome::Reply(
         json!({
             "version": 1,
             "route": "engine",
@@ -399,7 +458,7 @@ pub fn restore(args: Vec<OsString>) -> Result<Outcome> {
             "output": output_json(output),
         }),
         0,
-    ))
+    )
 }
 
 /// Rows per table the ancestry snapshot may hold; beyond it the read is

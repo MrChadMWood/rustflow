@@ -49,6 +49,9 @@ object whose `tasks` list says what happens to each task:
 By default only the named tasks run. Selecting `C` alone is refused with
 `RERUN_MISSING_PREREQUISITE`, because its input `B` has no accepted success
 to reuse.
+When the input's value was let go by value retention, the refusal is
+`RERUN_INPUT_EXPIRED` instead; add `--upstream` to run its producer again,
+or restore the value ([Let old values go](retention.md#let-old-values-go)).
 
 ## Add downstream or upstream tasks
 

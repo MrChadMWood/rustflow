@@ -136,7 +136,8 @@ settings.
 | `retention.values.store-expiry` | `forever` or an age such as `90d` | `null` | the artifact store's own expiry, when it has one |
 | `retention.catalog.keep-generations` | positive integer | `2` | catalog generations kept |
 | `retention.workers.idle` | `forever` or an age such as `90d` | `"1d"` | how long an idle worker registration is kept |
-| `retention.orphans.grace` | `forever` or an age such as `90d` | `"7d"` | how long an unreferenced artifact is kept |
+| `retention.orphans.grace` | `forever` or an age such as `90d` | `"7d"` | an unreferenced artifact younger than this is never removed |
+| `retention.orphans.sweep` | true or false | `false` | remove unreferenced artifacts older than retention.orphans.grace |
 | `retention.tombstones.keep-for` | `forever` or an age such as `90d` | `"forever"` | how long a removed run's tombstone is kept |
 | `maintenance.max-delay` | `forever` or an age such as `90d` | `"24h"` | a maintenance job overdue this long is claimed before tasks |
 | `maintenance.max-items` | positive integer | `1000` | items per maintenance batch |
@@ -153,8 +154,22 @@ the file count, and a run stays while any of `keep-for`, `keep-last` (per
 registered flow) or, for a failed run, `failed.keep-for` keeps it; a run no
 set rule covers, and every run while none is set, is kept forever. A removed
 run leaves a small tombstone. `maintenance.max-items` bounds the rows one
-maintenance step deletes (at most 256). The other `retention` classes are
-stored and shown but not yet enforced.
+maintenance step deletes (at most 256).
+
+`retention.values` lets the values of finished runs go while their runs,
+acceptances and output heads (contract, size, digest) stay: a value goes
+once `keep-for` and `keep-last` (the newest finished runs per flow) no
+longer keep it, and an external value as soon as it is older than
+`store-expiry`, the artifact store's own expiry. As with runs, only rules
+set in the file count; without them no value expires. A pinned, unfinished
+or linked run keeps its values, and so does every value of a task that
+writes an asset (until asset-version retention says which versions go).
+`retention.plans` removes a plan revision that no run or flow names any
+longer, once its rules let it go. `retention.orphans.sweep` (off by
+default) removes artifact-store objects that no unexpired value or
+checkpoint names and that the store wrote more than
+`retention.orphans.grace` ago. The other `retention` classes are stored and
+shown but not yet enforced.
 
 `generate.overrides` maps a flow-name pattern (`"hr.*"`) to part of the
 `generate` block, and may only reduce what is generated: `false` for a
@@ -199,8 +214,8 @@ job publishes to (see
 
 `workers.profiles.NAME`. Roles are `tasks`, `automation`, `retention`,
 `history`, `lineage`, `catalog`, `maintenance` (the last four together),
-`all`, and `maintenance:KIND` for one job (`catalog.export`,
-`retention.runs` or `workers.reap`). A profile that lists `destinations`
+`all`, and `maintenance:KIND` for one job (`artifacts.sweep`,
+`catalog.export`, `retention.runs`, `retention.values` or `workers.reap`). A profile that lists `destinations`
 lets its workers write only those; without the field they may write every
 destination. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
 `workers.routes.groups.NAME` gives a group's `pools` and `queues`. Every task,

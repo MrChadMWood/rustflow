@@ -442,6 +442,12 @@ struct Options {
     retention_interval_ms: Option<i64>,
     /// Test option: the `catalog.export` interval.
     catalog_interval_ms: Option<i64>,
+    /// Test option: the `artifacts.sweep` interval.
+    sweep_interval_ms: Option<i64>,
+    /// `worker --artifact-root DIR | --object-store CONFIG`: the stores the
+    /// worker reads and publishes to (the first; an object store first).
+    artifact_root: Option<PathBuf>,
+    object_store: Option<PathBuf>,
     /// `retention pin --reason`.
     reason: Option<String>,
     /// `flow worker --role R`, `--max-wall`, `--max-items`: narrow the
@@ -569,6 +575,17 @@ fn parse(
                 }
                 options.python = Some(path);
             }
+            "--artifact-root" | "--object-store" => {
+                let path = std::path::absolute(&value).map_err(|_| Error::Usage)?;
+                let slot = if flag == "--artifact-root" {
+                    &mut options.artifact_root
+                } else {
+                    &mut options.object_store
+                };
+                if slot.replace(path).is_some() {
+                    return Err(Error::Usage);
+                }
+            }
             "--slots" => {
                 let slots = usize::try_from(number(value)?).map_err(|_| Error::Usage)?;
                 if !(1..=MAX_SLOTS).contains(&slots) {
@@ -624,6 +641,14 @@ fn parse(
             }
             "--catalog-interval-ms" => {
                 options.catalog_interval_ms = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| *ms >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--sweep-interval-ms" => {
+                options.sweep_interval_ms = Some(
                     i64::try_from(number(value)?)
                         .ok()
                         .filter(|ms| *ms >= 1)
@@ -789,6 +814,9 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--maintenance-hold-step",
                 "--retention-interval-ms",
                 "--catalog-interval-ms",
+                "--sweep-interval-ms",
+                "--artifact-root",
+                "--object-store",
                 "--role",
                 "--max-wall",
                 "--max-items",
@@ -1633,6 +1661,9 @@ fn worker(mut options: Options) -> Result<u8> {
         catalog_interval_ms: options
             .catalog_interval_ms
             .unwrap_or(applied.catalog_interval_ms),
+        sweep_interval_ms: options
+            .sweep_interval_ms
+            .unwrap_or(applied.sweep_interval_ms),
     };
     // `--once` does what is available now: a short idle exit by default.
     let idle_exit = options.idle_exit.or(options.once.then_some(ONCE_IDLE_EXIT));
@@ -1658,6 +1689,16 @@ fn worker(mut options: Options) -> Result<u8> {
             stop.store(true, Ordering::SeqCst);
         });
     }
+    let artifacts = flow_runtime::flow_artifacts::Stores::configured(
+        options.artifact_root.as_deref(),
+        options.object_store.as_deref(),
+    )
+    .map_err(|error| {
+        refused(
+            "ARTIFACTS_UNREACHABLE",
+            format!("the configured artifact store cannot be used: {error}"),
+        )
+    })?;
     let base = ExecOptions {
         slots,
         lease_ms: options.lease_ms.unwrap_or(ExecOptions::default().lease_ms),
@@ -1668,6 +1709,7 @@ fn worker(mut options: Options) -> Result<u8> {
         worker: logical_id.clone(),
         host: host.clone(),
         capability: Some(capability.clone()),
+        artifacts,
         maintenance: (!options.no_maintenance).then(|| Maintenance {
             settings,
             hold: options.maintenance_hold.take(),

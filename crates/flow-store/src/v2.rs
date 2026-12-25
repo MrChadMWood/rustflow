@@ -7,9 +7,9 @@
 //! Not reachable from a shipped command yet.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
-use flow_store_api::retention;
 use flow_store_api::schema::{FORMAT, SQLITE_APPLICATION_ID, render_sqlite};
 use flow_store_api::*;
+use flow_store_api::{retention, values};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
@@ -373,7 +373,8 @@ pub fn claim_candidate_sql() -> String {
 
 /// Decode a stored vocabulary word; an unknown word is corruption, not a default.
 const UNAVAILABLE: &str =
-    "commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports, cleared_at_ms";
+    "commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports, cleared_at_ms,
+     policy_generation";
 
 fn unavailable_row(r: &Row<'_>) -> rusqlite::Result<InputUnavailableRow> {
     Ok(InputUnavailableRow {
@@ -387,6 +388,7 @@ fn unavailable_row(r: &Row<'_>) -> rusqlite::Result<InputUnavailableRow> {
         reported_at_ms: r.get(7)?,
         reports: r.get(8)?,
         cleared_at_ms: r.get(9)?,
+        policy_generation: r.get(10)?,
     })
 }
 
@@ -1176,7 +1178,8 @@ impl Tx for SqliteTx<'_> {
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
         self.tx
             .prepare(
-                "SELECT commit_id, slot, codec_contract, representation, store, bytes, size, digest
+                "SELECT commit_id, slot, codec_contract, representation, store, bytes, size, digest,
+                        expired_at_ms
                  FROM output WHERE commit_id = ?1 ORDER BY slot",
             )
             .and_then(|mut query| {
@@ -1191,6 +1194,7 @@ impl Tx for SqliteTx<'_> {
                             bytes: r.get(5)?,
                             size: r.get(6)?,
                             digest: r.get(7)?,
+                            expired_at_ms: r.get(8)?,
                         })
                     })
                     .and_then(Iterator::collect)
@@ -1206,7 +1210,8 @@ impl Tx for SqliteTx<'_> {
         let mut heads = self
             .tx
             .prepare(
-                "SELECT commit_id, slot, codec_contract, representation, store, size, digest
+                "SELECT commit_id, slot, codec_contract, representation, store, size, digest,
+                        expired_at_ms
                  FROM output WHERE commit_id = ?1 ORDER BY slot",
             )
             .map_err(db)?;
@@ -1227,6 +1232,7 @@ impl Tx for SqliteTx<'_> {
                         store: r.get(4)?,
                         size: r.get(5)?,
                         digest: r.get(6)?,
+                        expired_at_ms: r.get(7)?,
                     })
                 })
                 .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
@@ -1645,6 +1651,43 @@ impl Tx for SqliteTx<'_> {
         retention::pin(&mut self.session(), kind, name)
     }
 
+    fn load_run_values(&mut self, run: &str) -> StoreResult<Vec<RunValue>> {
+        values::run_values(&mut self.session(), run)
+    }
+
+    fn load_condemned(
+        &mut self,
+        store: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<CondemnedRow>> {
+        values::condemned(&mut self.session(), store, after, limit)
+    }
+
+    fn load_condemned_object(
+        &mut self,
+        store: &str,
+        digest: &str,
+    ) -> StoreResult<Option<CondemnedRow>> {
+        values::condemned_object(&mut self.session(), store, digest)
+    }
+
+    fn load_referenced(&mut self, store: &str, digests: &[String]) -> StoreResult<Vec<String>> {
+        values::referenced(&mut self.session(), store, digests)
+    }
+
+    fn load_plan_candidates(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<PlanCandidate>> {
+        values::plan_candidates(&mut self.session(), after, limit)
+    }
+
+    fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>> {
+        values::flow_revisions(&mut self.session(), flow, limit)
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -2000,8 +2043,9 @@ impl SqliteTx<'_> {
             Mutation::InsertOutput(row) => self.one(
                 "output",
                 "INSERT INTO output
-                   (commit_id, slot, codec_contract, representation, store, bytes, size, digest)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                   (commit_id, slot, codec_contract, representation, store, bytes, size, digest,
+                    expired_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     row.commit,
                     row.slot,
@@ -2010,7 +2054,8 @@ impl SqliteTx<'_> {
                     row.store,
                     row.bytes,
                     row.size,
-                    row.digest
+                    row.digest,
+                    row.expired_at_ms
                 ],
             ),
             Mutation::InsertCheckpoint(row) => self.one(
@@ -2039,13 +2084,14 @@ impl SqliteTx<'_> {
                 "unavailability record",
                 "INSERT INTO input_unavailable
                    (commit_id, slot, state, fault, run, task, epoch, reported_at_ms, reports,
-                    cleared_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    cleared_at_ms, policy_generation)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (commit_id, slot) DO UPDATE SET
                    state = excluded.state, fault = excluded.fault, run = excluded.run,
                    task = excluded.task, epoch = excluded.epoch,
                    reported_at_ms = excluded.reported_at_ms, reports = excluded.reports,
-                   cleared_at_ms = excluded.cleared_at_ms",
+                   cleared_at_ms = excluded.cleared_at_ms,
+                   policy_generation = excluded.policy_generation",
                 params![
                     row.commit,
                     row.slot,
@@ -2056,7 +2102,8 @@ impl SqliteTx<'_> {
                     row.epoch,
                     row.reported_at_ms,
                     row.reports,
-                    row.cleared_at_ms
+                    row.cleared_at_ms,
+                    row.policy_generation
                 ],
             ),
             Mutation::InsertEvent(row) => self.one(
@@ -2279,6 +2326,23 @@ impl SqliteTx<'_> {
             Mutation::PutPin(row) => retention::put_pin(&mut self.session(), &row),
             Mutation::DeletePin { kind, name } => {
                 retention::delete_pin(&mut self.session(), kind, &name)
+            }
+            Mutation::ExpireOutput {
+                commit,
+                slot,
+                at_ms,
+            } => values::expire_output(&mut self.session(), &commit, &slot, at_ms),
+            Mutation::RestoreOutput {
+                commit,
+                slot,
+                bytes,
+            } => values::restore_output(&mut self.session(), &commit, &slot, &bytes),
+            Mutation::PutCondemned(row) => values::put_condemned(&mut self.session(), &row),
+            Mutation::DeleteCondemned { store, digest } => {
+                values::delete_condemned(&mut self.session(), &store, &digest)
+            }
+            Mutation::DeletePlan { revision } => {
+                values::delete_plan(&mut self.session(), &revision)
             }
         }
     }

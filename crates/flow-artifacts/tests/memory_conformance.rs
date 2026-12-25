@@ -63,7 +63,7 @@ fn memory_artifacts_keep_the_store_contract() {
     let store = MemoryArtifacts::new("store-a");
     let damage = store.clone();
     store_contract(&store, &scratch.0, &mut |artifact, fault| match fault {
-        InputFault::Missing => assert!(damage.remove(&artifact.digest)),
+        InputFault::Missing | InputFault::Expired => assert!(damage.remove(&artifact.digest)),
         InputFault::Corrupt => assert!(damage.corrupt(&artifact.digest)),
     });
 }

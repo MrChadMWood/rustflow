@@ -12,6 +12,7 @@ pub mod rows;
 pub mod schema;
 pub mod testkit;
 mod tx;
+pub mod values;
 
 pub use rows::*;
 pub use tx::*;

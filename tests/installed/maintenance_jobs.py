@@ -51,9 +51,11 @@ REAP_IDLE_MS = 8_000
 KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.compact",
          "history.export", "lineage.emit", "retention.runs", "retention.values",
          "workers.reap"]
-STEPS = {"catalog.export", "retention.runs", "workers.reap"}
-# Steps with no work here: no catalog destination is applied.
-IDLE = {"catalog.export"}
+STEPS = {"artifacts.sweep", "catalog.export", "retention.runs", "retention.values",
+         "workers.reap"}
+# Steps with no work here: no catalog destination, no value retention rule
+# and no orphan sweep is applied.
+IDLE = {"artifacts.sweep", "catalog.export", "retention.values"}
 SOURCE = """\
 from flow_sdk.local import task
 

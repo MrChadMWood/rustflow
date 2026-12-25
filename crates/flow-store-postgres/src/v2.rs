@@ -21,9 +21,9 @@
 //! mutation is one exchange.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
-use flow_store_api::retention;
 use flow_store_api::schema::{FORMAT, render_postgres};
 use flow_store_api::*;
+use flow_store_api::{retention, values};
 use postgres::error::SqlState;
 use postgres::types::ToSql;
 use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
@@ -224,32 +224,33 @@ queries! {
         WHERE i.state = 'waiting' AND r.sealed AND (i.run, i.task) > ($2, $3)
         ORDER BY i.run, i.task LIMIT $1";
     OUTPUTS = "SELECT commit_id, slot, codec_contract, representation, store, bytes, size,
-        digest FROM @output WHERE commit_id = $1 ORDER BY slot";
+        digest, expired_at_ms FROM @output WHERE commit_id = $1 ORDER BY slot";
     CHECKPOINT = "SELECT run, task, epoch, commit_id, codec_contract, representation, store,
         bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms FROM @checkpoint
         WHERE run = $1 AND task = $2 AND ($3::bigint IS NULL OR epoch = $3)
         ORDER BY epoch DESC LIMIT 1";
     // Guard 8, one exchange each: the output rows without their values and
     // the unavailability records of a set of commits.
-    OUTPUT_HEADS = "SELECT commit_id, slot, codec_contract, representation, store, size, digest
-        FROM @output WHERE commit_id = ANY($1) ORDER BY commit_id, slot";
+    OUTPUT_HEADS = "SELECT commit_id, slot, codec_contract, representation, store, size, digest,
+        expired_at_ms FROM @output WHERE commit_id = ANY($1) ORDER BY commit_id, slot";
     UNAVAILABLE_OF = "SELECT commit_id, slot, state, fault, run, task, epoch, reported_at_ms,
-        reports, cleared_at_ms FROM @input_unavailable WHERE commit_id = ANY($1)
+        reports, cleared_at_ms, policy_generation FROM @input_unavailable WHERE commit_id = ANY($1)
         ORDER BY commit_id, slot";
     UNAVAILABLE_OPEN = "SELECT commit_id, slot, state, fault, run, task, epoch, reported_at_ms,
-        reports, cleared_at_ms FROM @input_unavailable WHERE state = 'open'
+        reports, cleared_at_ms, policy_generation FROM @input_unavailable WHERE state = 'open'
         ORDER BY commit_id, slot LIMIT $1";
     UNAVAILABLE_OPEN_AFTER = "SELECT commit_id, slot, state, fault, run, task, epoch,
-        reported_at_ms, reports, cleared_at_ms FROM @input_unavailable
+        reported_at_ms, reports, cleared_at_ms, policy_generation FROM @input_unavailable
         WHERE state = 'open' AND (commit_id, slot) > ($2, $3)
         ORDER BY commit_id, slot LIMIT $1";
     PUT_UNAVAILABLE = "INSERT INTO @input_unavailable (commit_id, slot, state, fault, run, task,
-        epoch, reported_at_ms, reports, cleared_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        epoch, reported_at_ms, reports, cleared_at_ms, policy_generation)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT (commit_id, slot) DO UPDATE SET state = excluded.state,
         fault = excluded.fault, run = excluded.run, task = excluded.task,
         epoch = excluded.epoch, reported_at_ms = excluded.reported_at_ms,
-        reports = excluded.reports, cleared_at_ms = excluded.cleared_at_ms";
+        reports = excluded.reports, cleared_at_ms = excluded.cleared_at_ms,
+        policy_generation = excluded.policy_generation";
     EXPIRING = "SELECT a.run, i.revision, a.task, a.lease_until_ms
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
@@ -358,7 +359,7 @@ queries! {
     INSERT_ACCEPTANCE = "INSERT INTO @acceptance (commit_id, run, task, epoch, attempt,
         status, outcome, accepted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
     INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, representation,
-        store, bytes, size, digest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+        store, bytes, size, digest, expired_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
     INSERT_CHECKPOINT = "INSERT INTO @checkpoint (run, task, epoch, commit_id, codec_contract,
         representation, store, bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
@@ -894,6 +895,7 @@ fn unavailable_row(r: &Row) -> StoreResult<InputUnavailableRow> {
         reported_at_ms: get(r, 7)?,
         reports: get(r, 8)?,
         cleared_at_ms: get(r, 9)?,
+        policy_generation: get(r, 10)?,
     })
 }
 
@@ -1728,6 +1730,7 @@ impl Tx for PostgresTx<'_> {
                     bytes: get(r, 5)?,
                     size: get(r, 6)?,
                     digest: get(r, 7)?,
+                    expired_at_ms: get(r, 8)?,
                 })
             })
             .collect()
@@ -1746,6 +1749,7 @@ impl Tx for PostgresTx<'_> {
                     store: get(r, 4)?,
                     size: get(r, 5)?,
                     digest: get(r, 6)?,
+                    expired_at_ms: get(r, 7)?,
                 })
             })
             .collect::<StoreResult<_>>()?;
@@ -2050,6 +2054,43 @@ impl Tx for PostgresTx<'_> {
 
     fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>> {
         self.retention(|session| retention::pin(session, kind, name))
+    }
+
+    fn load_run_values(&mut self, run: &str) -> StoreResult<Vec<RunValue>> {
+        self.retention(|session| values::run_values(session, run))
+    }
+
+    fn load_condemned(
+        &mut self,
+        store: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<CondemnedRow>> {
+        self.retention(|session| values::condemned(session, store, after, limit))
+    }
+
+    fn load_condemned_object(
+        &mut self,
+        store: &str,
+        digest: &str,
+    ) -> StoreResult<Option<CondemnedRow>> {
+        self.retention(|session| values::condemned_object(session, store, digest))
+    }
+
+    fn load_referenced(&mut self, store: &str, digests: &[String]) -> StoreResult<Vec<String>> {
+        self.retention(|session| values::referenced(session, store, digests))
+    }
+
+    fn load_plan_candidates(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<PlanCandidate>> {
+        self.retention(|session| values::plan_candidates(session, after, limit))
+    }
+
+    fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>> {
+        self.retention(|session| values::flow_revisions(session, flow, limit))
     }
 
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
@@ -2470,6 +2511,7 @@ impl PostgresTx<'_> {
                     &row.bytes,
                     &row.size,
                     &row.digest,
+                    &row.expired_at_ms,
                 ],
             ),
             Mutation::InsertCheckpoint(row) => self.one(
@@ -2505,6 +2547,7 @@ impl PostgresTx<'_> {
                     &row.reported_at_ms,
                     &row.reports,
                     &row.cleared_at_ms,
+                    &row.policy_generation,
                 ],
             ),
             Mutation::InsertEvent(row) => self.one(
@@ -2705,6 +2748,25 @@ impl PostgresTx<'_> {
             Mutation::PutPin(row) => self.retention(|session| retention::put_pin(session, &row)),
             Mutation::DeletePin { kind, name } => {
                 self.retention(|session| retention::delete_pin(session, kind, &name))
+            }
+            Mutation::ExpireOutput {
+                commit,
+                slot,
+                at_ms,
+            } => self.retention(|session| values::expire_output(session, &commit, &slot, at_ms)),
+            Mutation::RestoreOutput {
+                commit,
+                slot,
+                bytes,
+            } => self.retention(|session| values::restore_output(session, &commit, &slot, &bytes)),
+            Mutation::PutCondemned(row) => {
+                self.retention(|session| values::put_condemned(session, &row))
+            }
+            Mutation::DeleteCondemned { store, digest } => {
+                self.retention(|session| values::delete_condemned(session, &store, &digest))
+            }
+            Mutation::DeletePlan { revision } => {
+                self.retention(|session| values::delete_plan(session, &revision))
             }
         }
     }

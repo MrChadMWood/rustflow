@@ -20,7 +20,8 @@ use flow_model::native_task::{
     valid_key,
 };
 use flow_store_api::{
-    CheckpointRow, EdgeKind, MaintenanceKind, OutputRow, Representation, Store, StoreError,
+    CheckpointRow, CondemnedRow, CondemnedState, EdgeKind, MaintenanceKind, OutputRow,
+    Representation, Store, StoreError,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -55,6 +56,8 @@ const DRAIN_CHECK: Duration = Duration::from_secs(1);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const MIN_IDLE: Duration = Duration::from_millis(1);
 const VALUE_CACHE: usize = 1024;
+/// Times a completion naming objects the sweep is removing is tried again.
+const STORE_AGAIN_ROUNDS: u32 = 3;
 
 struct Job {
     attempt: Attempt,
@@ -803,6 +806,10 @@ impl<S: Store> Worker<'_, S> {
         if kinds.contains(&MaintenanceKind::CatalogExport) && !self.catalog_pending(exiting)? {
             kinds.retain(|kind| *kind != MaintenanceKind::CatalogExport);
         }
+        // The sweep lists and deletes in this worker's publication store.
+        if self.options.artifacts.publication().is_none() {
+            kinds.retain(|kind| *kind != MaintenanceKind::ArtifactsSweep);
+        }
         if kinds.is_empty() {
             return Ok((None, false));
         }
@@ -827,7 +834,11 @@ impl<S: Store> Worker<'_, S> {
             return Ok((None, false));
         }
         let completed = if claim.fence.kind.external() {
-            let outcome = self.external(&claim)?;
+            let outcome = if claim.fence.kind == MaintenanceKind::ArtifactsSweep {
+                self.sweep(&claim)?
+            } else {
+                self.external(&claim)?
+            };
             self.engine
                 .complete_external_maintenance(&claim.fence, outcome)
         } else {
@@ -898,6 +909,106 @@ impl<S: Store> Worker<'_, S> {
         };
         self.catalog_probed = Some(Instant::now());
         Ok(hook.0.pending(&export))
+    }
+
+    /// One page of an `artifacts.sweep` pass over the publication store:
+    /// list from the job's cursor, let the engine decide, delete what it
+    /// decided and record the deletes. The deleted digests, or a stable
+    /// error code.
+    fn sweep(
+        &mut self,
+        claim: &MaintenanceClaim,
+    ) -> Result<std::result::Result<Vec<String>, String>, ExecError> {
+        let Some(store) = self.options.artifacts.publication() else {
+            return Ok(Err("MAINTENANCE_STEP_UNAVAILABLE".to_owned()));
+        };
+        let limit = self
+            .engine
+            .maintenance_settings()
+            .batch
+            .min(flow_artifacts::MAX_LIST);
+        let listed = match store.list(claim.cursor.as_deref(), limit) {
+            Ok(listed) => listed,
+            Err(_) => return Ok(Err("ARTIFACT_STORE_LIST_FAILED".to_owned())),
+        };
+        let next = (listed.len() >= limit as usize)
+            .then(|| listed.last().map(|object| object.digest.clone()))
+            .flatten();
+        let objects: Vec<flow_engine::values::ListedObject> = listed
+            .into_iter()
+            .map(|object| flow_engine::values::ListedObject {
+                digest: object.digest,
+                size: i64::try_from(object.size).unwrap_or(i64::MAX),
+                modified_at_ms: object.modified_at_ms,
+            })
+            .collect();
+        let identity = store.identity().to_owned();
+        let page = match self
+            .engine
+            .sweep_page(&claim.fence, &identity, &objects, next.as_deref())
+        {
+            Ok(page) => page,
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                return Ok(Err("MAINTENANCE_STEP_UNDECIDED".to_owned()));
+            }
+            Err(Error::Rejected(Rejection::Stale)) => return Ok(Ok(Vec::new())),
+            Err(error) => return Err(error.into()),
+        };
+        let mut deleted = Vec::new();
+        for digest in page.delete {
+            if store.delete(&digest).is_ok() {
+                deleted.push(digest);
+            }
+        }
+        if !deleted.is_empty() {
+            match self.engine.sweep_deleted(&claim.fence, &identity, &deleted) {
+                Ok(()) => {}
+                // A later pass deletes them again and records it.
+                Err(
+                    Error::CommitUnknown
+                    | Error::Store(StoreError::Transient(_))
+                    | Error::Rejected(Rejection::Stale),
+                ) => return Ok(Ok(Vec::new())),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Ok(deleted))
+    }
+
+    /// The sweep is removing objects a completion names: confirm each
+    /// condemned object is still in its store and record it stored again.
+    /// A `deleted` row whose object this worker placed again counts as
+    /// stored. `false` while an object is being deleted or is not in its
+    /// store: this worker keeps no bytes once placed, so the outcome cannot
+    /// be completed.
+    fn store_again(&mut self, rows: &[CondemnedRow]) -> Result<bool, ExecError> {
+        for row in rows {
+            if row.state == CondemnedState::Deleting {
+                return Ok(false);
+            }
+            let artifact = flow_store_api::ArtifactRef {
+                store: row.store.clone(),
+                digest: row.digest.clone(),
+                size: row.size,
+            };
+            let present = self
+                .options
+                .artifacts
+                .by_identity(&row.store)
+                .is_some_and(|store| store.probe(&artifact).is_ok());
+            if !present {
+                return Ok(false);
+            }
+            match self.engine.stored_again(row) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(true)
     }
 
     /// Perform the external step of `claim` on a helper thread, renewing the
@@ -1598,7 +1709,19 @@ impl<S: Store> Worker<'_, S> {
 
     /// Send a deferral. `again` says this is a repeat after an unknown commit.
     fn defer(&mut self, deferral: Deferral, again: bool) -> Result<(), ExecError> {
-        match self.engine.defer(&deferral) {
+        let mut result = self.engine.defer(&deferral);
+        for _ in 0..STORE_AGAIN_ROUNDS {
+            let Err(Error::StoreAgain(rows)) = &result else {
+                break;
+            };
+            let rows = rows.clone();
+            if !self.store_again(&rows)? {
+                let why = "the checkpoint's object was removed by the orphan sweep";
+                return self.refuse(deferral.fence, class::ARTIFACT_STORE, why);
+            }
+            result = self.engine.defer(&deferral);
+        }
+        match result {
             Ok(_) => {
                 self.report.deferred += 1;
                 if again {
@@ -1606,7 +1729,11 @@ impl<S: Store> Worker<'_, S> {
                 }
                 Ok(())
             }
-            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+            Err(
+                Error::CommitUnknown
+                | Error::StoreAgain(_)
+                | Error::Store(StoreError::Transient(_)),
+            ) => {
                 self.pending_deferrals.push(deferral);
                 Ok(())
             }
@@ -1647,7 +1774,35 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn complete(&mut self, envelope: &Envelope) -> Result<Completed, ExecError> {
-        match self.engine.complete(envelope) {
+        let mut result = self.engine.complete(envelope);
+        // Values whose objects the orphan sweep is removing: kept when the
+        // objects are confirmed and recorded, else the attempt fails as a
+        // store failure and the retry policy decides.
+        for _ in 0..STORE_AGAIN_ROUNDS {
+            let Err(Error::StoreAgain(rows)) = &result else {
+                break;
+            };
+            let rows = rows.clone();
+            if !self.store_again(&rows)? {
+                let failure = Envelope {
+                    commit: envelope.commit.clone(),
+                    fence: envelope.fence.clone(),
+                    status: Status::Failed {
+                        class: class::ARTIFACT_STORE.to_owned(),
+                        body_started: BodyStarted::Yes,
+                    },
+                    outputs: Vec::new(),
+                    report: encode_report(
+                        &worker_note("an output's object was removed by the orphan sweep"),
+                        self.engine.limits().report_bytes,
+                    ),
+                };
+                result = self.engine.complete(&failure);
+                break;
+            }
+            result = self.engine.complete(envelope);
+        }
+        match result {
             Ok(receipt) => {
                 match receipt.completion.status {
                     OutcomeStatus::Succeeded => self.report.succeeded += 1,
@@ -1655,9 +1810,12 @@ impl<S: Store> Worker<'_, S> {
                 }
                 Ok(Completed::Accepted)
             }
-            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
-                Ok(Completed::Unknown)
-            }
+            // A sweep row changed while it was confirmed: try again later.
+            Err(
+                Error::CommitUnknown
+                | Error::StoreAgain(_)
+                | Error::Store(StoreError::Transient(_)),
+            ) => Ok(Completed::Unknown),
             Err(Error::Rejected(Rejection::Inactive)) => Err(ExecError::Inactive),
             // The fence is no longer current, or the store holds a different
             // outcome under this commit: either way this one is not accepted.

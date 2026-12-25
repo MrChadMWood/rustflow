@@ -1584,8 +1584,8 @@ def main(argv=None):
             slots = options.slot or []
             if len(slots) > 1:
                 raise ValueError("specify --slot only once")
-            if options.artifact_root is None and options.object_store is None:
-                parser.error("artifact-restore: name the store with --artifact-root or --object-store")
+            # An expired inline value needs no store; the engine refuses
+            # every other restore without one, writing nothing.
             report = local.restore_artifact(
                 options.task,
                 options.file,

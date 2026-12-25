@@ -256,9 +256,14 @@ from the earlier worker is refused and changes nothing. Each step removes at
 most a bounded batch of items and only rolls forward; a step that leaves work
 keeps the job due.
 
-Three jobs have a step so far. **`retention.runs`** removes finished runs that
-the project's `retention.runs` policy no longer keeps; see
-[Keep and remove old runs](retention.md). **`workers.reap`** deletes worker registrations that
+Five jobs have a step so far. **`retention.runs`** removes finished runs that
+the project's `retention.runs` policy no longer keeps (and, with
+`retention.plans`, plan revisions only removed runs used),
+**`retention.values`** lets go the values that `retention.values` no longer
+keeps, and **`artifacts.sweep`** removes unreferenced artifact-store objects
+when `retention.orphans.sweep` is on; it runs only on a worker started with
+`--artifact-root` or `--object-store`. See
+[Keep and remove old runs, values and artifacts](retention.md). **`workers.reap`** deletes worker registrations that
 are drained, or that no claim or renewal has seen for the idle age (one day),
 and that no attempt names and that own no domain. Registrations of workers that
 ran tasks are kept, as is every live worker's: a running worker is seen at

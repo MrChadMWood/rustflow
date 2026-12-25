@@ -5478,10 +5478,12 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root=None,
     run_id when the deployment holds several, and the output with slot when
     the task has several (default: its return value). A missing object is
     written, an object that no longer verifies is replaced atomically and an
-    intact object is left as it is. Return ``{"version": 1, "route":
-    "engine", "run", "task", "slot", "found", "output"}`` where ``found`` is
-    ``missing``, ``corrupt`` or ``intact`` and ``output`` is the slot's
-    recorded metadata. A consumer waiting for the bytes runs at the next
+    intact object is left as it is. A value that value retention let go is
+    put back too (an inline one needs no store) and its ``expired`` record
+    cleared. Return ``{"version": 1, "route": "engine", "run", "task",
+    "slot", "found", "output"}`` where ``found`` is ``missing``, ``corrupt``,
+    ``intact`` or ``expired`` and ``output`` is the slot's recorded
+    metadata. A consumer waiting for the bytes runs at the next
     ``resume``, which verifies them again.
 
     On an older-route database return a version-1 report with the exact
@@ -5507,9 +5509,11 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root=None,
             if (report.keys() != {"version", "route", "run", "task", "slot", "found", "output"}
                     or (slot is not None and report["slot"] != slot)
                     or (run_id is not None and report["run"] != run_id)
-                    or report["found"] not in ("missing", "corrupt", "intact")
+                    or report["found"] not in ("missing", "corrupt", "intact", "expired")
                     or type(report["output"]) is not dict
-                    or report["output"].get("representation") != "external"):
+                    or report["output"].get("representation")
+                    not in (("external", "inline") if report["found"] == "expired"
+                            else ("external",))):
                 raise ValueError
             return report
         if run_id is not None or object_store is not None or artifact_root is None:

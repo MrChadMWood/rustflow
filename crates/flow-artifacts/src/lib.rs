@@ -93,6 +93,21 @@ impl std::error::Error for ArtifactError {}
 
 pub type Result<T> = std::result::Result<T, ArtifactError>;
 
+/// One object a store holds, as [`ArtifactStore::list`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredObject {
+    pub digest: String,
+    pub size: u64,
+    /// When the store last wrote the object, in Unix milliseconds on the
+    /// store's clock. A `put` of a digest that is already present writes
+    /// nothing, so this can be older than the newest `put`: it is a hint
+    /// for the orphan grace, never evidence that nothing names the bytes.
+    pub modified_at_ms: i64,
+}
+
+/// The most objects one [`ArtifactStore::list`] call returns.
+pub const MAX_LIST: u32 = 1000;
+
 /// Immutable bytes addressed by content.
 ///
 /// Implementations are safe to share between threads and processes: two
@@ -120,6 +135,19 @@ pub trait ArtifactStore: fmt::Debug + Send + Sync {
     /// Whether an object of the recorded size is present, without reading it.
     fn probe(&self, artifact: &ArtifactRef) -> Result<()>;
 
+    /// Up to `limit` (at most [`MAX_LIST`]) objects whose digest is greater
+    /// than `after`, ascending by digest. Only objects at the address of a
+    /// well-formed digest are listed; anything else under the store's root
+    /// or prefix is not an object of this store.
+    fn list(&self, after: Option<&str>, limit: u32) -> Result<Vec<StoredObject>>;
+
+    /// Remove the object of `digest`. Removing an absent object succeeds.
+    /// Only the orphan sweep calls it, after the control store recorded
+    /// that no output names the digest and that the removal is decided
+    /// (`artifact_condemned` in state `deleting`); a failed or interrupted
+    /// delete is simply repeated.
+    fn delete(&self, digest: &str) -> Result<()>;
+
     /// Store `bytes` under their own digest.
     fn put_bytes(&self, bytes: &[u8]) -> Result<ArtifactRef> {
         let mut source = bytes;
@@ -145,6 +173,31 @@ pub trait ArtifactStore: fmt::Debug + Send + Sync {
 }
 
 /// The lower-case hex of a well-formed digest.
+/// The digest an object address names, when `hex` is 64 lower-case hex.
+pub(crate) fn digest_of(hex: &str) -> Option<String> {
+    let digest = format!("sha256:{hex}");
+    valid_digest(&digest).then_some(digest)
+}
+
+/// Check `after` and `limit` of a `list` call.
+pub(crate) fn list_bounds(after: Option<&str>, limit: u32) -> Result<usize> {
+    if after.is_some_and(|after| digest_hex(after).is_err()) {
+        return Err(ArtifactError::Invalid("the list position is not a digest"));
+    }
+    if !(1..=MAX_LIST).contains(&limit) {
+        return Err(ArtifactError::Invalid("the list limit is out of range"));
+    }
+    Ok(limit as usize)
+}
+
+/// Unix milliseconds of a file time; the epoch for a time before it.
+pub(crate) fn unix_ms(time: std::time::SystemTime) -> i64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 pub(crate) fn digest_hex(digest: &str) -> Result<&str> {
     if !valid_digest(digest) {
         return Err(ArtifactError::Invalid("the digest is not sha256:<64 hex>"));

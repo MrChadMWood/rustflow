@@ -44,6 +44,7 @@ pub enum Param<'a> {
     Text(&'a str),
     Int(i64),
     Bool(bool),
+    Bytes(&'a [u8]),
     Null,
 }
 
@@ -237,6 +238,8 @@ pub struct OutputMeta {
     pub store: Option<String>,
     pub size: i64,
     pub digest: String,
+    /// When value retention let the value go.
+    pub expired_at_ms: Option<i64>,
 }
 
 /// One `event_outbox` row with its sequence and export state.
@@ -405,7 +408,7 @@ pub fn snapshot(
             &dialect,
             &format!(
                 "SELECT o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"representation\",
-                        o.\"store\", o.\"size\", o.\"digest\"
+                        o.\"store\", o.\"size\", o.\"digest\", o.\"expired_at_ms\"
                  FROM @output o JOIN @acceptance a ON a.\"commit_id\" = o.\"commit_id\"
                  {} ORDER BY o.\"commit_id\", o.\"slot\" LIMIT ?1",
                 if run.is_some() {
@@ -423,6 +426,7 @@ pub fn snapshot(
             Type::Text,
             Type::Int,
             Type::Text,
+            Type::Int,
         ],
     };
     let rows = session.query(&output_statement, &params)?;
@@ -441,6 +445,7 @@ pub fn snapshot(
                 store: c.opt_text()?,
                 size: c.int()?,
                 digest: c.text()?,
+                expired_at_ms: c.opt_int()?,
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;

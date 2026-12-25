@@ -22,6 +22,7 @@ pub mod retention;
 pub mod retry;
 pub mod structure;
 pub mod trigger;
+pub mod values;
 mod workers;
 
 pub use decide::{
@@ -65,6 +66,10 @@ pub enum Error {
     /// A targeted claim that guard 5 or 6 refuses for this worker. Nothing
     /// was written; the task stays `ready` for an eligible worker.
     Refused(Refusal),
+    /// A completion, deferral or restore names objects the orphan sweep is
+    /// removing ([`values`]). Nothing was written: store each object again,
+    /// record it with [`Engine::stored_again`], then repeat the command.
+    StoreAgain(values::StoreAgain),
     Store(StoreError),
 }
 
@@ -80,6 +85,11 @@ impl fmt::Display for Error {
             }
             Self::CommitUnknown => f.write_str("commit outcome unknown; resolve by lookup"),
             Self::Refused(refusal) => write!(f, "claim refused for this worker: {refusal:?}"),
+            Self::StoreAgain(rows) => {
+                write!(f, "store these objects again:")?;
+                rows.iter()
+                    .try_for_each(|row| write!(f, " {} ({})", row.digest, row.state.as_str()))
+            }
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -209,6 +219,9 @@ pub type ArtifactCheck = std::sync::Arc<dyn Fn(&ArtifactRef) -> bool + Send + Sy
 /// value is checked against the row itself; an external one only through
 /// `check`, and is not intact when there is none to ask.
 pub(crate) fn output_intact(output: &OutputRow, check: Option<&ArtifactCheck>) -> bool {
+    if output.expired_at_ms.is_some() {
+        return false;
+    }
     match output.representation {
         Representation::Inline => {
             output.store.is_none()
@@ -828,6 +841,10 @@ impl<S: Store> Engine<S> {
         match decide::decide_complete(&ctx, &self.deployment, envelope)? {
             CompleteDecision::Replay(receipt) => Ok(receipt),
             CompleteDecision::Accept(receipt, mutations) => {
+                let condemned = values::condemned_objects(&mut tx, &mutations)?;
+                if !condemned.is_empty() {
+                    return Err(Error::StoreAgain(condemned));
+                }
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(receipt)
@@ -858,6 +875,10 @@ impl<S: Store> Engine<S> {
         match decide::decide_defer(&ctx, &self.deployment, deferral, stored.as_ref())? {
             DeferDecision::Replay(deferred) => Ok(deferred),
             DeferDecision::Accept(deferred, mutations) => {
+                let condemned = values::condemned_objects(&mut tx, &mutations)?;
+                if !condemned.is_empty() {
+                    return Err(Error::StoreAgain(condemned));
+                }
                 tx.apply(mutations)?;
                 committed(tx)?;
                 Ok(deferred)
@@ -929,14 +950,18 @@ impl<S: Store> Engine<S> {
     /// its consumers may be dispatched. The caller verifies first (read the
     /// bytes back from the artifact store against the row's size and
     /// digest); this command only records it. Returns whether an open
-    /// record was cleared.
+    /// record was cleared. An `expired` record is cleared only by
+    /// [`Engine::restore_value`], which also puts the value back.
     pub fn restore_input(&mut self, commit: &str, slot: &str) -> Result<bool> {
         require(valid_key(commit) && valid_key(slot))?;
         let mut tx = self.store.begin(Intent::Write)?;
         let (row, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &row)?;
         let inputs = tx.load_inputs(&[commit.to_owned()])?;
-        let Some(open) = inputs.open(commit, slot) else {
+        let Some(open) = inputs
+            .open(commit, slot)
+            .filter(|open| open.fault != InputFault::Expired)
+        else {
             return Ok(false);
         };
         tx.apply(vec![Mutation::PutInputUnavailable(InputUnavailableRow {

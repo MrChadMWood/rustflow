@@ -1,6 +1,9 @@
 //! An in-process store for tests, with the faults a real store can show.
 
-use crate::{ArtifactError, ArtifactRef, ArtifactStore, Result, copy_verified, expect};
+use crate::{
+    ArtifactError, ArtifactRef, ArtifactStore, Result, StoredObject, copy_verified, digest_hex,
+    expect, list_bounds,
+};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -18,6 +21,10 @@ pub enum PutFault {
 #[derive(Debug, Default)]
 struct State {
     objects: HashMap<String, Vec<u8>>,
+    /// When each object was written, on [`MemoryArtifacts::set_now`]'s clock.
+    modified: HashMap<String, i64>,
+    now_ms: i64,
+    deletes: u64,
     fault: Option<PutFault>,
     unreachable: bool,
     puts: u64,
@@ -36,7 +43,10 @@ impl MemoryArtifacts {
     pub fn new(identity: &str) -> Self {
         Self {
             identity: identity.to_owned(),
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(State {
+                now_ms: 1,
+                ..State::default()
+            })),
         }
     }
 
@@ -59,6 +69,21 @@ impl MemoryArtifacts {
     /// it was present.
     pub fn remove(&self, digest: &str) -> bool {
         self.state().objects.remove(digest).is_some()
+    }
+
+    /// The store's clock, which stamps every write. Starts at 1.
+    pub fn set_now(&self, now_ms: i64) {
+        self.state().now_ms = now_ms;
+    }
+
+    /// When `digest` was last written, as `list` reports it.
+    pub fn set_modified(&self, digest: &str, at_ms: i64) {
+        self.state().modified.insert(digest.to_owned(), at_ms);
+    }
+
+    /// Deletes that removed an object.
+    pub fn deletes(&self) -> u64 {
+        self.state().deletes
     }
 
     /// Replace an object's bytes with others of the same length.
@@ -128,6 +153,12 @@ impl ArtifactStore for MemoryArtifacts {
             return Err(ArtifactError::Corrupt);
         }
         let mut state = self.state();
+        // Like a content-addressed store, an existing object is not
+        // written again.
+        if !state.objects.contains_key(digest) {
+            let now_ms = state.now_ms;
+            state.modified.insert(digest.to_owned(), now_ms);
+        }
         state.objects.insert(digest.to_owned(), bytes);
         state.puts += 1;
         if fault == Some(PutFault::AfterWrite) {
@@ -152,6 +183,38 @@ impl ArtifactStore for MemoryArtifacts {
             Ok(false) => Err(ArtifactError::Corrupt),
             Err(error) => Err(ArtifactError::Unreachable(error.to_string())),
         }
+    }
+
+    fn list(&self, after: Option<&str>, limit: u32) -> Result<Vec<StoredObject>> {
+        let limit = list_bounds(after, limit)?;
+        self.reachable()?;
+        let state = self.state();
+        let mut digests: Vec<&String> = state
+            .objects
+            .keys()
+            .filter(|digest| after.is_none_or(|after| digest.as_str() > after))
+            .collect();
+        digests.sort_unstable();
+        Ok(digests
+            .into_iter()
+            .take(limit)
+            .map(|digest| StoredObject {
+                digest: digest.clone(),
+                size: state.objects[digest].len() as u64,
+                modified_at_ms: state.modified.get(digest).copied().unwrap_or(0),
+            })
+            .collect())
+    }
+
+    fn delete(&self, digest: &str) -> Result<()> {
+        digest_hex(digest)?;
+        self.reachable()?;
+        let mut state = self.state();
+        if state.objects.remove(digest).is_some() {
+            state.modified.remove(digest);
+            state.deletes += 1;
+        }
+        Ok(())
     }
 
     fn probe(&self, artifact: &ArtifactRef) -> Result<()> {

@@ -285,10 +285,11 @@ fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
         }
         let sql = match table.deletable {
             // The idle registration is not referenced: only the others are tried.
-            schema::Deletion::Unreferenced(_) => format!(
+            schema::Deletion::Unreferenced(_) if table.name == "worker" => format!(
                 "DELETE FROM \"{}\" WHERE incarnation <> '{idle}'",
                 table.name
             ),
+            // Every plan revision here is named by the run.
             _ => format!("DELETE FROM \"{}\"", table.name),
         };
         let refused = raw
@@ -305,6 +306,7 @@ fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
         "invocation",
         "attempt",
         "worker",
+        "plan",
         "maintenance_job",
     ] {
         assert!(exercised.contains(&required), "{required}: {exercised:?}");
