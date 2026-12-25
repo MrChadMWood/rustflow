@@ -187,7 +187,8 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | `automation` | evaluate due schedules and sensors (recorded; no automation runs on workers yet) |
 | `retention` | the `retention.runs` and `workers.reap` maintenance jobs |
 | `catalog` | the `catalog.export` maintenance job |
-| `history`, `lineage` | maintenance families with no job yet |
+| `lineage` | the `lineage.emit` maintenance job |
+| `history` | a maintenance family with no job yet |
 | `maintenance` | every maintenance family |
 | `maintenance:KIND` | exactly one maintenance job, such as `maintenance:workers.reap` |
 | `all` | every role; the default |
@@ -262,7 +263,7 @@ from the earlier worker is refused and changes nothing. Each step removes at
 most a bounded batch of items and only rolls forward; a step that leaves work
 keeps the job due.
 
-Five jobs have a step so far. **`retention.runs`** removes finished runs that
+Six jobs have a step so far. **`retention.runs`** removes finished runs that
 the project's `retention.runs` policy no longer keeps (and, with
 `retention.plans`, plan revisions only removed runs used),
 **`retention.values`** lets go the values that `retention.values` no longer
@@ -293,6 +294,65 @@ renews its lease; a worker stopped inside it leaves every previous catalog
 valid, and the next worker restages the stopped generation under the same
 name once the lease ends.
 
+**`lineage.emit`** writes the deployment's OpenLineage events to the
+project's lineage destinations (`destinations.NAME.kind: lineage`, a local
+directory) as `flow lineage emit --to DIR` would. It is off by default: it
+is due only while a lineage destination is applied and
+`generate.lineage.emit` resolves true (`auto`, the default, is true exactly
+when a lineage destination is declared). `generate.lineage.events` chooses
+the event families (`run`, `job`, `dataset`), and
+`generate.failure-text.export: message` adds the redacted failure messages.
+A worker probes read-only before it claims, so a store with nothing new to
+emit is no work; an idle resident worker probes at most once a minute, and a
+worker about to exit after running tasks emits their events first, so the
+single scheduled-job command leaves its lineage written. Only a worker
+holding the `lineage` role claims it (`destination_not_held` when its profile
+declares `destinations` without every lineage destination). Its `items` are
+the batches acknowledged, its `cursor` the last one.
+
+Each batch of at most 1,024 events becomes one immutable segment and one
+manifest under the destination:
+
+```text
+DIR/segments/RESERVED_MS-BATCH.ndjson   one OpenLineage event per line
+DIR/manifests/RESERVED_MS-BATCH.json    batch, namespace, segment path, sha256, size, events, skipped
+```
+
+The emitter reserves the batch in the deployment's store, writes the segment
+and then the manifest (never replacing a file), and only then acknowledges
+the batch. A worker stopped in between leaves the batch reserved; the next
+emission writes the same segment and manifest byte for byte and
+acknowledges it. Delivery is therefore at least once: deduplicate by
+`(runId, eventType, eventTime)` for run events, and by namespace, name and
+`planRevision` for the declared job and dataset events, which are emitted
+once per plan revision. An event larger than 256 KiB is
+listed under `skipped` in the manifest instead. While run events are
+emitted, run retention keeps a finished run until its last event is
+acknowledged (reason `unemitted_lineage`).
+
+To load the events into a lineage server, have a scheduled job read the
+manifests in name order, check each segment's `sha256` and `size`, and post
+every line of the segment to the server's OpenLineage endpoint, remembering
+the last manifest it loaded:
+
+```sh
+for manifest in "$DIR"/manifests/*.json; do
+  name=$(basename "$manifest" .json)
+  [ "$name" \> "$(cat loaded 2>/dev/null)" ] || continue
+  segment="$DIR/segments/$name.ndjson"
+  [ "sha256:$(sha256sum < "$segment" | cut -d' ' -f1)" = "$(jq -r .segment.sha256 "$manifest")" ] || exit 1
+  while IFS= read -r event; do
+    curl -fsS -H 'Content-Type: application/json' --data-binary "$event" "$LINEAGE_URL"
+  done < "$segment"
+  echo "$name" > loaded
+done
+```
+
+A replayed segment is identical, so posting it again is harmless to a
+server that deduplicates by the key above. This release never removes a
+segment (`retention.lineage-segments` is recorded but not yet applied);
+remove those you have loaded.
+
 ```console
 $ flow maintenance status --backend team --json
 {"version":1,"now_ms":…,"jobs":[{"kind":"workers.reap","scope":"deployment","state":"idle","epoch":12,
@@ -307,7 +367,8 @@ items removed by the last step and in total, and the last error. `workers
 inspect` lists the jobs a worker currently holds. A worker's `exited` event
 reports `maintenance_checks` and each step it took (`kind`, `epoch`, `items`,
 and `refused` for a late completion). For `catalog.export`, the
-"items removed" fields count generations published.
+"items removed" fields count generations published, and for `lineage.emit`
+batches acknowledged.
 
 Start a worker with `--no-maintenance` (or `--role tasks`) to keep it from
 claiming any job, for example on a node that must only run tasks. At least one

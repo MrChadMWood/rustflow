@@ -1867,7 +1867,7 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
                     .values_of(&r.commit)
                     .iter()
                     .map(|v| {
-                        json!({"slot":v.slot,"bytes":v.bytes,"digest":v.digest,"codec":v.codec,
+                        json!({"slot":v.slot,"bytes":v.bytes,"version":v.version,"codec":v.codec,
                             "representation":v.representation,"format":v.format})
                     })
                     .collect()

@@ -1220,6 +1220,28 @@ def build_parser():
     export_engine_history.add_argument(
         "--limit", type=int, metavar="N", help="most outcomes per batch (default and most 256)",
     )
+    lineage = commands.add_parser(
+        "lineage", help="emit OpenLineage events durably to a directory", allow_abbrev=False
+    )
+    lineage_commands = lineage.add_subparsers(dest="operation", required=True, metavar="COMMAND")
+    lineage_emit = lineage_commands.add_parser(
+        "emit",
+        help="write every pending OpenLineage batch as one immutable segment and manifest",
+        allow_abbrev=False,
+    )
+    lineage_emit.add_argument(
+        "--to", required=True, metavar="DIR",
+        help="local destination directory (created owner-private; its parent must exist)",
+    )
+    _add_backend(lineage_emit, db_help="existing execution-engine SQLite database")
+    lineage_emit.add_argument(
+        "--events", metavar="FAMILIES",
+        help="comma-separated event families to reserve: run, job, dataset (default all)",
+    )
+    lineage_emit.add_argument(
+        "--limit", type=int, metavar="N", help="most events per batch (default and most 1024)",
+    )
+    _add_failure_messages(lineage_emit)
     inspect_batch = history_commands.add_parser(
         "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
     )
@@ -1391,6 +1413,7 @@ def main(argv=None):
         )
     )
     export_engine_history = _subparser(parser, "history", "export-engine")
+    lineage_emit = _subparser(parser, "lineage", "emit")
     if options.command == "project":
         return _project.run(options)
     if options.command == "cancel" and options.run_id is None and (options.task is None) != options.run:
@@ -1702,6 +1725,25 @@ def main(argv=None):
             request = [
                 "__engine_read", "history", os.path.abspath(options.archive),
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
+                *local._backend_args(
+                    os.path.abspath(options.db) if options.db else None, options.postgres,
+                ),
+            ], None
+        elif options.command == "lineage" and options.operation == "emit":
+            if "://" in options.to:
+                lineage_emit.error("--to must be a local directory")
+            if options.limit is not None and not 1 <= options.limit <= 1024:
+                lineage_emit.error("--limit must be from 1 to 1024")
+            families = None
+            if options.events is not None:
+                families = options.events.split(",")
+                if not families or any(f not in ("run", "job", "dataset") for f in families):
+                    lineage_emit.error("--events lists run, job or dataset")
+            request = [
+                "__engine_read", "lineage-emit", "--to", os.path.abspath(options.to),
+                *(["--events", ",".join(families)] if families else []),
+                *(["--limit", str(options.limit)] if options.limit is not None else []),
+                *_failure_messages(options),
                 *local._backend_args(
                     os.path.abspath(options.db) if options.db else None, options.postgres,
                 ),

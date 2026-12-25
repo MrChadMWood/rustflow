@@ -128,12 +128,15 @@ pub fn facts(
                 AND b.\"run\" <> r.\"run\"
                 AND NOT EXISTS (SELECT 1 FROM @run_tombstone t WHERE t.\"run\" = b.\"run\")),
             (SELECT count(*) FROM @event_outbox e WHERE e.\"run\" = r.\"run\" AND NOT e.\"exported\"),
+            (SELECT count(*) FROM @lineage_event l JOIN @lineage_batch b ON b.\"batch\" = l.\"batch\"
+                WHERE l.\"run\" = r.\"run\" AND l.\"last\" AND b.\"manifest_sha256\" IS NOT NULL),
             p.\"reason\", p.\"pinned_at_ms\"
          FROM @run r LEFT JOIN @retention_pin p ON p.\"kind\" = 'run' AND p.\"name\" = r.\"run\"
          WHERE {NO_TOMBSTONE} {page}
          ORDER BY r.\"run\" LIMIT ?1"
     );
     types.extend([
+        Type::Int,
         Type::Int,
         Type::Int,
         Type::Int,
@@ -147,7 +150,7 @@ pub fn facts(
     let width = columns("run").1.len();
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
-        if row.len() != width + 7 {
+        if row.len() != width + 8 {
             return Err(StoreError::Corrupt("short retention row".into()));
         }
         let rest = row.split_off(width);
@@ -158,6 +161,7 @@ pub fn facts(
         let active_reservations = c.int()?;
         let linked_runs = c.int()?;
         let unexported_events = c.int()?;
+        let lineage_emitted = c.int()? > 0;
         let reason = c.opt_text()?;
         let pin = c.opt_int()?.map(|pinned_at_ms| RetentionPinRow {
             kind: PinKind::Run,
@@ -175,6 +179,7 @@ pub fn facts(
             pin,
             linked_runs,
             unexported_events,
+            lineage_emitted,
         });
     }
     Ok(out)
@@ -243,6 +248,7 @@ fn shape(table: RunTable) -> (&'static [&'static str], &'static str) {
         RunTable::Checkpoint => (&["run", "task", "epoch"], RUN),
         RunTable::Binding => (&["run", "task"], RUN),
         RunTable::RunLink => (&["run"], RUN),
+        RunTable::LineageEvent => (&["event"], RUN),
         RunTable::EventOutbox => (&["seq"], RUN),
         RunTable::Edge => (&["run", "task", "predecessor", "binding"], RUN),
         RunTable::Reservation => (&["run", "task", "epoch", "kind", "name", "slice"], RUN),

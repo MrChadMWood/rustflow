@@ -390,6 +390,7 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
 | `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
 | `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
+| `lineage-emit --to DIR [--to DIR ...] [--events FAMILIES] [--limit N] [--failure-messages]` (`flow lineage emit --to DIR`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
 | `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
@@ -441,7 +442,7 @@ reader of the store.
 | Task | job `DAG.TASK`, whose `parent` and `root` are the RustFlow run of job `DAG` |
 | RustFlow run | run ID derived from `ID` and the run ID |
 | Attempt | run ID derived from `ID` and the attempt ID |
-| Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's digest is its `version` |
+| Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's keyed version ID is its `version` |
 | Bound asset | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
 
 `DAG` is the registered flow the run was submitted as (`flow deploy submit
@@ -477,7 +478,7 @@ or `observed` (the deployment recorded it).
 | `jobType` | every job | `JobTypeJobFacet` 2-0-3 | `processingType: BATCH`, `integration: RFLOW`, `jobType: DAG` or `TASK` | standard |
 | `parent` | every attempt run | `ParentRunFacet` 1-1-0 | the RustFlow run and its job `DAG`, and the same as `root` | standard |
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
-| `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's content digest | standard |
+| `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's keyed version ID (below), never its content digest | standard |
 | `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
 | `documentation` | declared DAG and task jobs with a docstring | `DocumentationJobFacet` 1-1-0 | the plan module's (DAG) or the task function's docstring, as the catalog shows it; `contentType: text/plain` | `declared` |
 | `documentation` | described asset dataset | `DocumentationDatasetFacet` 1-1-0 | the declared `description`, `contentType: text/plain` | standard (declared) |
@@ -490,9 +491,27 @@ or `observed` (the deployment recorded it).
 
 An event carries names, digests, numbers and times only: no host or worker
 name, local path, parameter value, value byte, source text or (by default)
-failure text. A value's `version` is its content digest, the one the catalog
-also shows; anyone who can guess a small value (`1`, `true`) can confirm the
-guess against it, so treat the export like the catalog. Replaying the same store with the same product version gives
+failure text. A value's `version` is its keyed version ID, the one the
+catalog also shows, never its content digest: a content digest would let
+anyone who can guess a small value (`1`, `true`) confirm the guess.
+
+**Version IDs.** Each deployment holds a secret version key: 32 random
+bytes made when its store is initialized (table `version_key`, format 211),
+copied by a restore, unchanged by a new activation, and never shown by the
+read model, a CLI command or an export. A value's published version ID is
+HMAC-SHA256 under that key of `rustflow/value-version/v1`, a NUL byte and
+the 32 bytes of its `sha256:` content digest, as the first 32 lowercase
+hexadecimal digits (128 bits). It works on the digest, never on the value's
+bytes. The catalog's `outcome_digest` of an engine acceptance is keyed the
+same way under `rustflow/outcome-version/v1`, since an outcome digest is
+computed from its values' content digests. Equal values in one deployment
+share an ID, across replays and activations; the IDs of two deployments do
+not match, even for equal values; and a reader outside the deployment
+cannot check bytes against an ID. Inside the deployment the content digest
+stays the identity: deduplication, artifact keys, `flow runs inspect` and
+rerun checks use it. The key protects what leaves the store, not the store:
+a login that may read the store (on PostgreSQL also the `<prefix>_read`
+group role) can read the key, as it can read the values themselves. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
 eventType, eventTime)`. This export does not emit materializations or
 checks, value schemas, row counts or column-to-column lineage.
@@ -560,6 +579,67 @@ asset's schema, so no `schema` facet is emitted for them.
   pinned official schemas and the RustFlow facet schemas.
 - R32-G03-4 Byte-identical declared events: two exports of the same plan's
   store are byte-identical, declared events included.
+
+### Durable OpenLineage emission
+
+`flow lineage emit --to DIR (--db PATH | --postgres)` and the maintenance
+job `lineage.emit` write the same events durably (design in
+[project-configuration.md](../architecture/project-configuration.md), PC-10).
+Each acknowledged batch of at most 1,024 events (`--limit`) is two files
+under `DIR` (created mode `0700`; its parent must exist), files mode `0600`,
+named `NAME = RESERVED_MS-HEX`: the batch's reservation time as 16 decimal
+digits and its digest's 64 hexadecimal digits, so names sort by
+reservation.
+
+- `segments/NAME.ndjson`: the batch's events in event order, one compact
+  JSON object and a newline each. A run's terminal event follows every
+  other event of its run.
+- `manifests/NAME.json`: `{schema:"rustflow.lineage-segment/1", batch,
+  namespace, reserved_at_ms, segment:{path, sha256, size, events},
+  skipped:[...], dedupe:{run:["runId","eventType","eventTime"],
+  declared:["namespace","name","planRevision"]}}` and a newline; `skipped`
+  lists the batch's events over the event limit, as the export does. The
+  store records the manifest's SHA-256 and size. No file names the
+  deployment's incarnation.
+
+The export's `declared` events are emitted too, each once per plan
+revision: the store reserves a declared JobEvent or DatasetEvent by its
+namespace, name and `planRevision`, not its `eventTime`, so a later export
+of the same revision (whose first run retention may since have removed)
+emits nothing again, and a new revision emits its own. They precede the run
+events of the batch that first holds them.
+
+The segment is placed before the manifest, so a manifest never names a
+missing segment, and neither file is ever replaced. `--events` limits new
+batches to the listed families (`run`, `job`, `dataset`); `--to` may repeat,
+and every destination receives every batch before it is acknowledged. A
+stopped emission replays its open batch to the same bytes; a destination
+that holds other bytes under that name fails with
+`LINEAGE_SEGMENT_DIVERGED`. A declared event's `eventTime` is that of its
+revision's first exported run, so if run retention removes that run while
+a batch holding the event is still open, its replay differs; remove the open
+batch's two files (no acknowledged manifest names them) and emit again. Facets are those of the export above.
+
+#### Acceptance cases
+
+- R32-G06-1 Crash replay: an emission stopped between writing a batch and
+  acknowledging it, on SQLite and on PostgreSQL, leaves the batch open, and
+  the next emission writes a byte-identical segment and manifest and
+  acknowledges it; nothing is emitted twice after that.
+- R32-G06-2 No destination, no job: without an applied lineage destination
+  (or with `generate.lineage.emit: false`) the `lineage.emit` job is never
+  due or claimed, and nothing is written.
+- R32-G06-3 Lineage role: a tasks-only worker never claims `lineage.emit`,
+  nor a worker whose profile's destinations omit the lineage destination; a
+  worker that exits after its tasks emits their events first.
+- R32-G06-4 Emitted before removal: while run events are emitted, run
+  retention keeps a finished run (`unemitted_lineage`) until its terminal
+  event is acknowledged, then removes it with its lineage rows.
+- R32-G06-5 Keyed version IDs: lineage `datasetVersion`, the catalog's value
+  `version` and an engine `outcome_digest` are the deployment's keyed IDs,
+  stable across replay, a new activation and a restore and different
+  between deployments; no content digest, outcome digest or the version key
+  appears in any event, segment or catalog export.
 
 ## Limits
 

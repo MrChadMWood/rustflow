@@ -4775,7 +4775,7 @@
       "family": "PROJECT",
       "source_case_id": "G01-1",
       "title": "Three-task facts",
-      "expected_result": "A three-task engine export states, per task, the bundle-relative file and def line of its function, its docstring, its retry policy and declared slots, and per accepted value its slot, size and digest",
+      "expected_result": "A three-task engine export states, per task, the bundle-relative file and def line of its function, its docstring, its retry policy and declared slots, and per accepted value its slot, size and keyed version ID",
       "source": {
         "path": "docs/formats/read-model-v2.md",
         "heading": "Acceptance cases",
@@ -4787,7 +4787,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
-        "covers": "Case 9 of the installed journey: a three-task flow run store (source file moved away before export) exported with flow catalog export-engine; every task's code is python-bundle/1 with file tasks.py and the line of its def, the bundle digest, the cleaned docstring (null without one), retry_policy {max_retries: 0} without a declaration and the stored policy with one, declared DATA inputs and output slots with codec default/1; every invocation's outputs equal the stored output row's slot, size and digest, with codec default/1, representation inline and format value/1; runs submitted by flow name name it as job. The flow-cli unit case an_engine_export_states_code_location_docstring_retry_and_value_metadata covers a declared json codec, an Arrow-tagged value (format arrow/1), a multi-line decorated def and the plain-run job (the plan's module); the scanner cases cover strings, comments, brackets, raw and escaped docstrings, f-strings, async def, methods, rebinding and truncation. The local H/I/J browser chain workspace_sqlite_test.py shows the code location, docstring, retry policy, declared parameters and per-value size and digest on the task and run pages.",
+        "covers": "Case 9 of the installed journey: a three-task flow run store (source file moved away before export) exported with flow catalog export-engine; every task's code is python-bundle/1 with file tasks.py and the line of its def, the bundle digest, the cleaned docstring (null without one), retry_policy {max_retries: 0} without a declaration and the stored policy with one, declared DATA inputs and output slots with codec default/1; every invocation's outputs equal the stored output row's slot and size and the keyed version ID of its digest (recomputed from the stored version_key), with codec default/1, representation inline and format value/1; runs submitted by flow name name it as job. The flow-cli unit case an_engine_export_states_code_location_docstring_retry_and_value_metadata covers a declared json codec, an Arrow-tagged value (format arrow/1), a multi-line decorated def and the plain-run job (the plan's module); the scanner cases cover strings, comments, brackets, raw and escaped docstrings, f-strings, async def, methods, rebinding and truncation. The local H/I/J browser chain workspace_sqlite_test.py shows the code location, docstring, retry policy, declared parameters and per-value size and version on the task and run pages.",
         "limitations": "The journey runs on SQLite; the PostgreSQL source shares the one reader (read::snapshot), whose output statement matches the value tag with each dialect's literal, and backend_parity exercises it. flow run takes no run parameters, so the parameter value case is the stored parameter digest only. A function that is not a top-level def of its module's own file (a nested, generated or re-exported function) and an installed module export code without file and line.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
       }
@@ -5120,6 +5120,116 @@
         "covers": "Case 10 of the catalog journey compares flow plan of the Python module with flow plan --yaml --json of the matching manifest: the assets are equal and hold the canonical fields. tools/tests/test_local_structure.py compares the Python plan with the manifest and with an assets file, and checks that a YAML edit of the fields reruns no task.",
         "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
+      }
+    },
+    {
+      "acceptance_id": "R32-G06-1",
+      "family": "PROJECT",
+      "source_case_id": "G06-1",
+      "title": "Crash replay",
+      "expected_result": "An emission stopped between writing a batch and acknowledging it, on SQLite and on PostgreSQL, leaves the batch open, and the next emission writes a byte-identical segment and manifest and acknowledges it; nothing is emitted twice after that",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G06-1 Crash replay"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace::tests::engine::emission_names_declared_events_by_plan_revision_not_event_time && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance --test v2_read && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && RUSTFLOW_TEST_POSTGRES=\"$RUSTFLOW_TEST_POSTGRES\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_read_postgres -- --ignored --exact postgres_store_passes_every_reader_conformance_case",
+        "covers": "The installed journey, on a SQLite and a socket-only PostgreSQL deployment configured with flow project plan and apply, runs flow lineage emit --to the applied lineage directory with the ordering hook RUSTFLOW_LINEAGE_CRASH=after-write: it exits 86 after placing one segment and one manifest; a second stopped emission finds both files in place with the same bytes; with the two files removed, the next emission writes them byte for byte again, reports the batch acknowledged and no open batch, and a further emission writes nothing. Every segment's manifest names its path, SHA-256, size and event count, and the segments together hold exactly the declared and run events flow catalog openlineage-engine exports for the deployment, each run event by (runId, eventType, eventTime) and each declared event by (namespace, name, planRevision) once, with no incarnation in any manifest. The flow-cli unit case emission_names_declared_events_by_plan_revision_not_event_time shows a declared event keeps its identity when the revision's first run is absent from the export. The reader conformance case lineage_reservations_resume_acknowledge_once_and_release_a_run_for_retention, on SQLite and PostgreSQL, reserves offered identities in their order (duplicates once), resumes the open batch whatever is offered, acknowledges once (a second pin is a conflict, an unknown batch refused), skips new events of a run whose terminal event is reserved, and counts the acknowledged batches and events.",
+        "limitations": "Destinations are local directories; an s3:// destination is not offered (a URL location is refused at plan and by --to). The export's declared JobEvents and DatasetEvents (G-03) are emitted once per plan revision, identified by namespace, name and planRevision rather than eventTime; if run retention removes a revision's first run while a batch holding its declared events is open, the replay differs (LINEAGE_SEGMENT_DIVERGED) until the open batch's two unacknowledged files are removed. Delivery is at least once; a consumer deduplicates a run event by (runId, eventType, eventTime) and a declared event by (namespace, name, planRevision). The crash hook stops the command form; the worker's step runs the same emitter.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit and conformance cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G06-2",
+      "family": "PROJECT",
+      "source_case_id": "G06-2",
+      "title": "No destination, no job",
+      "expected_result": "Without an applied lineage destination, or with generate.lineage.emit false, the lineage.emit job is never due or claimed and nothing is written",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G06-2 No destination, no job"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance --test v2_read && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && RUSTFLOW_TEST_POSTGRES=\"$RUSTFLOW_TEST_POSTGRES\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_read_postgres -- --ignored --exact postgres_store_passes_every_reader_conformance_case",
+        "covers": "The installed journey: flow project show resolves generate.lineage.emit to false (derived) with the default families run, job and dataset; the lineage.emit job is listed, implemented, never due and has epoch 0, a default worker runs its tasks and takes no lineage step, and the destination directory does not exist. After the destination is applied and emission then switched off with generate.lineage.emit: false (explicit), the job is not due and a worker writes nothing. The engine conformance case lineage_emit_is_due_only_with_a_destination_and_claimed_by_a_lineage_worker_that_may_write_it covers, on the memory store, SQLite and PostgreSQL, no project, no destination, emission off with the destination kept and the destination removed.",
+        "limitations": "Destinations are local directories; an s3:// destination is not offered (a URL location is refused at plan and by --to). The export's declared JobEvents and DatasetEvents (G-03) are emitted once per plan revision, identified by namespace, name and planRevision rather than eventTime; if run retention removes a revision's first run while a batch holding its declared events is open, the replay differs (LINEAGE_SEGMENT_DIVERGED) until the open batch's two unacknowledged files are removed. Delivery is at least once; a consumer deduplicates a run event by (runId, eventType, eventTime) and a declared event by (namespace, name, planRevision).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit and conformance cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G06-3",
+      "family": "PROJECT",
+      "source_case_id": "G06-3",
+      "title": "Lineage role",
+      "expected_result": "A tasks-only worker never claims lineage.emit, nor a worker whose profile's destinations omit the lineage destination; a worker that exits after its tasks emits their events first",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G06-3 Lineage role"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance --test v2_read && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && RUSTFLOW_TEST_POSTGRES=\"$RUSTFLOW_TEST_POSTGRES\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_read_postgres -- --ignored --exact postgres_store_passes_every_reader_conformance_case",
+        "covers": "The installed journey: with a lineage destination applied, a --role tasks worker runs its tasks and takes no lineage step, a worker of a profile declaring destinations [docs] takes none and writes nothing, and a lineage-role worker of a profile listing the destination acknowledges the batches into an owner-private directory it creates, its step items naming the manifests' batches and maintenance status the last as cursor; a default worker that exits after its tasks emits that run first, and a later idle worker takes no step and leaves the destination unchanged. The engine conformance case refuses tasks-only, catalog-only and destination-restricted workers on every store, carries the applied destinations, families and failure-text setting in the claim, reports under the fence, refuses a stale late report after a lost lease and retries a failure after the interval.",
+        "limitations": "Destinations are local directories; an s3:// destination is not offered (a URL location is refused at plan and by --to). The export's declared JobEvents and DatasetEvents (G-03) are emitted once per plan revision, identified by namespace, name and planRevision rather than eventTime; if run retention removes a revision's first run while a batch holding its declared events is open, the replay differs (LINEAGE_SEGMENT_DIVERGED) until the open batch's two unacknowledged files are removed. Delivery is at least once; a consumer deduplicates a run event by (runId, eventType, eventTime) and a declared event by (namespace, name, planRevision).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit and conformance cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G06-4",
+      "family": "PROJECT",
+      "source_case_id": "G06-4",
+      "title": "Emitted before removal",
+      "expected_result": "While run events are emitted, run retention keeps a finished run (unemitted_lineage) until its terminal event is acknowledged, then removes it with its lineage rows",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G06-4 Emitted before removal"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance --test v2_read && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && RUSTFLOW_TEST_POSTGRES=\"$RUSTFLOW_TEST_POSTGRES\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_read_postgres -- --ignored --exact postgres_store_passes_every_reader_conformance_case",
+        "covers": "The engine conformance case run_retention_keeps_a_run_whose_lineage_is_not_emitted_while_run_events_are_emitted, on the memory store, SQLite and PostgreSQL: with keep-last 0, a finished run is kept with unemitted_lineage only while a lineage destination with run events is applied. The reader conformance case on SQLite and PostgreSQL keeps both runs until a batch holding r-one's terminal event is acknowledged, then retention.runs removes r-one only, deleting its lineage_event rows and keeping every batch and r-two's rows.",
+        "limitations": "Covered by the conformance suites; the installed journeys run_retention and postgres-run_retention exercise retention without a lineage destination. Destinations are local directories; an s3:// destination is not offered (a URL location is refused at plan and by --to). The export's declared JobEvents and DatasetEvents (G-03) are emitted once per plan revision, identified by namespace, name and planRevision rather than eventTime; if run retention removes a revision's first run while a batch holding its declared events is open, the replay differs (LINEAGE_SEGMENT_DIVERGED) until the open batch's two unacknowledged files are removed. Delivery is at least once; a consumer deduplicates a run event by (runId, eventType, eventTime) and a declared event by (namespace, name, planRevision).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit and conformance cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G06-5",
+      "family": "PROJECT",
+      "source_case_id": "G06-5",
+      "title": "Keyed version IDs",
+      "expected_result": "Lineage datasetVersion and the catalog's value version and engine outcome_digest are the deployment's keyed IDs: stable across replay, a new activation and a restore, different between deployments, and no value's content digest, outcome digest or the version key appears in any lineage event, emitted segment or catalog export",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G06-5 Keyed version IDs"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/lineage_emit_job.py \"$wheel\" --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-model --lib hmac && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-api --lib version_ids && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace::tests::engine && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_read_postgres -- --ignored --exact the_version_key_survives_a_restore_and_activation_and_differs_between_deployments",
+        "covers": "HMAC-SHA256 matches RFC 4231 cases 2 and 6; VersionKey::id is HMAC under the key of rustflow/value-version/v1, NUL and the digest's 32 bytes cut to 32 hexadecimal digits, differs by key, digest and tag (outcome), and its Debug prints no key. The flow-cli engine cases: datasetVersion is 32 hexadecimal digits; the catalog's outputs carry version = the stored key's ID of each stored digest; the same values in two deployments give different IDs; events are byte-identical after a new activation; no output or acceptance digest appears in the catalog export or the events. On PostgreSQL the key survives restore_copy, validation and activation (equal IDs) and differs from another deployment's. The installed journeys: catalog_export_job recomputes each output's version with Python's hmac from the stored version_key and digest and finds no content digest, outcome digest or the key in any exported body; engine_lineage_export checks datasetVersion's form, disjoint IDs between two scratch deployments and no digest or key in the events; lineage_emit_job on SQLite and PostgreSQL finds no content digest, outcome digest or the key in any emitted segment or manifest.",
+        "limitations": "A store of an earlier format has no upgrade path (it is refused as before), so no existing deployment receives a key. The SQLite restore copies the key with VACUUM INTO and is covered by the restore conformance cases indirectly, not by an assertion on the key. Internal identities (deduplication, artifact keys, flow runs inspect, rerun checks) keep the content digest. Equal values within one deployment share an ID, so equality is visible to a reader of that deployment's exports.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit and conformance cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
     {
@@ -5457,7 +5567,7 @@
       "family": "PROJECT",
       "source_case_id": "AZ01-1",
       "title": "Conformance as a runtime member",
-      "expected_result": "The engine conformance suite (94 cases) passes on PostgreSQL as a non-owner member of <prefix>_runtime; the owner creates, restores and grants each schema",
+      "expected_result": "The engine conformance suite (96 cases) passes on PostgreSQL as a non-owner member of <prefix>_runtime; the owner creates, restores and grants each schema",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -5470,7 +5580,7 @@
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-store-postgres --lib roles && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 superuser socket database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test roles_postgres -- --ignored",
         "covers": "roles_postgres runs every engine conformance case (94) with each engine connection made as a login that is only a member of the runtime group role, after checking it neither owns the schema nor is a superuser; the schema owner initializes each case schema, applies the roles, makes the restored copies and grants them again, and drops the guards the two loss faults remove (only an owner can).",
-        "limitations": "The suite has 94 cases on this cut, not the 88 the decision named. The fault cases that drop a guard (lost outputs and checkpoints) run that step as the owner by design.",
+        "limitations": "The suite has 96 cases on this cut, not the 88 the decision named. The fault cases that drop a guard (lost outputs and checkpoints) run that step as the owner by design.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database reached as a superuser over a Unix socket with trust authentication (the tests create their own logins)."
       }
     },

@@ -6,6 +6,7 @@
 //! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
 //! __engine_read history ARCHIVE [--limit N] SOURCE  Parquet batches from event_outbox
 //! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 declared and run events
+//! __engine_read lineage-emit --to DIR... [OPTIONS] SOURCE  durable segments
 //! __engine_read inspect --run RUN SOURCE            one run with every attempt
 //! ```
 //!
@@ -13,8 +14,8 @@
 //! failed attempt; `--failure-messages` adds its redacted message. `inspect`
 //! is local and always shows the redacted message.
 //!
-//! Every reader read is one snapshot; only `history` writes (its
-//! reservation and acknowledgement rows).
+//! Every reader read is one snapshot; only `history` and `lineage-emit`
+//! write (their reservation and acknowledgement rows).
 use super::engine::SCHEMA;
 use super::store::SocketEndpoint;
 use flow_model::Error;
@@ -48,9 +49,15 @@ pub(crate) struct Exporters {
     /// OpenLineage events of one run, or of every run, with or without
     /// redacted failure messages: `(namespace, declared, events, skipped)`.
     pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
+    /// Every event of a deployment snapshot, exported or skipped, with its
+    /// identity, for durable emission ([`lineage_emit`]).
+    pub emission: fn(&Snapshot, bool) -> Result<lineage_emit::Emission, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
 }
+
+#[path = "lineage_emit.rs"]
+pub(crate) mod lineage_emit;
 
 /// The exporters of the installed binary, set once at its start. A build
 /// without them (tests) leaves it empty, and its workers never claim
@@ -200,6 +207,9 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
     let [verb, rest @ ..] = args else {
         return Err(USAGE);
     };
+    if verb == "lineage-emit" {
+        return emit_lineage(rest, exporters);
+    }
     let args = parse(rest)?;
     let single = || match args.sources.as_slice() {
         [one] => Ok(one),
@@ -287,6 +297,40 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
     let mut opened = open(one, false)?;
     let snapshot = snapshot(&mut opened, Scope::Run(run), INSPECT_ROWS)?;
     inspect(&snapshot, opened.backend())
+}
+
+/// `lineage-emit --to DIR... [--events F,..] [--failure-messages]
+/// [--limit N] (--db PATH | --postgres)`.
+fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error> {
+    let mut destinations = Vec::new();
+    let mut source = None;
+    let mut options = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--to") => destinations.push(PathBuf::from(rest.next().ok_or(USAGE)?)),
+            Some("--db") if source.is_none() => {
+                source = Some(Source::Sqlite(PathBuf::from(rest.next().ok_or(USAGE)?)));
+            }
+            Some("--postgres") if source.is_none() => source = Some(Source::Postgres),
+            Some(flag @ ("--events" | "--limit")) => {
+                options.push(OsString::from(flag));
+                options.push(rest.next().ok_or(USAGE)?.clone());
+            }
+            Some("--failure-messages") => options.push(arg.clone()),
+            _ => return Err(USAGE),
+        }
+    }
+    let options = lineage_emit::Options::parse(&options)?;
+    let mut opened = open(&source.ok_or(USAGE)?, true)?;
+    let backend = opened.backend();
+    lineage_emit::emit(
+        opened.sessions(),
+        backend,
+        exporters,
+        &destinations,
+        &options,
+    )
 }
 
 fn history(source: &Source, archive: &Path, limit: u32) -> Result<Value, Error> {

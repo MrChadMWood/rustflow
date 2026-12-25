@@ -24,6 +24,7 @@ import datetime
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -258,7 +259,9 @@ def check_export(catalog, sources, runs, reply):
         value = dag[name]["outputs"]
         assert [(v["slot"], v["codec"], v["representation"], v["format"]) for v in value] == [
             ("return", "default/1", "inline", "value/1")], value
-        assert value[0]["bytes"] > 0 and value[0]["digest"].startswith("sha256:")
+        # The keyed version ID, never the content digest.
+        assert value[0]["bytes"] > 0 and "digest" not in value[0], value
+        assert re.fullmatch(r"[0-9a-f]{32}", value[0]["version"]), value
     assert tasks[(inc["dag"], "extract")]["description"] == "Count the source rows."
     assert tasks[(inc["dag"], "clean")]["description"] == "Add the late row.\n\nOne more than its input."
     assert tasks[(inc["dag"], "report")]["description"] is None
@@ -379,10 +382,12 @@ def journey(catalog, root, inc, hops, runs, evidence):
             s.shot("engine-run")
             page.locator(".gantt button.bar, main table button.link-btn").first.click()
             expect(page.locator(".attempt h3")).to_be_visible()
-            # The accepted value's slot, size and digest; never its bytes.
+            # The accepted value's slot, size and keyed version; never its
+            # bytes or content digest.
             values = page.get_by_test_id("attempt-values")
             expect(values).to_contain_text("return")
-            expect(values).to_contain_text("sha256:")
+            expect(values).to_contain_text("Version")
+            expect(values).not_to_contain_text("sha256:")
             expect(values).to_contain_text("default/1")
             s.shot("engine-attempt")
             visit(s, f"#/tasks/report?d={inc['dag']}")

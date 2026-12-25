@@ -102,6 +102,85 @@ pub(crate) struct Export {
     /// `{event: "JobEvent" | "DatasetEvent", name, eventTime, bytes,
     /// reason}`, listed before the run events.
     pub skipped: Vec<Value>,
+    /// Every event in event order, exported or skipped, as durable
+    /// emission reserves it.
+    pub entries: Vec<Entry>,
+}
+
+/// One event of an [`Export`], for durable emission (`flow lineage emit`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// [`identity`] of the event.
+    pub identity: String,
+    /// `run`, `job` or `dataset` (`generate.lineage.events`).
+    pub family: &'static str,
+    /// The native run of a run event.
+    pub run: Option<String>,
+    /// The RustFlow run's terminal event: nothing more of the run follows.
+    pub last: bool,
+    /// Where it is.
+    pub at: Place,
+}
+
+/// Where an [`Entry`]'s event is: exported as a run event or a declared
+/// event, or skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Event(usize),
+    Declared(usize),
+    Skipped(usize),
+}
+
+/// The event family of an OpenLineage event: a run event carries `run`, a
+/// static job event `job` alone, a static dataset event `dataset`.
+pub(crate) fn family(event: &Value) -> &'static str {
+    if event.get("run").is_some() {
+        "run"
+    } else if event.get("job").is_some() {
+        "job"
+    } else {
+        "dataset"
+    }
+}
+
+/// The identity durable emission reserves an event by, as a digest: of
+/// `(runId, eventType, eventTime)` for a run event (the key a consumer
+/// deduplicates by), and of the job's or dataset's namespace and name with
+/// the plan revision that declares it for a declared event, so each is
+/// emitted once per plan revision. Its `eventTime` (the first exported run
+/// of the revision) is not part of it: run retention may remove that run.
+/// A replayed event has the same identity.
+pub(crate) fn identity(event: &Value) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let family = family(event);
+    let parts = match family {
+        "run" => [
+            text(&event["run"]["runId"]),
+            text(&event["eventType"]),
+            text(&event["eventTime"]),
+        ],
+        other => [
+            text(&event[other]["namespace"]),
+            text(&event[other]["name"]),
+            revision(&event[other]["facets"]),
+        ],
+    };
+    let mut joined = format!("rustflow/lineage-event/v1\0{family}");
+    for part in parts {
+        joined.push('\0');
+        joined.push_str(&part);
+    }
+    identity::blob_digest(joined.as_bytes())
+}
+
+/// The plan revision a declared event names: `planRevision` of its
+/// `rflow_task`, `rflow_structure` or `rflow_asset` facet.
+fn revision(facets: &Value) -> String {
+    ["rflow_task", "rflow_structure", "rflow_asset"]
+        .iter()
+        .find_map(|facet| facets[*facet]["planRevision"].as_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// A deployment's OpenLineage identity: `rflow://ID` for its jobs and
@@ -182,6 +261,76 @@ pub(crate) fn export(
         export.events,
         export.skipped,
     ))
+}
+
+/// One exported or skipped event for durable emission: `(identity,
+/// family, run, last, event or skipped diagnostic)`.
+type Emitted = (
+    String,
+    &'static str,
+    Option<String>,
+    bool,
+    Result<Value, Value>,
+);
+
+/// Every event of a deployment snapshot as durable emission reserves it:
+/// `(namespace, events)` in event order ([`Export::entries`]), except that
+/// a run's terminal event follows every other event of its run. The store
+/// reserves nothing more of a run once its terminal event is reserved, so
+/// an event ordered after it (an attempt that started after the last one
+/// ended) must not be left behind.
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn emission(
+    snapshot: &Snapshot,
+    failure_messages: bool,
+) -> Result<(String, Vec<Emitted>), flow_model::Error> {
+    let export = events(snapshot, None, Options { failure_messages })?;
+    let entries = terminal_last(&export.entries)
+        .into_iter()
+        .map(|entry| {
+            let event = match entry.at {
+                Place::Event(index) => Ok(export.events[index].clone()),
+                Place::Declared(index) => Ok(export.declared[index].clone()),
+                Place::Skipped(index) => Err(export.skipped[index].clone()),
+            };
+            (
+                entry.identity.clone(),
+                entry.family,
+                entry.run.clone(),
+                entry.last,
+                event,
+            )
+        })
+        .collect();
+    Ok((export.namespace.jobs(), entries))
+}
+
+/// `entries` with each run's terminal entry moved after the final other
+/// entry of its run; every other entry keeps its order.
+fn terminal_last(entries: &[Entry]) -> Vec<&Entry> {
+    let mut after: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(run) = entry.run.as_deref() {
+            after.insert(run, index);
+        }
+    }
+    let mut ordered = Vec::with_capacity(entries.len());
+    let mut held: std::collections::BTreeMap<&str, &Entry> = std::collections::BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match entry.run.as_deref() {
+            Some(run) if entry.last && after[run] != index => {
+                held.insert(run, entry);
+            }
+            _ => ordered.push(entry),
+        }
+        if let Some(run) = entry.run.as_deref()
+            && after[run] == index
+            && let Some(terminal) = held.remove(run)
+        {
+            ordered.push(terminal);
+        }
+    }
+    ordered
 }
 
 /// The `errorMessage` text of a failed attempt: the failure class, or with
@@ -422,7 +571,7 @@ pub(crate) fn events(
                     .values_of(&producer.commit)
                     .iter()
                     .find(|v| v.slot == slot)
-                    .map(|v| v.digest.as_str());
+                    .map(|v| v.version.as_str());
                 inputs.push(value_dataset(&datasets, name, digest));
             }
             let inputs = if inputs.is_empty() {
@@ -477,7 +626,7 @@ pub(crate) fn events(
                                 value_dataset(
                                     &datasets,
                                     format!("{}/{task}/{}", dag.0, v.slot),
-                                    Some(&v.digest),
+                                    Some(&v.version),
                                 )
                             })
                             .collect();
@@ -575,16 +724,38 @@ fn admit(
 ) -> Result<(), flow_model::Error> {
     let bytes = serde_json::to_vec(&event).map_err(|_| UNAVAILABLE)?;
     let mut budget = Budget::for_emitted(limit);
+    let mut entry = Entry {
+        identity: identity(&event),
+        family: family(&event),
+        run: None,
+        last: false,
+        at: Place::Skipped(export.skipped.len()),
+    };
+    if let Skip::Run([run, task, _]) = &at {
+        entry.run = run.as_str().map(str::to_owned);
+        // A RustFlow run's own event that is not its start.
+        entry.last = run.is_string() && task.is_null() && event["eventType"] != "START";
+    }
     match (parse_standard(&bytes, &mut budget), at) {
-        (Ok(_), Skip::Run(_)) => export.events.push(event),
-        (Ok(_), Skip::Static(..)) => export.declared.push(event),
+        (Ok(_), Skip::Run(_)) => {
+            entry.at = Place::Event(export.events.len());
+            export.events.push(event);
+            export.entries.push(entry);
+        }
+        (Ok(_), Skip::Static(..)) => {
+            entry.at = Place::Declared(export.declared.len());
+            export.declared.push(event);
+            export.entries.push(entry);
+        }
         (Err(flow_model::Error("RESOURCE_LIMIT")), Skip::Run([run, task, attempt])) => {
+            export.entries.push(entry);
             export.skipped.push(json!({
                 "run":run,"task":task,"attempt":attempt,"eventType":event["eventType"],
                 "eventTime":event["eventTime"],"bytes":bytes.len(),
                 "reason":"EVENT_TOO_LARGE"}));
         }
         (Err(flow_model::Error("RESOURCE_LIMIT")), Skip::Static(family, name)) => {
+            export.entries.push(entry);
             export.skipped.push(json!({
                 "event":family,"name":name,"eventTime":event["eventTime"],
                 "bytes":bytes.len(),"reason":"EVENT_TOO_LARGE"}));
@@ -597,6 +768,78 @@ fn admit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(run: Option<&str>, last: bool, at: usize) -> Entry {
+        Entry {
+            identity: format!("e{at}"),
+            family: if run.is_some() { "run" } else { "job" },
+            run: run.map(str::to_owned),
+            last,
+            at: Place::Event(at),
+        }
+    }
+
+    #[test]
+    fn a_terminal_event_follows_every_event_of_its_run() {
+        let entries = [
+            entry(Some("a"), false, 0),
+            entry(Some("a"), true, 1),
+            entry(Some("b"), false, 2),
+            entry(None, false, 3),
+            entry(Some("a"), false, 4),
+            entry(Some("b"), true, 5),
+        ];
+        let order: Vec<_> = terminal_last(&entries)
+            .iter()
+            .map(|e| e.identity.as_str())
+            .collect();
+        assert_eq!(order, ["e0", "e2", "e3", "e4", "e1", "e5"]);
+    }
+
+    #[test]
+    fn identities_follow_the_dedupe_key_and_families_the_event_shape() {
+        let run = json!({"eventType":"COMPLETE","eventTime":"2026-11-29T00:00:00.000Z",
+            "run":{"runId":"r1"},"job":{"namespace":"n","name":"j"}});
+        assert_eq!(family(&run), "run");
+        let mut facets = run.clone();
+        facets["run"]["facets"] = json!({"x":1});
+        facets["job"]["name"] = json!("other");
+        assert_eq!(
+            identity(&facets),
+            identity(&run),
+            "(runId, eventType, eventTime)"
+        );
+        let mut start = run.clone();
+        start["eventType"] = json!("START");
+        assert_ne!(identity(&start), identity(&run));
+        let job = json!({"eventTime":"2026-11-29T00:00:00.000Z",
+            "job":{"namespace":"n","name":"r1"}});
+        let dataset = json!({"eventTime":"2026-11-29T00:00:00.000Z",
+            "dataset":{"namespace":"n","name":"r1"}});
+        assert_eq!((family(&job), family(&dataset)), ("job", "dataset"));
+        assert_ne!(identity(&job), identity(&dataset));
+        // A declared event: once per name and plan revision, whatever its
+        // eventTime (the first run of the revision may be removed).
+        let declared = |time: &str, revision: &str| {
+            json!({"eventTime":time,"job":{"namespace":"n","name":"etl",
+                "facets":{"rflow_structure":{"planRevision":revision}}}})
+        };
+        let first = declared("2026-11-29T00:00:00.000Z", "rev-1");
+        assert_eq!(
+            identity(&first),
+            identity(&declared("2026-12-01T00:00:00.000Z", "rev-1"))
+        );
+        assert_ne!(
+            identity(&first),
+            identity(&declared("2026-11-29T00:00:00.000Z", "rev-2"))
+        );
+        let asset = |revision: &str| {
+            json!({"eventTime":"2026-11-29T00:00:00.000Z","dataset":{"namespace":"n",
+                "name":"sales","facets":{"rflow_asset":{"planRevision":revision}}}})
+        };
+        assert_ne!(identity(&asset("rev-1")), identity(&asset("rev-2")));
+        assert!(identity(&run).starts_with("sha256:") && identity(&run).len() == 71);
+    }
 
     #[test]
     fn run_ids_are_uuid_shaped_and_stable() {

@@ -283,6 +283,86 @@ pub struct Event {
     pub batch: Option<String>,
 }
 
+/// The deployment's secret version key. Exports publish
+/// [`VersionKey::id`] of a value's content digest, never the digest itself:
+/// a digest lets anyone who can guess a small value confirm the guess,
+/// while the keyed ID needs the key. Equal values of one deployment share an
+/// ID; IDs of different deployments differ. The key is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VersionKey([u8; 32]);
+
+/// The domain tag of a published value version ID.
+pub const VERSION_TAG: &[u8] = b"rustflow/value-version/v1";
+/// The domain tag of a published outcome ID: the keyed form of an
+/// acceptance's outcome digest, which is computed from its values'
+/// content digests and so would confirm a guessed value as well.
+pub const OUTCOME_TAG: &[u8] = b"rustflow/outcome-version/v1";
+
+impl VersionKey {
+    pub fn new(key: [u8; 32]) -> Self {
+        Self(key)
+    }
+
+    /// The published version ID of a value whose content digest is
+    /// `digest` (`sha256:` and 64 hexadecimal digits): HMAC-SHA256 under the
+    /// key of `rustflow/value-version/v1`, NUL and the digest's 32 bytes,
+    /// as its first 32 hexadecimal digits (128 bits).
+    pub fn id(&self, digest: &str) -> String {
+        self.keyed(VERSION_TAG, digest)
+    }
+
+    /// The published ID of an acceptance whose outcome digest is `digest`:
+    /// as [`Self::id`] under `rustflow/outcome-version/v1`.
+    pub fn outcome(&self, digest: &str) -> String {
+        self.keyed(OUTCOME_TAG, digest)
+    }
+
+    fn keyed(&self, tag: &[u8], digest: &str) -> String {
+        let bytes = digest
+            .strip_prefix("sha256:")
+            .and_then(decode_hex)
+            .unwrap_or_else(|| digest.as_bytes().to_vec());
+        let mut message = Vec::with_capacity(tag.len() + 1 + bytes.len());
+        message.extend_from_slice(tag);
+        message.push(0);
+        message.extend_from_slice(&bytes);
+        let mac = flow_model::identity::hmac_sha256(&self.0, &message);
+        flow_model::identity::hex(&mac[..16])
+    }
+}
+
+impl std::fmt::Debug for VersionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VersionKey(..)")
+    }
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..64)
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+        .collect()
+}
+
+/// The deployment's version key (format 211).
+pub fn version_key(session: &mut dyn Session) -> StoreResult<VersionKey> {
+    let statement = select(&session.dialect(), "version_key", "WHERE \"singleton\" = 1");
+    let row = session
+        .query(&statement, &[])?
+        .pop()
+        .ok_or_else(|| corrupt("deployment without a version key"))?;
+    let mut c = Cells::new(row);
+    c.int()?;
+    let key = decode_hex(&c.text()?).ok_or_else(|| corrupt("version key is not 32 bytes"))?;
+    Ok(VersionKey(
+        key.try_into()
+            .map_err(|_| corrupt("version key is not 32 bytes"))?,
+    ))
+}
+
 /// What a snapshot covers.
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
@@ -305,6 +385,8 @@ pub struct Snapshot {
     pub origin: String,
     /// Store clock when the snapshot was read.
     pub read_at_ms: i64,
+    /// The key of the version IDs an export publishes.
+    pub versions: VersionKey,
     pub workers: Vec<WorkerRow>,
     pub runs: Vec<RunRow>,
     pub invocations: Vec<InvocationRow>,
@@ -378,6 +460,7 @@ pub fn snapshot(
 ) -> StoreResult<Option<Snapshot>> {
     let deployment = deployment(session)?;
     let read_at_ms = session.now_ms()?;
+    let versions = version_key(session)?;
     let dialect = session.dialect();
     let origin_statement = select(
         &dialect,
@@ -577,6 +660,7 @@ pub fn snapshot(
         deployment,
         origin,
         read_at_ms,
+        versions,
         workers,
         runs,
         invocations,
@@ -1015,6 +1099,26 @@ pub fn pending_history(session: &mut dyn Session) -> StoreResult<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_ids_are_keyed_stable_short_and_never_print_the_key() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let key = VersionKey::new([7; 32]);
+        let id = key.id(&digest);
+        assert_eq!(id, key.id(&digest));
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()) && !digest.contains(&id));
+        assert_ne!(id, VersionKey::new([8; 32]).id(&digest));
+        assert_ne!(id, key.id(&format!("sha256:{}", "ac".repeat(32))));
+        // HMAC over the tag, NUL and the digest's bytes, cut to 128 bits.
+        let mut message = VERSION_TAG.to_vec();
+        message.push(0);
+        message.extend([0xab; 32]);
+        let mac = flow_model::identity::hmac_sha256(&[7; 32], &message);
+        assert_eq!(id, flow_model::identity::hex(&mac[..16]));
+        assert_ne!(key.outcome(&digest), id);
+        assert_eq!(format!("{key:?}"), "VersionKey(..)");
+    }
 
     #[test]
     fn statements_render_once_for_both_dialects() {

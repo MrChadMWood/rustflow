@@ -82,3 +82,9 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | [`flow check`](check.md) | run one owner-approved SQLite text check |
 | [`flow backfill`](backfill.md) | operate a durable local daily partition campaign |
 | [`flow schedule`](schedule.md) | provision or operate a SQLite schedule |
+
+## Other commands
+
+| Command | Summary |
+| --- | --- |
+| [`flow lineage`](lineage.md) | emit OpenLineage events durably to a directory |

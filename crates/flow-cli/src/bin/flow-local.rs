@@ -226,6 +226,7 @@ fn installed_exporters() -> runner::engine_read::Exporters {
         publish: catalog::publish_engine_workspace,
         pending: catalog::pending_engine_workspace,
         lineage: catalog::engine_lineage::export,
+        emission: catalog::engine_lineage::emission,
         max_rows: catalog::engine_source::MAX_ROWS,
     }
 }

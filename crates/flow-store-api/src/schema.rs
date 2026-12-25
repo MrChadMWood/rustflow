@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 210;
+pub const FORMAT: i64 = 211;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -179,6 +179,18 @@ pub const TABLES: &[Table] = &[
         primary_key: &["incarnation"],
         indexes: &[],
         checks: &[],
+        deletable: Deletion::Never,
+    },
+    // The deployment's secret version key (format 211): 32 random bytes,
+    // hex, made at init. It keys the version IDs exports publish instead of
+    // a value's content digest ([`crate::read::VersionKey`]); it is copied
+    // by a restore and never leaves the store.
+    Table {
+        name: "version_key",
+        columns: &[col("singleton", Int), col("key", Text)],
+        primary_key: &["singleton"],
+        indexes: &[],
+        checks: &["singleton = 1", "length(key) = 64"],
         deletable: Deletion::Never,
     },
     Table {
@@ -494,6 +506,47 @@ pub const TABLES: &[Table] = &[
         indexes: &[index("history_batch_open", &["batch"]).where_absent("manifest_sha256")],
         checks: &[],
         deletable: Deletion::Never,
+    },
+    Table {
+        // One lineage emission reservation (`lineage.emit`, `crate::lineage`):
+        // its members are the `lineage_event` rows naming it. The manifest
+        // pin is recorded once, at acknowledgement.
+        name: "lineage_batch",
+        columns: &[
+            col("batch", Text),
+            col("incarnation", Text),
+            col("reserved_at_ms", Int),
+            col("manifest_sha256", Text).null().mutable(),
+            col("manifest_size", Int).null().mutable(),
+        ],
+        primary_key: &["batch"],
+        indexes: &[index("lineage_batch_open", &["batch"]).where_absent("manifest_sha256")],
+        checks: &["(manifest_sha256 IS NULL) = (manifest_size IS NULL)"],
+        deletable: Deletion::Never,
+    },
+    Table {
+        // One OpenLineage event reserved by a lineage batch, keyed by the
+        // emitter's event identity (a digest of runId, eventType and
+        // eventTime, or of the job or dataset of a static event). `run` is
+        // the native run of a run event; `last` marks the run's terminal
+        // event, after which the emitter has nothing more of that run.
+        // Immutable.
+        name: "lineage_event",
+        columns: &[
+            col("event", Text),
+            col("run", Text).null(),
+            col("last", Bool),
+            col("batch", Text),
+        ],
+        primary_key: &["event"],
+        indexes: &[
+            // Batch membership.
+            index("lineage_event_batch", &["batch", "event"]),
+            // The retention guard and the emitter's pending filter.
+            index("lineage_event_run", &["run", "last"]).where_present("run"),
+        ],
+        checks: &[],
+        deletable: OF_RUN,
     },
     Table {
         name: "propagation",

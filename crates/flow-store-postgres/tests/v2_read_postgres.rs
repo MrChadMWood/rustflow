@@ -1,7 +1,8 @@
 //! The shared v2 reader on PostgreSQL: the reader conformance cases, the
 //! history Parquet export of an engine run with a lost acknowledgement, and
 //! an exporter that runs while an earlier completion is still uncommitted
-//! (R32-P17: no allocation-order watermark skips it).
+//! (R32-P17: no allocation-order watermark skips it), and the version key
+//! across a restore and between deployments (R32-G06-5).
 //!
 //! Every test reads one fresh disposable database from
 //! `RUSTFLOW_TEST_POSTGRES` and works in its own schemas.
@@ -235,4 +236,30 @@ fn an_exporter_never_skips_an_event_committed_after_a_later_one() {
         ["race-early"]
     );
     assert!(archive.export_next(&mut outbox, 100).unwrap().is_none());
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn the_version_key_survives_a_restore_and_activation_and_differs_between_deployments() {
+    use flow_store_api::{
+        Intent,
+        read::{self, VersionKey},
+    };
+    let key = |schema: &str| -> VersionKey {
+        let mut store = open(schema);
+        read::session(&mut store, Intent::Read, read::version_key).unwrap()
+    };
+    let (schema, other) = (fresh_schema("key"), fresh_schema("key"));
+    let original = key(&schema);
+    assert_ne!(original, key(&other));
+    let mut engine = Engine::open(open(&schema)).unwrap();
+    engine.deactivate().unwrap();
+    let target = format!("{schema}_restored");
+    open(&schema).restore_copy(&target).unwrap();
+    let mut restored = Engine::open(open(&target)).unwrap();
+    restored.validate_restore().unwrap();
+    restored.activate_restored().unwrap();
+    let digest = blob_digest(b"value");
+    assert_eq!(key(&target).id(&digest), original.id(&digest));
+    assert_ne!(key(&other).id(&digest), original.id(&digest));
 }

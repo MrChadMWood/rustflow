@@ -392,13 +392,17 @@ impl CatalogWorkspaceFacts {
     }
 }
 
-/// One accepted value: where it is, how big and which digest, never its bytes.
+/// One accepted value: where it is, how big and which version, never its
+/// bytes or its content digest.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CatalogWorkspaceValue {
     pub commit: String,
     pub slot: String,
     pub bytes: u64,
-    pub digest: String,
+    /// The deployment's keyed version ID of the value
+    /// ([`flow_store_api::read::VersionKey::id`]): equal values of one
+    /// deployment share it; it reveals nothing about the bytes.
+    pub version: String,
     /// The codec descriptor's `id/version` (`default/1`, `json/1`, ...).
     pub codec: Option<String>,
     /// `inline` (in the store) or `external` (in an artifact store).
@@ -872,7 +876,8 @@ impl CatalogWorkspaceSource {
                 .all(|w| w[0].invocation < w[1].invocation)
             && self.receipts.iter().all(|r| {
                 valid_key(&r.commit)
-                    && valid_digest(&r.outcome)
+                    // An engine source publishes the keyed outcome ID.
+                    && (valid_digest(&r.outcome) || keyed_id(&r.outcome))
                     && self
                         .invocations
                         .binary_search_by(|i| i.id.cmp(&r.invocation))
@@ -1369,3 +1374,8 @@ fn read_triggers(tx: &Connection) -> Result<Vec<CatalogWorkspaceTrigger>> {
 
 #[cfg(test)]
 mod tests;
+
+/// A keyed version or outcome ID: 32 lowercase hexadecimal digits.
+fn keyed_id(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}

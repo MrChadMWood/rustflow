@@ -227,6 +227,7 @@ impl MaintenanceKind {
             self,
             Self::ArtifactsSweep
                 | Self::CatalogExport
+                | Self::LineageEmit
                 | Self::RetentionRuns
                 | Self::RetentionValues
                 | Self::WorkersReap
@@ -237,7 +238,10 @@ impl MaintenanceKind {
     /// files elsewhere) and is reported back under the job's fence; the
     /// engine decides only whether it is due and who may claim it.
     pub const fn external(self) -> bool {
-        matches!(self, Self::ArtifactsSweep | Self::CatalogExport)
+        matches!(
+            self,
+            Self::ArtifactsSweep | Self::CatalogExport | Self::LineageEmit
+        )
     }
 }
 
@@ -280,6 +284,7 @@ vocabulary! {
         Checkpoint => "checkpoint",
         Binding => "binding",
         RunLink => "run_link",
+        LineageEvent => "lineage_event",
         EventOutbox => "event_outbox",
         Edge => "edge",
         Reservation => "reservation",
@@ -972,6 +977,9 @@ pub struct RetentionFacts {
     /// bind one of its accepted outcomes.
     pub linked_runs: i64,
     pub unexported_events: i64,
+    /// The run's terminal OpenLineage event is in an acknowledged lineage
+    /// batch (`lineage_event.last`): the emitter has nothing more of it.
+    pub lineage_emitted: bool,
 }
 
 /// One applied project plan: append-only; the greatest generation is the

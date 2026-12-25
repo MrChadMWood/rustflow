@@ -475,6 +475,56 @@ fn lineage_of(db: &Path) -> crate::commands::catalog::engine_lineage::Export {
     events(&snapshot, None, Options::default()).unwrap()
 }
 
+/// R32-G06: durable emission holds every declared and run event once, the
+/// declared ones first, and names a declared event by its plan revision,
+/// not its `eventTime`: an export without the revision's first run (as
+/// after run retention removed it) gives it another time and the same
+/// identity, so it is never emitted again.
+#[test]
+fn emission_names_declared_events_by_plan_revision_not_event_time() {
+    use crate::commands::catalog::engine_lineage::{Options, Place, emission, events};
+    let dir = scratch("engine-lineage-emission");
+    let db = dir.0.join("runs.db");
+    facts_runs(&db, "workspace:scratch", &["orders-1", "orders-2"]);
+    let mut store = SqliteStore::open(&db).unwrap();
+    let snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    let full = events(&snapshot, None, Options::default()).unwrap();
+    assert!(!full.declared.is_empty() && !full.events.is_empty());
+    let (_, emitted) = emission(&snapshot, false).unwrap();
+    assert_eq!(emitted.len(), full.declared.len() + full.events.len());
+    let identities: std::collections::BTreeSet<_> = emitted.iter().map(|e| &e.0).collect();
+    assert_eq!(identities.len(), emitted.len(), "an identity repeats");
+    let declared = full.declared.len();
+    assert!(
+        emitted[..declared]
+            .iter()
+            .all(|e| e.1 != "run" && e.2.is_none() && !e.3)
+    );
+    assert!(
+        emitted[declared..]
+            .iter()
+            .all(|e| e.1 == "run" && e.2.is_some())
+    );
+    let declared_ids = |export: &crate::commands::catalog::engine_lineage::Export| {
+        export
+            .entries
+            .iter()
+            .filter(|e| matches!(e.at, Place::Declared(_)))
+            .map(|e| e.identity.clone())
+            .collect::<Vec<_>>()
+    };
+    let later = events(&snapshot, Some("orders-2"), Options::default()).unwrap();
+    assert_ne!(
+        later.declared[0]["eventTime"], full.declared[0]["eventTime"],
+        "the declared eventTime follows the first exported run"
+    );
+    assert_eq!(declared_ids(&later), declared_ids(&full));
+}
+
 /// R32-G02-1 and R32-G02-3: two runs of one workflow are one job set
 /// (`DAG`, `DAG.TASK`) and one value dataset set (`DAG/TASK/SLOT`), with two
 /// run IDs per job; every event carries the standard and RustFlow facets
@@ -585,8 +635,9 @@ fn two_runs_of_one_workflow_are_one_job_and_dataset_set_with_a_run_id_each() {
             let [output] = e["outputs"].as_array().unwrap().as_slice() else {
                 panic!("one output: {e}");
             };
-            let version = &output["facets"]["version"];
-            assert!(version["datasetVersion"].as_str().unwrap().len() > 32);
+            // The keyed version ID: 32 hexadecimal digits, no digest.
+            let version = version_text(&output["facets"]["version"]["datasetVersion"]);
+            assert!(version.len() == 32 && version.bytes().all(|b| b.is_ascii_hexdigit()));
         } else {
             assert_eq!(
                 (&e["eventType"], attempt.get("outputs")),
@@ -630,6 +681,30 @@ fn the_namespace_differs_between_deployments_and_survives_a_new_activation() {
     facts_runs(&b, "workspace:scratch", &["orders-1"]);
     let (first, other) = (lineage_of(&a), lineage_of(&b));
     assert_ne!(first.namespace, other.namespace);
+    // The same values in two deployments: different version IDs, and no
+    // content digest in either export.
+    let dataset_versions = |events: &[Value]| -> Vec<String> {
+        events
+            .iter()
+            .flat_map(|e| e["outputs"].as_array().cloned().unwrap_or_default())
+            .map(|o| version_text(&o["facets"]["version"]["datasetVersion"]).to_owned())
+            .collect()
+    };
+    let (ours, theirs) = (
+        dataset_versions(&first.events),
+        dataset_versions(&other.events),
+    );
+    assert!(!ours.is_empty() && ours.len() == theirs.len());
+    assert!(ours.iter().zip(&theirs).all(|(a, b)| a != b));
+    for (db, events) in [(&a, &first.events), (&b, &other.events)] {
+        let text = serde_json::to_string(events).unwrap();
+        for digest in stored_digests(db) {
+            assert!(
+                !text.contains(&digest[7..]),
+                "a content digest was exported"
+            );
+        }
+    }
     assert_ne!(
         first.events[0]["run"]["runId"],
         other.events[0]["run"]["runId"]
@@ -859,8 +934,9 @@ fn an_engine_export_states_code_location_docstring_retry_and_value_metadata() {
         .into_iter()
         .map(|i| (i["task"].as_str().unwrap().to_owned(), i["outputs"].clone()))
         .collect();
+    let key = versions(&db);
     let expect = |bytes: &[u8], codec: &str, format: Value| {
-        json!([{"slot":"return","bytes":bytes.len(),"digest":identity::blob_digest(bytes),
+        json!([{"slot":"return","bytes":bytes.len(),"version":key.id(&identity::blob_digest(bytes)),
             "codec":codec,"representation":"inline","format":format}])
     };
     assert_eq!(
@@ -907,8 +983,40 @@ fn an_engine_export_states_code_location_docstring_retry_and_value_metadata() {
     assert!(!contains(b"secret-value"), "a value byte was exported");
     assert!(!contains(b"keep_this_row"), "source text was exported");
     assert!(!contains(b"rustflow:arrow"), "a value tag was exported");
+    for digest in stored_digests(&db) {
+        assert!(
+            !contains(digest.as_bytes()) && !contains(&digest.as_bytes()[7..]),
+            "a value's content digest was exported"
+        );
+    }
     assert!(
         !contains(dir.0.to_str().unwrap().as_bytes()),
         "a local path was exported"
     );
+}
+
+/// The version key of the store at `db`.
+fn versions(db: &Path) -> read::VersionKey {
+    let mut store = SqliteStore::open(db).unwrap();
+    read::session(&mut store, Intent::Read, read::version_key).unwrap()
+}
+
+/// Every content and outcome digest in the store at `db`: never exported.
+fn stored_digests(db: &Path) -> Vec<String> {
+    let store = SqliteStore::open(db).unwrap();
+    let connection = store.connection();
+    let mut statement = connection
+        .prepare("SELECT digest FROM output UNION ALL SELECT outcome FROM acceptance")
+        .unwrap();
+    let digests: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(!digests.is_empty());
+    digests
+}
+
+fn version_text(value: &Value) -> &str {
+    value.as_str().expect("a version ID")
 }

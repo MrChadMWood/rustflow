@@ -22,7 +22,8 @@ missing mutation, and belongs in this crate.
 | `src/schema.rs` | The table description, its SQLite and PostgreSQL renderings, the format marker |
 | `src/memory.rs` | The reference implementation: serial, deterministic clock and identifiers |
 | `src/testkit.rs` | `Controlled<S>`: clock offset, commit faults and lost hints over any store |
-| `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, and history reservations over `event_outbox` |
+| `src/read.rs` | The one reader: dialect-rendered statements over a backend `Session`, bounded snapshots for export and inspection, history reservations over `event_outbox`, and the deployment's `VersionKey` (redacted `Debug`, never serialized) that keys the published value and outcome IDs |
+| `src/lineage.rs` | Lineage reservations over the same `Session`: `reserve_lineage` resumes the one open `lineage_batch` or reserves the next offered event identities under the lock `rustflow/lineage-emit`; `acknowledge_lineage` pins the batch's manifest once |
 
 Readers (catalog export, history, OpenLineage, inspect) do not go through `Store`: a
 backend also implements `read::Sessions`, a plain SQL session that executes the
@@ -56,7 +57,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (210). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (211). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -169,7 +170,8 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   (`src/retention.rs`). `load_retention_facts(after, only, limit)` pages runs that have no
   tombstone with the facts the guards and rules need: flow, revision, created and
   finished times, cancel intent, invocation counts per state, open holds, active
-  reservations, retained linked children or binders, unexported events and the pin.
+  reservations, retained linked children or binders, unexported events, whether the
+  run's terminal lineage event is in an acknowledged batch, and the pin.
   `load_newest_terminal(flow, revision, limit)` returns the newest sealed all-terminal
   untombstoned runs of one group; `load_run_extent(run)` counts the rows of each
   `RunTable`; `load_tombstone`, `load_tombstones` and `load_pin` read those rows.
@@ -255,6 +257,9 @@ queries read a fresh READ COMMITTED snapshot.
 | `retention_pin` | `(kind, name)` | an operator pin; kind `run` (`flow retention pin`): reason and time; deleted by `unpin` |
 | `maintenance_job` | `(kind, scope)` | one row per maintenance kind on scope `deployment` (`artifacts.sweep`, `catalog.export`, `contracts.generate`, `history.compact`, `history.export`, `lineage.emit`, `retention.runs`, `retention.values`, `workers.reap`), seeded at init; a kind whose `MaintenanceKind::implemented` is false is never due or claimed: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
+| `lineage_batch` | `batch`; open index where no manifest | a reserved lineage emission batch: incarnation, reservation time and, once acknowledged, the manifest's SHA-256 and size (both or neither); never deleted |
+| `lineage_event` | `event`; `(batch, event)`, `(run, last)` | one reserved OpenLineage event identity: its run (`NULL` for a static event), whether it is the run's terminal event, its batch; deleted with its run |
+| `version_key` | `singleton` (= 1) | the deployment's secret version key, 32 random bytes as 64 hexadecimal digits made at init; copied by a restore; read only as `read::VersionKey`, whose `id` and `outcome` give the keyed IDs exports publish; never deleted |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
 | `scope_generation` | `(kind, name)` | the last generation handed out for that name |
 | `reservation` | `(run, task, epoch, kind, name, slice)` | generation, state `reserved`, `held` or `released` |

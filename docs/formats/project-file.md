@@ -214,19 +214,23 @@ are written.
 | `location` | text | `null` | where it is written; required |
 | `credentials` | secret reference | `null` | `{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}` |
 
-A `catalog` destination is a local directory: a relative `location` is
-resolved against the project root, and a URL is refused. `flow project
-apply` stores each destination's `kind` and `location`, and a catalog
-destination's absolute `directory`, which the `catalog.export` maintenance
-job publishes to (see
+A `catalog` or `lineage` destination is a local directory: a relative
+`location` is resolved against the project root, and a URL is refused.
+`flow project apply` stores each destination's `kind` and `location`, and a
+catalog or lineage destination's absolute `directory`, which the
+`catalog.export` or `lineage.emit` maintenance job writes to (see
 [Run workers on a shared deployment](../runbooks/shared-deployments.md)).
+Lineage emission is off until a `lineage` destination is declared:
+`generate.lineage.emit: auto` is then true, and `false` turns it off with
+the destination kept.
 
 ### Worker profiles
 
 `workers.profiles.NAME`. Roles are `tasks`, `automation`, `retention`,
 `history`, `lineage`, `catalog`, `maintenance` (the last four together),
 `all`, and `maintenance:KIND` for one job (`artifacts.sweep`,
-`catalog.export`, `retention.runs`, `retention.values` or `workers.reap`). A profile that lists `destinations`
+`catalog.export`, `lineage.emit`, `retention.runs`, `retention.values` or
+`workers.reap`). A profile that lists `destinations`
 lets its workers write only those; without the field they may write every
 destination. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
 `workers.routes.groups.NAME` gives a group's `pools` and `queues`. Every task,

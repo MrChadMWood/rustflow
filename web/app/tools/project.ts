@@ -224,7 +224,7 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
           commit: last.status === "succeeded" ? "commit-" + last.id : null, outcome_digest: last.finished ? digest(last.id) : null,
           input_route: "ordinary_inputs",
           outputs: last.status === "succeeded" ? [{ slot: "return", bytes: 512 + (parseInt(digest(last.id).slice(7, 13), 16) % 4_000_000),
-            digest: digest(last.id + ":return"), codec: "default/1", representation: "inline", format: "arrow/1" }] : [],
+            version: digest(last.id + ":return").slice(7, 39), codec: "default/1", representation: "inline", format: "arrow/1" }] : [],
           links: {
             attempts: w.relation(iref, "attempts", tries.map(a => attemptRows.get(a)), REL),
             inputs: w.relation(iref, "inputs", inputs, REL),

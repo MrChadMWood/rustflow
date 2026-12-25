@@ -34,7 +34,8 @@ use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
 use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
 use flow_runtime::exec::{
-    CatalogHook, ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit,
+    CatalogHook, ExecOptions, Exit, LineageHook, Maintenance, python::PythonPrograms,
+    serve_with_exit,
 };
 use flow_store_api::{
     MaintenanceJobRow, MaintenanceKind, MaintenanceState, Store, StoreError, WorkerRow,
@@ -473,6 +474,8 @@ struct Options {
     retention_interval_ms: Option<i64>,
     /// Test option: the `catalog.export` interval.
     catalog_interval_ms: Option<i64>,
+    /// Test option: the `lineage.emit` interval.
+    lineage_interval_ms: Option<i64>,
     /// Test option: the `artifacts.sweep` interval.
     sweep_interval_ms: Option<i64>,
     /// `worker --artifact-root DIR | --object-store CONFIG`: the stores the
@@ -687,6 +690,14 @@ fn parse(
                         .ok_or(Error::Usage)?,
                 );
             }
+            "--lineage-interval-ms" => {
+                options.lineage_interval_ms = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| *ms >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--sweep-interval-ms" => {
                 options.sweep_interval_ms = Some(
                     i64::try_from(number(value)?)
@@ -868,6 +879,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--maintenance-hold-step",
                 "--retention-interval-ms",
                 "--catalog-interval-ms",
+                "--lineage-interval-ms",
                 "--sweep-interval-ms",
                 "--artifact-root",
                 "--object-store",
@@ -1722,6 +1734,9 @@ fn worker(mut options: Options) -> Result<u8> {
         catalog_interval_ms: options
             .catalog_interval_ms
             .unwrap_or(applied.catalog_interval_ms),
+        lineage_interval_ms: options
+            .lineage_interval_ms
+            .unwrap_or(applied.lineage_interval_ms),
         sweep_interval_ms: options
             .sweep_interval_ms
             .unwrap_or(applied.sweep_interval_ms),
@@ -1776,6 +1791,7 @@ fn worker(mut options: Options) -> Result<u8> {
             hold: options.maintenance_hold.take(),
             hold_from: options.maintenance_hold_from.unwrap_or(1),
             catalog: catalog_hook(&profile),
+            lineage: lineage_hook(&profile),
             ..Maintenance::default()
         }),
         ..ExecOptions::default()
@@ -1956,6 +1972,118 @@ impl flow_runtime::exec::CatalogPublisher for CatalogJob {
     }
 }
 
+/// Whether `lineage.emit` is work for this worker, as
+/// [`catalog_available`] decides for `catalog.export`.
+fn lineage_available(
+    profile: &std::result::Result<WorkerProfile, String>,
+    status: &MaintenanceStatus,
+    lineage: Option<&LineageHook>,
+) -> bool {
+    let (Ok(profile), Some(emit), Some(lineage)) = (profile, &status.lineage, lineage) else {
+        return false;
+    };
+    flow_engine::lineage::destination_refusal(profile, emit).is_none() && lineage.0.pending(emit)
+}
+
+/// The `lineage.emit` step of this worker, when the binary links the
+/// installed exporter.
+#[cfg(not(test))]
+fn lineage_hook(profile: &Profile) -> Option<LineageHook> {
+    let exporters = super::engine_read::INSTALLED.get()?;
+    Some(LineageHook(Arc::new(LineageJob {
+        backend: profile.backend.clone(),
+        exporters,
+    })))
+}
+
+#[cfg(test)]
+fn lineage_hook(_profile: &Profile) -> Option<LineageHook> {
+    None
+}
+
+/// The `lineage.emit` step of a worker: the deployment's own store,
+/// emitted to each lineage destination by the durable emitter (as
+/// `flow lineage emit` does). Absent in a build without the exporter.
+#[cfg(not(test))]
+struct LineageJob {
+    backend: Backend,
+    exporters: &'static super::engine_read::Exporters,
+}
+
+#[cfg(not(test))]
+impl LineageJob {
+    fn with_store<T>(
+        &self,
+        body: impl FnOnce(
+            &mut dyn flow_store_api::read::Sessions,
+            &'static str,
+        ) -> std::result::Result<T, flow_model::Error>,
+    ) -> std::result::Result<T, flow_model::Error> {
+        match &self.backend {
+            Backend::Sqlite(path) => {
+                let mut store = flow_store::v2::SqliteStore::open(path)
+                    .map_err(|_| flow_model::Error("ENGINE_SOURCE_FAILED"))?;
+                body(&mut store, "sqlite")
+            }
+            Backend::Postgres { endpoint, schema } => {
+                let mut store = PostgresStore::open_with(Profile::connector(endpoint), schema)
+                    .map_err(|_| flow_model::Error("ENGINE_SOURCE_FAILED"))?;
+                body(&mut store, "postgres")
+            }
+        }
+    }
+
+    fn options(
+        emit: &flow_engine::lineage::LineageEmit,
+    ) -> std::result::Result<super::engine_read::lineage_emit::Options, flow_model::Error> {
+        let options: Vec<OsString> = emit.options().into_iter().map(OsString::from).collect();
+        super::engine_read::lineage_emit::Options::parse(&options)
+    }
+}
+
+#[cfg(not(test))]
+impl flow_runtime::exec::LineageEmitter for LineageJob {
+    fn pending(&self, emit: &flow_engine::lineage::LineageEmit) -> bool {
+        let Ok(options) = Self::options(emit) else {
+            return true;
+        };
+        // An error lets the step run and record the failure.
+        self.with_store(|store, _| {
+            super::engine_read::lineage_emit::pending(store, self.exporters, &options)
+        })
+        .unwrap_or(true)
+    }
+
+    fn emit(
+        &self,
+        emit: &flow_engine::lineage::LineageEmit,
+    ) -> std::result::Result<Vec<String>, String> {
+        let options = Self::options(emit).map_err(|error| error.0.to_owned())?;
+        let destinations: Vec<PathBuf> = emit
+            .destinations
+            .iter()
+            .map(|destination| PathBuf::from(&destination.directory))
+            .collect();
+        let reply = self
+            .with_store(|store, backend| {
+                super::engine_read::lineage_emit::emit(
+                    store,
+                    backend,
+                    self.exporters,
+                    &destinations,
+                    &options,
+                )
+            })
+            .map_err(|error| error.0.to_owned())?;
+        Ok(reply["batches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|batch| batch["batch"].as_str().map(str::to_owned))
+            .collect())
+    }
+}
+
 /// How long `--once` waits with nothing claimable before it exits.
 const ONCE_IDLE_EXIT: Duration = Duration::from_secs(1);
 
@@ -1997,6 +2125,7 @@ fn work_available<S: Store>(
     capability: &str,
     settings: Option<&MaintenanceSettings>,
     catalog: Option<CatalogHook>,
+    lineage: Option<LineageHook>,
 ) -> Result<bool> {
     let profile = WorkerProfile::parse(capability);
     if let Some(settings) = settings {
@@ -2006,6 +2135,8 @@ fn work_available<S: Store>(
                 && flow_engine::maintenance::refusal(&profile, settings, job.kind).is_none()
                 && (job.kind != MaintenanceKind::CatalogExport
                     || catalog_available(&profile, &status, catalog.as_ref()))
+                && (job.kind != MaintenanceKind::LineageEmit
+                    || lineage_available(&profile, &status, lineage.as_ref()))
         });
         if held {
             return Ok(true);
@@ -2049,7 +2180,19 @@ fn serve_profile<S: Store>(
         .maintenance
         .as_ref()
         .and_then(|maintenance| maintenance.catalog.clone());
-    if serve.once && !work_available(engine, &capability, serve.settings.as_ref(), catalog)? {
+    let lineage = options
+        .maintenance
+        .as_ref()
+        .and_then(|maintenance| maintenance.lineage.clone());
+    if serve.once
+        && !work_available(
+            engine,
+            &capability,
+            serve.settings.as_ref(),
+            catalog,
+            lineage,
+        )?
+    {
         return Ok(None);
     }
     if let Some(old) = replace {
