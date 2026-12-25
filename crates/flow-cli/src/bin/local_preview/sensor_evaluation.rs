@@ -239,7 +239,9 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
         })
         .transpose()?;
     // Use short readers at the two trust boundaries. Do not hold the
-    // workspace reader's guard or consume its lifetime during user code.
+    // workspace reader's guard or consume its lifetime during user code or
+    // the durable native commit: completion consumes the second reader and
+    // closes it once its cut-pinned evidence is read.
     let open_mapped = || {
         selection
             .as_ref()
@@ -293,7 +295,7 @@ fn evaluate(path: &Path, python: &Path) -> Result<Value, Error> {
             let (receipt, report) = store
                 .complete_mapped_catalog_sensor(
                     &origin,
-                    (&snapshot, query, target),
+                    (snapshot, query, target),
                     &invocation,
                     completion,
                     bundle,

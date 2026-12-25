@@ -159,11 +159,19 @@ impl SqliteTaskStore {
     /// acceptance as an ordinary catalog sensor. The returned report is
     /// authenticated at the original workspace cut and baseline, including
     /// on a metadata-only replay. A newer Snapshot may reopen those cuts.
+    ///
+    /// The workspace reader is consumed and closed once the cut-pinned
+    /// evidence has been read, before CAS verification and the durable native
+    /// commit. The commit needs only the owned evidence: its commitment is
+    /// bound to the invocation inputs, and the write transaction rechecks the
+    /// retained invocation, attempt fence, cursor revision and target pins.
+    /// A flush stall therefore never consumes the reader lifetime or holds
+    /// the workspace content guard.
     pub fn complete_mapped_catalog_sensor<'a>(
         &mut self,
         origin: &SensorEvaluationOrigin<'_>,
         source: (
-            &Snapshot<'_>,
+            Snapshot<'_>,
             MappedConditionQuery<'_>,
             impl Into<MappedSensorTarget<'a>>,
         ),
@@ -175,7 +183,10 @@ impl SqliteTaskStore {
         let (snapshot, query, target) = source;
         let target = target.into();
         let targets = [target.cut];
-        let mapped = MappedPolicy::read(origin, snapshot, query, target)?;
+        let mapped = MappedPolicy::read(origin, &snapshot, query, target)?;
+        drop(snapshot);
+        #[cfg(test)]
+        after_mapped_read::run();
         let evidence = self.sensor_evidence(
             origin,
             invocation,
@@ -487,4 +498,25 @@ pub(super) fn require_sensor_acceptance(
         return Err(CommandError::Format);
     }
     Ok(evaluation)
+}
+
+/// Ordering hook between the mapped evidence read and the native commit.
+#[cfg(test)]
+pub(crate) mod after_mapped_read {
+    use std::cell::Cell;
+
+    thread_local! {
+        static HOOK: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    /// Run `hook` once, on this thread, after the next mapped evidence read.
+    pub(crate) fn set(hook: impl FnOnce() + 'static) {
+        HOOK.with(|cell| cell.set(Some(Box::new(hook))));
+    }
+
+    pub(super) fn run() {
+        if let Some(hook) = HOOK.with(Cell::take) {
+            hook();
+        }
+    }
 }

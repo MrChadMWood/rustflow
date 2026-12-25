@@ -192,6 +192,8 @@ pub use catalog_read::settled_sensor_fixture;
 #[doc(hidden)]
 pub use sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin};
 mod trigger;
+#[cfg(test)]
+pub(crate) use trigger::sensor_acceptance::after_mapped_read;
 mod worker_checkpoint;
 mod write_scope;
 #[cfg(target_os = "linux")]

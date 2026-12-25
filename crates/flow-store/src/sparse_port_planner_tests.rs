@@ -426,6 +426,7 @@ fn check_stock_condition(
     assert_eq!(read(accepted_query).unwrap(), accepted_report);
     let mut sensor = mapped_sensor::Journey::new(&workspace);
     let original_sensor = sensor.accept_update(
+        path,
         || Snapshot::open(path, profile).unwrap(),
         accepted_query,
         [

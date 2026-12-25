@@ -5,18 +5,22 @@ use crate::{
     native_artifacts::LocalArtifacts,
     native_task::{
         CommandError, SensorEvaluationOrigin, SqliteTaskStore, TriggerCursor, TriggerEvaluation,
-        TriggerRequest, local_preview,
+        TriggerRequest, after_mapped_read, local_preview,
     },
     test_scratch::Scratch,
 };
 use flow_model::{
+    Error,
     identity::blob_digest,
     native_task::{Completion, Invocation, OutcomeStatus, Receipt, Rejection, TaskCommands},
     native_trigger::CatalogTaskCut,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 const TRIGGER: &str = "ordinary-sensor-v1:mapped-condition-v1:local";
 
@@ -128,6 +132,7 @@ impl Journey {
 
     pub(super) fn accept_update<'a>(
         &mut self,
+        workspace: &Path,
         snapshot: impl Fn() -> Snapshot<'a>,
         eligible: MappedConditionQuery<'_>,
         suppressed: [MappedConditionQuery<'_>; 3],
@@ -181,7 +186,7 @@ impl Journey {
             let before = this.progress();
             let result = this.native.complete_mapped_catalog_sensor(
                 &origin,
-                (&snapshot(), query, &this.target),
+                (snapshot(), query, &this.target),
                 &poll.invocation,
                 &poll.completion,
                 &poll.bundle,
@@ -244,7 +249,7 @@ impl Journey {
                 self.native
                     .complete_mapped_catalog_sensor(
                         &origin,
-                        (&snapshot(), query, target),
+                        (snapshot(), query, target),
                         &poll.invocation,
                         &poll.completion,
                         &poll.bundle,
@@ -255,23 +260,56 @@ impl Journey {
             assert_eq!(self.progress(), before);
         }
         let mut writer = SqliteTaskStore::open(&self.scratch.path().join("native.db")).unwrap();
-        let accepted = writer
-            .complete_mapped_catalog_sensor(
-                &origin,
-                (&snapshot(), eligible, &self.target),
-                &poll.invocation,
-                &poll.completion,
-                &poll.bundle,
-                Some((&self.cas, deadline())),
-            )
-            .unwrap();
+        let reader = snapshot();
+        let lifetime =
+            Duration::from_millis(reader.profile.limit("reader_lifetime_ms").unwrap() as u64);
+        // A stall inside the evidence read still spends the reader lifetime.
+        let mut stalled = reader;
+        stalled.opened_at = crate::deadline_clock::now().checked_sub(lifetime).unwrap();
+        let result = writer.complete_mapped_catalog_sensor(
+            &origin,
+            (stalled, eligible, &self.target),
+            &poll.invocation,
+            &poll.completion,
+            &poll.bundle,
+            Some((&self.cas, deadline())),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(CommandError::Selection(Error("ARTIFACT_DEADLINE")))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(self.progress(), before);
+        // A stall after the read, before the durable commit (a disk-flush
+        // pause), does not: the reader is already closed when it happens.
+        let guard = workspace.canonicalize().unwrap().join("retention.lock");
+        let idle = reader_handles(&guard);
+        let held = snapshot();
+        assert_eq!(reader_handles(&guard), idle + 1);
+        after_mapped_read::set(move || {
+            crate::deadline_clock::elapse(lifetime);
+            assert_eq!(reader_handles(&guard), idle, "the reader is closed");
+        });
+        let accepted = writer.complete_mapped_catalog_sensor(
+            &origin,
+            (held, eligible, &self.target),
+            &poll.invocation,
+            &poll.completion,
+            &poll.bundle,
+            // The CAS check samples the same elapsed clock after the hook.
+            Some((&self.cas, deadline() + lifetime)),
+        );
+        crate::deadline_clock::resume();
+        let accepted = accepted.unwrap();
         assert_eq!(&accepted.1, report);
         let after = self.progress();
         assert_eq!(after.1, [1; 7]);
         assert!(matches!(
             self.native.complete_mapped_catalog_sensor(
                 &stale,
-                (&snapshot(), eligible, &self.target),
+                (snapshot(), eligible, &self.target),
                 &stale_poll.invocation,
                 &stale_poll.completion,
                 &stale_poll.bundle,
@@ -339,7 +377,7 @@ impl Journey {
         self.native
             .complete_mapped_catalog_sensor(
                 &second,
-                (&snapshot(), overlapping, &self.target),
+                (snapshot(), overlapping, &self.target),
                 &poll.invocation,
                 &poll.completion,
                 &poll.bundle,
@@ -376,7 +414,7 @@ impl Journey {
         assert!(matches!(
             self.native.complete_mapped_catalog_sensor(
                 &retarget,
-                (&snapshot(), overlapping, &changed_target),
+                (snapshot(), overlapping, &changed_target),
                 &poll.invocation,
                 &poll.completion,
                 &poll.bundle,
@@ -400,7 +438,7 @@ impl Journey {
         let complete = |store: &mut SqliteTaskStore, query| {
             store.complete_mapped_catalog_sensor(
                 &first,
-                (&snapshot(), query, &self.target),
+                (snapshot(), query, &self.target),
                 &original.poll.invocation,
                 &original.poll.completion,
                 &original.poll.bundle,
@@ -433,6 +471,17 @@ impl Journey {
         );
         assert_eq!(self.progress(), after);
     }
+}
+
+/// This process's open descriptors of one workspace content guard: each live
+/// reader holds its own shared lock. (SQLite may defer closing a database
+/// descriptor while another connection holds a lock, so count the guard.)
+fn reader_handles(guard: &PathBuf) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+        .filter(|target| target == guard)
+        .count()
 }
 
 fn deadline() -> Instant {
