@@ -38,14 +38,20 @@ SQLite (one host; several worker processes may share the file):
 
 Rules:
 
-- The URL never holds a password: a profile whose URL has one is refused. Put
-  the password in `password_file` (owner-private, at most 1 KiB, one trailing
-  newline is ignored).
+- The password is optional and how the login authenticates is up to you: a
+  Unix socket with `peer` or `trust` authentication, or a client certificate,
+  needs none. The URL never holds a password: a profile whose URL has one is
+  refused. Put it in `password_file` (owner-private, at most 1 KiB, one
+  trailing newline is ignored) or name an environment variable in
+  `password_env`.
 - `schema` is required for PostgreSQL: **one deployment per schema**, and
   several deployments may share one database. It is a lower-case
   identifier of at most 63 bytes that does not start with `pg_`.
 - `namespace` (default `deployment`) labels the deployment that `deploy init`
   creates.
+- `roles` (default `false`) and `role_prefix` (default: the schema) keep the
+  deployment's group roles; see [group roles](#group-roles-owner-and-runtime-logins).
+  A SQLite profile ignores them with a warning.
 - The profile and password files must be regular files owned by the user
   running `flow`, with no group or other permissions.
 
@@ -413,37 +419,119 @@ A capability is stored by revision; a worker that declares something else is
 a new incarnation with a new revision, and attempts keep the revision that
 admitted them.
 
-## Roles and permissions for a network-reachable control database
+## Group roles: owner and runtime logins
+
+The login that runs `flow deploy init` owns the deployment's schema. The
+owner can change or drop the schema and its guards (the triggers that keep
+accepted results from being deleted), so a worker that connects as the owner
+is trusted with all of that. On a single developer machine that is fine. When
+the deployment is **shared with other people or machines, or runs task code
+you do not fully trust**, give workers, CI and dashboards logins that are not
+the owner.
+
+Turn on `roles` in the profile (`"roles": true`, or `roles: true` on a
+project target; [project file](../formats/project-file.md)). The commands
+that run as the owner then keep two `NOLOGIN` group roles:
+
+| Role | Privileges |
+| --- | --- |
+| `<prefix>_read` | `USAGE` on the schema, `SELECT` on every table |
+| `<prefix>_runtime` | the same, plus `INSERT`, `UPDATE` and `DELETE` on every table |
+
+`<prefix>` is `role_prefix`, by default the schema. Neither role may
+`TRUNCATE`, disable or drop a trigger, or create, alter or drop a table: only
+the owner can. The schema's triggers still refuse a runtime member's delete
+of an accepted result. Nothing is enforced on the owner, and RustFlow never
+creates a login, sets a password or grants a role to a login.
+
+| Command | With `roles` on |
+| --- | --- |
+| `flow deploy init` | creates the deployment, then the missing roles, and grants them |
+| `flow restore activate` (with `--backend`, `--profile` or `--target`) | grants the roles again: a restored schema has no grants |
+| `flow deploy grants [--apply] [--role-prefix P]` | prints the SQL that creates the missing roles and grants them; with `--apply`, runs it as the owner. Repeating it changes nothing. This is how an existing deployment opts in |
+| `flow deploy check` | reports whether this login is the schema owner (`OWNER_CREDENTIAL`), and roles that are missing or out of date (`ROLES_MISSING`, `ROLES_OUT_OF_DATE`, exit 1) |
+| `flow project plan` | adds `ROLES_MISSING` or `ROLES_OUT_OF_DATE` to the plan's warnings |
+| `flow project apply`, `flow worker`, `flow run --target` | never touch grants |
+
+If the owner may not create roles (it lacks `CREATEROLE`), `deploy init`
+still creates the deployment, reports `"roles": {"finished": false, ...}`
+with the SQL, and prints it on stderr as `ROLES_UNFINISHED`. Someone who may
+create roles runs that SQL; the owner then runs `flow deploy grants --apply`.
+A login that is not the owner gets `DEPLOY_NOT_OWNER` from `--apply`.
+
+A command that its login may not run is refused with `DEPLOY_PERMISSION`,
+which names the table and the role to grant; nothing is written. A read
+member can plan a project, inspect runs and export the catalog; submitting,
+claiming and `project apply` need the runtime role. A worker that connects
+as the owner runs without a warning; `flow deploy check` reports it.
+
+### Who does what
+
+| Situation | What to do |
+| --- | --- |
+| One developer, local SQLite or a private PostgreSQL | nothing; the setting is off by default |
+| A shared PostgreSQL deployment | an administrator creates the owner login with `CREATE` on the database (and `CREATEROLE`, or creates the roles from the printed SQL); the owner runs `flow deploy init` with `roles` on |
+| Adding task nodes, CI or dashboards | one login per kind of credential, created however you like; then `GRANT <prefix>_runtime TO login` (task nodes, CI) or `GRANT <prefix>_read TO login` (dashboards) |
+| An existing deployment opts in | the owner sets `roles` and runs `flow deploy grants --apply`, then grants the roles to logins |
+| `deploy check` or `project plan` reports the roles out of date | the owner runs `flow deploy grants --apply` |
+| Restore into the same or a different server | restore the dump as the owner without its privileges (`pg_dump --no-owner --no-privileges`), then `flow restore activate` with the owner's profile grants the roles again (and creates them if the owner may). On a different server, also create the logins and grant them the roles: a dump of one schema carries neither |
+| Turning the setting off | maintenance stops; the roles and grants stay until you remove them |
+
+We recommend that CI also uses a runtime member rather than the owner; it is
+not enforced.
+
+### The recipe
+
+```sql
+-- As an administrator: the owner, which creates the deployment.
+CREATE ROLE rf_team_owner LOGIN CREATEROLE;   -- authenticate it as you like
+REVOKE ALL ON DATABASE rustflow FROM PUBLIC;
+GRANT CONNECT, CREATE ON DATABASE rustflow TO rf_team_owner;
+```
+
+```console
+$ flow deploy init --backend team-owner      # the profile has "roles": true
+```
+
+```sql
+-- One login per kind of credential, each a member of one group role.
+CREATE ROLE task_nodes LOGIN;   GRANT rf_team_runtime TO task_nodes;
+CREATE ROLE ci LOGIN;           GRANT rf_team_runtime TO ci;
+CREATE ROLE dashboards LOGIN;   GRANT rf_team_read TO dashboards;
+GRANT CONNECT ON DATABASE rustflow TO task_nodes, ci, dashboards;
+```
+
+Roles are shared by every database of a PostgreSQL server. Two deployments
+whose schemas have the same name on one server would share roles with the
+default prefix: give each its own `role_prefix`.
+
+To remove the roles after turning the setting off:
+
+```sql
+REVOKE ALL ON ALL TABLES IN SCHEMA rf_team FROM rf_team_read, rf_team_runtime;
+REVOKE ALL ON SCHEMA rf_team FROM rf_team_read, rf_team_runtime;
+DROP ROLE rf_team_read;
+DROP ROLE rf_team_runtime;
+```
+
+## Securing a network-reachable control database
 
 The control database decides who runs what. Treat its credentials as
 authority over the whole deployment.
 
-- **Placement is not isolation.** Any process that holds a deployment's
-  credentials can register as a worker, claim any task of the deployment, read
+- **Placement is not isolation.** Any process that holds a runtime
+  credential can register as a worker, claim any task of the deployment, read
   its plans (which include task source) and inputs, and request drains. Queues
   and eligibility route work; they do not confine a compromised node: a
   process with the credentials can register with any capability, publish a
   policy or assign a domain.
   Put workloads that must not see each other in separate deployments with
-  separate roles, or separate databases.
-- **One login role per deployment** (for example `rf_team`). It owns its
-  schema: `deploy init` needs `CREATE` on the database; afterwards workers need
-  only their own schema. Grant nothing to `PUBLIC`:
-
-  ```sql
-  CREATE ROLE rf_team LOGIN PASSWORD '…';
-  REVOKE ALL ON DATABASE rustflow FROM PUBLIC;
-  GRANT CONNECT, CREATE ON DATABASE rustflow TO rf_team;
-  -- after `flow deploy init`, CREATE on the database may be revoked:
-  REVOKE CREATE ON DATABASE rustflow FROM rf_team;
-  ```
-
-  Deployments sharing a database each get their own role; no role should have
-  privileges on another deployment's schema. Never run workers as a superuser
-  or as a role with `CREATEROLE`, `BYPASSRLS` or `pg_read_all_data`.
-- **`pg_hba.conf`:** accept the role only with `hostssl` and
-  `scram-sha-256` from the worker networks; `reject` plain `host` lines for it.
-  Use `local` (Unix socket) entries only for nodes on the database host.
+  separate roles, or separate databases. Never run workers as a superuser or
+  as a login with `CREATEROLE`, `BYPASSRLS` or `pg_read_all_data`.
+- **`pg_hba.conf`:** accept worker logins only with `hostssl` and
+  `scram-sha-256` (or certificates) from the worker networks; `reject` plain
+  `host` lines for them. Use `local` (Unix socket) entries only for nodes on
+  the database host.
 - **Server TLS:** serve a certificate whose subject alternative names match the
   host name in the profile URL, signed by a CA you distribute as
   `sslrootcert`. Set `ssl_min_protocol_version = 'TLSv1.2'`.

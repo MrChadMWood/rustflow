@@ -51,6 +51,8 @@ _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
 _LINEAGE_EVENTS = ("run", "job", "dataset")
 _DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+# What PostgreSQL accepts unquoted, short enough for the `_runtime` suffix.
+_ROLE_PREFIX = re.compile(r"(?!pg_)[a-z][a-z0-9_]{0,54}")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 _FLOW_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 _URL_PASSWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#@\s]*:[^/?#@\s]*@")
@@ -118,6 +120,8 @@ TARGET_FIELDS = (
     ("artifacts", "local|s3", None, "`{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}`"),
     ("namespace", "name", "derived", "the deployment namespace; derived from `name`"),
     ("auto-apply", "bool", "derived", "apply before a local run; derived: on for SQLite, off otherwise"),
+    ("roles", "bool", False, "keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only"),
+    ("role-prefix", "role prefix", "derived", "the group roles' name prefix; derived: the PostgreSQL schema"),
 )
 DESTINATION_FIELDS = (
     ("kind", "lineage|catalog|history|contracts", None, "what the destination receives; required"),
@@ -577,7 +581,7 @@ def _artifacts(node, path):
     return {"s3": value}
 
 
-def _targets(document, name_leaf):
+def _targets(document, name_leaf, warnings):
     out = {}
     node = _lookup(document, "targets")
     if node is None:
@@ -608,8 +612,38 @@ def _targets(document, name_leaf):
                 _fail(child, f"{path}.auto-apply is always off for PostgreSQL")
         else:
             resolved["auto-apply"] = _leaf(kind == "sqlite", "derived", backend_node.where)
+        _target_roles(fields, kind, backend, path, resolved, warnings)
         out[name] = resolved
     return out
+
+
+def _target_roles(fields, kind, backend, path, resolved, warnings):
+    """``roles`` and ``role-prefix`` of one target."""
+    if "roles" in fields:
+        resolved["roles"] = _explicit_value(fields["roles"][0], f"{path}.roles", "bool")
+    else:
+        resolved["roles"] = _default(False)
+    if "role-prefix" in fields:
+        child = fields["role-prefix"][0]
+        resolved["role-prefix"] = _leaf(_text(child, f"{path}.role-prefix", _ROLE_PREFIX),
+                                        "explicit", child.where)
+    elif kind == "postgres" and "schema" in backend["postgres"]:
+        resolved["role-prefix"] = _leaf(backend["postgres"]["schema"], "derived",
+                                        fields["backend"][0].where)
+    else:
+        resolved["role-prefix"] = _default(None)
+    given = [field for field in ("roles", "role-prefix") if field in fields]
+    if kind == "profile" and given:
+        _fail(fields[given[0]][0], f"{path}.{given[0]}: a {{profile: NAME}} target takes its "
+              "roles setting from the backend profile (`roles`, `role_prefix`)")
+    if kind == "sqlite" and given:
+        warnings.append({"code": "ROLES_IGNORED", "target": path.removeprefix("targets."),
+                         "message": "group roles are a PostgreSQL setting; this SQLite target "
+                         "ignores roles and role-prefix"})
+    if kind == "postgres" and resolved["roles"]["value"] \
+            and not _ROLE_PREFIX.fullmatch(resolved["role-prefix"]["value"] or ""):
+        _fail(fields["backend"][0], f"{path}: the schema is too long to be the roles' prefix; "
+              "set role-prefix")
 
 
 def _explicit_value(node, path, kind):
@@ -633,7 +667,7 @@ def _settings(document, root, warnings):
     settings["name"] = _explicit_value(fields["name"][0], "name", "name")
 
     destinations, kinds = _destinations(document)
-    targets = _targets(document, settings["name"])
+    targets = _targets(document, settings["name"], warnings)
     settings["destinations"] = destinations
     settings["targets"] = targets
     for path, kind, default, _ in SETTINGS:
@@ -1052,6 +1086,7 @@ _ACCEPTS = {
     "names": "list of names",
     "groups/tasks": "`{groups: [...], tasks: [...]}`",
     "sqlite|postgres|profile": "mapping",
+    "role prefix": "lower-case identifier",
     "local|s3": "mapping",
     "secret": "secret reference",
     "text": "text",
@@ -1337,6 +1372,8 @@ def _backend_args(options, root=None, document=None, target=None):
             if "schema" not in postgres:
                 raise ProjectError(f"targets.{name}.backend.postgres needs schema to open a deployment")
             profile.update(backend="postgres", url=postgres["url"], schema=postgres["schema"])
+            if entry["roles"]["value"]:
+                profile.update(roles=True, role_prefix=entry["role-prefix"]["value"])
             password = postgres.get("password")
             if password is not None and "file" in password:
                 profile["password_file"] = str((root / password["file"]).absolute())

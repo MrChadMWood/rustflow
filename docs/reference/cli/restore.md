@@ -6,13 +6,16 @@ Check, deactivate, copy, validate or activate an execution-engine deployment.
 
 ```text
 usage:
-  flow restore status (--db PATH | --postgres)
-  flow restore deactivate (--db PATH | --postgres) --expect-incarnation ID
+  flow restore status DEPLOYMENT
+  flow restore deactivate DEPLOYMENT --expect-incarnation ID
   flow restore copy --db SOURCE --target-db NEW --expect-incarnation ID
-  flow restore validate (--db PATH | --postgres) --expect-incarnation ID
+  flow restore validate DEPLOYMENT --expect-incarnation ID
                         [--artifact-root DIR] [--object-store CONFIG]
-  flow restore activate (--db PATH | --postgres) --expect-incarnation ID
+  flow restore activate DEPLOYMENT --expect-incarnation ID
                         [--artifact-root DIR] [--object-store CONFIG]
+
+DEPLOYMENT is one of --db PATH, --postgres, --backend NAME, --profile FILE
+and --target T [--project DIR].
 
 Check, copy and reactivate an execution-engine deployment:
   status      read the deployment namespace, incarnation and active state
@@ -22,5 +25,7 @@ Check, copy and reactivate an execution-engine deployment:
               are verified in the given stores (without one, every
               external value counts as damaged)
   activate    activate the expected inactive deployment under a fresh
-              incarnation
+              incarnation; with a profile or target whose roles setting is
+              on, then grant the deployment's group roles again (a restored
+              schema has no grants)
 ```

@@ -189,8 +189,19 @@ not settings that are applied to a backend.
 | `artifacts` | mapping | `null` | `{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}` |
 | `namespace` | name | `derived` | the deployment namespace; derived from `name` |
 | `auto-apply` | true or false | `derived` | apply before a local run; derived: on for SQLite, off otherwise |
+| `roles` | true or false | `false` | keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only |
+| `role-prefix` | lower-case identifier | `derived` | the group roles' name prefix; derived: the PostgreSQL schema |
 
 `auto-apply: true` is refused for PostgreSQL.
+
+`roles: true` makes the commands that run as the schema owner (`flow deploy
+init`, `flow restore activate`) create and grant two group roles, and
+`flow deploy check` and `flow project plan` report them when they are
+missing or out of date; `flow deploy grants --target T --apply` applies them
+to an existing deployment. A SQLite target warns (`ROLES_IGNORED`) and
+ignores the setting. A `{profile: NAME}` target takes `roles` and
+`role_prefix` from its backend profile and refuses them here. See the
+shared-deployments runbook, "Group roles: owner and runtime logins".
 
 ### Destinations
 

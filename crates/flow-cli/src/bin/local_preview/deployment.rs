@@ -76,6 +76,12 @@ struct ProfileFile {
     path: Option<PathBuf>,
     #[serde(default)]
     namespace: Option<String>,
+    /// Keep the deployment's group roles (`grants`). PostgreSQL only.
+    #[serde(default)]
+    roles: bool,
+    /// The roles' name prefix; the schema by default.
+    #[serde(default)]
+    role_prefix: Option<String>,
 }
 
 #[derive(Clone)]
@@ -91,6 +97,9 @@ enum Backend {
 pub struct Profile {
     backend: Backend,
     namespace: String,
+    /// `roles`: the owner commands keep `<prefix>_read` and `<prefix>_runtime`.
+    roles: bool,
+    role_prefix: Option<String>,
 }
 
 fn refused(code: &str, message: impl std::fmt::Display) -> Error {
@@ -264,7 +273,21 @@ impl Profile {
                 ));
             }
         };
-        Ok(Self { backend, namespace })
+        let sqlite = matches!(backend, Backend::Sqlite(_));
+        if sqlite && (file.roles || file.role_prefix.is_some()) {
+            grants::ignored_on_sqlite();
+        }
+        let profile = Self {
+            backend,
+            namespace,
+            // Kept on SQLite too, for `deploy check`; nothing else reads them there.
+            roles: file.roles,
+            role_prefix: file.role_prefix,
+        };
+        // A bad prefix is refused when the profile loads, not when it is used.
+        grants::names(&profile, None)?;
+        grants::remember(&profile);
+        Ok(profile)
     }
 
     fn describe(&self) -> Value {
@@ -303,6 +326,7 @@ fn store_error(error: StoreError) -> Error {
             format!("the profile's deployment is not usable ({found}); run `flow deploy init`"),
         ),
         StoreError::Transient(message) => refused("DEPLOY_UNREACHABLE", message),
+        StoreError::Denied(message) => grants::permission(&message),
         other => refused("DEPLOY_STORE", other),
     }
 }
@@ -342,6 +366,7 @@ macro_rules! with_profile {
 
 // After `with_profile!`, which it uses.
 mod eligibility;
+mod grants;
 mod project;
 
 /// Work on a deployment's engine, whichever backend its profile names.
@@ -353,6 +378,12 @@ pub(crate) trait EngineJob {
 /// Run `job` on the engine of `profile`'s deployment.
 pub(crate) fn with_engine<J: EngineJob>(profile: &Profile, job: J) -> Result<J::Output> {
     with_profile!(profile, |engine| job.run(engine))
+}
+
+/// The owner step of a command that recreates a schema (`restore
+/// activate`): with the profile's `roles` on, grant the group roles again.
+pub(crate) fn maintain_roles(profile: &Profile) -> Option<Value> {
+    grants::maintain(profile)
 }
 
 /// Split `--backend NAME | --profile FILE` (at most one) off a command line.
@@ -481,6 +512,10 @@ struct Options {
     allow_groups: Vec<String>,
     exclude_tasks: Vec<String>,
     exclude_groups: Vec<String>,
+    /// `deploy grants --apply | --role-prefix P | --json`.
+    apply: bool,
+    role_prefix: Option<String>,
+    json: bool,
 }
 
 /// Flags that may repeat.
@@ -540,6 +575,11 @@ fn parse(
         }
         // Output is always JSON; `--json` says so explicitly.
         if flag == "--json" {
+            options.json = true;
+            continue;
+        }
+        if flag == "--apply" {
+            options.apply = true;
             continue;
         }
         let value = args
@@ -693,6 +733,7 @@ fn parse(
             "--replace" => options.replace = Some(key(value)?),
             "--task" => options.task = Some(key(value)?),
             "--owner" => options.owner = Some(key(value)?),
+            "--role-prefix" => options.role_prefix = Some(value),
             "--expect-generation" => {
                 options.expect_generation = Some(
                     i64::try_from(number(value)?)
@@ -754,6 +795,19 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
             match operation.as_deref() {
                 Some("init") => init(parse(args, &PROFILE_FLAGS, false)?.profile()?),
                 Some("status") => status(parse(args, &PROFILE_FLAGS, false)?.profile()?),
+                Some("grants") => {
+                    let mut options = parse(
+                        args,
+                        &with_flags(&["--apply", "--role-prefix", "--json"]),
+                        false,
+                    )?;
+                    let prefix = options.role_prefix.take();
+                    let (apply, json) = (options.apply, options.json);
+                    grants::command(&options.profile()?, apply, prefix.as_deref(), json)
+                }
+                Some("check") => {
+                    grants::check(&parse(args, &with_flags(&["--json"]), false)?.profile()?)
+                }
                 Some("submit") => {
                     let mut options = parse(args, &with_flags(&["--run", "--flow"]), false)?;
                     let run = options.run.take();
@@ -1089,13 +1143,19 @@ fn init(profile: Profile) -> Result<u8> {
             }
         }
     };
-    write_response(&json!({
+    let mut report = json!({
         "version": 1,
         "created": true,
         "deployment": profile.describe(),
         "namespace": deployment.namespace,
         "incarnation": deployment.incarnation,
-    }))?;
+    });
+    // The deployment exists whatever happens to the roles: an unfinished
+    // step is reported, with the SQL for someone who may create roles.
+    if let Some(roles) = grants::maintain(&profile) {
+        report["roles"] = roles;
+    }
+    write_response(&report)?;
     Ok(0)
 }
 
@@ -1225,9 +1285,10 @@ fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
         ));
     }
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
-    let desired = project::desired(&raw, |sdk| {
+    let mut desired = project::desired(&raw, |sdk| {
         lower_submission(sdk.to_vec(), postgres, None).map(|lowered| lowered.plan)
     })?;
+    desired.warnings.extend(grants::plan_warnings(&profile)?);
     let plan = with_profile!(profile, |engine| engine
         .plan_project(&desired)
         .map_err(project_error))?;

@@ -265,6 +265,17 @@ SOCKET = (
             "postgres_runs_the_artifact_journey_on_local_and_s3_stores",
         )
     ),
+    # The deployment's group roles: conformance as a runtime member, what
+    # neither role may do, named denials and the owner's grants.
+    *(
+        case("roles_postgres", test)
+        for test in (
+            "every_conformance_case_passes_as_a_runtime_member",
+            "neither_role_can_remove_a_guard_and_the_guard_binds_runtime",
+            "a_read_member_reads_and_every_write_is_a_named_denial",
+            "apply_is_idempotent_and_an_owner_without_createrole_grants_what_exists",
+        )
+    ),
     # The shared v2 reader and history export over event_outbox.
     *(
         case("v2_read_postgres", test)

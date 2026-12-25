@@ -642,6 +642,12 @@ fn store_error(error: StoreError) -> Error {
              execution-engine command a new --db path or a database without schema {SCHEMA}; \
              nothing was written"
         )),
+        StoreError::Denied(message) => Error::Engine(format!(
+            "DEPLOY_PERMISSION: {message}: this login may not do that; a login that runs \
+             work needs the deployment's runtime role (the schema owner runs `flow deploy \
+             grants --apply`, an administrator grants the role to the login); nothing was \
+             written"
+        )),
         other => Error::Engine(format!("ENGINE_STORE: {other}")),
     }
 }

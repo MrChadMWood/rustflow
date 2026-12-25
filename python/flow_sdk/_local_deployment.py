@@ -26,8 +26,11 @@ from pathlib import Path
 from . import _project, local
 
 _USAGE = """usage:
-  flow deploy init (--backend NAME | --profile FILE)
-  flow deploy status (--backend NAME | --profile FILE)
+  flow deploy init (--backend NAME | --profile FILE | --target T)
+  flow deploy status (--backend NAME | --profile FILE | --target T)
+  flow deploy grants [--apply] [--role-prefix P]
+                     (--backend NAME | --profile FILE | --target T)
+  flow deploy check (--backend NAME | --profile FILE | --target T)
   flow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
                      (--backend NAME | --profile FILE)
   flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
@@ -64,6 +67,13 @@ _USAGE = """usage:
 commands:
   deploy init           create the deployment; an existing one is refused
   deploy status         show the deployment, its workers and its run count
+  deploy grants         print the SQL that creates the deployment's group
+                        roles <prefix>_read and <prefix>_runtime (when
+                        missing) and grants them; with --apply, run it as
+                        the schema owner (repeating it changes nothing)
+  deploy check          report findings about this credential: whether it
+                        is the schema owner, and, with roles on, group roles
+                        that are missing or out of date (exit 1)
   deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
                         with --flow, submit the flow NAME an applied project
                         registered (`flow project apply`), reading no source
@@ -160,6 +170,11 @@ version 1, for example:
   {"version": 1, "backend": "postgres",
    "url": "postgresql://USER@HOST:5432/DB?sslrootcert=/ca.pem",
    "password_file": "/abs/password", "schema": "SCHEMA", "namespace": "NAME"}
+The password is optional (a Unix socket with peer or trust authentication
+needs none). "roles": true (optional "role_prefix", default the schema)
+makes deploy init and restore activate keep the group roles; a SQLite
+profile ignores it with a warning. --target T [--project DIR] uses target T
+of the project instead of a profile.
 """
 
 
@@ -300,12 +315,71 @@ def _target_profile(target, root, temp):
             fields["password_file"] = str(secret if secret.is_absolute() else root / secret)
         elif password is not None:
             fields["password_env"] = password["env"]
+        if target["roles"]["value"]:
+            fields["roles"] = True
+            fields["role_prefix"] = target["role-prefix"]["value"]
         fresh = False
     # The profile names the password by reference only; it holds no secret.
     profile = Path(temp) / "profile.json"
     with open(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         json.dump({"version": 1, "namespace": namespace, **fields}, file)
     return ["--profile", str(profile)], fresh
+
+
+def _target_warnings(document, name):
+    """Print the project's warnings about target ``name`` (the roles setting
+    of a SQLite target, which is ignored)."""
+    for warning in document["warnings"]:
+        if warning.get("code") == "ROLES_IGNORED" and warning.get("target") == name:
+            print(f"flow: warning: {warning['code']}: {warning['message']}", file=sys.stderr)
+
+
+def _split_target(argv):
+    """``--target T`` and ``--project DIR`` off a command line."""
+    rest, found = [], {"--target": None, "--project": None}
+    at = 0
+    while at < len(argv):
+        flag, _, inline = argv[at].partition("=")
+        if flag in found and (inline or at + 1 < len(argv)):
+            if found[flag] is not None:
+                raise ValueError(f"{flag} is given twice")
+            found[flag] = inline or argv[at + 1]
+            at += 1 if inline else 2
+            continue
+        rest.append(argv[at])
+        at += 1
+    if found["--project"] is not None and found["--target"] is None:
+        raise ValueError("--project requires --target")
+    return rest, found["--target"], found["--project"]
+
+
+def _on_target(argv, target_name, project):
+    """One profile command (``deploy init|status|grants|check``, ...) on a
+    project target instead of ``--backend``/``--profile``."""
+    if "--backend" in argv or "--profile" in argv:
+        print("flow: name the deployment with one of --target, --backend and --profile",
+              file=sys.stderr)
+        return 2
+    try:
+        root = _project.find_root(project if project is not None else os.getcwd())
+        document = _project.load(root, target=target_name)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    _target_warnings(document, target_name)
+    target = document["settings"]["targets"][target_name]
+    with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+        try:
+            backend, _fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            print(f"flow: target {target_name}: {exc}", file=sys.stderr)
+            return 2
+        try:
+            return _status(local._native(([*_profile_args(argv), *backend], None),
+                                         capture=False).returncode)
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
 
 
 def _run_target(argv):
@@ -339,6 +413,7 @@ def _run_target(argv):
         print(f"flow: {exc}", file=sys.stderr)
         return 2
     target = document["settings"]["targets"][options.target]
+    _target_warnings(document, options.target)
     plan = None
     if options.flow is not None:
         flows = {flow["name"]: flow for flow in document["flows"]}
@@ -419,6 +494,13 @@ def main(argv):
         return _submit(argv[2:])
     if argv[:2] == ["policy", "publish"]:
         return _publish_policy(argv[2:])
+    try:
+        argv, target, project = _split_target(argv)
+    except ValueError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    if target is not None:
+        return _on_target(argv, target, project)
     try:
         return _status(local._native((_profile_args(argv), None), capture=False).returncode)
     except local.LocalCommandError as exc:

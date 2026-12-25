@@ -8,8 +8,11 @@ This page also covers `flow worker`, `flow workers`, `flow tasks`, `flow policy`
 
 ```text
 usage:
-  flow deploy init (--backend NAME | --profile FILE)
-  flow deploy status (--backend NAME | --profile FILE)
+  flow deploy init (--backend NAME | --profile FILE | --target T)
+  flow deploy status (--backend NAME | --profile FILE | --target T)
+  flow deploy grants [--apply] [--role-prefix P]
+                     (--backend NAME | --profile FILE | --target T)
+  flow deploy check (--backend NAME | --profile FILE | --target T)
   flow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
                      (--backend NAME | --profile FILE)
   flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
@@ -46,6 +49,13 @@ usage:
 commands:
   deploy init           create the deployment; an existing one is refused
   deploy status         show the deployment, its workers and its run count
+  deploy grants         print the SQL that creates the deployment's group
+                        roles <prefix>_read and <prefix>_runtime (when
+                        missing) and grants them; with --apply, run it as
+                        the schema owner (repeating it changes nothing)
+  deploy check          report findings about this credential: whether it
+                        is the schema owner, and, with roles on, group roles
+                        that are missing or out of date (exit 1)
   deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
                         with --flow, submit the flow NAME an applied project
                         registered (`flow project apply`), reading no source
@@ -142,4 +152,9 @@ version 1, for example:
   {"version": 1, "backend": "postgres",
    "url": "postgresql://USER@HOST:5432/DB?sslrootcert=/ca.pem",
    "password_file": "/abs/password", "schema": "SCHEMA", "namespace": "NAME"}
+The password is optional (a Unix socket with peer or trust authentication
+needs none). "roles": true (optional "role_prefix", default the schema)
+makes deploy init and restore activate keep the group roles; a SQLite
+profile ignores it with a warning. --target T [--project DIR] uses target T
+of the project instead of a profile.
 ```
