@@ -19,7 +19,9 @@
 //! - `workers list` and `workers drain INCARNATION` operate the registry;
 //! - `workers inspect`, `tasks explain`, `policy …` and `domains …` (stage 4,
 //!   part b, in [`eligibility`]) answer and change which workers may run
-//!   which tasks.
+//!   which tasks;
+//! - `maintenance status` reports the deployment's maintenance jobs, which
+//!   `worker` claims when it is idle unless started with `--no-maintenance`.
 //!
 //! Leases and every decision use the database's clock only. Placement is not
 //! isolation: a worker that can reach the control database can act as any
@@ -28,10 +30,10 @@
 use super::engine;
 use super::wire::Plan;
 use super::{Error, Result, write_response};
-use flow_engine::Engine;
+use flow_engine::{Engine, MaintenanceSettings};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, valid_key};
-use flow_runtime::exec::{ExecOptions, Exit, python::PythonPrograms, serve_with_exit};
-use flow_store_api::{Store, StoreError, WorkerRow};
+use flow_runtime::exec::{ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit};
+use flow_store_api::{MaintenanceJobRow, MaintenanceState, Store, StoreError, WorkerRow};
 use flow_store_postgres::transport::Endpoint;
 use flow_store_postgres::v2::PostgresStore;
 use serde::Deserialize;
@@ -356,7 +358,7 @@ pub(crate) fn profile_args(args: Vec<OsString>) -> Result<(Option<Profile>, Vec<
 pub fn owns(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|arg| arg.to_str()),
-        Some("deploy" | "worker" | "workers" | "tasks" | "policy" | "domains")
+        Some("deploy" | "worker" | "workers" | "tasks" | "policy" | "domains" | "maintenance")
     )
 }
 
@@ -373,6 +375,12 @@ struct Options {
     idle_exit: Option<Duration>,
     replace: Option<String>,
     control_stdin: bool,
+    /// `flow worker --no-maintenance`: claim no maintenance job.
+    no_maintenance: bool,
+    /// Test options of `flow worker`: the `workers.reap` idle age, and the
+    /// maintenance ordering hook (`flow_runtime::exec::Maintenance::hold`).
+    reap_idle_ms: Option<i64>,
+    maintenance_hold: Option<PathBuf>,
     after: Option<String>,
     limit: Option<u32>,
     positional: Option<String>,
@@ -430,6 +438,14 @@ fn parse(
             options.control_stdin = true;
             continue;
         }
+        if flag == "--no-maintenance" {
+            options.no_maintenance = true;
+            continue;
+        }
+        // Output is always JSON; `--json` says so explicitly.
+        if flag == "--json" {
+            continue;
+        }
         let value = args
             .next()
             .transpose()?
@@ -480,6 +496,21 @@ fn parse(
                     return Err(Error::Usage);
                 }
                 options.idle_exit = Some(Duration::from_secs(seconds));
+            }
+            "--reap-idle-ms" => {
+                options.reap_idle_ms = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| *ms >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
+            "--maintenance-hold-file" => {
+                let path = PathBuf::from(value);
+                if !path.is_absolute() {
+                    return Err(Error::Usage);
+                }
+                options.maintenance_hold = Some(path);
             }
             "--replace" => options.replace = Some(key(value)?),
             "--task" => options.task = Some(key(value)?),
@@ -593,9 +624,36 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--allow-group",
                 "--exclude-task",
                 "--exclude-group",
+                "--no-maintenance",
+                "--reap-idle-ms",
+                "--maintenance-hold-file",
             ]),
             false,
         )?),
+        Some("maintenance") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("status") => {
+                    let mut options = parse(args, &with_flags(&["--json"]), false)?;
+                    let profile = options.profile()?;
+                    let status = with_profile!(profile, |engine| engine
+                        .maintenance()
+                        .map_err(engine_error))?;
+                    write_response(&json!({
+                        "version": 1,
+                        "deployment": profile.describe(),
+                        "now_ms": status.now_ms,
+                        "jobs": status
+                            .jobs
+                            .iter()
+                            .map(|job| maintenance_job_json(job, status.now_ms))
+                            .collect::<Vec<_>>(),
+                    }))?;
+                    Ok(0)
+                }
+                _ => Err(Error::Usage),
+            }
+        }
         Some(verb @ ("tasks" | "policy" | "domains")) => eligibility::command(verb, args),
         Some("workers") if args.as_slice().first().and_then(|a| a.to_str()) == Some("inspect") => {
             eligibility::command("workers", args)
@@ -662,6 +720,29 @@ fn with_capabilities<S: Store>(
         .collect()
 }
 
+/// One maintenance job as `flow maintenance status` reports it.
+pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, now_ms: i64) -> Value {
+    let leased = job.state == MaintenanceState::Leased;
+    json!({
+        "kind": job.kind.as_str(),
+        "scope": job.scope,
+        "state": job.state.as_str(),
+        "epoch": job.epoch,
+        "lease": leased.then(|| json!({
+            "owner": job.owner,
+            "until_ms": job.lease_until_ms,
+            "expired": job.lease_until_ms.is_none_or(|until| until <= now_ms),
+        })),
+        "next_due_at_ms": job.due_at_ms,
+        "due": job.due_at_ms <= now_ms,
+        "last_success_at_ms": job.last_success_at_ms,
+        "last_items_removed": job.last_items,
+        "items_removed": job.total_items,
+        "last_error": job.last_error,
+        "cursor": job.cursor,
+    })
+}
+
 fn worker_json(row: &WorkerRow, capability: Option<&str>) -> Value {
     json!({
         "incarnation": row.incarnation,
@@ -674,6 +755,7 @@ fn worker_json(row: &WorkerRow, capability: Option<&str>) -> Value {
             .unwrap_or(Value::Null),
         "draining": row.drain_requested_at_ms.is_some(),
         "drain_requested_at_ms": row.drain_requested_at_ms,
+        "last_seen_at_ms": row.last_seen_at_ms,
     })
 }
 
@@ -916,6 +998,16 @@ fn worker(mut options: Options) -> Result<u8> {
         worker: logical_id.clone(),
         host: host.clone(),
         capability: Some(capability.clone()),
+        maintenance: (!options.no_maintenance).then(|| Maintenance {
+            settings: MaintenanceSettings {
+                worker_idle_ms: options
+                    .reap_idle_ms
+                    .unwrap_or(flow_engine::maintenance::DEFAULT_WORKER_IDLE_MS),
+                ..MaintenanceSettings::default()
+            },
+            hold: options.maintenance_hold.take(),
+            ..Maintenance::default()
+        }),
         ..ExecOptions::default()
     };
     let programs = PythonPrograms::new(python);
@@ -944,6 +1036,13 @@ fn worker(mut options: Options) -> Result<u8> {
         "recovered_ready": report.recovered_ready,
         "recovered_held": report.recovered_held,
         "unknown_commits": report.unknown_commits,
+        "maintenance_checks": report.maintenance_checks,
+        "maintenance": report.maintenance.iter().map(|step| json!({
+            "kind": step.kind.as_str(),
+            "epoch": step.epoch,
+            "items": step.items,
+            "refused": step.refused,
+        })).collect::<Vec<_>>(),
     }))?;
     Ok(if exit == Exit::Interrupted { 3 } else { 0 })
 }

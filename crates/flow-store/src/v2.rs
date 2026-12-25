@@ -115,12 +115,28 @@ impl SqliteStore {
             params![namespace, FORMAT],
         )
         .map_err(db)?;
+        let now_ms = host_now_ms();
         tx.execute(
             "INSERT INTO deployment_incarnation (incarnation, activated_at_ms)
              SELECT incarnation, ?1 FROM deployment",
-            [host_now_ms()],
+            [now_ms],
         )
         .map_err(db)?;
+        // Every maintenance duty has its row from the start.
+        for kind in MaintenanceKind::ALL {
+            let row = MaintenanceJobRow::initial(*kind, now_ms);
+            tx.execute(
+                "INSERT INTO maintenance_job (kind, scope, state, epoch, due_at_ms, last_items,
+                    total_items, changed_at_ms) VALUES (?1, ?2, ?3, 0, ?4, 0, 0, ?4)",
+                params![
+                    row.kind.as_str(),
+                    row.scope,
+                    row.state.as_str(),
+                    row.due_at_ms
+                ],
+            )
+            .map_err(db)?;
+        }
         tx.commit().map_err(db)?;
         let (busy, _, _): (i64, i64, i64) = conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -296,7 +312,7 @@ const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries
     i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
     i.placement, i.checkpoint";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
-    capability_revision, drain_requested_at_ms";
+    capability_revision, drain_requested_at_ms, last_seen_at_ms";
 
 fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
     Ok(WorkerRow {
@@ -307,6 +323,28 @@ fn worker_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerRow> {
         registered_at_ms: r.get(4)?,
         capability_revision: r.get(5)?,
         drain_requested_at_ms: r.get(6)?,
+        last_seen_at_ms: r.get(7)?,
+    })
+}
+
+const MAINTENANCE: &str = "kind, scope, state, epoch, owner_incarnation, lease_until_ms, due_at_ms,
+    \"cursor\", last_success_at_ms, last_items, total_items, last_error, changed_at_ms";
+
+fn maintenance_row(r: &Row<'_>) -> rusqlite::Result<MaintenanceJobRow> {
+    Ok(MaintenanceJobRow {
+        kind: word(r, 0, MaintenanceKind::parse)?,
+        scope: r.get(1)?,
+        state: word(r, 2, MaintenanceState::parse)?,
+        epoch: r.get(3)?,
+        owner: r.get(4)?,
+        lease_until_ms: r.get(5)?,
+        due_at_ms: r.get(6)?,
+        cursor: r.get(7)?,
+        last_success_at_ms: r.get(8)?,
+        last_items: r.get(9)?,
+        total_items: r.get(10)?,
+        last_error: r.get(11)?,
+        changed_at_ms: r.get(12)?,
     })
 }
 const RESERVATION: &str = "run, task, epoch, kind, name, slice, generation, state";
@@ -1242,6 +1280,42 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_unreferenced_workers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        self.tx
+            .prepare(&format!(
+                "SELECT {WORKER} FROM worker w WHERE (?1 IS NULL OR w.incarnation > ?1)
+                   AND NOT EXISTS (SELECT 1 FROM attempt a
+                                   WHERE a.worker_incarnation = w.incarnation)
+                   AND NOT EXISTS (SELECT 1 FROM domain d WHERE d.owner = w.incarnation)
+                 ORDER BY w.incarnation LIMIT ?2"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map(params![after, limit], worker_row)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
+    fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>> {
+        self.deployment()?;
+        self.tx
+            .prepare(&format!(
+                "SELECT {MAINTENANCE} FROM maintenance_job ORDER BY kind, scope"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map([], maintenance_row)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.tx
             .prepare(
@@ -1542,8 +1616,8 @@ impl SqliteTx<'_> {
             Mutation::InsertWorker(row) => self.one(
                 "worker",
                 "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host,
-                    registered_at_ms, capability_revision, drain_requested_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     row.incarnation,
                     row.deployment_incarnation,
@@ -1551,7 +1625,8 @@ impl SqliteTx<'_> {
                     row.host,
                     row.registered_at_ms,
                     row.capability_revision,
-                    row.drain_requested_at_ms
+                    row.drain_requested_at_ms,
+                    row.last_seen_at_ms
                 ],
             ),
             Mutation::InsertCapability(row) => {
@@ -1625,6 +1700,43 @@ impl SqliteTx<'_> {
                 "UPDATE worker SET drain_requested_at_ms = ?2
                  WHERE incarnation = ?1 AND drain_requested_at_ms IS NULL",
                 params![incarnation, at_ms],
+            ),
+            Mutation::TouchWorker { incarnation, at_ms } => self
+                .tx
+                .execute(
+                    "UPDATE worker SET last_seen_at_ms = ?2
+                     WHERE incarnation = ?1 AND last_seen_at_ms < ?2",
+                    params![incarnation, at_ms],
+                )
+                .map(drop)
+                .map_err(db),
+            Mutation::DeleteWorker { incarnation } => self.one(
+                "worker missing",
+                "DELETE FROM worker WHERE incarnation = ?1",
+                params![incarnation],
+            ),
+            Mutation::UpdateMaintenanceJob { expect_epoch, row } => self.one(
+                "maintenance job changed",
+                "UPDATE maintenance_job SET state = ?4, epoch = ?5, owner_incarnation = ?6,
+                    lease_until_ms = ?7, due_at_ms = ?8, \"cursor\" = ?9, last_success_at_ms = ?10,
+                    last_items = ?11, total_items = ?12, last_error = ?13, changed_at_ms = ?14
+                 WHERE kind = ?1 AND scope = ?2 AND epoch = ?3",
+                params![
+                    row.kind.as_str(),
+                    row.scope,
+                    expect_epoch,
+                    row.state.as_str(),
+                    row.epoch,
+                    row.owner,
+                    row.lease_until_ms,
+                    row.due_at_ms,
+                    row.cursor,
+                    row.last_success_at_ms,
+                    row.last_items,
+                    row.total_items,
+                    row.last_error,
+                    row.changed_at_ms
+                ],
             ),
             Mutation::UpdateInvocation {
                 id,

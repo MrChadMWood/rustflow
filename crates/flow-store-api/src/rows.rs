@@ -199,6 +199,26 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// A duty of engine maintenance: native housekeeping claimed like a
+    /// task but never a task (`flow-engine/src/maintenance.rs`).
+    MaintenanceKind {
+        WorkersReap => "workers.reap",
+    }
+}
+
+vocabulary! {
+    /// `Leased` while a worker holds the job's lease; a leased job whose
+    /// lease has ended is claimable again without any recovery step.
+    MaintenanceState {
+        Idle => "idle",
+        Leased => "leased",
+    }
+}
+
+/// The one scope of a deployment-wide maintenance job.
+pub const MAINTENANCE_SCOPE: &str = "deployment";
+
 pub const LOSS_POLICY_NAMES: &[&str] = &["hold", "retry_safe"];
 pub const OUTCOME_STATUS_NAMES: &[&str] = &["succeeded", "failed"];
 
@@ -255,6 +275,10 @@ pub struct WorkerRow {
     /// Backend time at which a drain was requested. A draining worker
     /// admits nothing new; attempts it holds keep their fences.
     pub drain_requested_at_ms: Option<i64>,
+    /// Backend time this incarnation was last seen: its registration, then
+    /// claims and renewals, recorded at most once per resolution
+    /// (`flow_engine::MaintenanceSettings`). What `workers.reap` reads.
+    pub last_seen_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -679,4 +703,51 @@ pub struct BindingRow {
     /// when the parent itself bound it).
     pub source_run: String,
     pub commit: String,
+}
+
+/// One maintenance duty: updated in place, never deleted. `epoch` fences
+/// every claim as an attempt's epoch does; `cursor` is where the next
+/// bounded step continues.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceJobRow {
+    pub kind: MaintenanceKind,
+    pub scope: String,
+    pub state: MaintenanceState,
+    /// Strictly increases with every claim; 0 before the first.
+    pub epoch: i64,
+    /// The worker incarnation holding the lease, while `Leased`.
+    pub owner: Option<String>,
+    pub lease_until_ms: Option<i64>,
+    /// Backend time from which the job may be claimed.
+    pub due_at_ms: i64,
+    pub cursor: Option<String>,
+    /// Backend time of the last completed step.
+    pub last_success_at_ms: Option<i64>,
+    /// Items the last completed step removed or produced.
+    pub last_items: i64,
+    /// Items every completed step together removed or produced.
+    pub total_items: i64,
+    pub last_error: Option<String>,
+    pub changed_at_ms: i64,
+}
+
+impl MaintenanceJobRow {
+    /// The row a new deployment starts with: due at once, never claimed.
+    pub fn initial(kind: MaintenanceKind, now_ms: i64) -> Self {
+        Self {
+            kind,
+            scope: MAINTENANCE_SCOPE.to_owned(),
+            state: MaintenanceState::Idle,
+            epoch: 0,
+            owner: None,
+            lease_until_ms: None,
+            due_at_ms: now_ms,
+            cursor: None,
+            last_success_at_ms: None,
+            last_items: 0,
+            total_items: 0,
+            last_error: None,
+            changed_at_ms: now_ms,
+        }
+    }
 }

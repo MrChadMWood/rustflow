@@ -248,6 +248,7 @@ SOCKET = (
         for test in (
             "postgres_store_passes_every_conformance_case",
             "only_the_v2_marker_opens_and_the_rendered_schema_guards_itself",
+            "every_table_refuses_deletes_but_propagation_and_unreferenced_workers",
             "claims_race_on_the_invocation_lock_and_discovery_skips_locked_rows",
             "claim_and_cancellation_have_one_winner",
             "completion_and_expiry_recovery_have_one_winner",

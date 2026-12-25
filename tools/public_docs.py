@@ -594,6 +594,7 @@ CLI_GROUPS = (
             "tasks",
             "policy",
             "domains",
+            "maintenance",
             "provision-postgres",
         ),
     ),

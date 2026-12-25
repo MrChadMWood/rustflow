@@ -210,6 +210,7 @@ fn inspection_json(found: &WorkerInspection) -> Value {
         "host": found.worker.host,
         "deployment_incarnation": found.worker.deployment_incarnation,
         "draining": found.worker.drain_requested_at_ms.is_some(),
+        "last_seen_at_ms": found.worker.last_seen_at_ms,
         "capability_revision": found.worker.capability_revision,
         "capability": found
             .capability
@@ -271,12 +272,26 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
             let incarnation = options.positional.take().ok_or(Error::Usage)?;
             let (run, after, limit) = (options.run.take(), options.after.take(), limit(&options));
             let profile = options.profile()?;
-            let found = with_profile!(profile, |engine| engine
-                .inspect_worker(&incarnation, run.as_deref(), after.as_deref(), limit)
-                .map_err(engine_error))?;
+            let found = with_profile!(profile, |engine| {
+                let found = engine
+                    .inspect_worker(&incarnation, run.as_deref(), after.as_deref(), limit)
+                    .map_err(engine_error)?;
+                let status = engine.maintenance().map_err(engine_error)?;
+                Ok::<_, Error>(found.map(|found| (found, status)))
+            })?;
             match found {
-                Some(found) => {
+                Some((found, status)) => {
                     let mut value = inspection_json(&found);
+                    // The maintenance jobs this incarnation holds a lease on.
+                    value["maintenance"] = status
+                        .jobs
+                        .iter()
+                        .filter(|job| job.owner.as_deref() == Some(incarnation.as_str()))
+                        .map(|job| {
+                            crate::runner::deployment::maintenance_job_json(job, status.now_ms)
+                        })
+                        .collect::<Vec<_>>()
+                        .into();
                     value["deployment"] = profile.describe();
                     value["run"] = json!(run);
                     write_response(&value)?;

@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 206;
+pub const FORMAT: i64 = 207;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -111,8 +111,32 @@ pub struct Table {
     pub indexes: &'static [Index],
     /// Dialect-neutral comparisons over this table's columns.
     pub checks: &'static [&'static str],
-    /// Rows may be deleted. False for everything except rebuildable hints.
-    pub deletable: bool,
+    /// Which deletes the generated guard admits.
+    pub deletable: Deletion,
+}
+
+/// What a table's generated delete guard admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deletion {
+    /// Every delete is rejected. Everything except the cases below.
+    Never,
+    /// Rebuildable hints.
+    Always,
+    /// A row may be deleted only while no row of another table names it:
+    /// each `Reference` is checked by the guard itself, in the database.
+    Unreferenced(&'static [Reference]),
+}
+
+/// `table.column` names a row of the guarded table by its `key` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    pub table: &'static str,
+    pub column: &'static str,
+    pub key: &'static str,
+}
+
+const fn names(table: &'static str, column: &'static str, key: &'static str) -> Reference {
+    Reference { table, column, key }
 }
 
 use Type::{Bool, Bytes, Int, Serial, Text};
@@ -130,7 +154,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["singleton"],
         indexes: &[],
         checks: &["singleton = 1"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "deployment_incarnation",
@@ -138,7 +162,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["incarnation"],
         indexes: &[],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "plan",
@@ -146,7 +170,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["revision"],
         indexes: &[],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "run",
@@ -164,7 +188,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run"],
         indexes: &[],
         checks: &["tasks >= 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "invocation",
@@ -204,7 +228,7 @@ pub const TABLES: &[Table] = &[
             index("invocation_running", &["run"]).where_in("state", &["running"]),
         ],
         checks: &["epoch >= 0", "retries_used >= 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "edge",
@@ -221,7 +245,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task", "predecessor", "binding"],
         indexes: &[index("edge_successor", &["run", "predecessor", "task"])],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "attempt",
@@ -254,9 +278,12 @@ pub const TABLES: &[Table] = &[
                 .where_present("commit_id"),
             // Expiry discovery.
             index("attempt_lease", &["lease_until_ms"]).where_in("state", &["running"]),
+            // The worker delete guard and `workers.reap` ask whether any
+            // attempt names a worker.
+            index("attempt_worker", &["worker_incarnation"]),
         ],
         checks: &["epoch > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "acceptance",
@@ -274,7 +301,7 @@ pub const TABLES: &[Table] = &[
         // At most one accepted outcome per invocation.
         indexes: &[index("acceptance_invocation", &["run", "task"]).unique()],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "output",
@@ -297,7 +324,7 @@ pub const TABLES: &[Table] = &[
             "(representation = 'external') = (store IS NOT NULL)",
             "representation = 'inline' OR length(bytes) = 0",
         ],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // The checkpoint a dispatch committed when it deferred. Immutable; one
     // per dispatch that deferred.
@@ -327,7 +354,7 @@ pub const TABLES: &[Table] = &[
             "(representation = 'external') = (store IS NOT NULL)",
             "representation = 'inline' OR length(bytes) = 0",
         ],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // Guard 8's memory: a committed output whose bytes a worker could not
     // read. Keyed by the output alone, so every consumer sees it.
@@ -351,7 +378,7 @@ pub const TABLES: &[Table] = &[
             index("input_unavailable_open", &["commit_id", "slot"]).where_in("state", &["open"])
         ],
         checks: &["epoch > 0", "reports > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "worker",
@@ -363,11 +390,18 @@ pub const TABLES: &[Table] = &[
             col("registered_at_ms", Int),
             col("capability_revision", Text).mutable(),
             col("drain_requested_at_ms", Int).null().mutable(),
+            col("last_seen_at_ms", Int).mutable(),
         ],
         primary_key: &["incarnation"],
         indexes: &[],
         checks: &[],
-        deletable: false,
+        // `workers.reap` removes idle registrations. A worker that an
+        // attempt names or that owns a domain stays: fences, admission
+        // records and ownership generations keep their referent.
+        deletable: Deletion::Unreferenced(&[
+            names("attempt", "worker_incarnation", "incarnation"),
+            names("domain", "owner", "incarnation"),
+        ]),
     },
     Table {
         name: "event_outbox",
@@ -393,7 +427,7 @@ pub const TABLES: &[Table] = &[
             index("event_batch", &["batch", "commit_id"]).where_present("batch"),
         ],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         // One history export reservation (`PROTOCOLS.md` section 5): its
@@ -410,7 +444,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["batch"],
         indexes: &[index("history_batch_open", &["batch"]).where_absent("manifest_sha256")],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "propagation",
@@ -422,7 +456,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task"],
         indexes: &[],
         checks: &[],
-        deletable: true,
+        deletable: Deletion::Always,
     },
     // The lock anchor of every scope of one asset or resource, and the
     // counter its reservations and releases draw generations from.
@@ -436,7 +470,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["kind", "name"],
         indexes: &[],
         checks: &["generation >= 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "reservation",
@@ -455,7 +489,7 @@ pub const TABLES: &[Table] = &[
         indexes: &[index("reservation_active", &["kind", "name", "slice"])
             .where_in("state", &["reserved", "held"])],
         checks: &["epoch > 0", "generation > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // Keyed by the once-only target alone, never by run, attempt or worker.
     Table {
@@ -473,7 +507,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["name", "slice"],
         indexes: &[index("once_owner", &["run", "task"])],
         checks: &["epoch > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "hold",
@@ -490,7 +524,7 @@ pub const TABLES: &[Table] = &[
         // Recovery listing.
         indexes: &[index("hold_open", &["run", "task", "epoch"]).where_in("state", &["open"])],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "resolution",
@@ -510,7 +544,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task", "epoch", "action"],
         indexes: &[],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // Accepted capability documents, content-addressed by revision.
     Table {
@@ -519,7 +553,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["revision"],
         indexes: &[],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // Published routing policies; the greatest generation is current.
     Table {
@@ -533,7 +567,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["generation"],
         indexes: &[],
         checks: &["generation > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "task_group",
@@ -546,7 +580,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["policy", "name"],
         indexes: &[],
         checks: &["policy > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // Current owner generation of each owned scheduling domain (guard 6).
     Table {
@@ -560,7 +594,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["name"],
         indexes: &[],
         checks: &["generation > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     Table {
         name: "domain_generation",
@@ -573,7 +607,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["name", "generation"],
         indexes: &[],
         checks: &["generation > 0"],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // The link of a linked rerun to its parent run, with the decision its
     // submission took. Immutable.
@@ -588,10 +622,39 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run"],
         indexes: &[index("run_link_parent", &["parent", "run"])],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
     // An invocation of a linked run bound to an accepted outcome of another
     // run instead of running. Immutable.
+    // One row per maintenance duty, from deployment init; updated in place.
+    Table {
+        name: "maintenance_job",
+        columns: &[
+            col("kind", Text).one_of(MaintenanceKind::NAMES),
+            col("scope", Text),
+            col("state", Text).mutable().one_of(MaintenanceState::NAMES),
+            col("epoch", Int).mutable(),
+            col("owner_incarnation", Text).null().mutable(),
+            col("lease_until_ms", Int).null().mutable(),
+            col("due_at_ms", Int).mutable(),
+            col("cursor", Text).null().mutable(),
+            col("last_success_at_ms", Int).null().mutable(),
+            col("last_items", Int).mutable(),
+            col("total_items", Int).mutable(),
+            col("last_error", Text).null().mutable(),
+            col("changed_at_ms", Int).mutable(),
+        ],
+        primary_key: &["kind", "scope"],
+        indexes: &[],
+        checks: &[
+            "epoch >= 0",
+            "last_items >= 0",
+            "total_items >= 0",
+            "(state = 'leased') = (owner_incarnation IS NOT NULL)",
+            "(state = 'leased') = (lease_until_ms IS NOT NULL)",
+        ],
+        deletable: Deletion::Never,
+    },
     Table {
         name: "binding",
         columns: &[
@@ -603,7 +666,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task"],
         indexes: &[],
         checks: &[],
-        deletable: false,
+        deletable: Deletion::Never,
     },
 ];
 
@@ -744,11 +807,65 @@ fn render(dialect: Dialect, schema: Option<&str>) -> Vec<String> {
                 "immutable column update",
             );
         }
-        if !table.deletable {
-            guard("no_delete", "DELETE".to_owned(), "delete");
+        match table.deletable {
+            Deletion::Never => guard("no_delete", "DELETE".to_owned(), "delete"),
+            Deletion::Always => {}
+            Deletion::Unreferenced(references) => {
+                statements.extend(referenced_guard(dialect, table, references, &qualify));
+            }
         }
     }
     statements
+}
+
+/// The delete guard of a [`Deletion::Unreferenced`] table: one trigger,
+/// named like every other delete guard, that rejects the delete of a row
+/// some reference still names. On PostgreSQL the check is a function of its
+/// own, run per row after the row lock is taken: in READ COMMITTED each of
+/// its queries reads the rows committed before it ran, so a reference
+/// committed by a transaction the delete waited for is seen.
+fn referenced_guard(
+    dialect: Dialect,
+    table: &Table,
+    references: &[Reference],
+    qualify: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let referenced = references
+        .iter()
+        .map(|reference| {
+            format!(
+                "EXISTS (SELECT 1 FROM {} WHERE {} = OLD.{})",
+                qualify(reference.table),
+                quoted(reference.column),
+                quoted(reference.key)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let name = quoted(&format!("{}_no_delete", table.name));
+    let on = qualify(table.name);
+    match dialect {
+        Dialect::Sqlite => vec![format!(
+            "CREATE TRIGGER {name} BEFORE DELETE ON {on} WHEN {referenced} BEGIN \
+             SELECT RAISE(ABORT, '{}: referenced delete rejected'); END",
+            table.name
+        )],
+        Dialect::Postgres => {
+            let function = qualify(&format!("{}_delete_guard", table.name));
+            vec![
+                format!(
+                    "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS \
+                     $$ BEGIN IF {referenced} THEN \
+                     RAISE EXCEPTION '%: referenced delete rejected', TG_TABLE_NAME; \
+                     END IF; RETURN OLD; END $$"
+                ),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE DELETE ON {on} FOR EACH ROW \
+                     EXECUTE FUNCTION {function}()"
+                ),
+            ]
+        }
+    }
 }
 
 /// SQLite DDL statements, in order, for an empty database.
@@ -810,14 +927,52 @@ mod tests {
                 "CREATE TABLE \"{POSTGRES_SCHEMA}\".\"{}\" (",
                 table.name
             )));
+            let guarded = table.deletable != Deletion::Always;
             assert_eq!(
                 sqlite.contains(&format!("\"{}_no_delete\"", table.name)),
-                !table.deletable
+                guarded
             );
             assert_eq!(
                 postgres.contains(&format!("\"{}_no_delete\"", table.name)),
-                !table.deletable
+                guarded
             );
+        }
+        // Only `worker` admits a delete, and only of an unreferenced row.
+        let conditional: Vec<_> = TABLES
+            .iter()
+            .filter(|table| matches!(table.deletable, Deletion::Unreferenced(_)))
+            .map(|table| table.name)
+            .collect();
+        assert_eq!(conditional, ["worker"]);
+        let always: Vec<_> = TABLES
+            .iter()
+            .filter(|table| table.deletable == Deletion::Always)
+            .map(|table| table.name)
+            .collect();
+        assert_eq!(always, ["propagation"]);
+        assert!(sqlite.contains(
+            "CREATE TRIGGER \"worker_no_delete\" BEFORE DELETE ON \"worker\" WHEN \
+             EXISTS (SELECT 1 FROM \"attempt\" WHERE \"worker_incarnation\" = OLD.\"incarnation\") \
+             OR EXISTS (SELECT 1 FROM \"domain\" WHERE \"owner\" = OLD.\"incarnation\") BEGIN"
+        ));
+        assert!(postgres.contains(&format!(
+            "IF EXISTS (SELECT 1 FROM \"{POSTGRES_SCHEMA}\".\"attempt\" WHERE \
+             \"worker_incarnation\" = OLD.\"incarnation\") OR EXISTS (SELECT 1 FROM \
+             \"{POSTGRES_SCHEMA}\".\"domain\" WHERE \"owner\" = OLD.\"incarnation\") THEN"
+        )));
+        assert!(postgres.contains(&format!(
+            "CREATE TRIGGER \"worker_no_delete\" BEFORE DELETE ON \"{POSTGRES_SCHEMA}\".\"worker\" \
+             FOR EACH ROW EXECUTE FUNCTION \"{POSTGRES_SCHEMA}\".\"worker_delete_guard\"()"
+        )));
+        // Every reference names real columns.
+        for table in TABLES {
+            if let Deletion::Unreferenced(references) = table.deletable {
+                for reference in references {
+                    let other = super::table(reference.table).expect("referencing table");
+                    assert!(other.columns.iter().any(|c| c.name == reference.column));
+                    assert!(table.columns.iter().any(|c| c.name == reference.key));
+                }
+            }
         }
         for state in InvocationState::NAMES {
             assert!(sqlite.contains(&format!("'{state}'")));

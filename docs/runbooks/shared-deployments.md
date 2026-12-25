@@ -124,6 +124,7 @@ one `exited` event with its counts (`claimed`, `succeeded`, `failed`, `lost`,
 | `--pool P` | join a worker pool that policy routes name (repeatable) |
 | `--allow-task T`, `--allow-group G` | run only these tasks and groups (repeatable; default: every task) |
 | `--exclude-task T`, `--exclude-group G` | never run these tasks or groups (repeatable) |
+| `--no-maintenance` | claim no maintenance job (see "Maintenance") |
 
 Each process registers a fresh incarnation; a restarted logical worker is a
 new incarnation with the same `--logical-id`. Task bodies run in the worker's
@@ -148,7 +149,7 @@ needed.
 - **`flow worker … --replace OLD`** starts the replacement, then drains `OLD`:
   there is no window in which neither admits work.
 - **`flow workers list --backend team`** lists incarnations with their
-  capability, revision and drain state.
+  capability, revision, drain state and `last_seen_at_ms` (database clock).
 
 ### Lost workers and late returns
 
@@ -164,6 +165,48 @@ When the database cannot be reached, a worker keeps its running bodies,
 retries with backoff and publishes nothing. A completion whose commit reply was
 lost is decided by looking up its commit identity on a new session, never by
 guessing. If the outage outlasts the lease, the attempt is fenced as above.
+
+## Maintenance
+
+A deployment keeps its own records tidy through **maintenance jobs**. They
+need no extra process and no scheduler: any `flow worker` that is idle, or
+about to exit with `--idle-exit`, claims at most one due job, performs one
+bounded step and completes it. With no worker running, nothing is done and
+nothing is lost; the job is simply overdue.
+
+A job is claimed under a lease on the database clock and an epoch fence, like
+a task attempt. Exactly one worker holds a job at a time. A worker that stops
+before completing (killed, partitioned, suspended) loses the job when its lease
+ends; the next idle worker takes it under a higher epoch, and a late completion
+from the earlier worker is refused and changes nothing. Each step removes at
+most a bounded batch of items and only rolls forward; a step that leaves work
+keeps the job due.
+
+The one job so far is **`workers.reap`**. It deletes worker registrations that
+are drained, or that no claim or renewal has seen for the idle age (one day),
+and that no attempt names and that own no domain. Registrations of workers that
+ran tasks are kept, as is every live worker's: a running worker is seen at
+least every few hours of database time. The deployment's schema refuses the
+delete of a referenced registration (and every other delete) itself.
+
+```console
+$ flow maintenance status --backend team --json
+{"version":1,"now_ms":…,"jobs":[{"kind":"workers.reap","scope":"deployment","state":"idle","epoch":12,
+  "lease":null,"next_due_at_ms":…,"due":false,"last_success_at_ms":…,"last_items_removed":3,
+  "items_removed":41,"last_error":null,"cursor":null,…}]}
+```
+
+`maintenance status` reports, per job, its `state` (`idle` or `leased`), the
+current `lease` (`owner` incarnation, `until_ms`, whether it has `expired`),
+`next_due_at_ms` and `due` on the database clock, `last_success_at_ms`, the
+items removed by the last step and in total, and the last error. `workers
+inspect` lists the jobs a worker currently holds. A worker's `exited` event
+reports `maintenance_checks` and each step it took (`kind`, `epoch`, `items`,
+and `refused` for a late completion).
+
+Start a worker with `--no-maintenance` to keep it from claiming any job, for
+example on a node that must only run tasks. At least one worker of the
+deployment should take maintenance.
 
 ## Which worker runs which task
 
@@ -319,8 +362,11 @@ authority over the whole deployment.
   `flow.InvalidResult`. Objects and artifacts do not yet cross workers.
 
 - Worker liveness: a worker that disappears without draining stays listed
-  (and eligible in `tasks explain`) until it is drained; its attempts are
+  (and eligible in `tasks explain`) until it is drained or `workers.reap`
+  removes it a day later (only if it never ran a task); its attempts are
   recovered when their leases end.
+- Maintenance settings: the idle age of `workers.reap` is fixed at one day,
+  and only `flow worker` takes maintenance, not `flow run`.
 - `requires` and `groups` with `--yaml` plans, and an operator command to
   change a running worker's capability (restart it with new flags instead).
 - `flow run` on a profile: submit with `flow deploy submit` and execute with

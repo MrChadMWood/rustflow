@@ -1,5 +1,5 @@
-"""`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`
-and `flow domains`: shared deployments.
+"""`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`,
+`flow domains` and `flow maintenance`: shared deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
@@ -28,6 +28,7 @@ _USAGE = """usage:
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
               [--allow-task T]... [--allow-group G]...
               [--exclude-task T]... [--exclude-group G]...
+              [--no-maintenance]
   flow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
   flow workers drain INCARNATION (--backend NAME | --profile FILE)
@@ -41,6 +42,7 @@ _USAGE = """usage:
   flow domains list (--backend NAME | --profile FILE)
   flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
   flow domains release NAME (--backend NAME | --profile FILE)
+  flow maintenance status (--backend NAME | --profile FILE) [--json]
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -60,6 +62,8 @@ commands:
   domains assign        give a placement domain to one worker incarnation
   domains release       leave a placement domain without an owner
   domains list          list placement domains and their owners
+  maintenance status    show each maintenance job: its lease, last success,
+                        items removed and when it is next due
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)
@@ -74,6 +78,9 @@ worker options:
                         run only these tasks and groups (default: every task)
   --exclude-task T, --exclude-group G
                         never run these tasks or groups
+  --no-maintenance      claim no maintenance job (by default an idle worker
+                        takes one due job, such as removing worker
+                        registrations unseen for a day, before it exits)
   Options followed by ... repeat.
 
 Tasks declare requirements and groups with @task(requires=[...],

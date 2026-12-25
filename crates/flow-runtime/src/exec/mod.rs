@@ -16,9 +16,10 @@ pub use program::{
     worker_note,
 };
 
-use flow_engine::Engine;
-use flow_store_api::{InvocationState, RunSummary, Store};
+use flow_engine::{Engine, MaintenanceSettings};
+use flow_store_api::{InvocationState, MaintenanceKind, RunSummary, Store};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -72,6 +73,43 @@ pub struct ExecOptions {
     /// cannot be interrupted, so this is how an embedder ends the process;
     /// if the hook returns, the worker goes on waiting for the store.
     pub on_stall: Option<StallHook>,
+    /// [`serve`] only: the maintenance duties this worker takes when it is
+    /// idle and before it exits idle. `None` takes none.
+    pub maintenance: Option<Maintenance>,
+}
+
+/// Maintenance a serving worker performs; see [`ExecOptions::maintenance`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maintenance {
+    /// The kinds of job this worker claims. Empty claims none.
+    pub kinds: Vec<MaintenanceKind>,
+    /// The thresholds the job steps apply.
+    pub settings: MaintenanceSettings,
+    /// Test ordering hook: after each claim, write the claim as JSON to
+    /// `<hold>.claimed` and complete only once `hold` exists, without renewing.
+    pub hold: Option<PathBuf>,
+}
+
+impl Default for Maintenance {
+    fn default() -> Self {
+        Self {
+            kinds: MaintenanceKind::ALL.to_vec(),
+            settings: MaintenanceSettings::default(),
+            hold: None,
+        }
+    }
+}
+
+/// One maintenance step this worker claimed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceOutcome {
+    pub kind: MaintenanceKind,
+    pub epoch: i64,
+    /// Items the step removed or processed; empty when it was refused.
+    pub items: Vec<String>,
+    /// The completion arrived after the lease had passed to a later epoch
+    /// and changed nothing.
+    pub refused: bool,
 }
 
 /// How long after a held lease ended a stalled coordinator is reported.
@@ -105,6 +143,7 @@ impl Default for ExecOptions {
             drain: None,
             artifacts: flow_artifacts::Stores::default(),
             on_stall: None,
+            maintenance: None,
         }
     }
 }
@@ -278,6 +317,10 @@ pub struct WorkerReport {
     pub inputs_unavailable: u64,
     /// Attempts that ended with a committed checkpoint and a wake time.
     pub deferred: u64,
+    /// Times this worker looked for a due maintenance job.
+    pub maintenance_checks: u64,
+    /// Maintenance jobs it claimed, in order.
+    pub maintenance: Vec<MaintenanceOutcome>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

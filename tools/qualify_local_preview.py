@@ -689,6 +689,11 @@ _JOURNEY_GROUPS = (
             journey("shared_deployment_isolated_nodes"),
             journey("shared_deployment_control"),
             journey("shared_deployment_modes"),
+            # Engine maintenance on a SQLite and a socket-only PostgreSQL
+            # profile: one claim per job under an epoch fence, and
+            # `workers.reap` removing unused registrations.
+            journey("maintenance_jobs"),
+            postgres("maintenance_jobs"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

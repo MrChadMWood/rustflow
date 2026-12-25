@@ -142,7 +142,7 @@ queries! {
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
     // Lock 3, with the run's running count read after lock 2 is held.
     WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
-        w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms,
+        w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms, w.last_seen_at_ms,
         (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
@@ -289,8 +289,30 @@ queries! {
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[], $8::bigint[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
-        host, registered_at_ms, capability_revision, drain_requested_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)";
+        host, registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    TOUCH_WORKER = "UPDATE @worker SET last_seen_at_ms = $2
+        WHERE incarnation = $1 AND last_seen_at_ms < $2";
+    // The rendered `worker_no_delete` guard refuses a referenced row.
+    DELETE_WORKERS = "DELETE FROM @worker WHERE incarnation = ANY($1::text[])";
+    UNREFERENCED_WORKERS = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id,
+        w.host, w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms,
+        w.last_seen_at_ms
+        FROM @worker w
+        WHERE ($2::text IS NULL OR w.incarnation > $2)
+          AND NOT EXISTS (SELECT 1 FROM @attempt a WHERE a.worker_incarnation = w.incarnation)
+          AND NOT EXISTS (SELECT 1 FROM @domain d WHERE d.owner = w.incarnation)
+        ORDER BY w.incarnation LIMIT $1";
+    // After lock 1 and before every other lock of a maintenance command.
+    MAINTENANCE = "SELECT kind, scope, state, epoch, owner_incarnation, lease_until_ms,
+        due_at_ms, \"cursor\", last_success_at_ms, last_items, total_items, last_error,
+        changed_at_ms
+        FROM @maintenance_job ORDER BY kind, scope /*lock*/ FOR UPDATE";
+    UPDATE_MAINTENANCE = "UPDATE @maintenance_job SET state = $4, epoch = $5,
+        owner_incarnation = $6, lease_until_ms = $7, due_at_ms = $8, \"cursor\" = $9,
+        last_success_at_ms = $10, last_items = $11, total_items = $12, last_error = $13,
+        changed_at_ms = $14
+        WHERE kind = $1 AND scope = $2 AND epoch = $3";
     INSERT_CAPABILITY = "INSERT INTO @capability (revision, document) VALUES ($1, $2)
         ON CONFLICT (revision) DO NOTHING";
     CAPABILITY = "SELECT document FROM @capability WHERE revision = $1";
@@ -314,13 +336,13 @@ queries! {
     DRAIN_WORKER = "UPDATE @worker SET drain_requested_at_ms = $2
         WHERE incarnation = $1 AND drain_requested_at_ms IS NULL";
     WORKER_ROW = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms
         FROM @worker WHERE incarnation = $1";
     WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms
         FROM @worker ORDER BY incarnation LIMIT $1";
     WORKERS_AFTER = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, drain_requested_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms
         FROM @worker WHERE incarnation > $2 ORDER BY incarnation LIMIT $1";
     UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
         not_before_ms = $9, failure = $10, cancel_requested = $11
@@ -509,6 +531,23 @@ impl PostgresStore {
             &[],
         )
         .map_err(db)?;
+        // Every maintenance duty has its row from the start, due at once.
+        for kind in MaintenanceKind::ALL {
+            tx.execute(
+                &format!(
+                    "INSERT INTO \"{schema}\".maintenance_job (kind, scope, state, epoch,
+                        due_at_ms, last_items, total_items, changed_at_ms)
+                     SELECT $1, $2, $3, 0, activated_at_ms, 0, 0, activated_at_ms
+                     FROM \"{schema}\".deployment_incarnation"
+                ),
+                &[
+                    &kind.as_str(),
+                    &MAINTENANCE_SCOPE,
+                    &MaintenanceState::Idle.as_str(),
+                ],
+            )
+            .map_err(db)?;
+        }
         tx.commit().map_err(db)?;
         Self::open(client, schema)
     }
@@ -944,6 +983,25 @@ fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
         registered_at_ms: get(row, 4)?,
         capability_revision: get(row, 5)?,
         drain_requested_at_ms: get(row, 6)?,
+        last_seen_at_ms: get(row, 7)?,
+    })
+}
+
+fn maintenance_row(row: &Row) -> StoreResult<MaintenanceJobRow> {
+    Ok(MaintenanceJobRow {
+        kind: word(row, 0, MaintenanceKind::parse)?,
+        scope: get(row, 1)?,
+        state: word(row, 2, MaintenanceState::parse)?,
+        epoch: get(row, 3)?,
+        owner: get(row, 4)?,
+        lease_until_ms: get(row, 5)?,
+        due_at_ms: get(row, 6)?,
+        cursor: get(row, 7)?,
+        last_success_at_ms: get(row, 8)?,
+        last_items: get(row, 9)?,
+        total_items: get(row, 10)?,
+        last_error: get(row, 11)?,
+        changed_at_ms: get(row, 12)?,
     })
 }
 
@@ -1184,7 +1242,7 @@ impl Tx for PostgresTx<'_> {
         let id = candidate.id.clone();
         let (worker, run_running) =
             match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
-                Some(row) => (Some(worker_row(&row)?), get(&row, 7)?),
+                Some(row) => (Some(worker_row(&row)?), get(&row, 8)?),
                 None => {
                     let row = self.query_opt(Q::RUNNING, &[&id.run])?;
                     (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -1688,6 +1746,26 @@ impl Tx for PostgresTx<'_> {
         rows.iter().map(worker_row).collect()
     }
 
+    fn load_unreferenced_workers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        self.query(Q::UNREFERENCED_WORKERS, &[&i64::from(limit), &after])?
+            .iter()
+            .map(worker_row)
+            .collect()
+    }
+
+    fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>> {
+        self.deployment()?;
+        self.query(Q::MAINTENANCE, &[])?
+            .iter()
+            .map(maintenance_row)
+            .collect()
+    }
+
     fn load_events(&mut self, limit: u32) -> StoreResult<Vec<EventRow>> {
         self.query(Q::EVENTS, &[&i64::from(limit)])?
             .iter()
@@ -1824,6 +1902,17 @@ impl Tx for PostgresTx<'_> {
             match mutation {
                 Mutation::InsertInvocation(row) => invocations.push(row),
                 Mutation::InsertEdge(row) => edges.push(row),
+                // A reap step's deletes are one statement.
+                Mutation::DeleteWorker { incarnation } => {
+                    let mut incarnations = vec![incarnation];
+                    while let Some(Mutation::DeleteWorker { .. }) = mutations.peek() {
+                        if let Some(Mutation::DeleteWorker { incarnation }) = mutations.next() {
+                            incarnations.push(incarnation);
+                        }
+                    }
+                    self.delete_workers(incarnations)?;
+                    continue;
+                }
                 other => {
                     self.apply_one(other)?;
                     continue;
@@ -1928,6 +2017,17 @@ impl PostgresTx<'_> {
         )
     }
 
+    /// Delete exactly these registrations, or fail with nothing deleted.
+    fn delete_workers(&mut self, incarnations: Vec<String>) -> StoreResult<()> {
+        let expected = incarnations.len() as u64;
+        if self.execute(Q::DELETE_WORKERS, &[&incarnations])? == expected {
+            Ok(())
+        } else {
+            self.poisoned = true;
+            Err(StoreError::Conflict("worker missing".into()))
+        }
+    }
+
     fn insert_edges(&mut self, rows: Vec<EdgeRow>) -> StoreResult<()> {
         if rows.is_empty() {
             return Ok(());
@@ -2016,6 +2116,31 @@ impl PostgresTx<'_> {
                     &row.registered_at_ms,
                     &row.capability_revision,
                     &row.drain_requested_at_ms,
+                    &row.last_seen_at_ms,
+                ],
+            ),
+            Mutation::TouchWorker { incarnation, at_ms } => self
+                .execute(Q::TOUCH_WORKER, &[&incarnation, &at_ms])
+                .map(drop),
+            Mutation::DeleteWorker { incarnation } => self.delete_workers(vec![incarnation]),
+            Mutation::UpdateMaintenanceJob { expect_epoch, row } => self.one(
+                "maintenance job changed",
+                Q::UPDATE_MAINTENANCE,
+                &[
+                    &row.kind.as_str(),
+                    &row.scope,
+                    &expect_epoch,
+                    &row.state.as_str(),
+                    &row.epoch,
+                    &row.owner,
+                    &row.lease_until_ms,
+                    &row.due_at_ms,
+                    &row.cursor,
+                    &row.last_success_at_ms,
+                    &row.last_items,
+                    &row.total_items,
+                    &row.last_error,
+                    &row.changed_at_ms,
                 ],
             ),
             Mutation::InsertCapability(row) => {

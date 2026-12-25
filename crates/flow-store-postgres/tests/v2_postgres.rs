@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 66);
+    assert_eq!(all.len(), 73);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -345,6 +345,77 @@ fn succeeded_events(engine: &mut E, task: &str) -> usize {
 
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
+fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
+    let mut raw = session();
+    let schema = fresh_schema("deletes");
+    initialize(&schema);
+    let clock = Controls::default();
+    let mut e = engine(&schema, &clock);
+    let run = e
+        .submit(&plan(vec![task("a"), task("b")]), &request("run"))
+        .unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    let idle = e.register_worker("idle", "host").unwrap();
+    let admitted = admit(&mut e, &worker, &id(&run, "a"));
+    e.complete(&succeed(&admitted, "commit-a")).unwrap();
+    let mut exercised = Vec::new();
+    for table in schema::TABLES {
+        let rows: i64 = raw
+            .query_one(
+                &format!("SELECT count(*) FROM {schema}.\"{}\"", table.name),
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        if rows == 0 || matches!(table.deletable, schema::Deletion::Always) {
+            continue;
+        }
+        let sql = match table.deletable {
+            // The idle registration is not referenced: only the others are tried.
+            schema::Deletion::Unreferenced(_) => format!(
+                "DELETE FROM {schema}.\"{}\" WHERE incarnation <> '{idle}'",
+                table.name
+            ),
+            _ => format!("DELETE FROM {schema}.\"{}\"", table.name),
+        };
+        let refused = raw.batch_execute(&sql).unwrap_err();
+        assert!(
+            refused.to_string().contains("rejected") || format!("{refused:?}").contains("rejected"),
+            "{sql}: {refused:?}"
+        );
+        exercised.push(table.name);
+    }
+    for required in [
+        "deployment",
+        "deployment_incarnation",
+        "run",
+        "invocation",
+        "attempt",
+        "acceptance",
+        "output",
+        "worker",
+        "maintenance_job",
+    ] {
+        assert!(exercised.contains(&required), "{required}: {exercised:?}");
+    }
+    // The referenced registration stays; the unreferenced one may go.
+    assert!(
+        raw.batch_execute(&format!(
+            "DELETE FROM {schema}.worker WHERE incarnation = '{worker}'"
+        ))
+        .is_err()
+    );
+    let deleted = raw
+        .execute(
+            &format!("DELETE FROM {schema}.worker WHERE incarnation = $1"),
+            &[&idle],
+        )
+        .unwrap();
+    assert_eq!(deleted, 1);
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
 fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
     let mut raw = session();
     // A missing schema and a schema of another store are refused by name.
@@ -353,7 +424,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 206"),
+                error.to_string().contains("execution format 207"),
                 "{error}"
             );
         }

@@ -58,6 +58,8 @@ struct State {
     run_links: BTreeMap<String, RunLinkRow>,
     /// `(run, task)` of the bound invocation.
     bindings: BTreeMap<Key2, BindingRow>,
+    /// `(kind, scope)`.
+    maintenance: BTreeMap<(MaintenanceKind, String), MaintenanceJobRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -80,6 +82,13 @@ impl MemoryStore {
                 format: FORMAT,
             }),
             incarnations: vec![(incarnation, 1_000_000)],
+            maintenance: MaintenanceKind::ALL
+                .iter()
+                .map(|kind| {
+                    let row = MaintenanceJobRow::initial(*kind, 1_000_000);
+                    ((row.kind, row.scope.clone()), row)
+                })
+                .collect(),
             ..State::default()
         };
         Self {
@@ -173,6 +182,18 @@ impl State {
                 found: "no deployment".into(),
             }),
         }
+    }
+
+    /// What the worker delete guard checks: an attempt names the worker
+    /// or it owns a domain.
+    fn referenced(&self, incarnation: &str) -> bool {
+        self.attempts
+            .values()
+            .any(|attempt| attempt.worker_incarnation == incarnation)
+            || self
+                .domains
+                .values()
+                .any(|domain| domain.owner.as_deref() == Some(incarnation))
     }
 
     fn invocation(&self, id: &InvocationId) -> Option<&InvocationRow> {
@@ -663,6 +684,29 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_unreferenced_workers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .workers
+            .values()
+            .filter(|row| after.is_none_or(|after| row.incarnation.as_str() > after))
+            .filter(|row| !state.referenced(&row.incarnation))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state.maintenance.values().cloned().collect())
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         Ok(self.state.capabilities.get(revision).cloned())
     }
@@ -859,6 +903,26 @@ impl Tx for MemoryTx<'_> {
                             row.drain_requested_at_ms = Some(at_ms);
                         }
                         _ => return conflict("worker missing or already draining"),
+                    }
+                }
+                Mutation::TouchWorker { incarnation, at_ms } => {
+                    if let Some(row) = state.workers.get_mut(&incarnation) {
+                        row.last_seen_at_ms = row.last_seen_at_ms.max(at_ms);
+                    }
+                }
+                Mutation::DeleteWorker { incarnation } => {
+                    // The schema's delete guard, as both SQL renderings have it.
+                    if state.referenced(&incarnation) {
+                        return conflict("worker: referenced delete rejected");
+                    }
+                    if state.workers.remove(&incarnation).is_none() {
+                        return conflict("worker missing");
+                    }
+                }
+                Mutation::UpdateMaintenanceJob { expect_epoch, row } => {
+                    match state.maintenance.get_mut(&(row.kind, row.scope.clone())) {
+                        Some(stored) if stored.epoch == expect_epoch => *stored = row,
+                        _ => return conflict("maintenance job changed"),
                     }
                 }
                 Mutation::UpdateInvocation {
@@ -1087,6 +1151,7 @@ mod tests {
             registered_at_ms: 0,
             capability_revision: "c".into(),
             drain_requested_at_ms: None,
+            last_seen_at_ms: 0,
         })
     }
 
@@ -1140,7 +1205,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 206"
+            "unsupported store format: found execution format 106, this build reads only execution format 207"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

@@ -259,6 +259,69 @@ fn only_the_v2_format_marker_opens_and_refusal_names_what_was_found() {
 }
 
 #[test]
+fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
+    let scratch = Scratch::new("deletes");
+    let path = scratch.database();
+    let mut engine = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    engine.submit(&plan(&["a", "b"]), &request("run")).unwrap();
+    let worker = engine.register_worker("worker", "host").unwrap();
+    let idle = engine.register_worker("idle", "host").unwrap();
+    engine
+        .claim(&worker, &Selector::default(), 60_000)
+        .unwrap()
+        .unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let mut exercised = Vec::new();
+    for table in schema::TABLES {
+        let rows: i64 = raw
+            .query_row(
+                &format!("SELECT count(*) FROM \"{}\"", table.name),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if rows == 0 || matches!(table.deletable, schema::Deletion::Always) {
+            continue;
+        }
+        let sql = match table.deletable {
+            // The idle registration is not referenced: only the others are tried.
+            schema::Deletion::Unreferenced(_) => format!(
+                "DELETE FROM \"{}\" WHERE incarnation <> '{idle}'",
+                table.name
+            ),
+            _ => format!("DELETE FROM \"{}\"", table.name),
+        };
+        let refused = raw
+            .execute_batch(&format!("BEGIN; {sql}; COMMIT"))
+            .unwrap_err();
+        assert!(refused.to_string().contains("rejected"), "{sql}: {refused}");
+        raw.execute_batch("ROLLBACK").unwrap();
+        exercised.push(table.name);
+    }
+    for required in [
+        "deployment",
+        "deployment_incarnation",
+        "run",
+        "invocation",
+        "attempt",
+        "worker",
+        "maintenance_job",
+    ] {
+        assert!(exercised.contains(&required), "{required}: {exercised:?}");
+    }
+    // The referenced registration stays; the unreferenced one may go.
+    assert!(
+        raw.execute("DELETE FROM worker WHERE incarnation = ?1", [&worker])
+            .is_err()
+    );
+    assert_eq!(
+        raw.execute("DELETE FROM worker WHERE incarnation = ?1", [&idle])
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn rendered_schema_guards_its_own_invariants_and_serves_claims_from_the_index() {
     let scratch = Scratch::new("schema");
     let path = scratch.database();
