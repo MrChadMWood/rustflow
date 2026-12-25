@@ -824,6 +824,14 @@ pub trait Tx {
     /// could reference the run orders behind.
     fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>>;
 
+    /// The acknowledged pin of history run batch `batch`
+    /// ([`crate::history::runs_pin`]), or `None` while it is open or
+    /// unknown, or on a store without history export. Locks nothing.
+    fn load_history_runs_pin(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<crate::history::HistoryRunsPin>>;
+
     /// Up to `limit` tombstones with run greater than `after`, ascending,
     /// only those in `state` when given. Locks nothing.
     fn load_tombstones(

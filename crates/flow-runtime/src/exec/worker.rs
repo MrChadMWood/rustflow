@@ -319,6 +319,8 @@ struct Worker<'a, S: Store> {
     catalog_probed: Option<Instant>,
     /// When this worker last probed `lineage.emit` for new events.
     lineage_probed: Option<Instant>,
+    /// When this worker last probed `history.export` for new history.
+    history_probed: Option<Instant>,
     /// When a task body of this worker last finished.
     task_done: Option<Instant>,
     /// Kinds whose step, taken while about to exit, left no work.
@@ -560,6 +562,7 @@ pub(super) fn run<S: Store>(
         watch: None,
         catalog_probed: None,
         lineage_probed: None,
+        history_probed: None,
         task_done: None,
         exit_taken: Vec::new(),
     };
@@ -820,6 +823,9 @@ impl<S: Store> Worker<'_, S> {
         if kinds.contains(&MaintenanceKind::LineageEmit) && !self.lineage_pending(exiting)? {
             kinds.retain(|kind| *kind != MaintenanceKind::LineageEmit);
         }
+        if kinds.contains(&MaintenanceKind::HistoryExport) && !self.history_pending(exiting)? {
+            kinds.retain(|kind| *kind != MaintenanceKind::HistoryExport);
+        }
         // The sweep lists and deletes in this worker's publication store.
         if self.options.artifacts.publication().is_none() {
             kinds.retain(|kind| *kind != MaintenanceKind::ArtifactsSweep);
@@ -962,6 +968,41 @@ impl<S: Store> Worker<'_, S> {
         Ok(hook.0.pending(&emit))
     }
 
+    /// Whether to offer `history.export` to the claim, as
+    /// [`Self::lineage_pending`] decides for `lineage.emit`.
+    fn history_pending(&mut self, exiting: bool) -> Result<bool, ExecError> {
+        let Some(hook) = self
+            .options
+            .maintenance
+            .as_ref()
+            .and_then(|maintenance| maintenance.history.clone())
+        else {
+            return Ok(false);
+        };
+        let interval = Duration::from_millis(
+            u64::try_from(self.engine.maintenance_settings().history_interval_ms).unwrap_or(0),
+        );
+        let fresh = self.history_probed.is_some_and(|probed| {
+            probed.elapsed() < interval
+                && !(exiting && self.task_done.is_some_and(|done| done >= probed))
+        });
+        if fresh {
+            return Ok(false);
+        }
+        let Some(status) = busy(self.engine.maintenance())? else {
+            return Ok(false);
+        };
+        let due = status
+            .jobs
+            .iter()
+            .any(|job| job.kind == MaintenanceKind::HistoryExport && status.claimable(job));
+        let Some(export) = status.history.filter(|_| due) else {
+            return Ok(false);
+        };
+        self.history_probed = Some(Instant::now());
+        Ok(hook.0.pending(&export))
+    }
+
     /// One page of an `artifacts.sweep` pass over the publication store:
     /// list from the job's cursor, let the engine decide, delete what it
     /// decided and record the deletes. The deleted digests, or a stable
@@ -1086,6 +1127,13 @@ impl<S: Store> Worker<'_, S> {
                 .map(|(hook, emit)| {
                     let step: Step = Box::new(move || hook.0.emit(&emit));
                     ("flow-lineage-emit", step)
+                }),
+            MaintenanceKind::HistoryExport => maintenance
+                .and_then(|m| m.history.clone())
+                .zip(claim.history.clone())
+                .map(|(hook, export)| {
+                    let step: Step = Box::new(move || hook.0.export(&export));
+                    ("flow-history-export", step)
                 }),
             _ => None,
         };

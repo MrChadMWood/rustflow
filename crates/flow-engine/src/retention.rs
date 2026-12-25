@@ -32,7 +32,7 @@
 //! never from the run's remaining rows.
 
 use crate::maintenance::MaintenanceSettings;
-use crate::project::{SINGLETON, duration_ms, stored_values};
+use crate::project::{duration_ms, stored_values};
 use crate::*;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -97,12 +97,7 @@ pub(crate) fn policy<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<RunPolicy> {
             }
         }
     }
-    if let Some(row) = tx.load_resource(ResourceKind::Generation, SINGLETON)? {
-        policy.history_export = stored_values(&row.document)
-            .and_then(|values| values.into_iter().find(|v| v.path == "history.export"))
-            .and_then(|value| value.value.as_bool())
-            .unwrap_or(false);
-    }
+    policy.history_export = crate::history::applied(tx)?.is_some();
     policy.lineage_emit = crate::lineage::applied(tx)?.is_some_and(|emit| emit.runs());
     Ok(policy)
 }
@@ -249,18 +244,10 @@ impl RetentionReport {
 /// The outcome of a finished run, as `inspect` names its state, or `None`
 /// while any task can still move.
 fn outcome(facts: &RetentionFacts) -> Option<RunOutcome> {
-    let has = |state: InvocationState| facts.states.iter().any(|(s, n)| *s == state && *n > 0);
-    if !facts.run.sealed || facts.states.iter().any(|(s, n)| *n > 0 && !s.is_terminal()) {
-        return None;
-    }
-    Some(
-        if facts.run.cancel_requested_at_ms.is_some() && has(InvocationState::Cancelled) {
-            RunOutcome::Cancelled
-        } else if has(InvocationState::Failed) || has(InvocationState::UpstreamFailed) {
-            RunOutcome::Failed
-        } else {
-            RunOutcome::Succeeded
-        },
+    RunOutcome::of(
+        facts.run.sealed,
+        facts.run.cancel_requested_at_ms.is_some(),
+        &facts.states,
     )
 }
 
@@ -303,7 +290,7 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     }
     // The export itself is the history owner's; until it records rows as
     // exported, a declared destination keeps every run with history.
-    if policy.history_export && facts.unexported_events > 0 {
+    if policy.history_export && facts.archive_batch.is_none() {
         found.push(Reason::UnexportedHistory);
     }
     // Likewise the emitter's: it records a run's terminal event last.
@@ -486,7 +473,7 @@ pub(crate) fn step<T: Tx + ?Sized>(
                 decided_at_ms: now_ms,
                 state: TombstoneState::Expiring,
                 removed_at_ms: None,
-                archive_batch: None,
+                archive_batch: facts.archive_batch.clone(),
             }));
         }
     }
@@ -719,7 +706,7 @@ mod tests {
             active_reservations: 0,
             pin: None,
             linked_runs: 0,
-            unexported_events: 3,
+            archive_batch: None,
             lineage_emitted: false,
         }
     }
@@ -774,7 +761,7 @@ mod tests {
             vec![Reason::UnexportedHistory]
         );
         let mut none = finished;
-        none.unexported_events = 0;
+        none.archive_batch = Some(format!("sha256:{}", "a".repeat(64)));
         assert_eq!(guards(&none, &exported), vec![]);
         // Unemitted lineage keeps a run only while run events are emitted.
         let emitting = RunPolicy {

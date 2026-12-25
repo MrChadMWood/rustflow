@@ -17,6 +17,7 @@ pub use program::{
 };
 
 use flow_engine::catalog::CatalogExport;
+use flow_engine::history::HistoryExport;
 use flow_engine::lineage::LineageEmit;
 use flow_engine::{Engine, MaintenanceSettings};
 use flow_store_api::{InvocationState, MaintenanceKind, RunSummary, Store};
@@ -103,6 +104,9 @@ pub struct Maintenance {
     /// The `lineage.emit` step, done outside the store. Without one this
     /// worker never claims `lineage.emit`.
     pub lineage: Option<LineageHook>,
+    /// The `history.export` step, done outside the store. Without one this
+    /// worker never claims `history.export`.
+    pub history: Option<HistoryHook>,
 }
 
 /// The external step of `catalog.export` ([`flow_engine::catalog`]): the
@@ -167,6 +171,37 @@ impl PartialEq for LineageHook {
 
 impl Eq for LineageHook {}
 
+/// The external step of `history.export` ([`flow_engine::history`]): the
+/// worker probes it before it claims, so a deployment with nothing new to
+/// export gives no claim and no write, and exports under the claim's fence.
+pub trait HistoryExporter: Send + Sync {
+    /// Whether exporting now would write a batch: one is open, an outcome
+    /// is not reserved yet, or a finished run's manifest is not. Reads
+    /// only; an error is reported as `true`, so the step records it.
+    fn pending(&self, export: &HistoryExport) -> bool;
+    /// Export every pending batch to the destination: the batches
+    /// acknowledged, or a stable error code.
+    fn export(&self, export: &HistoryExport) -> Result<Vec<String>, String>;
+}
+
+/// See [`Maintenance::history`].
+#[derive(Clone)]
+pub struct HistoryHook(pub Arc<dyn HistoryExporter>);
+
+impl fmt::Debug for HistoryHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HistoryHook")
+    }
+}
+
+impl PartialEq for HistoryHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for HistoryHook {}
+
 impl Default for Maintenance {
     fn default() -> Self {
         Self {
@@ -176,6 +211,7 @@ impl Default for Maintenance {
             hold_from: 1,
             catalog: None,
             lineage: None,
+            history: None,
         }
     }
 }

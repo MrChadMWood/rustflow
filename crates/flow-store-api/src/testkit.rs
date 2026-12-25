@@ -314,6 +314,13 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_tombstone(run)
     }
 
+    fn load_history_runs_pin(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<crate::history::HistoryRunsPin>> {
+        self.inner.load_history_runs_pin(batch)
+    }
+
     fn load_tombstones(
         &mut self,
         after: Option<&str>,

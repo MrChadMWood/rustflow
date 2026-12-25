@@ -227,6 +227,7 @@ impl MaintenanceKind {
             self,
             Self::ArtifactsSweep
                 | Self::CatalogExport
+                | Self::HistoryExport
                 | Self::LineageEmit
                 | Self::RetentionRuns
                 | Self::RetentionValues
@@ -238,7 +239,8 @@ impl MaintenanceKind {
     /// worker registrations, runs and plan revisions, values, or artifact
     /// objects. Only these are held back while a deployment's maintenance
     /// is not automatic (the `auto-maintenance` target setting); the
-    /// others only produce (`catalog.export`, `lineage.emit`) or have no
+    /// others only produce (`catalog.export`, `history.export`,
+    /// `lineage.emit`) or have no
     /// step yet.
     pub const fn deletes(self) -> bool {
         matches!(
@@ -253,7 +255,7 @@ impl MaintenanceKind {
     pub const fn external(self) -> bool {
         matches!(
             self,
-            Self::ArtifactsSweep | Self::CatalogExport | Self::LineageEmit
+            Self::ArtifactsSweep | Self::CatalogExport | Self::HistoryExport | Self::LineageEmit
         )
     }
 }
@@ -276,6 +278,31 @@ vocabulary! {
         Cancelled => "cancelled",
         Failed => "failed",
         Succeeded => "succeeded",
+    }
+}
+
+impl RunOutcome {
+    /// The outcome of a run from its seal, cancel intent and invocation
+    /// counts by state, as `inspect` names it, or `None` while any task can
+    /// still move: `cancelled` when cancellation was requested and a task
+    /// was cancelled, else `failed` when any task failed or failed
+    /// upstream, else `succeeded`.
+    pub fn of(
+        sealed: bool,
+        cancel_requested: bool,
+        states: &[(InvocationState, i64)],
+    ) -> Option<Self> {
+        let has = |state: InvocationState| states.iter().any(|(s, n)| *s == state && *n > 0);
+        if !sealed || states.iter().any(|(s, n)| *n > 0 && !s.is_terminal()) {
+            return None;
+        }
+        Some(if cancel_requested && has(InvocationState::Cancelled) {
+            Self::Cancelled
+        } else if has(InvocationState::Failed) || has(InvocationState::UpstreamFailed) {
+            Self::Failed
+        } else {
+            Self::Succeeded
+        })
     }
 }
 
@@ -329,6 +356,7 @@ vocabulary! {
         CheckResult => "check_result",
         Materialization => "materialization",
         LineageEvent => "lineage_event",
+        HistoryRun => "history_run",
         EventOutbox => "event_outbox",
         Edge => "edge",
         Reservation => "reservation",
@@ -1066,7 +1094,9 @@ pub struct RetentionFacts {
     /// Runs without a tombstone that link to this run as their parent or
     /// bind one of its accepted outcomes.
     pub linked_runs: i64,
-    pub unexported_events: i64,
+    /// The acknowledged history run batch holding the run's manifest
+    /// (`history_run`); `None` until one does.
+    pub archive_batch: Option<String>,
     /// The run's terminal OpenLineage event is in an acknowledged lineage
     /// batch (`lineage_event.last`): the emitter has nothing more of it.
     pub lineage_emitted: bool,

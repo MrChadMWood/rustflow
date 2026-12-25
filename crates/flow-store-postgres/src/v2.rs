@@ -2153,6 +2153,13 @@ impl Tx for PostgresTx<'_> {
         self.retention(|session| retention::tombstone(session, run))
     }
 
+    fn load_history_runs_pin(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<flow_store_api::history::HistoryRunsPin>> {
+        self.retention(|session| flow_store_api::history::runs_pin(session, batch))
+    }
+
     fn load_tombstones(
         &mut self,
         after: Option<&str>,

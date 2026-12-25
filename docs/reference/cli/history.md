@@ -33,7 +33,7 @@ positional arguments:
     pack-two            pack exactly two acknowledged batches in an enrolled
                         archive
     export-engine       export every accepted execution-engine outcome to
-                        Parquet batches
+                        Parquet batches and every finished run's manifest
     inspect-batch       verify and read one pinned Parquet batch offline
     inspect-pack        verify a detached pack and inspect one exact run
 
@@ -228,14 +228,14 @@ options:
 
 ## flow history export-engine
 
-Export every accepted execution-engine outcome to Parquet batches.
+Export every accepted execution-engine outcome to Parquet batches and every finished run's manifest.
 
 ```text
 usage: flow history export-engine [-h] (--db PATH | --postgres) [--limit N]
                                   ARCHIVE
 
 positional arguments:
-  ARCHIVE     unmanaged archive directory
+  ARCHIVE     unmanaged archive directory (created when absent)
 
 options:
   -h, --help  show this help message and exit

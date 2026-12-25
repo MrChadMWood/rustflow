@@ -237,8 +237,8 @@ impl State {
                 .values()
                 .filter(|m| of(&m.run))
                 .count(),
-            // The memory store has no lineage emitter.
-            RunTable::LineageEvent => 0,
+            // The memory store has no lineage emitter or history exporter.
+            RunTable::LineageEvent | RunTable::HistoryRun => 0,
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
             RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
             RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
@@ -312,7 +312,7 @@ impl State {
             RunTable::Materialization => {
                 take(&mut self.materializations, limit, |_, m| of(&m.run));
             }
-            RunTable::LineageEvent => {}
+            RunTable::LineageEvent | RunTable::HistoryRun => {}
             RunTable::EventOutbox => {
                 let mut left = limit;
                 let mut kept = Vec::with_capacity(self.events.len());
@@ -1085,6 +1085,14 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.tombstones.get(run).cloned())
     }
 
+    fn load_history_runs_pin(
+        &mut self,
+        _batch: &str,
+    ) -> StoreResult<Option<crate::history::HistoryRunsPin>> {
+        // The memory store has no history exporter.
+        Ok(None)
+    }
+
     fn load_tombstones(
         &mut self,
         after: Option<&str>,
@@ -1133,11 +1141,7 @@ impl Tx for MemoryTx<'_> {
                 RetentionFacts {
                     run: row.clone(),
                     states: states.into_iter().collect(),
-                    finished_at_ms: events
-                        .clone()
-                        .map(|e| e.at_ms)
-                        .max()
-                        .unwrap_or(row.created_at_ms),
+                    finished_at_ms: events.map(|e| e.at_ms).max().unwrap_or(row.created_at_ms),
                     open_holds: state
                         .holds
                         .values()
@@ -1159,9 +1163,9 @@ impl Tx for MemoryTx<'_> {
                             .values()
                             .filter(|b| b.source_run == run && b.run != run && retained(&b.run))
                             .count()) as i64,
-                    // The memory store has no history exporter: every event
-                    // is unexported.
-                    unexported_events: events.count() as i64,
+                    // The memory store has no history exporter: no run's
+                    // manifest is archived.
+                    archive_batch: None,
                     // Nor a lineage emitter: nothing is emitted.
                     lineage_emitted: false,
                 }
@@ -1933,7 +1937,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 212"
+            "unsupported store format: found execution format 106, this build reads only execution format 214"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

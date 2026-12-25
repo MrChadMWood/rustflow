@@ -34,7 +34,7 @@ use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
 use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
 use flow_runtime::exec::{
-    CatalogHook, ExecOptions, Exit, LineageHook, Maintenance, python::PythonPrograms,
+    CatalogHook, ExecOptions, Exit, HistoryHook, LineageHook, Maintenance, python::PythonPrograms,
     serve_with_exit,
 };
 use flow_store_api::{
@@ -483,6 +483,8 @@ struct Options {
     catalog_interval_ms: Option<i64>,
     /// Test option: the `lineage.emit` interval.
     lineage_interval_ms: Option<i64>,
+    /// Test option: the `history.export` interval.
+    history_interval_ms: Option<i64>,
     /// Test option: the `artifacts.sweep` interval.
     sweep_interval_ms: Option<i64>,
     /// `worker --artifact-root DIR | --object-store CONFIG`: the stores the
@@ -730,6 +732,14 @@ fn parse(
                         .ok_or(Error::Usage)?,
                 );
             }
+            "--history-interval-ms" => {
+                options.history_interval_ms = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| *ms >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--sweep-interval-ms" => {
                 options.sweep_interval_ms = Some(
                     i64::try_from(number(value)?)
@@ -933,6 +943,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--retention-interval-ms",
                 "--catalog-interval-ms",
                 "--lineage-interval-ms",
+                "--history-interval-ms",
                 "--sweep-interval-ms",
                 "--artifact-root",
                 "--object-store",
@@ -2057,6 +2068,9 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
         lineage_interval_ms: options
             .lineage_interval_ms
             .unwrap_or(applied.lineage_interval_ms),
+        history_interval_ms: options
+            .history_interval_ms
+            .unwrap_or(applied.history_interval_ms),
         sweep_interval_ms: options
             .sweep_interval_ms
             .unwrap_or(applied.sweep_interval_ms),
@@ -2113,6 +2127,7 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
             hold_from: options.maintenance_hold_from.unwrap_or(1),
             catalog: catalog_hook(&profile, prune),
             lineage: lineage_hook(&profile),
+            history: history_hook(&profile),
         }),
         ..ExecOptions::default()
     };
@@ -2393,6 +2408,107 @@ impl flow_runtime::exec::LineageEmitter for LineageJob {
     }
 }
 
+/// Whether `history.export` is work for this worker, as
+/// [`lineage_available`] decides for `lineage.emit`.
+fn history_available(
+    profile: &std::result::Result<WorkerProfile, String>,
+    status: &MaintenanceStatus,
+    history: Option<&HistoryHook>,
+) -> bool {
+    let (Ok(profile), Some(export), Some(history)) = (profile, &status.history, history) else {
+        return false;
+    };
+    flow_engine::history::destination_refusal(profile, export).is_none()
+        && history.0.pending(export)
+}
+
+/// The `history.export` step of this worker.
+#[cfg(not(test))]
+fn history_hook(profile: &Profile) -> Option<HistoryHook> {
+    Some(HistoryHook(Arc::new(HistoryJob {
+        backend: profile.backend.clone(),
+    })))
+}
+
+#[cfg(test)]
+fn history_hook(_profile: &Profile) -> Option<HistoryHook> {
+    None
+}
+
+/// The `history.export` step of a worker: the deployment's own store,
+/// exported to the history destination as `flow history export-engine`
+/// does.
+#[cfg(not(test))]
+struct HistoryJob {
+    backend: Backend,
+}
+
+#[cfg(not(test))]
+impl HistoryJob {
+    fn with_store<T>(
+        &self,
+        body: impl FnOnce(
+            &mut dyn flow_store_api::read::Sessions,
+            &'static str,
+        ) -> std::result::Result<T, flow_model::Error>,
+    ) -> std::result::Result<T, flow_model::Error> {
+        match &self.backend {
+            Backend::Sqlite(path) => {
+                let mut store = flow_store::v2::SqliteStore::open(path)
+                    .map_err(|_| flow_model::Error("ENGINE_SOURCE_FAILED"))?;
+                body(&mut store, "sqlite")
+            }
+            Backend::Postgres { endpoint, schema } => {
+                let mut store = PostgresStore::open_with(Profile::connector(endpoint), schema)
+                    .map_err(|_| flow_model::Error("ENGINE_SOURCE_FAILED"))?;
+                body(&mut store, "postgres")
+            }
+        }
+    }
+}
+
+#[cfg(not(test))]
+impl flow_runtime::exec::HistoryExporter for HistoryJob {
+    fn pending(&self, _export: &flow_engine::history::HistoryExport) -> bool {
+        // An error lets the step run and record the failure.
+        self.with_store(|store, _| super::history_export::pending(store))
+            .unwrap_or(true)
+    }
+
+    fn export(
+        &self,
+        export: &flow_engine::history::HistoryExport,
+    ) -> std::result::Result<Vec<String>, String> {
+        let reply = self
+            .with_store(|store, backend| {
+                super::history_export::export(
+                    store,
+                    backend,
+                    Path::new(&export.directory),
+                    MAX_DISCOVERY_PAGE,
+                )
+            })
+            .map_err(|error| error.0.to_owned())?;
+        Ok(["batches", "run_batches"]
+            .iter()
+            .flat_map(|series| reply[*series].as_array().cloned().unwrap_or_default())
+            .filter_map(|batch| {
+                batch["batch"]
+                    .as_str()
+                    .or(batch["manifest"].as_str())
+                    .map(str::to_owned)
+            })
+            .collect())
+    }
+}
+
+/// The maintenance hooks a `--once` worker probes.
+struct Hooks {
+    catalog: Option<CatalogHook>,
+    lineage: Option<LineageHook>,
+    history: Option<HistoryHook>,
+}
+
 /// How long `--once` waits with nothing claimable before it exits.
 const ONCE_IDLE_EXIT: Duration = Duration::from_secs(1);
 
@@ -2438,8 +2554,7 @@ fn work_available<S: Store>(
     capability: &str,
     settings: Option<&MaintenanceSettings>,
     kinds: &[MaintenanceKind],
-    catalog: Option<CatalogHook>,
-    lineage: Option<LineageHook>,
+    hooks: Hooks,
 ) -> Result<bool> {
     let profile = WorkerProfile::parse(capability);
     if let Some(settings) = settings {
@@ -2449,9 +2564,11 @@ fn work_available<S: Store>(
                 && status.claimable(job)
                 && flow_engine::maintenance::refusal(&profile, settings, job.kind).is_none()
                 && (job.kind != MaintenanceKind::CatalogExport
-                    || catalog_available(&profile, &status, catalog.as_ref()))
+                    || catalog_available(&profile, &status, hooks.catalog.as_ref()))
                 && (job.kind != MaintenanceKind::LineageEmit
-                    || lineage_available(&profile, &status, lineage.as_ref()))
+                    || lineage_available(&profile, &status, hooks.lineage.as_ref()))
+                && (job.kind != MaintenanceKind::HistoryExport
+                    || history_available(&profile, &status, hooks.history.as_ref()))
         });
         if held {
             return Ok(true);
@@ -2499,14 +2616,21 @@ fn serve_profile<S: Store>(
         .maintenance
         .as_ref()
         .and_then(|maintenance| maintenance.lineage.clone());
+    let history = options
+        .maintenance
+        .as_ref()
+        .and_then(|maintenance| maintenance.history.clone());
     if serve.once
         && !work_available(
             engine,
             &capability,
             serve.settings.as_ref(),
             serve.kinds,
-            catalog,
-            lineage,
+            Hooks {
+                catalog,
+                lineage,
+                history,
+            },
         )?
     {
         return Ok(None);

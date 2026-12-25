@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
-//! __engine_read history ARCHIVE [--limit N] SOURCE  Parquet batches from event_outbox
+//! __engine_read history ARCHIVE [--limit N] SOURCE  outcome and run batches
 //! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 declared and run events
 //! __engine_read lineage-emit --to DIR... [OPTIONS] SOURCE  durable segments
 //! __engine_read inspect --run RUN SOURCE            one run with every attempt
@@ -19,7 +19,6 @@
 use super::engine::SCHEMA;
 use super::store::SocketEndpoint;
 use flow_model::Error;
-use flow_store::native_history::{EngineOutbox, HistoryArchive};
 use flow_store::v2::SqliteStore;
 use flow_store_api::read::{self, Scope, Sessions, Snapshot};
 use flow_store_api::{Intent, StoreError};
@@ -88,8 +87,6 @@ const SOURCE: Error = Error("ENGINE_SOURCE_FAILED");
 const FORMAT: Error = Error("ENGINE_STORE_FORMAT");
 const TOO_LARGE: Error = Error("ENGINE_READ_TOO_LARGE");
 const NOT_FOUND: Error = Error("ENGINE_RUN_NOT_FOUND");
-/// Most batches one `history` command publishes.
-const MAX_BATCHES: usize = 1024;
 
 enum Source {
     Sqlite(PathBuf),
@@ -341,24 +338,10 @@ fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error
 }
 
 fn history(source: &Source, archive: &Path, limit: u32) -> Result<Value, Error> {
-    let archive = HistoryArchive::open(archive).map_err(|_| Error("HISTORY_ARCHIVE_FAILED"))?;
     let mut opened = open(source, true)?;
-    let mut outbox = EngineOutbox::new(opened.sessions());
-    let mut batches = Vec::new();
-    while batches.len() < MAX_BATCHES {
-        match archive.export_next(&mut outbox, limit) {
-            Ok(Some(pin)) => batches.push(json!({"manifest":pin.path,"sha256":pin.sha256,
-                "size":pin.size})),
-            Ok(None) => break,
-            Err(_) => return Err(Error("HISTORY_EXPORT_FAILED")),
-        }
-    }
-    let pending = read::session(opened.sessions(), Intent::Read, read::pending_history)
-        .map_err(store_error)?;
-    Ok(
-        json!({"schema":"rustflow.engine-history-export/1","backend":opened.backend(),
-        "batches":batches,"pending":pending}),
-    )
+    let backend = opened.backend();
+    let archive = std::path::absolute(archive).map_err(|_| USAGE)?;
+    super::history_export::export(opened.sessions(), backend, &archive, limit)
 }
 
 /// One run with its invocations, edges and every attempt.

@@ -2146,10 +2146,38 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
 }
 
 /// What `inspect` answers for a run with a retention tombstone: the
-/// tombstone's summary, with no tasks.
+/// tombstone's summary, with no tasks, and when the tombstone names a
+/// history batch, the run's manifest from that batch's one file in the
+/// history destination (`archive`; its `error` when it cannot be read).
 fn tombstone_report<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Option<Report>> {
     let Some(tombstone) = engine.tombstone(run).map_err(engine_error)? else {
         return Ok(None);
+    };
+    let archive = match &tombstone.archive_batch {
+        None => Value::Null,
+        Some(batch) => {
+            let (export, pin) = engine.history_archive(batch).map_err(engine_error)?;
+            match (export, pin) {
+                (Some(export), Some(pin)) => {
+                    match super::history_export::archived_run(
+                        Path::new(&export.directory),
+                        batch,
+                        &pin,
+                        run,
+                    ) {
+                        Ok(found) => {
+                            let mut found = found;
+                            found["batch"] = json!(batch);
+                            found["destination"] = json!(export.destination);
+                            found
+                        }
+                        Err(error) => json!({"batch": batch, "error": error.0}),
+                    }
+                }
+                (None, _) => json!({"batch": batch, "error": "HISTORY_DESTINATION_UNAVAILABLE"}),
+                (_, None) => json!({"batch": batch, "error": "HISTORY_BATCH_UNAVAILABLE"}),
+            }
+        }
     };
     Ok(Some(Report {
         json: json!({
@@ -2165,6 +2193,7 @@ fn tombstone_report<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Optio
             },
             "outcome": tombstone.outcome.as_str(),
             "tombstone": flow_engine::retention::tombstone_json(&tombstone),
+            "archive": archive,
         }),
         all_succeeded: false,
     }))

@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 212;
+pub const FORMAT: i64 = 214;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -606,6 +606,36 @@ pub const TABLES: &[Table] = &[
             // The retention guard and the emitter's pending filter.
             index("lineage_event_run", &["run", "last"]).where_present("run"),
         ],
+        checks: &[],
+        deletable: OF_RUN,
+    },
+    Table {
+        // One history run-manifest reservation (`history.export`,
+        // `crate::history`, format 214): its members are the `history_run`
+        // rows naming it. The manifest pin is recorded once, at
+        // acknowledgement. A removed run's tombstone names its batch.
+        name: "history_run_batch",
+        columns: &[
+            col("batch", Text),
+            col("incarnation", Text),
+            col("reserved_at_ms", Int),
+            col("manifest_sha256", Text).null().mutable(),
+            col("manifest_size", Int).null().mutable(),
+        ],
+        primary_key: &["batch"],
+        indexes: &[index("history_run_batch_open", &["batch"]).where_absent("manifest_sha256")],
+        checks: &["(manifest_sha256 IS NULL) = (manifest_size IS NULL)"],
+        deletable: Deletion::Never,
+    },
+    Table {
+        // One finished run's manifest reserved by a history run batch
+        // (format 214): `digest` is the SHA-256 of the run's entry in the
+        // batch, rendered from the run's rows. Immutable; removed with its
+        // run, whose tombstone keeps the batch.
+        name: "history_run",
+        columns: &[col("run", Text), col("batch", Text), col("digest", Text)],
+        primary_key: &["run"],
+        indexes: &[index("history_run_batch_member", &["batch", "run"])],
         checks: &[],
         deletable: OF_RUN,
     },

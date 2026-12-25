@@ -20,6 +20,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
+| `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
@@ -371,9 +372,10 @@ bounded step and completes it. Nothing runs while no worker runs.
   its run row and `SetTombstoneRemoved`, reporting the run as an item), or reads the
   policy again and marks the removable runs of one facts page `expiring`
   (`InsertTombstone`). Guards (unfinished, held or deferred task, open hold, active
-  reservation, pin, retained linked rerun, unexported history with a declared
-  destination, a terminal lineage event in no acknowledged batch while run events are
-  emitted) keep a run; otherwise the explicit rules `keep-for`, `keep-last` and
+  reservation, pin, retained linked rerun, no acknowledged history run batch holding the
+  run's manifest while a history destination is applied, a terminal lineage event in no
+  acknowledged batch while run events are emitted) keep a run, and the tombstone records
+  the run's history batch (`archive_batch`); otherwise the explicit rules `keep-for`, `keep-last` and
   `failed.keep-for` are a union, and a run no explicit rule covers is kept. Its interval
   is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
   `pin_run` and `unpin_run` serve `flow retention`; `run_summary` and the CLI read model
@@ -391,6 +393,10 @@ bounded step and completes it. Nothing runs while no worker runs.
   answer `Error::StoreAgain` when a value names a swept object, and `stored_again`
   removes an unchanged, not-`deleting` row once the worker confirmed the object.
   `restore_value` puts an expired value back.
+- **`catalog.export`, `lineage.emit`, `history.export`** (`src/catalog.rs`,
+  `src/lineage.rs`, `src/history.rs`) are external, produce only and are due only while
+  a destination of their kind is applied; the claim carries the applied destination
+  settings, and the worker's probe gates each step.
 
 ## Project plan and apply
 

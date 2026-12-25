@@ -1722,6 +1722,13 @@ impl Tx for SqliteTx<'_> {
         retention::tombstone(&mut self.session(), run)
     }
 
+    fn load_history_runs_pin(
+        &mut self,
+        batch: &str,
+    ) -> StoreResult<Option<flow_store_api::history::HistoryRunsPin>> {
+        flow_store_api::history::runs_pin(&mut self.session(), batch)
+    }
+
     fn load_tombstones(
         &mut self,
         after: Option<&str>,
