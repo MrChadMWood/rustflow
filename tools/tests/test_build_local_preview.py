@@ -435,6 +435,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
             "python/flow_sdk/client.py": "protected = True\n",
             "python/flow_sdk/local.py": "fixture = 'installed'\n",
             "python/flow_sdk/local_config.py": "fixture = 'config'\n",
+            "python/flow_sdk/_project.py": "fixture = 'project'\n",
             "python/flow_sdk/_local_worker.py": "fixture = 'worker'\n",
             "python/flow_sdk/_local_deferral_worker.py": "fixture = 'checkpoint worker'\n",
             "python/flow_sdk/_local_repair.py": "fixture = 'repair'\n",
@@ -604,7 +605,7 @@ for bad in ({"risk": "accepted"}, {"replacement_run": "run"}):
     def test_stock_wheel_packages_checkpoint_worker_and_one_native_engine(self):
         repo = self.root / "source"
         normal = (
-            "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
+            "local.py", "local_config.py", "_local_cli.py", "_project.py", "_local_worker.py",
             "_local_repair.py", "_local_object.py", "_local_keyed.py", "_local_deferral_worker.py",
             "_local_deployment.py", "_local_engine_rerun.py", "_task_changes.py",
             "_engine_worker.py", "_values.py", "observations.py",

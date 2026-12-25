@@ -59,7 +59,7 @@ TARGET = PLATFORMS[HOST_ARCH].target
 GLIBC_LIBRARIES = frozenset({"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2"})
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
-    "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
+    "local.py", "local_config.py", "_local_cli.py", "_project.py", "_local_worker.py",
     "_local_repair.py", "_local_object.py", "_local_keyed.py", "_local_deferral_worker.py",
     "_local_deployment.py", "_local_engine_rerun.py", "_task_changes.py",
     "_engine_worker.py", "_values.py",
