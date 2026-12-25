@@ -52,6 +52,8 @@ postgres = "=0.19.14"
 [target.'cfg(unix)'.dev-dependencies]
 flow-store-postgres = { path = "../flow-store-postgres", features = ["test-seams"] }
 tokio-postgres = "=0.7.18"
+# Tests end a lease explicitly in a native SQLite workspace.
+rusqlite.workspace = true
 
 [features]
 # Source-built SQLite historical lineage reader; not packaged.

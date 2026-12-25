@@ -7,7 +7,55 @@ use flow_model::native_task::Fence;
 use flow_store_api::{EdgeKind, InvocationState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The clock a worker schedules lease renewals on and checks the local end
+/// of each attempt's lease against. The default is the monotonic clock.
+///
+/// [`LeaseClock::manual`] is a test control: it stands still until
+/// [`LeaseClock::advance`], so a case that keeps a body running across many
+/// leases does not depend on how promptly a loaded host schedules the
+/// worker. Only lease timing reads it; attempt timeouts, deadlines, polling
+/// and the stall guard stay on the monotonic clock, and a child-process body
+/// is not driven by it.
+#[derive(Debug, Clone, Default)]
+pub struct LeaseClock(Option<Arc<ManualClock>>);
+
+#[derive(Debug)]
+struct ManualClock {
+    base: Instant,
+    advanced_nanos: AtomicU64,
+}
+
+impl LeaseClock {
+    /// A clock that reads the monotonic clock at its creation until advanced.
+    pub fn manual() -> Self {
+        Self(Some(Arc::new(ManualClock {
+            base: Instant::now(),
+            advanced_nanos: AtomicU64::new(0),
+        })))
+    }
+
+    /// Move a manual clock forward. Panics on the monotonic clock.
+    pub fn advance(&self, by: Duration) {
+        let manual = self.0.as_ref().expect("only a manual lease clock advances");
+        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        manual.advanced_nanos.fetch_add(nanos, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_manual(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn now(&self) -> Instant {
+        match &self.0 {
+            None => Instant::now(),
+            Some(manual) => {
+                manual.base + Duration::from_nanos(manual.advanced_nanos.load(Ordering::SeqCst))
+            }
+        }
+    }
+}
 
 /// The single output slot of a task that returns one value.
 pub const RETURN_SLOT: &str = "return";
@@ -201,6 +249,8 @@ struct StopState {
     /// outlives a lease its worker failed to renew.
     base: Instant,
     lease_end: AtomicU64,
+    /// The clock `lease_end` is on.
+    lease_clock: LeaseClock,
 }
 
 /// The stop signal of one attempt. Cheap to poll and to clone.
@@ -208,24 +258,31 @@ struct StopState {
 pub struct Stop(Arc<StopState>);
 
 impl Stop {
-    pub(crate) fn new(deadline: Option<Instant>, timeout: Option<Instant>) -> Self {
+    pub(crate) fn new(
+        deadline: Option<Instant>,
+        timeout: Option<Instant>,
+        lease_clock: LeaseClock,
+    ) -> Self {
         Self(Arc::new(StopState {
             flag: AtomicU8::new(0),
             deadline,
             timeout,
-            base: Instant::now(),
+            base: lease_clock.now(),
             lease_end: AtomicU64::new(0),
+            lease_clock,
         }))
     }
 
-    /// The attempt's lease is live until `until` on the local clock.
+    /// The attempt's lease is live until `until` on the lease clock.
     pub(crate) fn lease_until(&self, until: Instant) {
         let nanos = until.saturating_duration_since(self.0.base).as_nanos();
         let nanos = u64::try_from(nanos).unwrap_or(u64::MAX).max(1);
         self.0.lease_end.store(nanos, Ordering::SeqCst);
     }
 
-    fn lease_end(&self) -> Option<Instant> {
+    /// The local end of the attempt's lease on the worker's [`LeaseClock`];
+    /// each renewal moves it forward. `None` before the first lease.
+    pub fn lease_end(&self) -> Option<Instant> {
         match self.0.lease_end.load(Ordering::SeqCst) {
             0 => None,
             nanos => self
@@ -237,7 +294,7 @@ impl Stop {
 
     /// A signal that never fires, for running a program outside a worker.
     pub fn never() -> Self {
-        Self::new(None, None)
+        Self::new(None, None, LeaseClock::default())
     }
 
     pub(crate) fn lease_lost(&self) {
@@ -269,7 +326,8 @@ impl Stop {
         if passed(self.0.deadline) {
             return Some(StopReason::Deadline);
         }
-        if passed(self.lease_end()) {
+        let lease_now = self.0.lease_clock.now();
+        if self.lease_end().is_some_and(|end| lease_now >= end) {
             return Some(StopReason::LeaseLost);
         }
         passed(self.0.timeout).then_some(StopReason::Timeout)
@@ -345,6 +403,21 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(stop.reason(), None);
         std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(stop.reason(), Some(StopReason::LeaseLost));
+    }
+
+    #[test]
+    fn a_manual_lease_clock_ends_a_lease_only_when_advanced() {
+        let clock = LeaseClock::manual();
+        let stop = Stop::new(None, None, clock.clone());
+        let until = clock.now() + Duration::from_millis(40);
+        stop.lease_until(until);
+        assert_eq!(stop.lease_end(), Some(until));
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(stop.reason(), None);
+        clock.advance(Duration::from_millis(39));
+        assert_eq!(stop.reason(), None);
+        clock.advance(Duration::from_millis(1));
         assert_eq!(stop.reason(), Some(StopReason::LeaseLost));
     }
 }

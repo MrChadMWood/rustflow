@@ -93,7 +93,7 @@ fn foundation_zero_work_and_latched_deadline_refuse_total_mint_without_sleep() {
             // timing race or altered production/profile duration.
             draft.budget = Arc::new(Budget {
                 left: AtomicUsize::new(100),
-                deadline: Instant::now(),
+                deadline: crate::deadline_clock::now(),
                 transaction_control: AtomicBool::new(false),
                 inherited: None,
             });

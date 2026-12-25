@@ -41,7 +41,7 @@ struct Budget {
 }
 impl Budget {
     fn charge(&self, amount: usize) -> Result<(), Error> {
-        if Instant::now() >= self.deadline {
+        if crate::deadline_clock::now() >= self.deadline {
             return Err(Error("RESOURCE_LIMIT"));
         }
         if let Some(inherited) = &self.inherited {
@@ -645,7 +645,7 @@ mod tests {
             if deadline {
                 draft.budget = Arc::new(Budget {
                     left: AtomicUsize::new(100),
-                    deadline: Instant::now(),
+                    deadline: crate::deadline_clock::now(),
                     transaction_control: AtomicBool::new(false),
                     inherited: None,
                 });

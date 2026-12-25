@@ -1,7 +1,9 @@
 //! Worker-loop cases shared by every backend. Each case drives the public
 //! `flow_runtime::exec` entry points against a fresh deployment through
 //! plain store handles, so the same cases run on memory, SQLite and
-//! PostgreSQL. Time is real: leases, backoff and deadlines are short.
+//! PostgreSQL. Time is real: leases, backoff and deadlines are short,
+//! except where a case keeps a lease across many renewals and drives the
+//! test clocks instead.
 
 #![allow(dead_code)]
 
@@ -11,8 +13,8 @@ use flow_engine::{
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{InvocationId, LossPolicy};
 use flow_runtime::exec::{
-    Attempt, ExecError, ExecOptions, Exit, Fixed, Outcome, Program, RETURN_SLOT, RunState, Stop,
-    StopReason, class, execute, resume, run_status, serve, serve_with_exit,
+    Attempt, ExecError, ExecOptions, Exit, Fixed, LeaseClock, Outcome, Program, RETURN_SLOT,
+    RunState, Stop, StopReason, class, execute, resume, run_status, serve, serve_with_exit,
 };
 use flow_store_api::testkit::{CommitFault, Controlled, Controls};
 use flow_store_api::{EdgeKind, InvocationState, Store, TriggerRule};
@@ -491,19 +493,30 @@ fn bounds<D: Deployment>(h: &Harness<D>) {
 /// capped at the deadline, the body is stopped there, and the store clock
 /// passes the cutoff before the worker's report arrives; a whole recovery
 /// step of the worker runs in between. The outcome is still the `deadline`
-/// failure of that attempt, never a hold for a lost lease.
+/// failure of that attempt, never a hold for a lost lease. The clock moves
+/// only once `quick` has settled: an unsettled `quick` would lose its own
+/// lease to the jump, which is not the interleaving under test.
 fn late_deadline_report<D: Deployment>(h: &Harness<D>) {
     let mut engine = h.engine();
     let mut late = task("late");
-    late.deadline_at_ms = Some(engine.now_ms().unwrap() + 600);
+    // The store clock stands still until the body moves it, so the deadline
+    // cannot pass before a loaded worker claims `late`.
+    let now_ms = engine.now_ms().unwrap();
+    h.controls.freeze_clock(now_ms);
+    late.deadline_at_ms = Some(now_ms + 600);
     let run = submit(&mut engine, &plan(vec![late, task("quick")]), "late-report");
     let controls = h.controls.clone();
+    let quick_settled = Arc::new(AtomicBool::new(false));
+    let settled = quick_settled.clone();
     let programs = program(move |attempt, stop| {
         if attempt.task() == "quick" {
             return Outcome::value(b"1".to_vec());
         }
         let outcome = until_stopped(stop);
         assert_eq!(outcome, Outcome::Stopped(StopReason::Deadline));
+        while !settled.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
         // The store clock passes the cutoff, which also ended the lease...
         controls.advance(60_000);
         // ...and the worker's own recovery step looks at the expired lease
@@ -514,7 +527,18 @@ fn late_deadline_report<D: Deployment>(h: &Harness<D>) {
         }
         outcome
     });
-    let report = execute(&mut engine, &programs, &run.run, &options(2)).unwrap();
+    let report = thread::scope(|scope| {
+        let worker = scope.spawn(|| execute(&mut h.engine(), &programs, &run.run, &options(2)));
+        // Ordering hook: release the clock jump once `quick` is accepted.
+        while !worker.is_finished() {
+            if row(&mut engine, &run, "quick").state == InvocationState::Succeeded {
+                quick_settled.store(true, Ordering::SeqCst);
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        worker.join().unwrap().unwrap()
+    });
     assert_eq!(report.status.state, RunState::Failed);
     assert_eq!(
         (report.status.counts.failed, report.status.counts.succeeded),
@@ -600,14 +624,24 @@ fn several_runs<D: Deployment>(h: &Harness<D>) {
         }
         let seen = seen.clone();
         Ok(Arc::new(move |attempt: &Attempt, _: &Stop| {
+            // Ordering hook: the followed run settles only after the worker
+            // also ran both runs of `one`, whatever order it claims them in.
+            while code == "two"
+                && ["one:first/b", "one:second/b"]
+                    .iter()
+                    .any(|done| !seen.lock().unwrap().iter().any(|ran| ran == done))
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
             seen.lock()
                 .unwrap()
                 .push(format!("{code}:{}/{}", attempt.run(), attempt.task()));
             Outcome::value(b"1".to_vec())
         }))
     };
-    // Following one run does not confine the worker to it.
-    let report = execute(&mut engine, &programs, &third.run, &options(1)).unwrap();
+    // Following one run does not confine the worker to it: its second slot
+    // serves the other runs while the followed run's task waits for them.
+    let report = execute(&mut engine, &programs, &third.run, &options(2)).unwrap();
     assert_eq!(report.status.state, RunState::Succeeded);
     assert_eq!(report.status.run, "third");
     let rest = ExecOptions {
@@ -653,18 +687,33 @@ fn several_runs<D: Deployment>(h: &Harness<D>) {
     assert!(run_status(&mut engine, "absent").unwrap().is_none());
 }
 
+/// A body runs five leases and keeps its one attempt. Time is not real
+/// here: the store clock and the worker's lease clock stand still and move
+/// together, one renewal interval per step, each step only once the renewal
+/// the previous one made due has landed. A loaded host that schedules the
+/// worker late slows the case down instead of ending the lease.
 fn renewal<D: Deployment>(h: &Harness<D>) {
-    let run = submit(&mut h.engine(), &plan(vec![task("long")]), "renewed");
+    const LEASE_MS: u32 = 300;
+    const STEP_MS: u64 = LEASE_MS as u64 / 3;
+    let mut engine = h.engine();
+    let run = submit(&mut engine, &plan(vec![task("long")]), "renewed");
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let lease_clock = LeaseClock::manual();
     let ledger = Ledger::default();
-    let seen = ledger.clone();
+    let (seen, clock, controls) = (ledger.clone(), lease_clock.clone(), h.controls.clone());
     let programs = program(move |attempt, stop| {
         seen.note(attempt);
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            if let Some(reason) = stop.reason() {
-                return Outcome::Stopped(reason);
+        for _ in 0..5 * LEASE_MS as u64 / STEP_MS {
+            let end = stop.lease_end();
+            clock.advance(Duration::from_millis(STEP_MS));
+            controls.advance(STEP_MS as i64);
+            // The step made one renewal due: wait until it lands.
+            while stop.lease_end() == end {
+                if let Some(reason) = stop.reason() {
+                    return Outcome::Stopped(reason);
+                }
+                thread::sleep(Duration::from_millis(5));
             }
-            thread::sleep(Duration::from_millis(5));
         }
         Outcome::value(b"1".to_vec())
     });
@@ -685,7 +734,8 @@ fn renewal<D: Deployment>(h: &Harness<D>) {
             .unwrap()
         });
         let options = ExecOptions {
-            lease_ms: 300,
+            lease_ms: LEASE_MS,
+            lease_clock,
             ..options(1)
         };
         let report = execute(&mut h.engine(), &programs, &run.run, &options).unwrap();

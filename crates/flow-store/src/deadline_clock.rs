@@ -25,6 +25,11 @@
 //!   to the real instant `now + d` and stays there, so every anchor taken before
 //!   the call whose bound is at most `d` has expired, whatever the host load.
 //!   [`resume`] returns to the frozen instant for later, fresh anchors.
+//!   Call it as soon as the oracle is asserted when the test goes on: until
+//!   then this thread's checks see real time plus `d`, so a long-lived owner
+//!   or reader anchored before the call is charged its real age, and on a
+//!   loaded host its own longer bound (an owner's `invocation_deadline_ms`)
+//!   can pass too.
 //!
 //! ## Real-clock opt-in
 //!
