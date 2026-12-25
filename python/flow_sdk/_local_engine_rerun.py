@@ -24,13 +24,16 @@ _RERUN_USAGE = """flow rerun SOURCE --parent RUN (--run-id NEW | --dry-run)
                   [--assets FILE]"""
 
 _RESTORE_USAGE = """usage:
-  flow restore status (--db PATH | --postgres)
-  flow restore deactivate (--db PATH | --postgres) --expect-incarnation ID
+  flow restore status DEPLOYMENT
+  flow restore deactivate DEPLOYMENT --expect-incarnation ID
   flow restore copy --db SOURCE --target-db NEW --expect-incarnation ID
-  flow restore validate (--db PATH | --postgres) --expect-incarnation ID
+  flow restore validate DEPLOYMENT --expect-incarnation ID
                         [--artifact-root DIR] [--object-store CONFIG]
-  flow restore activate (--db PATH | --postgres) --expect-incarnation ID
+  flow restore activate DEPLOYMENT --expect-incarnation ID
                         [--artifact-root DIR] [--object-store CONFIG]
+
+DEPLOYMENT is one of --db PATH, --postgres, --backend NAME, --profile FILE
+and --target T [--project DIR].
 
 Check, copy and reactivate an execution-engine deployment:
   status      read the deployment namespace, incarnation and active state
@@ -40,7 +43,9 @@ Check, copy and reactivate an execution-engine deployment:
               are verified in the given stores (without one, every
               external value counts as damaged)
   activate    activate the expected inactive deployment under a fresh
-              incarnation
+              incarnation; with a profile or target whose roles setting is
+              on, then grant the deployment's group roles again (a restored
+              schema has no grants)
 """
 
 
@@ -129,8 +134,18 @@ def _report(result):
 
 
 def _restore(argv):
+    from . import _local_deployment
+
     try:
-        status = local._native((["restore", *argv[1:]], None), capture=False).returncode
+        rest, target, project = _local_deployment._split_target(argv[1:])
+    except ValueError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    if target is not None:
+        return _local_deployment._on_target(["restore", *rest], target, project)
+    try:
+        status = local._native((["restore", *_local_deployment._profile_args(argv[1:])], None),
+                               capture=False).returncode
     except local.LocalCommandError as exc:
         print(f"flow: {exc}", file=sys.stderr)
         return 2

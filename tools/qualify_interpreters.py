@@ -159,6 +159,7 @@ LATEST_JOURNEYS = {
     "project plan and apply": ("project_apply", "postgres-project_apply"),
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),
+    "owner and runtime logins": ("postgres-deployment_roles",),
 }
 
 # Wheel-installed native consumers: cargo tests that drive one lane's

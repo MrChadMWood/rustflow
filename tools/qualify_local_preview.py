@@ -718,6 +718,11 @@ _JOURNEY_GROUPS = (
             # a shared object, the grace and a completion told to store again.
             journey("value_expiry"),
             postgres("value_expiry"),
+            # Owner and runtime logins on socket-only PostgreSQL: the group
+            # roles deploy init and restore activate keep, deploy grants and
+            # deploy check, named permission refusals, and run --target as a
+            # runtime member.
+            postgres("deployment_roles"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

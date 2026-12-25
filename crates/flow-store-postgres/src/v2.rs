@@ -29,6 +29,7 @@ use postgres::types::ToSql;
 use postgres::{Client, IsolationLevel, Row, Statement, Transaction};
 
 mod read;
+pub mod roles;
 
 fn db(error: postgres::Error) -> StoreError {
     match error.code() {
@@ -41,6 +42,14 @@ fn db(error: postgres::Error) -> StoreError {
             // The server's code and message, not only "db error".
             StoreError::Transient(match error.as_db_error() {
                 Some(db) => format!("{} ({})", db.message(), db.code().code()),
+                None => error.to_string(),
+            })
+        }
+        // A login without the privilege (a read-only member, or a login that
+        // is no member of the deployment's roles): named, not opaque.
+        Some(code) if *code == SqlState::INSUFFICIENT_PRIVILEGE => {
+            StoreError::Denied(match error.as_db_error() {
+                Some(db) => db.message().to_owned(),
                 None => error.to_string(),
             })
         }
@@ -681,8 +690,11 @@ impl PostgresStore {
                 &format!("SELECT format::bigint FROM \"{schema}\".deployment WHERE singleton = 1"),
                 &[],
             )
-            .map_err(|error| StoreError::Format {
-                found: format!("PostgreSQL schema {schema} without a format marker ({error})"),
+            .map_err(|error| match error.code() {
+                Some(code) if *code == SqlState::INSUFFICIENT_PRIVILEGE => db(error),
+                _ => StoreError::Format {
+                    found: format!("PostgreSQL schema {schema} without a format marker ({error})"),
+                },
             })?;
         match marker.map(|row| row.try_get::<_, i64>(0)) {
             Some(Ok(FORMAT)) => {}

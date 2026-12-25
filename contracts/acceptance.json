@@ -5451,6 +5451,182 @@
         "limitations": "Restore and rerun are exercised installed on SQLite only (flow rerun --db and artifact-restore --db); PostgreSQL covers them in conformance. A value bound to an asset is never expired until asset-version retention (G-04) supplies the asset guard; every value of a task with a write scope is kept. A worker whose completion names an object the sweep is already deleting fails the attempt as artifact_store rather than storing the bytes again (it keeps none once placed). The sweep runs on workers that have a publication store; one store and prefix belong to one deployment. The installed journey uses the test-only --retention-interval-ms and --sweep-interval-ms.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs, a disposable PostgreSQL 16.4 database and, for the S3 store contract, RUSTFLOW_TEST_S3 naming a disposable MinIO bucket."
       }
+    },
+    {
+      "acceptance_id": "R32-AZ01-1",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-1",
+      "title": "Conformance as a runtime member",
+      "expected_result": "The engine conformance suite (94 cases) passes on PostgreSQL as a non-owner member of <prefix>_runtime; the owner creates, restores and grants each schema",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-1 conformance as runtime"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-store-postgres --lib roles && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 superuser socket database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test roles_postgres -- --ignored",
+        "covers": "roles_postgres runs every engine conformance case (94) with each engine connection made as a login that is only a member of the runtime group role, after checking it neither owns the schema nor is a superuser; the schema owner initializes each case schema, applies the roles, makes the restored copies and grants them again, and drops the guards the two loss faults remove (only an owner can).",
+        "limitations": "The suite has 94 cases on this cut, not the 88 the decision named. The fault cases that drop a guard (lost outputs and checkpoints) run that step as the owner by design.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database reached as a superuser over a Unix socket with trust authentication (the tests create their own logins)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-2",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-2",
+      "title": "What a runtime member may not do",
+      "expected_result": "As a runtime member, TRUNCATE, disabling or dropping a trigger, and creating or dropping a table are refused by PostgreSQL; deleting an attempt is refused by its trigger",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-2 runtime limits"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-store-postgres --lib roles && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 superuser socket database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test roles_postgres -- --ignored && TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "roles_postgres: as a runtime member and as a read member, TRUNCATE of attempt and of two tables, ALTER TABLE ... DISABLE TRIGGER ALL, DROP TRIGGER, CREATE TABLE, DROP TABLE and DROP SCHEMA all fail with SQLSTATE 42501; a runtime member's DELETE FROM attempt of a running deployment fails with the schema trigger's RAISE (rejected), a read member's with 42501, and the attempt row stays. The installed journey repeats the five statements through psql as both logins after a run and the attempt delete as the runtime member.",
+        "limitations": "The grants are table privileges on the tables that exist; a table the owner adds later is reported by deploy check until the owner grants again.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database reached as a superuser over a Unix socket with trust authentication (the tests create their own logins). An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-3",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-3",
+      "title": "Read member",
+      "expected_result": "As a read member, project plan, run inspection and a catalog export succeed; submit, a worker's registration and project apply get DEPLOY_PERMISSION, nothing written",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-3 read member"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-store-postgres --lib roles && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 superuser socket database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test roles_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. Before membership, project apply as the read login is DEPLOY_PERMISSION; as a read member project plan succeeds with no warnings, project apply is DEPLOY_PERMISSION naming the table, the runtime role and flow deploy grants --apply, deploy submit --flow is DEPLOY_PERMISSION and flow worker --once with a ready run is DEPLOY_PERMISSION, with the row counts of run, attempt, worker, project_revision and plan unchanged; deploy inspect, flow runs list --postgres and flow catalog export-engine --postgres succeed as the read member. roles_postgres maps 42501 to StoreError::Denied for submit and worker registration, and a login that is no member cannot open the deployment.",
+        "limitations": "A read member's worker is refused at registration, before any claim. Run listing and catalog export reach the read login through RUSTFLOW_POSTGRES_DSN with the deployment in schema flow_native_v2 (those commands take no profile).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image. Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database reached as a superuser over a Unix socket with trust authentication (the tests create their own logins)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-4",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-4",
+      "title": "Scheduled job as a runtime member",
+      "expected_result": "flow run --target T FLOW as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-4 scheduled job as runtime"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. After project apply as the runtime member (which leaves every grant unchanged), flow run --target shared orders as the runtime member completes both tasks, its worker's exit lists retention.runs and catalog.export (the applied retention and catalog destination), the destination holds a generation and nothing is warned; flow worker --once --role maintenance:artifacts.sweep --artifact-root as the runtime member runs the orphan sweep.",
+        "limitations": "flow run --target takes no artifact store, so the sweep, which runs only on a worker with one, is exercised by flow worker --once with the runtime member's profile.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-5",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-5",
+      "title": "Owner credential finding",
+      "expected_result": "A worker connecting as the owner runs with no warning, and deploy check reports OWNER_CREDENTIAL",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-5 owner credential"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. flow run --target owner prints no warning; deploy check as the owner reports only OWNER_CREDENTIAL (workers connect as the schema owner); as the runtime member it reports nothing; after the owner adds a table, deploy check exits 1 with ROLES_OUT_OF_DATE naming flow deploy grants --apply and project plan carries the same warning, deploy grants --apply as the runtime member is DEPLOY_NOT_OWNER, and after the owner's grants the finding is gone.",
+        "limitations": "A superuser credential is reported as a superuser in the same finding; it is exercised only by the store tests.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-6",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-6",
+      "title": "Owner commands keep the roles",
+      "expected_result": "deploy init with the setting creates the roles; deploy grants --apply is idempotent; after a restore, restore activate grants them again",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-6 owner maintenance"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-store-postgres --lib roles && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 superuser socket database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test roles_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. deploy init as the owner reports both roles created and granted; both are NOLOGIN; the runtime role has DELETE on attempt and the read role SELECT and no INSERT, and neither holds TRUNCATE, TRIGGER or REFERENCES; deploy grants --apply twice creates nothing and leaves identical privileges; the SQL deploy grants prints creates the roles NOLOGIN with no password and, run by the administrator, changes nothing. The deployment is deactivated, dumped with --no-owner --no-privileges and restored by the owner into another database: it has no grants and the runtime member is DEPLOY_PERMISSION; restore validate and restore activate with the owner's profile grant both roles again (identical privileges), and the runtime member then submits and runs a flow. roles_postgres: apply is idempotent, an owner without CREATEROLE creates nothing and reports both roles not created, then grants them once an administrator created them, a later table is reported until granted, the printed script is idempotent, and a non-owner is refused before any statement.",
+        "limitations": "There is no store format upgrade command in this build, so the owner commands are deploy init, deploy grants and restore activate. Restore into a different server is documented (roles, logins and memberships are not in a one-schema dump); the journey restores into another database of the same server.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image. Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database reached as a superuser over a Unix socket with trust authentication (the tests create their own logins)."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-7",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-7",
+      "title": "The setting on SQLite",
+      "expected_result": "The setting on a SQLite target is the warning ROLES_IGNORED and the command succeeds",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-7 SQLite"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. flow project show lists the SQLite target's ROLES_IGNORED warning, and flow run --target lite orders prints ROLES_IGNORED and completes the flow.",
+        "limitations": "A native SQLite profile with roles prints the same warning; it is exercised by the CLI unit tests, not the journey.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image."
+      }
+    },
+    {
+      "acceptance_id": "R32-AZ01-8",
+      "family": "PROJECT",
+      "source_case_id": "AZ01-8",
+      "title": "Passwordless connections",
+      "expected_result": "Every login connects over a Unix socket with trust authentication and no password, unchanged",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "AZ01-8 passwordless"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/deployment_roles.py \"$wheel\" --postgres --image postgres:16.4",
+        "covers": "The installed journey through the installed flow on a socket-only PostgreSQL 16.4 server with trust authentication and logins without passwords: an owner login with CREATEROLE, a runtime member and a read member, each named by a project target with roles: true, and a SQLite target with the setting. No profile or target names a password: every command of the journey, for the owner, the runtime member and the read member, connects over the Unix socket with trust authentication.",
+        "limitations": "Peer authentication is not exercised separately; it needs no password either and uses the same transport.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image."
+      }
     }
   ]
 }

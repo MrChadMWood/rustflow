@@ -287,6 +287,52 @@ Format 209 also gives every maintenance kind of section 6.7 its job row
 (`MaintenanceKind::implemented`) is listed by `flow maintenance status`
 and never claimed.
 
+## AZ-01 owner and runtime logins (replaces PC-13)
+
+User decision of 25 December 2026: AZ-01 replaces PC-13 (owner and runtime
+credentials). It is opt-in: without the setting nothing changes, and the
+password and authentication method stay the user's choice (the profile
+password is optional). RustFlow never creates a login, sets a password or
+grants membership, and nothing is enforced on the schema owner. The user
+guide is the shared-deployments runbook, "Group roles: owner and runtime
+logins".
+
+The setting is per target, because a SQLite development target would
+otherwise warn on every run: `targets.NAME.roles` (default `false`) and
+`targets.NAME.role-prefix` (derived: the PostgreSQL schema), shown by
+`flow project show`. A backend profile carries the same as `roles` and
+`role_prefix`; a `{profile: NAME}` target takes them from the profile and
+refuses them in the project file. On SQLite the setting is the warning
+`ROLES_IGNORED` and is otherwise ignored.
+
+Two `NOLOGIN` group roles (`flow_store_postgres::v2::roles`), outside the
+schema, so the store format is unchanged: `<prefix>_read` (`USAGE` on the
+schema, `SELECT` on every table) and `<prefix>_runtime` (that plus
+`INSERT`, `UPDATE` and `DELETE`). Every writing command row-locks
+`deployment`, which a blanket `UPDATE` covers; identity columns need no
+sequence privilege; trigger functions are `EXECUTE` for `PUBLIC`. Neither
+role may `TRUNCATE`, alter a trigger or run DDL, and a runtime member's
+`DELETE` is still refused by the schema's triggers. AZ-03 (later) splits
+runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
+
+- Owner commands keep the roles: `deploy init`, and `restore activate` on a
+  profile or target (a restored schema has no grants). No store format
+  upgrade command exists in this build, so there is none to extend. If the
+  owner may not create roles, the command still completes, reports
+  `roles.finished: false` with the SQL and prints `ROLES_UNFINISHED`.
+- `flow deploy grants [--apply] [--role-prefix P] (--backend|--profile|
+  --target)` prints the idempotent SQL, or applies it in one transaction as
+  the owner (`DEPLOY_NOT_OWNER` otherwise, checked before any statement,
+  since PostgreSQL only warns on an ungrantable `GRANT`).
+- `flow deploy check` reports `OWNER_CREDENTIAL` ("workers connect as the
+  schema owner"; no warning is printed by a worker) and, with the setting
+  on, `ROLES_MISSING` or `ROLES_OUT_OF_DATE` (exit 1). `project plan` adds
+  the latter as a plan warning. `project apply` and workers never touch
+  grants.
+- SQLSTATE 42501 is `StoreError::Denied`, reported as `DEPLOY_PERMISSION`
+  with the server's message (which names the table or schema) and the role
+  to grant.
+
 ## Acceptance cases
 
 | Case | Expected result |
@@ -336,3 +382,11 @@ and never claimed.
 | PC06-6 store again | A completion naming a condemned object is told to store it again, then succeeds with the object present |
 | PC06-7 plan revision | A plan revision used only by removed runs is removed under `retention.plans`; one a retained run uses stays |
 | PC06-8 defaults | `flow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |
+| AZ01-1 conformance as runtime | The engine conformance suite (94 cases) passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
+| AZ01-2 runtime limits | As a runtime member, `TRUNCATE`, disabling or dropping a trigger, and creating or dropping a table are refused by PostgreSQL; deleting an attempt is refused by its trigger |
+| AZ01-3 read member | As a read member, `project plan`, run inspection and a catalog export succeed; submit, a worker's registration and `project apply` get `DEPLOY_PERMISSION`, nothing written |
+| AZ01-4 scheduled job as runtime | `flow run --target T FLOW` as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member |
+| AZ01-5 owner credential | A worker connecting as the owner runs with no warning, and `deploy check` reports `OWNER_CREDENTIAL` |
+| AZ01-6 owner maintenance | `deploy init` with the setting creates the roles; `deploy grants --apply` is idempotent; after a restore, `restore activate` grants them again |
+| AZ01-7 SQLite | The setting on a SQLite target is the warning `ROLES_IGNORED` and the command succeeds |
+| AZ01-8 passwordless | Every login connects over a Unix socket with trust authentication and no password, unchanged |

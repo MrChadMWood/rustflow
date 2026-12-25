@@ -406,7 +406,10 @@ fn restore(args: Vec<OsString>) -> Result<Outcome> {
         .next()
         .and_then(|verb| verb.into_string().ok())
         .ok_or(Error::Usage)?;
-    let args: Vec<OsString> = args.collect();
+    let (profile, args) = super::super::deployment::profile_args(args.collect())?;
+    if let Some(profile) = profile {
+        return restore_on_profile(&profile, verb, args);
+    }
     let backend = ["--db", "--postgres"];
     let options = match verb.as_str() {
         "status" => restore_options(args, &backend)?,
@@ -442,6 +445,41 @@ fn restore(args: Vec<OsString>) -> Result<Outcome> {
     let (reply, code) = with_engine!(&target, false, |engine| restore_verb(
         engine, &verb, &options
     )?)?;
+    Ok(Outcome::Reply(reply, code))
+}
+
+/// One restore verb on the deployment a backend profile names. `copy` is
+/// SQLite only and takes `--db`. After `activate`, an owner command, the
+/// profile's group roles are granted again: a restored schema has none.
+fn restore_on_profile(
+    profile: &super::super::deployment::Profile,
+    verb: String,
+    args: Vec<OsString>,
+) -> Result<Outcome> {
+    let options = match verb.as_str() {
+        "status" => restore_options(args, &[])?,
+        "deactivate" => restore_options(args, &["--expect-incarnation"])?,
+        "validate" | "activate" => restore_options(
+            args,
+            &["--expect-incarnation", "--artifact-root", "--object-store"],
+        )?,
+        _ => return Err(Error::Usage),
+    };
+    struct Verb {
+        verb: String,
+        options: RestoreOptions,
+    }
+    impl super::super::deployment::EngineJob for Verb {
+        type Output = (Value, u8);
+        fn run<S: Store>(self, engine: &mut Engine<S>) -> Result<(Value, u8)> {
+            restore_verb(engine, &self.verb, &self.options)
+        }
+    }
+    let activate = verb == "activate";
+    let (mut reply, code) = super::super::deployment::with_engine(profile, Verb { verb, options })?;
+    if activate && let Some(roles) = super::super::deployment::maintain_roles(profile) {
+        reply["roles"] = roles;
+    }
     Ok(Outcome::Reply(reply, code))
 }
 

@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, _local_deployment, local
+from flow_sdk import _local_cli, _local_deployment, _project, local
 from local_plan_check import use_engine
 
 _DAG = """\
@@ -158,6 +158,8 @@ class SqliteProfile(unittest.TestCase):
             "bad_schema": dict(backend="postgres", schema="pg_x", url="postgresql://u@%2Ftmp/x"),
             "relative": dict(backend="sqlite", path="team.db"),
             "unknown": dict(backend="sqlite", path="/tmp/x.db", extra=1),
+            "bad_role_prefix": dict(backend="postgres", schema="rf", roles=True,
+                                    role_prefix="Team", url="postgresql://u@%2Ftmp/x"),
         }
         for name, fields in cases.items():
             with self.subTest(name=name):
@@ -170,6 +172,35 @@ class SqliteProfile(unittest.TestCase):
         self.assertEqual(self.flow("deploy", "init", "--backend", "loose")[0], 2)
         self.assertFalse((self.directory / "loose.db").exists())
         self.assertEqual(self.flow("deploy", "init", "--backend", "absent")[0], 2)
+
+    def test_roles_on_sqlite_warn_and_are_otherwise_ignored(self):
+        self.profile("lite", backend="sqlite", path=str(self.directory / "lite.db"), roles=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, created = self.flow("deploy", "init", "--backend", "lite")
+        self.assertEqual(code, 0)
+        self.assertNotIn("roles", created)
+        code, checked = self.flow("deploy", "check", "--backend", "lite")
+        self.assertEqual((code, [f["code"] for f in checked["findings"]]), (0, ["ROLES_IGNORED"]))
+        code, granted = self.flow("deploy", "grants", "--json", "--backend", "lite")
+        self.assertEqual((code, granted["roles"], granted["applied"]), (0, None, False))
+
+    def test_deploy_commands_take_a_project_target(self):
+        project = self.directory / "project"
+        project.mkdir()
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n"
+            "    roles: true\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, created = self.flow("deploy", "init", "--target", "lite", "--project",
+                                      str(project))
+            self.assertEqual(code, 0)
+            self.assertEqual(created["namespace"], "team")
+            self.assertTrue((project / "lite.db").is_file())
+            self.assertEqual(self.flow("deploy", "status", "--target", "lite",
+                                       "--backend", "team")[0], 2)
+        self.assertIn("ROLES_IGNORED", err.getvalue())
 
     def test_policy_explain_inspect_and_domains(self):
         self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)
@@ -221,3 +252,43 @@ class SqliteProfile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RolesSetting(unittest.TestCase):
+    """`targets.NAME.roles` and `role-prefix`, resolved without a backend."""
+
+    def setUp(self):
+        use_engine(self)
+
+    def load(self, targets):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n" + targets)
+        return _project.load(directory)
+
+    def test_default_off_and_the_prefix_is_derived_from_the_schema(self):
+        document = self.load(
+            "  shared:\n    backend: {postgres: {url: 'postgresql://u@db/x', schema: rf_team}}\n"
+            "    roles: true\n"
+            "  other:\n    backend: {postgres: {url: 'postgresql://u@db/x', schema: rf_b}}\n"
+            "    role-prefix: b\n")
+        shared = document["settings"]["targets"]["shared"]
+        self.assertEqual((shared["roles"]["value"], shared["roles"]["origin"]), (True, "explicit"))
+        self.assertEqual((shared["role-prefix"]["value"], shared["role-prefix"]["origin"]),
+                         ("rf_team", "derived"))
+        other = document["settings"]["targets"]["other"]
+        self.assertEqual((other["roles"]["value"], other["roles"]["origin"]), (False, "default"))
+        self.assertEqual(other["role-prefix"]["value"], "b")
+        self.assertEqual(document["warnings"], [])
+
+    def test_sqlite_warns_a_profile_target_refuses_and_a_bad_prefix_is_refused(self):
+        document = self.load("  lite:\n    backend: {sqlite: lite.db}\n    roles: true\n")
+        self.assertEqual([w["code"] for w in document["warnings"]], ["ROLES_IGNORED"])
+        with self.assertRaisesRegex(_project.ProjectError, "backend profile"):
+            self.load("  named:\n    backend: {profile: team}\n    roles: true\n")
+        with self.assertRaisesRegex(_project.ProjectError, "role-prefix"):
+            self.load("  shared:\n    backend: {postgres: {url: 'postgresql://u@db/x', "
+                      "schema: rf}}\n    role-prefix: Bad\n")
+        with self.assertRaisesRegex(_project.ProjectError, "set role-prefix"):
+            self.load("  shared:\n    backend: {postgres: {url: 'postgresql://u@db/x', "
+                      f"schema: {'s' * 60}}}}}\n    roles: true\n")

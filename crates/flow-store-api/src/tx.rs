@@ -25,6 +25,11 @@ pub enum StoreError {
     /// Lock timeout, deadlock or serialization failure. Nothing was written;
     /// the whole command may be run again from `begin`.
     Transient(String),
+    /// The database refused this credential the statement (PostgreSQL
+    /// SQLSTATE 42501, insufficient privilege): nothing was written, and
+    /// repeating the command with the same login cannot succeed. The text is
+    /// the server's message, which names the table or schema.
+    Denied(String),
     Backend(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -39,6 +44,7 @@ impl fmt::Display for StoreError {
             Self::Corrupt(what) => write!(f, "stored execution state is invalid: {what}"),
             Self::Conflict(what) => write!(f, "store mutation precondition failed: {what}"),
             Self::Transient(what) => write!(f, "store busy, command may be retried: {what}"),
+            Self::Denied(what) => write!(f, "the database refused this login: {what}"),
             Self::Backend(_) => f.write_str("store backend operation failed"),
         }
     }
