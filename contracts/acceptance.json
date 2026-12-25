@@ -5645,7 +5645,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-store-postgres --lib roles && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 superuser socket database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test roles_postgres -- --ignored",
-        "covers": "roles_postgres runs every engine conformance case (94) with each engine connection made as a login that is only a member of the runtime group role, after checking it neither owns the schema nor is a superuser; the schema owner initializes each case schema, applies the roles, makes the restored copies and grants them again, and drops the guards the two loss faults remove (only an owner can).",
+        "covers": "roles_postgres runs every engine conformance case with each engine connection made as a login that is only a member of the runtime group role, after checking it neither owns the schema nor is a superuser; the schema owner initializes each case schema, applies the roles, makes the restored copies and grants them again, and drops the guards the two loss faults remove (only an owner can).",
         "limitations": "The suite has 98 cases on this cut, not the 88 the decision named. The fault cases that drop a guard (lost outputs and checkpoints) run that step as the owner by design.",
         "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database reached as a superuser over a Unix socket with trust authentication (the tests create their own logins)."
       }
