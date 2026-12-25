@@ -109,7 +109,7 @@ recorded and warned about (`ROUTE_QUEUES_NOT_ENFORCED`), not enforced; a
 hand-published policy is shown as an `update` of the project's policy
 rather than adopted (PC-12).
 
-## PC-08 catalog generations (the job pending)
+## PC-08 catalog generations
 
 `flow catalog export-workspace`, `export-workspace-postgres` and
 `export-engine` name a generation by its content: `native-` and the first 32
@@ -135,11 +135,42 @@ generation directory left by a stopped export is restaged under the same
 name. `RUSTFLOW_CATALOG_CRASH=before-root-move` (or `before-prune`) stops
 the command at that point (exit 86), for tests.
 
-Not yet: the `catalog.export` maintenance job, which reads the applied
-`destinations`, `generate.catalog.window` and
-`retention.catalog.keep-generations`, waits for its maintenance kind in
-store format 209 (PC-05). The settings are stored by `flow project apply`
-and the export commands take them as options.
+The maintenance job `catalog.export` (role family `catalog`; the code is
+`flow_engine::catalog` and the worker's step in `flow worker`) publishes the
+same export of the deployment's own store to every applied catalog
+destination. `flow project apply` stores `destinations` as values of the
+`generation` resource: each destination's `kind` and `location` and, for a
+`catalog` destination, `directory`, the location resolved against the
+project root (a catalog destination is a local directory; a URL location is
+refused at plan). The job reads `generate.catalog.export`,
+`generate.catalog.window`, `generate.failure-text.export` (`message` adds
+`--failure-messages`) and `retention.catalog.keep-generations`, and creates
+a missing destination directory owner-private (its parent must exist).
+
+- It is due only while `generate.catalog.export` resolves true and a catalog
+  destination is applied; otherwise it is listed, never due and never
+  claimed (PC08-5).
+- Before it claims, a worker probes read-only (one store snapshot; nothing
+  written) whether the export would change any destination: a head that does
+  not serve the generation the store names, or a generation pruning would
+  remove. An unchanged store is no work: no claim, no write, no new
+  generation. A resident worker probes at most once per catalog interval,
+  60 seconds (`flow_engine::catalog::DEFAULT_CATALOG_INTERVAL_MS`); a worker
+  about to exit idle probes again when it ran a task since its last probe,
+  so a worker that exits after its tasks publishes them first.
+- Only a worker holding `catalog` (or `maintenance`, `all`,
+  `maintenance:catalog.export`) claims it; a tasks-only worker never does
+  (PC08-6). A worker whose profile declares `destinations` claims it only
+  when they list every catalog destination (refusal
+  `destination_not_held`); a profile without the field may write all.
+- The step runs outside any store transaction while the worker renews its
+  lease, then reports under its fence: the generations published (the
+  job's items and cursor) or a stable error code (`last_error`). The step
+  is bounded by one export per destination and rolls forward: a stop
+  before the head move leaves every previous head valid, and the next claim
+  (after the lease ends) restages the leftover generation under the same
+  name. After a success the job stays due, gated by the probe; after a
+  failure it is due again after the interval.
 
 ## PC-05 run retention
 
@@ -221,8 +252,8 @@ and never claimed.
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |
 | PC08-4 stopped publication | An export stopped between staging and the root move leaves the previous root valid; the next export restages |
-| PC08-5 no destination | Without a declared catalog destination, no `catalog.export` job is due or claimed (pending the job) |
-| PC08-6 catalog role | A worker without the `catalog` role (tasks only) never claims a `catalog.export` job (pending the job) |
+| PC08-5 no destination | Without a declared catalog destination, no `catalog.export` job is due or claimed |
+| PC08-6 catalog role | A worker without the `catalog` role (tasks only) never claims a `catalog.export` job |
 | PC05-1 keep-last | With `keep-last: 2`, five finished runs leave two runs and three `removed` tombstones, and a plan revision used only by removed runs survives |
 | PC05-2 guards | A run with a held task, a deferred task, an open hold, a reservation or a pin is never removed, and `flow retention explain` names the reason |
 | PC05-3 linked parent | A parent run bound by a retained linked rerun is kept |

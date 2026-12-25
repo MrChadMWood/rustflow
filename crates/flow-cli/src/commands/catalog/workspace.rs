@@ -1926,21 +1926,33 @@ pub(super) fn export(
     publish(destination, read_sources(dbs, installed)?, options)
 }
 
-/// Seal already-read sources (SQLite or PostgreSQL) as one generation,
-/// streaming every file into the staged generation; the head switches only
-/// after every file is verified and synced, and older generations are
-/// pruned only after that.
-///
-/// The generation is named by its content ([`Selection::generation`]): when
-/// the head already serves it, nothing is staged and the reply says
-/// `unchanged`.
+/// Whether [`publish`] of these sources and options would change
+/// `destination`: a missing destination, a head that does not serve the
+/// generation the sources name, or a generation pruning would remove.
+/// Writes nothing and creates no lock (it waits for a publication in
+/// progress). The `catalog.export` maintenance job probes with it before it
+/// claims.
 #[cfg(target_os = "linux")]
-pub(super) fn publish(
+pub(super) fn pending(
     destination: &Path,
     sources: Vec<CatalogWorkspaceSource>,
     options: &ExportOptions,
-) -> Result<Value, Error> {
-    // Refuse inconsistent selections before touching the destination.
+) -> Result<bool, Error> {
+    let selection = checked_selection(sources, options)?;
+    let generation = selection.generation(options)?;
+    let Some(head) = ReadHead::inspect(destination)? else {
+        return Ok(true);
+    };
+    Ok(head.current().as_deref() != Some(generation.as_str())
+        || !head.removable(options.keep_generations)?.is_empty())
+}
+
+/// The selection of `sources`, once they and `options` are consistent.
+#[cfg(target_os = "linux")]
+fn checked_selection(
+    sources: Vec<CatalogWorkspaceSource>,
+    options: &ExportOptions,
+) -> Result<Selection, Error> {
     {
         let mut sorted: Vec<&CatalogWorkspaceSource> = sources.iter().collect();
         sorted.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
@@ -1956,7 +1968,25 @@ pub(super) fn publish(
     if !options.window.valid() || options.keep_generations == Some(0) {
         return Err(Error("INVALID_ARGUMENTS"));
     }
-    let selection = select(sources)?;
+    select(sources)
+}
+
+/// Seal already-read sources (SQLite or PostgreSQL) as one generation,
+/// streaming every file into the staged generation; the head switches only
+/// after every file is verified and synced, and older generations are
+/// pruned only after that.
+///
+/// The generation is named by its content ([`Selection::generation`]): when
+/// the head already serves it, nothing is staged and the reply says
+/// `unchanged`.
+#[cfg(target_os = "linux")]
+pub(super) fn publish(
+    destination: &Path,
+    sources: Vec<CatalogWorkspaceSource>,
+    options: &ExportOptions,
+) -> Result<Value, Error> {
+    // Refuse inconsistent selections before touching the destination.
+    let selection = checked_selection(sources, options)?;
     let generation = selection.generation(options)?;
     let head = ReadHead::open(destination)?;
     let previous = head.current();

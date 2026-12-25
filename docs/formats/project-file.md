@@ -188,11 +188,21 @@ are written.
 | `location` | text | `null` | where it is written; required |
 | `credentials` | secret reference | `null` | `{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}` |
 
+A `catalog` destination is a local directory: a relative `location` is
+resolved against the project root, and a URL is refused. `flow project
+apply` stores each destination's `kind` and `location`, and a catalog
+destination's absolute `directory`, which the `catalog.export` maintenance
+job publishes to (see
+[project configuration](../architecture/project-configuration.md#pc-08-catalog-generations)).
+
 ### Worker profiles
 
 `workers.profiles.NAME`. Roles are `tasks`, `automation`, `retention`,
-`history`, `lineage`, `catalog`, `maintenance` (the last four together) and
-`all`. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
+`history`, `lineage`, `catalog`, `maintenance` (the last four together),
+`all`, and `maintenance:KIND` for one job (`catalog.export`,
+`retention.runs` or `workers.reap`). A profile that lists `destinations`
+lets its workers write only those; without the field they may write every
+destination. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
 `workers.routes.groups.NAME` gives a group's `pools` and `queues`. Every task,
 group and destination these name must exist.
 

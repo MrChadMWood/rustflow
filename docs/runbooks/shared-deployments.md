@@ -179,8 +179,9 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | --- | --- |
 | `tasks` | claim and run workflow tasks |
 | `automation` | evaluate due schedules and sensors (recorded; no automation runs on workers yet) |
-| `retention` | the `workers.reap` maintenance job |
-| `history`, `lineage`, `catalog` | maintenance families with no job yet |
+| `retention` | the `retention.runs` and `workers.reap` maintenance jobs |
+| `catalog` | the `catalog.export` maintenance job |
+| `history`, `lineage` | maintenance families with no job yet |
 | `maintenance` | every maintenance family |
 | `maintenance:KIND` | exactly one maintenance job, such as `maintenance:workers.reap` |
 | `all` | every role; the default |
@@ -241,9 +242,10 @@ A maintenance-only job on a separate schedule:
 ## Maintenance
 
 A deployment keeps its own records tidy through **maintenance jobs**. They
-need no extra process and no scheduler: any `flow worker` that is idle, or
-about to exit with `--idle-exit`, claims at most one due job, performs one
-bounded step and completes it. With no worker running, nothing is done and
+need no extra process and no scheduler: any `flow worker` that is idle claims
+at most one due job at a time, performs one bounded step and completes it. A
+worker about to exit with `--idle-exit` first takes each due job it may claim,
+one step at a time, until each has no work left. With no worker running, nothing is done and
 nothing is lost; the job is simply overdue.
 
 A job is claimed under a lease on the database clock and an epoch fence, like
@@ -254,7 +256,7 @@ from the earlier worker is refused and changes nothing. Each step removes at
 most a bounded batch of items and only rolls forward; a step that leaves work
 keeps the job due.
 
-Two jobs have a step so far. **`retention.runs`** removes finished runs that
+Three jobs have a step so far. **`retention.runs`** removes finished runs that
 the project's `retention.runs` policy no longer keeps; see
 [Keep and remove old runs](retention.md). **`workers.reap`** deletes worker registrations that
 are drained, or that no claim or renewal has seen for the idle age (one day),
@@ -264,6 +266,22 @@ least every few hours of database time. The deployment's schema refuses the
 delete of a referenced registration itself. `maintenance status` also lists
 the jobs later releases will run (`implemented: false`); they are never
 claimed.
+
+**`catalog.export`** publishes the deployment's catalog to the project's
+catalog destinations (`destinations.NAME.kind: catalog`, a local directory)
+with the applied `generate.catalog.window` and
+`retention.catalog.keep-generations`, as `flow catalog export-engine` would;
+see [Browse catalogs](local-catalogs.md#publish-from-the-deployments-workers).
+Without a catalog destination it is never due. A worker probes read-only
+before it claims, so an unchanged store is no work and writes nothing; an
+idle resident worker probes at most once a minute, and a worker about to exit
+after running tasks publishes them first. Only a worker holding the `catalog`
+role claims it, and a worker profile that declares `destinations` must list
+every catalog destination. Its `items` are the generations published, its
+`cursor` the last one. The step runs outside the database while the worker
+renews its lease; a worker stopped inside it leaves every previous catalog
+valid, and the next worker restages the stopped generation under the same
+name once the lease ends.
 
 ```console
 $ flow maintenance status --backend team --json
@@ -278,7 +296,8 @@ current `lease` (`owner` incarnation, `until_ms`, whether it has `expired`),
 items removed by the last step and in total, and the last error. `workers
 inspect` lists the jobs a worker currently holds. A worker's `exited` event
 reports `maintenance_checks` and each step it took (`kind`, `epoch`, `items`,
-and `refused` for a late completion).
+and `refused` for a late completion). For `catalog.export`, the
+"items removed" fields count generations published.
 
 Start a worker with `--no-maintenance` (or `--role tasks`) to keep it from
 claiming any job, for example on a node that must only run tasks. At least one

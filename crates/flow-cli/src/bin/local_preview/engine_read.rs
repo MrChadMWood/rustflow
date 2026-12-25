@@ -41,11 +41,31 @@ pub(crate) struct Exporters {
     /// `--runs-per-flow N`, `--days N`, `--keep-generations N`), which the
     /// publisher parses.
     pub publish: fn(&Path, &Sources, &[OsString]) -> Result<Value, Error>,
+    /// Whether `publish` with these arguments would change the
+    /// destination. Reads only.
+    pub pending: fn(&Path, &Sources, &[OsString]) -> Result<bool, Error>,
     /// OpenLineage run events of one run, or of every run, with or without
     /// redacted failure messages: `(events, skipped)`.
     pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
+}
+
+/// The exporters of the installed binary, set once at its start. A build
+/// without them (tests) leaves it empty, and its workers never claim
+/// `catalog.export`.
+pub(crate) static INSTALLED: std::sync::OnceLock<Exporters> = std::sync::OnceLock::new();
+
+/// One whole-deployment snapshot of an open store, in one read session.
+pub(crate) fn deployment_snapshot(
+    store: &mut dyn Sessions,
+    max_rows: usize,
+) -> Result<Snapshot, Error> {
+    read::session(store, Intent::Read, |session| {
+        read::snapshot(session, Scope::Deployment, max_rows)
+    })
+    .map_err(store_error)?
+    .ok_or(TOO_LARGE)
 }
 
 const USAGE: Error = Error("INVALID_ARGUMENTS");

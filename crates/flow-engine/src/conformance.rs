@@ -12,6 +12,7 @@
 //! races between connections are backend-specific and live with each backend.
 
 mod artifacts;
+mod catalog;
 mod checkpoints;
 mod eligibility;
 pub mod faults;
@@ -122,6 +123,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(maintenance::cases::<B>());
     cases.extend(project::cases::<B>());
     cases.extend(retention::cases::<B>());
+    cases.extend(catalog::cases::<B>());
     cases
 }
 

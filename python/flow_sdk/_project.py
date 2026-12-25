@@ -45,7 +45,7 @@ _YAML_LIMIT = 256 * 1024
 _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
 # Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
-_MAINTENANCE_KINDS = ("workers.reap",)
+_MAINTENANCE_KINDS = ("catalog.export", "retention.runs", "workers.reap")
 _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
 _LINEAGE_EVENTS = ("run", "job", "dataset")
 _DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
@@ -1238,6 +1238,25 @@ def _target(document, target):
     return name, targets[name]
 
 
+def _destination_values(destinations, root):
+    """The applied destinations, as values of the ``generation`` resource
+    (what generation writes where). A catalog destination is a local
+    directory: its location, relative to the project root, resolves to the
+    absolute ``directory`` the ``catalog.export`` maintenance job publishes to."""
+    values = []
+    for name, fields in sorted(destinations.items()):
+        path = f"destinations.{name}"
+        values += [_entry(f"{path}.{field}", fields[field]) for field in ("kind", "location")]
+        if fields["kind"]["value"] == "catalog":
+            location = fields["location"]
+            if "://" in location["value"]:
+                raise ProjectError(f"{location['source']}: {path}.location must be a local "
+                                   "directory for a catalog destination")
+            directory = os.path.normpath(os.path.join(os.path.abspath(root), location["value"]))
+            values.append(_entry(f"{path}.directory", _leaf(directory, "derived", location["source"])))
+    return values
+
+
 def _desired(document, root, target):
     """The desired-state frame of ``flow-local project plan``."""
     settings = document["settings"]
@@ -1265,7 +1284,8 @@ def _desired(document, root, target):
         for data_class, subtree in sorted(settings["retention"].items())
     ]
     resources.append({"kind": "generation", "name": "default",
-                      "values": [_entry(path, leaf) for path, leaf in _flatten(settings["generate"])]})
+                      "values": [_entry(path, leaf) for path, leaf in _flatten(settings["generate"])]
+                      + _destination_values(settings["destinations"], root)})
     resources.append({"kind": "maintenance", "name": "default",
                       "values": [_entry(path, leaf) for path, leaf in _flatten(settings["maintenance"])]})
     for profile, subtree in sorted(settings["workers"]["profiles"].items()):

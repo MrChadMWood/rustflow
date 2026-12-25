@@ -108,6 +108,8 @@ mod test_executable;
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     use std::io::Write;
+    #[cfg(not(test))]
+    let _ = runner::engine_read::INSTALLED.set(installed_exporters());
     let mut args = std::env::args_os().skip(1);
     let kind = args.next();
     if kind
@@ -215,18 +217,24 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// The installed catalog presentation of the shared v2 reader, which the
+/// `catalog.export` maintenance step of `flow worker` also publishes with.
+#[cfg(all(target_os = "linux", not(test)))]
+fn installed_exporters() -> runner::engine_read::Exporters {
+    use catalog_publication::catalog;
+    runner::engine_read::Exporters {
+        publish: catalog::publish_engine_workspace,
+        pending: catalog::pending_engine_workspace,
+        lineage: catalog::engine_lineage::export,
+        max_rows: catalog::engine_source::MAX_ROWS,
+    }
+}
+
 /// The shared v2 reader with the installed catalog presentation.
 #[cfg(all(target_os = "linux", not(test)))]
 fn engine_read(args: &[std::ffi::OsString]) -> Result<serde_json::Value, flow_model::Error> {
-    use catalog_publication::catalog;
-    runner::engine_read::execute(
-        args,
-        &runner::engine_read::Exporters {
-            publish: catalog::publish_engine_workspace,
-            lineage: catalog::engine_lineage::export,
-            max_rows: catalog::engine_source::MAX_ROWS,
-        },
-    )
+    let exporters = runner::engine_read::INSTALLED.get_or_init(installed_exporters);
+    runner::engine_read::execute(args, exporters)
 }
 
 #[cfg(not(target_os = "linux"))]

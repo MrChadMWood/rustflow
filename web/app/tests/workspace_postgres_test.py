@@ -111,9 +111,13 @@ def produce(pg):
     return cwd, deployments, runs
 
 
-def export(pg, destination, profiles, error=None):
-    out = pg.command("workspace export", [pg.flow, "catalog", "export-workspace-postgres", destination,
-                                          *profiles], code=0 if error is None else 2, error=error)
+def export(pg, destination, profiles, *options, error=None, crash=None):
+    args = [pg.flow, "catalog", "export-workspace-postgres", destination, *profiles, *options]
+    if crash:
+        # The ordering hook stops the exporter at a named point (status 86).
+        pg.command("workspace export", args, code=86, env=pg.env | {"RUSTFLOW_CATALOG_CRASH": crash})
+        return None
+    out = pg.command("workspace export", args, code=0 if error is None else 2, error=error)
     return None if error is not None else json.loads(out)
 
 
@@ -228,11 +232,24 @@ def journey(pg, work):
     export(pg, catalog, [role, *paths[1:]], error="CATALOG_SOURCE_FAILED")
     export(pg, catalog, [*paths, paths[0]], error=UNAVAILABLE)
     assert (catalog / HEAD).read_bytes() == raw and set((catalog / "generations").iterdir()) == generations
-    # Republication reads fresh snapshots and seals the same selected cut.
+    # Republishing unchanged evidence, in any profile order, names the
+    # served generation and writes nothing.
     again = export(pg, catalog, list(reversed(paths)))
-    assert again["generation"] != first["generation"]
+    assert again["unchanged"] is True and again["generation"] == first["generation"], again
+    assert again["cut"] == first["cut"] and "files" not in again, again
+    assert (catalog / HEAD).read_bytes() == raw and set((catalog / "generations").iterdir()) == generations
+    # A same-cut successor (other options) interrupted before the head
+    # moves keeps the served head; the next export reads fresh snapshots,
+    # restages the leftover under its name and seals the same selected cut.
+    export(pg, catalog, list(reversed(paths)), "--failure-messages", crash="before-root-move")
+    assert (catalog / HEAD).read_bytes() == raw
+    [leftover] = set((catalog / "generations").iterdir()) - generations
+    again = export(pg, catalog, list(reversed(paths)), "--failure-messages")
+    assert again["unchanged"] is False and again["generation"] == leftover.name, again
+    assert again["generation"] != first["generation"] and again["cut"] == first["cut"]
     replay, *_ = check_export(catalog, deployments, engine_runs)
     assert replay["data"]["cut"]["digest"] == root["data"]["cut"]["digest"]
+    assert replay["data"]["previous_generation"] == first["generation"]
     for db in DATABASES:
         assert pg.snapshot(db) == before[db], f"export modified {db}"
     old = deployments["ws_approved"]["incarnation"]

@@ -111,6 +111,41 @@ being served; the next export restages its partial generation and removes
 generation directories that no head can serve. Without
 `--keep-generations` no complete generation is removed.
 
+### Publish from the deployment's workers
+
+Declare a catalog destination in the project and apply it; the deployment's
+workers then keep it current as the maintenance job `catalog.export`, with no
+scheduled export of your own:
+
+```yaml
+destinations:
+  site:
+    kind: catalog
+    location: ../site          # a local directory, relative to the project
+generate:
+  catalog:
+    window: {runs-per-flow: 20, days: 7}
+retention:
+  catalog:
+    keep-generations: 2
+```
+
+`flow project apply` stores the destination with its absolute directory. Any
+idle `flow worker` holding the `catalog` role (the default roles hold it)
+publishes the same generation `flow catalog export-engine "$SITE" --db ...
+--runs-per-flow 20 --days 7 --keep-generations 2` would, creating the
+directory owner-private if it is missing (its parent must exist);
+`generate.failure-text.export: message` adds the redacted failure messages.
+It publishes only when that would change the destination: an unchanged
+store gives no claim, no write and no new generation. A resident worker
+looks at most once a minute; a worker that exits after its tasks (`flow run`,
+`--idle-exit`) publishes them before it exits. `flow maintenance status`
+shows the job, its last success and the last generation published
+(`cursor`). A worker started with `--role tasks` or `--no-maintenance` never
+publishes, and a project worker profile that lists `destinations` must name
+every catalog destination for its workers to publish. Without a catalog
+destination the job is never due.
+
 ### Follow a run's receipt lineage and impact
 
 Open a run in the web app and select a task's accepted attempt in the

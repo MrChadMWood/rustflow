@@ -16,6 +16,7 @@ pub use program::{
     StopReason, class, worker_note,
 };
 
+use flow_engine::catalog::CatalogExport;
 use flow_engine::{Engine, MaintenanceSettings};
 use flow_store_api::{InvocationState, MaintenanceKind, RunSummary, Store};
 use std::fmt;
@@ -95,7 +96,41 @@ pub struct Maintenance {
     /// With `hold`: the first claim of this worker that the hook stops; the
     /// claims before it complete at once. `1` (and `0`) stop every claim.
     pub hold_from: u32,
+    /// The `catalog.export` step, done outside the store. Without one this
+    /// worker never claims `catalog.export`.
+    pub catalog: Option<CatalogHook>,
 }
+
+/// The external step of `catalog.export` ([`flow_engine::catalog`]): the
+/// worker probes it before it claims, so an unchanged store gives no claim
+/// and no write, and publishes under the claim's fence.
+pub trait CatalogPublisher: Send + Sync {
+    /// Whether publishing `export` now would change any destination. Reads
+    /// only; an error is reported as `true`, so the step records it.
+    fn pending(&self, export: &CatalogExport) -> bool;
+    /// Publish `export` to every destination: the generations published
+    /// (none when every destination already serves the store's content),
+    /// or a stable error code.
+    fn publish(&self, export: &CatalogExport) -> Result<Vec<String>, String>;
+}
+
+/// See [`Maintenance::catalog`].
+#[derive(Clone)]
+pub struct CatalogHook(pub Arc<dyn CatalogPublisher>);
+
+impl fmt::Debug for CatalogHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CatalogHook")
+    }
+}
+
+impl PartialEq for CatalogHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CatalogHook {}
 
 impl Default for Maintenance {
     fn default() -> Self {
@@ -104,6 +139,7 @@ impl Default for Maintenance {
             settings: MaintenanceSettings::default(),
             hold: None,
             hold_from: 1,
+            catalog: None,
         }
     }
 }

@@ -79,8 +79,9 @@ def build_sources(flow, work):
     env = {"PATH": os.pathsep.join((str(flow.parent), os.defpath)), "HOME": str(work),
            "TMPDIR": str(work), "LANG": "C.UTF-8"}
 
-    def call(*args, code=0, cwd=work):
-        result = subprocess.run([flow, *map(str, args)], cwd=cwd, env=env, capture_output=True, timeout=60)
+    def call(*args, code=0, cwd=work, extra=None):
+        result = subprocess.run([flow, *map(str, args)], cwd=cwd, env=env | (extra or {}),
+                                capture_output=True, timeout=60)
         assert result.returncode == code if code is not None else result.returncode != 0, result
         return result
 
@@ -110,8 +111,13 @@ def build_sources(flow, work):
     return call, sources, runs
 
 
-def export(call, catalog, dbs, *, error=None):
-    result = call("catalog", "export-workspace", catalog, *dbs, code=None if error else 0)
+def export(call, catalog, dbs, *options, error=None, crash=None):
+    if crash:
+        # The ordering hook stops the exporter at a named point (status 86).
+        call("catalog", "export-workspace", catalog, *dbs, *options, code=86,
+             extra={"RUSTFLOW_CATALOG_CRASH": crash})
+        return None
+    result = call("catalog", "export-workspace", catalog, *dbs, *options, code=None if error else 0)
     if error:
         assert not result.stdout and error.encode() in result.stderr, result
         return None
@@ -237,11 +243,25 @@ def publish(flow, work, catalog):
     sources["dag"].chmod(0o644)
     export(call, catalog, dbs, error="CATALOG_SOURCE_FAILED")
     sources["dag"].chmod(0o600)
-    # Re-export of unchanged evidence (as after an interrupted publication)
-    # reads fresh snapshots and seals the same selected cut, no new rows.
+    # Re-export of unchanged evidence, in any source order, names the served
+    # generation and writes nothing.
     again = export(call, catalog, list(reversed(dbs)))
+    assert again["unchanged"] is True and again["generation"] == first["generation"], again
+    assert again["cut"] == first["cut"] and "files" not in again, again
+    assert (catalog / HEAD).read_bytes() == view[0]
+    assert set((catalog / "generations").iterdir()) == generations
+    # A successor of the same cut (other options) interrupted before the
+    # head moves keeps the served head; the next export reads fresh
+    # snapshots, restages the leftover under its name and seals the same
+    # selected cut, no new rows.
+    export(call, catalog, list(reversed(dbs)), "--failure-messages", crash="before-root-move")
+    assert (catalog / HEAD).read_bytes() == view[0]
+    [leftover] = set((catalog / "generations").iterdir()) - generations
+    again = export(call, catalog, list(reversed(dbs)), "--failure-messages")
+    assert again["unchanged"] is False and again["generation"] == leftover.name, again
     replay = check_export(catalog, sources, runs, again)
-    assert again["generation"] != first["generation"]
+    assert again["generation"] != first["generation"] and again["cut"] == first["cut"]
+    assert replay[1]["data"]["previous_generation"] == first["generation"]
     assert replay[1]["data"]["cut"] == view[1]["data"]["cut"] | {"sources": [
         s | {"captured_at": r["captured_at"]} for s, r in zip(view[1]["data"]["cut"]["sources"], replay[1]["data"]["cut"]["sources"])]}
     # Stop RustFlow's evidence: every database, source and artifact store offline.
