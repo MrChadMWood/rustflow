@@ -9,6 +9,7 @@ use flow_store::native_task::{
     CatalogWorkspaceTrigger, CatalogWorkspaceWorker,
 };
 
+mod declared;
 mod engine;
 
 struct Scratch(PathBuf);

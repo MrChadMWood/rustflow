@@ -64,6 +64,17 @@ def enrich(rows):
 def report(rows, base):
     return rows + base
 """
+# R32-G07: on SQLite the engine DAG's first task binds an asset declared
+# with a description, owners and tags (the PostgreSQL journey runs DAG as
+# approved old-route runs, which take no asset bindings).
+ENGINE_DAG = DAG.replace("from flow_sdk.local import task\n", """\
+from flow_sdk.local import AssetView, asset, task
+
+orders = asset("dw:orders", description="One row per order.",
+               owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
+               tags=["pii", {"tier": "gold"}])
+""").replace("@task\ndef extract():", '@task(bind={"orders": "dw:orders"})\ndef extract(orders: AssetView):')
+assert ENGINE_DAG.count("dw:orders") == 2
 # The plain DAG runs on the execution engine; `export-workspace` reads its
 # store beside the old-route stores of the other sources.
 DAG_TASKS = ("clean", "enrich", "extract", "report")
@@ -95,7 +106,7 @@ def build_sources(flow, work):
     ordinary_weekly_window.exercise(week, flow, env, publication="candidate")
     sources = {"week": week / "original.sqlite", "held": week / "partial.sqlite"}
     runs = {}
-    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", DAG, "run")):
+    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", ENGINE_DAG, "run")):
         state = work / name
         state.mkdir(mode=0o700)
         source = state / "tasks.py"
@@ -173,7 +184,14 @@ def check_export(catalog, sources, runs, reply):
     accepted = [a for a in attempts if a["accepted"]]
     assert accepted and all(a["worker"]["type"] == "worker" for a in accepted)
     assets = {a["id"]: a for a in ex.collection("assets")}
-    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total"])
+    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total", "dw:orders"])
+    # R32-G07: the declared description, owners and tags, marked declared;
+    # an asset that declares none has none.
+    orders = ex.get("assets", {"type": "asset", "id": "dw:orders"})
+    assert orders["owners"] == ["team:sales", "user:jdoe"] and orders["tags"] == ["pii", "tier:gold"], orders
+    assert orders["declared"]["origin"] == "declared" and orders["declared"]["owners"][1] == {
+        "name": "user:jdoe", "type": "MAINTAINER"}, orders["declared"]
+    assert all("declared" not in a and a["owners"] is None for k, a in assets.items() if k != "dw:orders")
     daily = ex.get("assets", {"type": "asset", "id": "daily:total"})
     [dimension] = daily["partitioning"]["dimensions"]
     assert dimension["kind"] == "civil_day" and dimension["calendar_contract"].startswith("contract:sha256:")
@@ -227,7 +245,7 @@ def check_export(catalog, sources, runs, reply):
     # R32-G01: each engine task's code location, docstring, retry policy and
     # declared slots, and each accepted value's size and digest, never its
     # bytes; the old-route sources do not record them.
-    lines = DAG.splitlines()
+    lines = ENGINE_DAG.splitlines()
     tasks = {(t["deployment"]["id"], t["id"]): t for t in ex.collection("tasks")}
     for name in DAG_TASKS:
         task = tasks[(inc["dag"], name)]
@@ -398,10 +416,21 @@ def journey(catalog, root, inc, hops, runs, evidence):
             for key in DAYS:
                 expect(page.locator(f".pgrid button[aria-label^='{day_label(key)}']")).to_have_count(1)
 
+            # R32-G07: the declared description, owners and tags.
+            visit(s, "#/assets/dw%3Aorders")
+            browser_test.wait_ready(page)
+            owners = page.get_by_test_id("asset-owners")
+            for text in ("team:sales", "user:jdoe", "MAINTAINER", "declared"):
+                expect(owners).to_contain_text(text)
+            expect(page.get_by_test_id("asset-tags")).to_contain_text("tier: gold")
+            expect(page.get_by_test_id("asset-description")).to_contain_text("One row per order.")
+            s.shot("asset-declared")
+
             # Three lineage hops from the materialized asset's producer task,
             # then back through the browser history.
             visit(s, "#/assets/" + ASSET.replace(":", "%3A"))
             browser_test.wait_ready(page)
+            expect(page.get_by_test_id("asset-owners")).to_have_count(0)
             about = page.locator("section.card", has=page.get_by_role("heading", name="About", exact=True))
             about.get_by_role("link", name=hops[0]["task"], exact=True).click()
             browser_test.wait_ready(page, hops[0]["task"])

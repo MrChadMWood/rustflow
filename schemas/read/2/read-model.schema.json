@@ -377,9 +377,22 @@
         "key": {"type": ["string", "null"], "description": "Namespaced human key; null for binding-only outputs."},
         "kind": {"type": ["string", "null"], "enum": ["asset", "observed_dataset", null]},
         "group": {"type": ["string", "null"]},
-        "owners": {"type": ["array", "null"], "items": {"type": "string"}},
-        "tags": {"type": ["array", "null"], "items": {"type": "string"}},
-        "description": {"type": ["string", "null"], "maxLength": 4096},
+        "owners": {"description": "since 2.3: the owner names the newest declaring plan revision lists, in declared order; null when none are declared. declared.owners has their ownership types.", "type": ["array", "null"], "items": {"type": "string"}},
+        "tags": {"description": "since 2.3: the declared tags, in declared order, each its key or key:value; null when none are declared. declared.tags has keys and values apart.", "type": ["array", "null"], "items": {"type": "string"}},
+        "description": {"description": "since 2.3: the declared description; null when none is declared.", "type": ["string", "null"], "maxLength": 4096},
+        "declared": {
+          "description": "since 2.3: what the newest plan revision that declares this asset says it is and who owns it, as its author declared it (origin declared, never inferred). Absent when that revision declares no description, owners or tags; each member is absent when not declared.",
+          "type": "object",
+          "required": ["origin", "deployment", "revision"],
+          "properties": {
+            "origin": {"enum": ["declared"]},
+            "deployment": {"$ref": "#/$defs/ref"},
+            "revision": {"type": "string"},
+            "description": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "owners": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}, "type": {"type": "string", "minLength": 1}}}},
+            "tags": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "object", "required": ["key"], "properties": {"key": {"type": "string", "minLength": 1}, "value": {"type": "string", "minLength": 1}}}}
+          }
+        },
         "partitioning": {"$ref": "#/$defs/partitioning"},
         "producer": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
         "consumers": {"type": ["array", "null"], "items": {"$ref": "#/$defs/ref"}},

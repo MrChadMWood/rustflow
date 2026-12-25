@@ -90,6 +90,27 @@ exported. A run outside the export window keeps its status and counts but
 not its attempts; re-export with a wider `--days` or `--runs-per-flow` to
 see them.
 
+### See what an asset declares about itself
+
+An asset declared with a `description`, `owners` or `tags`
+([Describe an asset](asset-roles.md#describe-an-asset)) shows them on its page:
+the description under the title and in the **About** card, and the owners
+(with their type) and tags in the **About** card, each marked **declared**
+because they come from the plan as its author wrote them, not from anything
+RustFlow observed. When several plan revisions declare the asset, the newest
+revision that ran is shown. An asset declared without them shows them as not
+recorded; nothing is inferred.
+
+In the export they are the asset's `description`, `owners` and `tags`, and
+its `declared` object, which names the deployment and plan revision and
+keeps each owner's type and each tag's value. `flow catalog
+openlineage-engine` sends the same fields as one OpenLineage `DatasetEvent`
+per described asset and plan revision, with the standard `documentation`,
+`ownership` and `tags` dataset facets and an `rflow_asset` facet whose
+`level` is `declared`; the dataset is named by the asset key in the same
+`rflow://ID` namespace as the deployment's jobs. A key-only tag is sent with
+the value `true`.
+
 ### Choose whether failure messages leave the deployment
 
 A failure message can quote the data that failed, such as

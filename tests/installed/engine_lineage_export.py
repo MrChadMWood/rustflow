@@ -1,10 +1,12 @@
 """Export ordinary execution-engine runs as lineage and as a catalog, from an exact installed wheel.
 
 A fresh venv installs only the wheel. One SQLite deployment holds two runs
-of a three-input fan-in workflow and a run with descriptive task names whose
+of a three-input fan-in workflow, a run with descriptive task names whose
 failing task raises a 2,000-character `ValueError` quoting row data
-(`{'ssn': '123-45-6789'}`); a second scratch deployment in another
-directory runs the fan-in workflow once. The journey checks that:
+(`{'ssn': '123-45-6789'}`), and a run binding an asset declared with a
+description, owners and tags beside one declared without them; a second
+scratch deployment in another directory runs the fan-in workflow once. The
+journey checks that:
 
 - `flow catalog openlineage-engine` exports each run and the whole
   deployment, skips nothing, and every event, and every run, job and
@@ -25,7 +27,14 @@ directory runs the fan-in workflow once. The journey checks that:
 - by default the `FAIL` event's `errorMessage` and the static catalog's
   attempt `error` carry only the failure class; with `--failure-messages` they
   carry the redacted message, cut to 1,024 bytes with ` [truncated]`;
-- `flow inspect` still shows the message.
+- `flow inspect` still shows the message;
+- the described asset is one `DatasetEvent`, named by its key in the
+  job namespace, whose `documentation`, `ownership` and `tags` facets
+  validate against the pinned `DocumentationDatasetFacet` 1-1-0,
+  `OwnershipDatasetFacet` 1-0-1 and `TagsDatasetFacet` 1-0-0 schemas and
+  whose `rflow_asset` facet (`schemas/openlineage/`) has level `declared`;
+  the catalog shows the same owners as declared; the undescribed asset has
+  neither (R32-G07-2).
 
 The schema check is a small draft 2020-12 evaluator for the keywords those
 schemas use, so no validator package is installed.
@@ -56,10 +65,14 @@ PINNED = {
     "ErrorMessageRunFacet-1-0-1.json": "b11b4ee8b0f99f6846264f87cad48390255c7ef142ce623216660c7097be0ea6",
     "JobTypeJobFacet-2-0-3.json": "2083652917d6fd40bcd04ff5af4fdb4923d09fd8887c66dcadd4ab7019e13f3e",
     "DatasetVersionDatasetFacet-1-0-1.json": "91f57b67bc6d639bb6d600e26b827dac551e3520a233d1785d65870da263dc34",
+    "DocumentationDatasetFacet-1-1-0.json": "bad5c041d679e73b2faea43506860428f48d80710ad1354a2d2393475143285f",
+    "OwnershipDatasetFacet-1-0-1.json": "9a18a508746627eff18fa84ca1694e1a9f2d556ac0052dbdb6970d8a35f75231",
+    "TagsDatasetFacet-1-0-0.json": "840617fcc8f08bae8a633450dfe36d8518aa5a8fac4749b673c4bd5c2141fb33",
 }
 # The RustFlow facet schemas the export names in `_schemaURL`.
 RFLOW_SCHEMAS = ROOT / "schemas" / "openlineage"
-RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json")
+RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json",
+         "RflowAssetDatasetFacet-1-0-0.json")
 PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
@@ -100,6 +113,21 @@ def extract_customer_orders_from_operational_db():
 def {LONG}(rows):
     raise ValueError("bad row " + {SSN!r} + " " + "rows " * 400)
 """
+
+DESCRIBED = """\
+from flow_sdk.local import AssetView, asset, task
+
+orders = asset("dw:orders", roles={"key": "order_id"}, description="One row per order.",
+               owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
+               tags=["pii", {"tier": "gold"}])
+plain = asset("dw:plain", roles={"key": "id"})
+
+
+@task(bind={"orders": "dw:orders", "plain": "dw:plain"})
+def load(orders: AssetView, plain: AssetView):
+    return len(orders.roles) + len(plain.roles)
+"""
+OWNERS = [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}]
 
 
 def require(condition, message):
@@ -236,6 +264,9 @@ def lineage(env, work, *args, db="runs.sqlite"):
 
 def facets(event):
     """Every facet of an event, by where it is."""
+    if "dataset" in event:
+        yield from (("dataset", n, f) for n, f in event["dataset"].get("facets", {}).items())
+        return
     yield from (("run", n, f) for n, f in event["run"].get("facets", {}).items())
     yield from (("job", n, f) for n, f in event["job"].get("facets", {}).items())
     for side in ("inputs", "outputs"):
@@ -250,7 +281,9 @@ def validate(schemas, events):
         for where, name, facet in facets(event):
             errors += [f"{where} facet {name}: {e}" for e in schemas.errors(facet, facet["_schemaURL"])]
             require(facet["_producer"] == event["producer"], f"{name} producer")
-        require(not errors, f"{event['eventType']} {event['job']['name']}: {errors}")
+        subject = (f"dataset {event['dataset']['name']}" if "dataset" in event
+                   else f"{event['eventType']} {event['job']['name']}")
+        require(not errors, f"{subject}: {errors}")
 
 
 def identities(events, dag, tasks):
@@ -292,7 +325,7 @@ def identities(events, dag, tasks):
 
 
 def failed(events):
-    [event] = [e for e in events if e["eventType"] == "FAIL" and e["job"]["name"].endswith(LONG)]
+    [event] = [e for e in events if e.get("eventType") == "FAIL" and e["job"]["name"].endswith(LONG)]
     return event["run"]["facets"]["errorMessage"]
 
 
@@ -308,9 +341,11 @@ def journey(work, env):
     schemas = Schemas()
     (work / "fan_in.py").write_text(FAN_IN, encoding="utf-8")
     (work / "descriptive.py").write_text(DESCRIPTIVE, encoding="utf-8")
+    (work / "described.py").write_text(DESCRIBED, encoding="utf-8")
     flow(env, work, "run", "fan_in.py", "--db", "runs.sqlite", "--run-id", "fan-in")
     flow(env, work, "run", "fan_in.py", "--db", "runs.sqlite", "--run-id", "fan-in-again")
     flow(env, work, "run", "descriptive.py", "--db", "runs.sqlite", "--run-id", "descriptive", code=1)
+    flow(env, work, "run", "described.py", "--db", "runs.sqlite", "--run-id", "described")
 
     # Each run and the whole deployment export; every event is standard.
     fan_in = lineage(env, work, "--run-id", "fan-in")
@@ -319,10 +354,11 @@ def journey(work, env):
     require(len(summary["inputs"]) == 3, f"fan-in inputs: {summary['inputs']}")
     again = lineage(env, work, "--run-id", "fan-in-again")
     descriptive = lineage(env, work, "--run-id", "descriptive")
+    described = lineage(env, work, "--run-id", "described")
     deployment = lineage(env, work)
-    require(len(deployment) == len(fan_in) + len(again) + len(descriptive),
+    require(len(deployment) == len(fan_in) + len(again) + len(descriptive) + len(described),
             "whole deployment holds every run")
-    for events in (fan_in, again, descriptive, deployment):
+    for events in (fan_in, again, descriptive, described, deployment):
         validate(schemas, events)
 
     # Two runs of one workflow: one job set, one dataset set, two run IDs each.
@@ -332,6 +368,24 @@ def journey(work, env):
     first = flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite")
     require(first == flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite"),
             "replay differs")
+
+    # Declared descriptive fields (R32-G07-2): one DatasetEvent, for the
+    # described asset, named by its key in the job namespace.
+    for events in (fan_in, again, descriptive):
+        require(not [e for e in events if "dataset" in e], "no dataset event for undescribed runs")
+    [namespace] = {e["job"]["namespace"] for e in deployment if "job" in e}
+    datasets = [e["dataset"] for e in deployment if "dataset" in e]
+    require([(d["namespace"], d["name"]) for d in datasets] == [(namespace, "dw:orders")],
+            f"dataset events: {datasets}")
+    facets_ = datasets[0]["facets"]
+    require(set(facets_) == {"documentation", "ownership", "tags", "rflow_asset"}, sorted(facets_))
+    require(facets_["ownership"]["owners"] == OWNERS, f"ownership: {facets_['ownership']}")
+    require(facets_["documentation"]["description"] == "One row per order.", "documentation")
+    require([(t["key"], t["value"], t["source"]) for t in facets_["tags"]["tags"]]
+            == [("pii", "true", "declared"), ("tier", "gold", "declared")], f"tags: {facets_['tags']}")
+    asset_facet = facets_["rflow_asset"]
+    require((asset_facet["level"], asset_facet["asset"]) == ("declared", "dw:orders"),
+            f"rflow_asset: {asset_facet}")
 
     # Another scratch deployment: same job names, another namespace.
     other = work / "other"
@@ -370,6 +424,13 @@ def journey(work, env):
     coverage, error = attempt_error(work / "catalog")
     require((coverage, error) == ("not_exported", {"class": "ValueError", "message": None}),
             f"default catalog error: {coverage} {error}")
+    catalog = Export(work / "catalog")
+    orders = catalog.get("assets", {"type": "asset", "id": "dw:orders"})
+    require(orders["owners"] == ["team:sales", "user:jdoe"] and orders["declared"]["origin"] == "declared"
+            and orders["declared"]["owners"] == OWNERS, f"catalog owners: {orders}")
+    plain = catalog.get("assets", {"type": "asset", "id": "dw:plain"})
+    require("declared" not in plain and plain["owners"] is None and plain["tags"] is None
+            and plain["description"] is None, f"undescribed asset: {plain}")
     (work / "redacted").mkdir(mode=0o700)
     flow(env, work, "catalog", "export-workspace", work / "redacted", "runs.sqlite", "--failure-messages")
     coverage, error = attempt_error(work / "redacted")
@@ -402,7 +463,7 @@ def main():
         print(f"engine lineage export failed: {exc}", file=sys.stderr)
         return 1
     print("engine lineage export passed: fan-in, descriptive names, 2,000-character failure, "
-          "class-only default and opted-in redacted message")
+          "class-only default, opted-in redacted message and declared asset facets")
     return 0
 
 

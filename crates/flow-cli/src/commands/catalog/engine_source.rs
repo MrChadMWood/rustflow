@@ -317,8 +317,9 @@ pub(crate) fn source(
     Ok(source)
 }
 
-/// Declared asset roles and bindings of every stored plan in the snapshot,
-/// sorted by (asset, revision). A plan without structure adds nothing.
+/// Declared asset roles, bindings, descriptions, owners and tags of every
+/// stored plan in the snapshot, sorted by (asset, revision). A plan without
+/// structure adds nothing.
 fn structures(snapshot: &Snapshot) -> Result<Vec<CatalogWorkspaceStructure>, flow_model::Error> {
     #[derive(serde::Deserialize)]
     struct Document {
@@ -347,6 +348,17 @@ fn structures(snapshot: &Snapshot) -> Result<Vec<CatalogWorkspaceStructure>, flo
                 revision: revision.clone(),
                 roles: declared.roles.clone(),
                 bound,
+                description: declared.description.clone(),
+                owners: declared
+                    .owners
+                    .iter()
+                    .map(|owner| (owner.name.clone(), owner.kind.clone()))
+                    .collect(),
+                tags: declared
+                    .tags
+                    .iter()
+                    .map(|tag| (tag.key.clone(), tag.value.clone()))
+                    .collect(),
             });
         }
     }

@@ -121,8 +121,8 @@ pub(super) fn asset_status(facts: &AssetFacts) -> Value {
     let warned = latest.values().filter(warned).count();
     let failed = latest.values().filter(|c| c["outcome"] == "failed").count() - warned;
     json!({"asset":asset_ref(data["id"].as_str().unwrap_or_default()),"health":health,
-        "reason":reason,"kind":data["kind"],"group":null,"owners":null,"tags":null,
-        "description":null,"partitioned":partitioned,"producer":data["producer"],
+        "reason":reason,"kind":data["kind"],"group":null,"owners":data["owners"],
+        "tags":data["tags"],"description":data["description"],"partitioned":partitioned,"producer":data["producer"],
         "latest_accepted_at":latest_accepted,"latest_partition_key":latest_key,
         "recent_partitions":facts.partitions.iter().take(30)
             .map(|p| json!({"key":p["key"],"state":p["state"]})).collect::<Vec<_>>(),

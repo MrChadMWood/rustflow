@@ -86,6 +86,15 @@ export interface Asset extends Resource {
   summary?: Cursor | null;
   /** Declared roles (structural columns) per deployment and plan revision. */
   structure?: AssetStructure[];
+  /** Since 2.3: the description, owners and tags the newest declaring plan revision states. */
+  declared?: AssetDeclared;
+}
+
+export interface AssetDeclared {
+  origin: "declared"; deployment: Ref; revision: string;
+  description?: string;
+  owners?: { name: string; type?: string }[];
+  tags?: { key: string; value?: string }[];
 }
 
 export interface AssetStructure {

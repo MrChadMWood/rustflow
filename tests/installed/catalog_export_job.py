@@ -54,6 +54,12 @@ checks that:
    its ``job``. Two exports of the store name one generation with the same
    packs, a re-export of the unchanged store is ``unchanged``, and no value,
    source text or local path appears in any exported body.
+10. (R32-G07) an asset declared with ``description=``, ``owners=`` and
+    ``tags=`` in Python, and the same asset in a YAML manifest, plan the same
+    assets; after ``flow run`` the catalog shows its owners, tags and
+    description as ``declared``, an asset declared without them has none of
+    them, and an owner of the wrong shape is refused by ``flow run`` before
+    any store exists, naming the asset and the key.
 
 PostgreSQL shares the publication path (only the source reader differs; its
 reader is exercised by ``backend_parity``), so this journey runs on SQLite;
@@ -139,6 +145,45 @@ def clean(rows):
 def report(rows):
     return len(rows) + len("never-exported-source-text")
 """
+# R32-G07: one described and one undescribed asset, in Python and in YAML.
+DESCRIBED = """\
+from flow_sdk.local import AssetView, asset, task
+
+orders = asset("dw:orders", roles={"key": "order_id"}, description="One row per order.",
+               owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
+               tags=["pii", {"tier": "gold"}])
+plain = asset("dw:plain", roles={"key": "id"})
+
+
+@task(bind={"orders": "dw:orders", "plain": "dw:plain"})
+def load(orders: AssetView, plain: AssetView):
+    return len(orders.roles) + len(plain.roles)
+"""
+DESCRIBED_TASKS = """\
+def load(orders, plain):
+    return len(orders.roles) + len(plain.roles)
+"""
+DESCRIBED_YAML = """\
+schema_version: 1
+dag_id: described
+assets:
+  "dw:orders":
+    roles: {key: order_id}
+    description: One row per order.
+    owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]
+    tags: [pii, {tier: gold}]
+  "dw:plain":
+    roles: {key: id}
+producers:
+  load:
+    callable: tasks.load
+    bind: {orders: "dw:orders", plain: "dw:plain"}
+"""
+DECLARED = {
+    "description": "One row per order.",
+    "owners": [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}],
+    "tags": [{"key": "pii"}, {"key": "tier", "value": "gold"}],
+}
 SECRET = b"g01-private-value"
 CRASH = "RUSTFLOW_CATALOG_CRASH"
 JOB = "catalog.export"
@@ -544,6 +589,43 @@ def facts(case):
         require(needle not in exported, f"exported {needle!r}")
 
 
+def described(case):
+    # 10. R32-G07: declared description, owners and tags; absent when omitted.
+    work = case.root / "described"
+    work.mkdir()
+    (work / "dag.py").write_text(DESCRIBED, encoding="utf-8")
+    (work / "tasks.py").write_text(DESCRIBED_TASKS, encoding="utf-8")
+    (work / "dag.yaml").write_text(DESCRIBED_YAML, encoding="utf-8")
+    python = json.loads(case.command("plan described", "plan", "dag.py", cwd=work))
+    yaml = json.loads(case.command("plan described yaml", "plan", "tasks.py", "--yaml", "dag.yaml",
+                                   "--json", cwd=work))
+    require(python["assets"] == yaml["assets"]
+            and python["assets"]["dw:orders"] == {"roles": {"key": ["order_id"]}, **DECLARED}
+            and python["assets"]["dw:plain"] == {"roles": {"key": ["id"]}},
+            f"plans: {python['assets']} {yaml['assets']}")
+    (work / "bad.py").write_text(DESCRIBED.replace('"team:sales", ', "42, "), encoding="utf-8")
+    case.command("run refused owner", "run", "bad.py", "--db", "bad.sqlite", cwd=work, code=2,
+                 error="INVALID_ASSET_METADATA: asset dw:orders: owners entry 1")
+    require(not (work / "bad.sqlite").exists(), "a refused plan opened a store")
+    db = work / "described.sqlite"
+    report = json.loads(case.command("flow run described", "run", "dag.py", "--db", db, cwd=work))
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"flow run: {report}")
+    catalog = case.root / "described-site"
+    catalog.mkdir(mode=0o700)
+    case.command("export described", "catalog", "export-engine", catalog, "--db", db)
+    export = served(catalog)
+    orders = export.get("assets", {"type": "asset", "id": "dw:orders"})
+    declared = orders["declared"]
+    require(declared["origin"] == "declared"
+            and {k: declared[k] for k in DECLARED} == DECLARED
+            and orders["owners"] == ["team:sales", "user:jdoe"]
+            and orders["tags"] == ["pii", "tier:gold"]
+            and orders["description"] == DECLARED["description"], f"described asset: {orders}")
+    plain = export.get("assets", {"type": "asset", "id": "dw:plain"})
+    require("declared" not in plain and plain["owners"] is None and plain["tags"] is None
+            and plain["description"] is None, f"undescribed asset: {plain}")
+
+
 def run(journey):
     case = Case(journey)
     case.setup()
@@ -556,6 +638,7 @@ def run(journey):
     generation = exits_after_tasks(case, generation)
     interrupted(case, generation)
     facts(case)
+    described(case)
 
 
 def main():

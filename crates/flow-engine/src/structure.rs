@@ -7,6 +7,13 @@
 //! of one asset's structure and may say which roles the task uses for what
 //! (`match`, `filter`, `order`, `group`, `write`, `requires`). The kernel
 //! stores both with the plan revision and checks them; it never reads data.
+//!
+//! An asset may also say, optionally, what it is and who owns it: a
+//! `description`, `owners` and `tags`. They are descriptive only: nothing
+//! is scheduled, checked or recomputed from them, and a task's definition
+//! covers its bound assets' roles, not these fields. Each is absent from the
+//! stored document unless declared, so a plan without them keeps its
+//! revision.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -25,12 +32,59 @@ pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_BINDINGS: usize = 64;
 /// What a task may say it uses a role for.
 pub const USE_CLAUSES: [&str; 6] = ["filter", "group", "match", "order", "requires", "write"];
+/// Longest asset description, in bytes.
+pub const MAX_DESCRIPTION_BYTES: usize = 4096;
+/// Most owners one asset declares.
+pub const MAX_OWNERS: usize = 16;
+/// Most tags one asset declares.
+pub const MAX_TAGS: usize = 32;
+/// Longest owner name, tag key or tag value, in bytes.
+pub const MAX_LABEL_BYTES: usize = 256;
+/// Longest owner type, in bytes.
+pub const MAX_OWNER_TYPE_BYTES: usize = 64;
 
-/// The roles of one asset: role name to its columns, in declared order.
+/// The roles of one asset: role name to its columns, in declared order;
+/// and what the asset is and who owns it, when declared.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetStructure {
     pub roles: BTreeMap<String, Vec<String>>,
+    /// What the asset holds, as its author wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Who owns the asset, in declared order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<AssetOwner>,
+    /// Labels of the asset, in declared order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<AssetTag>,
+}
+
+impl AssetStructure {
+    /// Whether any descriptive field is declared.
+    pub fn is_described(&self) -> bool {
+        self.description.is_some() || !self.owners.is_empty() || !self.tags.is_empty()
+    }
+}
+
+/// One owner of an asset, as in the OpenLineage ownership facet: a name
+/// (`team:data`, `user:jdoe`) and, optionally, the kind of ownership.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetOwner {
+    pub name: String,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// One tag of an asset: a key alone (`pii`) or a key and its value
+/// (`tier: gold`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetTag {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 /// Where a binding's `uses` came from.
@@ -175,6 +229,77 @@ pub fn asset_problem(key: &str, structure: &AssetStructure) -> Option<String> {
     None
 }
 
+/// A label: nonempty, not only white space, bounded, no control characters.
+fn label(text: &str, bytes: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= bytes && !text.chars().any(char::is_control)
+}
+
+/// Why one asset's declared description, owners or tags are not valid, if
+/// they are not. The sentence names the asset and the key.
+pub fn metadata_problem(key: &str, structure: &AssetStructure) -> Option<String> {
+    if let Some(description) = &structure.description
+        && (description.trim().is_empty()
+            || description.len() > MAX_DESCRIPTION_BYTES
+            || description
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t'))
+    {
+        return Some(format!(
+            "asset {key}: description must be nonempty text of at most \
+             {MAX_DESCRIPTION_BYTES} bytes, without control characters other than \
+             newline and tab"
+        ));
+    }
+    if structure.owners.len() > MAX_OWNERS {
+        return Some(format!(
+            "asset {key}: owners lists {} owners; at most {MAX_OWNERS} are allowed",
+            structure.owners.len()
+        ));
+    }
+    for (at, owner) in structure.owners.iter().enumerate() {
+        if !label(&owner.name, MAX_LABEL_BYTES)
+            || owner
+                .kind
+                .as_deref()
+                .is_some_and(|kind| !label(kind, MAX_OWNER_TYPE_BYTES))
+        {
+            return Some(format!(
+                "asset {key}: owners entry {} needs a name of 1 to {MAX_LABEL_BYTES} bytes \
+                 and an optional type of 1 to {MAX_OWNER_TYPE_BYTES} bytes, without \
+                 control characters",
+                at + 1
+            ));
+        }
+        if structure.owners[..at].iter().any(|o| o.name == owner.name) {
+            return Some(format!("asset {key}: owners names {:?} twice", owner.name));
+        }
+    }
+    if structure.tags.len() > MAX_TAGS {
+        return Some(format!(
+            "asset {key}: tags lists {} tags; at most {MAX_TAGS} are allowed",
+            structure.tags.len()
+        ));
+    }
+    for (at, tag) in structure.tags.iter().enumerate() {
+        if !label(&tag.key, MAX_LABEL_BYTES)
+            || tag
+                .value
+                .as_deref()
+                .is_some_and(|value| !label(value, MAX_LABEL_BYTES))
+        {
+            return Some(format!(
+                "asset {key}: tags entry {} needs a key and an optional value of 1 to \
+                 {MAX_LABEL_BYTES} bytes, without control characters",
+                at + 1
+            ));
+        }
+        if structure.tags[..at].iter().any(|t| t.key == tag.key) {
+            return Some(format!("asset {key}: tags names {:?} twice", tag.key));
+        }
+    }
+    None
+}
+
 /// Check a plan's structure against its task keys. Empty means admissible.
 pub fn validate<'a>(
     structure: &Structure,
@@ -184,6 +309,9 @@ pub fn validate<'a>(
     for (key, asset) in &structure.assets {
         if let Some(problem) = asset_problem(key, asset) {
             found.push(refusal("INVALID_ASSET_STRUCTURE", None, problem));
+        }
+        if let Some(problem) = metadata_problem(key, asset) {
+            found.push(refusal("INVALID_ASSET_METADATA", None, problem));
         }
     }
     let tasks: std::collections::BTreeSet<&str> = tasks.into_iter().collect();
@@ -311,6 +439,7 @@ mod tests {
                 ("key".to_owned(), vec!["customer_id".to_owned()]),
                 ("valid_from".to_owned(), vec!["valid_from".to_owned()]),
             ]),
+            ..AssetStructure::default()
         }
     }
 
@@ -391,5 +520,50 @@ mod tests {
         assert_eq!(codes(&structure), ["INVALID_ASSET_STRUCTURE"]);
         assert!(!valid_asset_key("dim_customer"));
         assert!(valid_asset_key("dw:sales/dim_customer"));
+    }
+
+    #[test]
+    fn descriptive_fields_are_optional_absent_when_omitted_and_checked() {
+        // Omitted: the stored document keeps its earlier bytes.
+        let plain = serde_json::to_string(&dim()).unwrap();
+        assert_eq!(
+            plain,
+            r#"{"roles":{"key":["customer_id"],"valid_from":["valid_from"]}}"#
+        );
+        let described: AssetStructure = serde_json::from_str(
+            r#"{"roles":{},"description":"Customers.","owners":[{"name":"team:data","type":"MAINTAINER"},{"name":"user:jdoe"}],"tags":[{"key":"pii"},{"key":"tier","value":"gold"}]}"#,
+        )
+        .unwrap();
+        assert!(described.is_described() && !dim().is_described());
+        assert_eq!(metadata_problem("dw:x", &described), None);
+        assert_eq!(
+            serde_json::to_value(&described).unwrap()["owners"][0]["type"],
+            "MAINTAINER"
+        );
+        let refused = |edit: &dyn Fn(&mut AssetStructure)| {
+            let mut asset = described.clone();
+            edit(&mut asset);
+            metadata_problem("dw:x", &asset).unwrap()
+        };
+        assert!(refused(&|a| a.description = Some(" ".into())).contains("asset dw:x: description"));
+        assert!(refused(&|a| a.owners[1].name = "a\u{7}".into()).contains("owners entry 2"));
+        assert!(refused(&|a| a.owners[1].name = "team:data".into()).contains("owners names"));
+        assert!(refused(&|a| a.tags[0].value = Some(String::new())).contains("tags entry 1"));
+        assert!(refused(&|a| a.tags[1].key = "pii".into()).contains("tags names"));
+        let structure = Structure {
+            assets: BTreeMap::from([(
+                "dw:dim_customer".to_owned(),
+                AssetStructure {
+                    tags: vec![AssetTag {
+                        key: "x".repeat(MAX_LABEL_BYTES + 1),
+                        value: None,
+                    }],
+                    ..dim()
+                },
+            )]),
+            bindings: BTreeMap::new(),
+        };
+        assert_eq!(codes(&structure), ["INVALID_ASSET_METADATA"]);
+        assert!(serde_json::from_str::<AssetStructure>(r#"{"roles":{},"owner":"x"}"#).is_err());
     }
 }

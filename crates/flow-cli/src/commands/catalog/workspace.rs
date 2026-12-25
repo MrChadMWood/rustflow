@@ -1475,6 +1475,7 @@ fn project_into(
                 })
                 .collect();
             data["structure"] = Value::Array(declared);
+            described_asset(&mut data, &srcs, &asset.structures);
         }
         let facts = derived::AssetFacts {
             data: data.clone(),
@@ -1694,6 +1695,72 @@ fn project_into(
         root_bytes,
         files,
     })
+}
+
+/// What the newest plan revision that declares `structures`' asset says it
+/// is and who owns it (R32-G07): `description`, the owner names as
+/// `owners`, the tags as `tags` (`key`, or `key:value`), and the full
+/// declaration as `declared`, marked `origin: "declared"`. Newest is by the
+/// latest submission (then run ID) of an invocation of that revision. When
+/// the newest revision declares none of them, the fields stay null and
+/// `declared` is absent.
+fn described_asset(data: &mut Value, srcs: &[Src<'_>], structures: &[(usize, usize)]) {
+    let newest = structures.iter().max_by_key(|(si, k)| {
+        let src = &srcs[*si];
+        let revision = &src.s.structures[*k].revision;
+        let latest = src
+            .s
+            .invocations
+            .iter()
+            .filter(|inv| &inv.id.revision == revision)
+            .map(|inv| (inv.submitted_at_ms, inv.id.run.as_str()))
+            .max();
+        (latest, revision.as_str(), src.inc)
+    });
+    let Some((si, k)) = newest else {
+        return;
+    };
+    let src = &srcs[*si];
+    let st = &src.s.structures[*k];
+    if !st.is_described() {
+        return;
+    }
+    let mut declared = json!({"origin":"declared","deployment":deployment_ref(src.inc),
+        "revision":st.revision});
+    if let Some(description) = &st.description {
+        data["description"] = json!(description);
+        declared["description"] = json!(description);
+    }
+    if !st.owners.is_empty() {
+        data["owners"] = st.owners.iter().map(|(name, _)| json!(name)).collect();
+        declared["owners"] = st
+            .owners
+            .iter()
+            .map(|(name, kind)| match kind {
+                Some(kind) => json!({"name":name,"type":kind}),
+                None => json!({"name":name}),
+            })
+            .collect();
+    }
+    if !st.tags.is_empty() {
+        data["tags"] = st
+            .tags
+            .iter()
+            .map(|(key, value)| match value {
+                Some(value) => json!(format!("{key}:{value}")),
+                None => json!(key),
+            })
+            .collect();
+        declared["tags"] = st
+            .tags
+            .iter()
+            .map(|(key, value)| match value {
+                Some(value) => json!({"key":key,"value":value}),
+                None => json!({"key":key}),
+            })
+            .collect();
+    }
+    data["declared"] = declared;
 }
 
 /// The declared facts of `task` from the newest plan revision its retained

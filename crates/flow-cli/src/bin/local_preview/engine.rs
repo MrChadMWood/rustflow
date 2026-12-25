@@ -526,17 +526,22 @@ pub fn structure(plan: &Plan) -> flow_engine::plan::Structure {
 /// Every structure refusal of a plan: each declared asset, bound or not,
 /// and each binding, and a bound parameter that is also a data input.
 pub fn structure_refusals(plan: &Plan) -> Vec<flow_engine::structure::Refusal> {
-    use flow_engine::structure::{Refusal, asset_problem, validate};
-    let mut found: Vec<Refusal> = plan
-        .assets
-        .iter()
-        .filter_map(|(key, asset)| asset_problem(key, asset))
-        .map(|message| Refusal {
-            code: "INVALID_ASSET_STRUCTURE",
-            task: None,
-            message,
-        })
-        .collect();
+    use flow_engine::structure::{Refusal, asset_problem, metadata_problem, validate};
+    let mut found: Vec<Refusal> = Vec::new();
+    for (key, asset) in &plan.assets {
+        for (code, problem) in [
+            ("INVALID_ASSET_STRUCTURE", asset_problem(key, asset)),
+            ("INVALID_ASSET_METADATA", metadata_problem(key, asset)),
+        ] {
+            if let Some(message) = problem {
+                found.push(Refusal {
+                    code,
+                    task: None,
+                    message,
+                });
+            }
+        }
+    }
     for task in &plan.tasks {
         for parameter in task.bind.keys() {
             if task.inputs.contains_key(parameter) || task.resources.contains_key(parameter) {
@@ -554,7 +559,12 @@ pub fn structure_refusals(plan: &Plan) -> Vec<flow_engine::structure::Refusal> {
     found.extend(
         validate(&structure, plan.tasks.iter().map(|task| task.name.as_str()))
             .into_iter()
-            .filter(|refusal| refusal.code != "INVALID_ASSET_STRUCTURE"),
+            .filter(|refusal| {
+                !matches!(
+                    refusal.code,
+                    "INVALID_ASSET_STRUCTURE" | "INVALID_ASSET_METADATA"
+                )
+            }),
     );
     found
 }

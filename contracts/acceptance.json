@@ -4947,6 +4947,94 @@
       }
     },
     {
+      "acceptance_id": "R32-G07-1",
+      "family": "PROJECT",
+      "source_case_id": "G07-1",
+      "title": "Declared owner",
+      "expected_result": "An owner declared in Python appears in the catalog asset and in the OpenLineage ownership facet, marked declared",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G07-1 Declared owner"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace && RUSTFLOW_LOCAL_ENGINE=\"$CARGO_TARGET_DIR/debug/flow-local\" PYTHONPATH=python:tools/tests python3 -B -m unittest tools/tests/test_local_structure.py",
+        "covers": "Case 10 of the catalog journey runs a flow run store whose bound asset dw:orders declares a description, two owners (one with type MAINTAINER) and two tags: the exported asset has owners [team:sales, user:jdoe], tags [pii, tier:gold], the description, and a declared object with origin declared, the deployment, the plan revision and the owners and tags as written. The engine lineage journey exports one DatasetEvent for dw:orders whose documentation, ownership and tags facets validate against the pinned DocumentationDatasetFacet 1-1-0, OwnershipDatasetFacet 1-0-1 and TagsDatasetFacet 1-0-0 schemas (tags source declared, a key-only tag valued true), named by the asset key in the deployment's rflow://ID job namespace, with an rflow_asset facet of level declared that validates against schemas/openlineage/RflowAssetDatasetFacet-1-0-0.json, and the catalog of that store shows the same owners as declared. The flow-cli unit case a_declared_owner_reaches_catalog_and_lineage_as_declared_and_omitted_fields_stay_absent covers the same over a submitted plan; the local H/I/J browser chain shows the owners and tags marked declared on the asset page.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
+      }
+    },
+    {
+      "acceptance_id": "R32-G07-2",
+      "family": "PROJECT",
+      "source_case_id": "G07-2",
+      "title": "Omitted fields absent",
+      "expected_result": "An asset declared without a description, owners or tags has none of them in the plan, the catalog or lineage, and no declared field is ever empty",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G07-2 Omitted fields absent"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace && RUSTFLOW_LOCAL_ENGINE=\"$CARGO_TARGET_DIR/debug/flow-local\" PYTHONPATH=python:tools/tests python3 -B -m unittest tools/tests/test_local_structure.py",
+        "covers": "In both journeys and the flow-cli unit case the undescribed asset dw:plain, bound by the same task, has no declared object, null description, owners and tags, and no DatasetEvent; runs without described assets export no dataset event. The Python cases check the plan entry of an undescribed asset holds its roles only, and the refusal cases refuse an empty description, owners list or tags list.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
+      }
+    },
+    {
+      "acceptance_id": "R32-G07-3",
+      "family": "PROJECT",
+      "source_case_id": "G07-3",
+      "title": "Refused shapes",
+      "expected_result": "A description, owner or tag of the wrong shape is refused before anything is stored, with INVALID_ASSET_METADATA naming the asset and the key",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G07-3 Refused shapes"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace && RUSTFLOW_LOCAL_ENGINE=\"$CARGO_TARGET_DIR/debug/flow-local\" PYTHONPATH=python:tools/tests python3 -B -m unittest tools/tests/test_local_structure.py",
+        "covers": "Case 10 of the catalog journey: flow run of a module whose owners list holds a number exits 2 with INVALID_ASSET_METADATA: asset dw:orders: owners entry 1 and creates no database. tools/tests/test_local_structure.py refuses, in asset() and at the declaring Python line, empty, non-text, over-long and control-character descriptions, empty, non-list, over-long, malformed and repeated owners and tags, and an unknown keyword; and at the YAML asset location, with no store created, the same shapes from a manifest, an unknown YAML key being YAML_UNKNOWN_FIELD. The flow-engine unit case refuses the same shapes in a stored plan (INVALID_ASSET_METADATA) and the plan check reports it.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
+      }
+    },
+    {
+      "acceptance_id": "R32-G07-4",
+      "family": "PROJECT",
+      "source_case_id": "G07-4",
+      "title": "One plan",
+      "expected_result": "Python and YAML (manifest or assets file) declaring the same fields produce identical plan assets",
+      "source": {
+        "path": "docs/formats/read-model-v2.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G07-4 One plan"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_lineage_export.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace && RUSTFLOW_LOCAL_ENGINE=\"$CARGO_TARGET_DIR/debug/flow-local\" PYTHONPATH=python:tools/tests python3 -B -m unittest tools/tests/test_local_structure.py",
+        "covers": "Case 10 of the catalog journey compares flow plan of the Python module with flow plan --yaml --json of the matching manifest: the assets are equal and hold the canonical fields. tools/tests/test_local_structure.py compares the Python plan with the manifest and with an assets file, and checks that a YAML edit of the fields reruns no task.",
+        "limitations": "The journeys run on SQLite; the PostgreSQL source shares the one reader (read::snapshot) and backend_parity exercises it. The fields describe an asset and are not task inputs; no data contract is generated from them. Only an asset some task binds enters the plan, so a described asset that no task binds is not exported.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs and a debug flow-local build."
+      }
+    },
+    {
       "acceptance_id": "R32-PC05-1",
       "family": "PROJECT",
       "source_case_id": "PC05-1",

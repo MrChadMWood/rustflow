@@ -276,6 +276,9 @@ def asset(
     key: str,
     *,
     roles: Mapping[str, Union[str, Sequence[str]]] | None = None,
+    description: str | None = None,
+    owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
+    tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
 ) -> AssetView
 ```
 
@@ -284,6 +287,14 @@ Declare the roles of one asset and return its view.
 Use the result as the default of a task parameter, `target: AssetView = dim_customer`, or name the key in `@task(bind={"target": key})`. Each
 role maps to one column name or a list of them; column names are exact
 strings. The declaration counts once some task binds it.
+
+`description`, `owners` and `tags` are optional and descriptive
+only: the plan records them, the catalog shows them on the asset page
+and lineage exports them as declared. An owner is a name such as
+`"team:data"` or `{"name": "user:jdoe", "type": "MAINTAINER"}`; a
+tag is a key such as `"pii"` or a pair such as `{"tier": "gold"}`.
+An omitted field is absent everywhere. The view a task receives holds
+the key and roles only.
 
 ### AssetView
 

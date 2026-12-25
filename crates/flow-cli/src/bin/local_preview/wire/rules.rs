@@ -2302,6 +2302,7 @@ pub fn structure(refusal: flow_engine::structure::Refusal, plan: &Plan) -> Diagn
             "UNKNOWN_BOUND_ASSET" => {
                 "declare the asset's roles with asset(...), in the YAML assets: block or in an --assets file"
             }
+            "INVALID_ASSET_METADATA" => "correct or remove the asset's description, owners or tags",
             _ => "correct the asset roles or bind declaration",
         },
         kind: Kind::Contract,

@@ -133,6 +133,65 @@ the same file again to resume. Each asset is declared in exactly one place:
 the Python module, the YAML manifest, one of its fragments or the assets
 file.
 
+## Describe an asset
+
+An asset can also say what it holds, who owns it and how it is tagged. All
+three are optional; write only the ones you want. They are not given to the
+task: the view a task receives has the roles alone.
+
+=== "Python"
+
+    ```python
+    orders = asset(
+        "dw:orders",
+        roles={"key": "order_id"},
+        description="One row per order.",
+        owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
+        tags=["pii", {"tier": "gold"}],
+    )
+    ```
+
+=== "YAML"
+
+    ```yaml
+    assets:
+      "dw:orders":
+        roles: {key: order_id}
+        description: One row per order.
+        owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]
+        tags: [pii, {tier: gold}]
+    ```
+
+- `description` is text of 1 to 4,096 bytes; newlines and tabs are allowed.
+- `owners` is a list of 1 to 16 owners. Each is a name (`team:sales`,
+  `user:jdoe`) or a `{name, type}` pair whose `type` says what kind of owner
+  it is (`MAINTAINER`), as in OpenLineage's ownership facet. A name appears
+  once.
+- `tags` is a list of 1 to 32 tags. Each is a key (`pii`) or a one-entry
+  `{key: value}` pair (`{tier: gold}`). A key appears once.
+
+`roles` is optional too, so an asset can carry only a description. The same
+fields are accepted in a YAML fragment and in an assets file, and Python and
+YAML that say the same thing make the same plan. Only an asset some task binds
+enters the plan.
+
+The plan records the fields as written. A field you leave out is absent from
+the plan, the catalog and lineage; it is never filled with an empty value or
+guessed. The catalog shows them on the asset page, marked **declared** (see
+[Browse catalogs](local-catalogs.md#see-what-an-asset-declares-about-itself)),
+and `flow catalog openlineage-engine` exports them as OpenLineage
+`documentation`, `ownership` and `tags` dataset facets.
+
+A field of the wrong shape is refused with `INVALID_ASSET_METADATA` before
+anything is stored; the message names the asset and the key:
+
+```text
+line 3: INVALID_ASSET_METADATA: asset dw:orders: owners entry 1 must be a name of 1 to 256 bytes or {"name": ..., "type": ...} with a type of 1 to 64 bytes, without control characters
+```
+
+These fields describe the asset; they are not a data contract, and RustFlow
+does not generate one from them.
+
 ## Reuse one function for several assets
 
 One function can do the same work for several assets: count the keys of
@@ -245,11 +304,17 @@ binds the asset by key and whose code did not change runs its earlier code with
 the new roles. If any other module-level code names the declaration, every task
 of the module runs again.
 
+A description, owners or tags are not task inputs. Changing them in the YAML
+manifest, a fragment or an assets file runs nothing again. In the Python module
+they are part of the declaration's lines, so the rule above applies to them as
+to roles.
+
 ## Refusals
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ASSET_STRUCTURE` | An asset key, role name or column is malformed or over a limit. |
+| `INVALID_ASSET_METADATA` | An asset's `description`, `owners` or `tags` has the wrong shape or is over a limit; the asset and key are named. |
 | `DUPLICATE_ASSET_STRUCTURE` | One asset is declared in two places; both are named. |
 | `UNKNOWN_BOUND_ASSET` | A parameter is bound to an asset that declares no roles. |
 | `MISSING_STRUCTURAL_ROLE` | A stated use names a role the bound asset does not declare. |
@@ -263,5 +328,8 @@ anything is stored, at the line that declares it.
 ## Limits
 
 An asset declares at most 32 roles; a role has 1 to 16 distinct columns of at
-most 256 bytes each, without control characters. A YAML task binds at most 64
+most 256 bytes each, without control characters. A description has at most
+4,096 bytes; an asset has at most 16 owners and 32 tags, each name, key or
+value of at most 256 bytes and each owner type of at most 64 bytes, without
+control characters. A YAML task binds at most 64
 parameters, and a YAML manifest or assets file declares at most 64 assets.
