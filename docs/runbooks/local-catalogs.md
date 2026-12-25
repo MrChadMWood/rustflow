@@ -56,8 +56,21 @@ flow inspect --run-id etl --attempts --db runs.sqlite
 
 `history export-engine` resumes a batch whose acknowledgement was lost and
 can run while engines commit; OpenLineage events replay byte-identically.
-An event larger than the export's 64 KiB limit is listed under `skipped` in
+An event larger than the export's 256 KiB limit is listed under `skipped` in
 the reply instead of failing the export.
+
+The OpenLineage export names jobs after the workflow, not the run: a plain
+`flow run tasks.py` reports the job `tasks` and, per task, `tasks.TASK`,
+whose parent is the run; each output is the dataset `tasks/TASK/SLOT` with
+the value's digest as its version. Every run of the workflow reports to the
+same jobs and datasets under its own run IDs. The namespace
+(`rflow://` and 32 hexadecimal digits, `namespace` in the reply) is derived
+from the deployment, so two deployments, even two scratch databases, never
+merge their jobs, and it stays the same when the deployment is activated
+again. Each RustFlow facet says whether what it carries is declared,
+supplied, accepted or observed. The identities and the facet table are in
+the repository's `docs/formats/local-preview-native.md` (OpenLineage
+identities and facets).
 
 ### See where each task's code is and what it produced
 

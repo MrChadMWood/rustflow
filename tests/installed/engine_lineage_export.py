@@ -1,23 +1,34 @@
 """Export ordinary execution-engine runs as lineage and as a catalog, from an exact installed wheel.
 
-A fresh venv installs only the wheel. One SQLite deployment holds a
-three-input fan-in run and a run with descriptive task names whose failing
-task raises a 2,000-character `ValueError` quoting row data
-(`{'ssn': '123-45-6789'}`). The journey checks that:
+A fresh venv installs only the wheel. One SQLite deployment holds two runs
+of a three-input fan-in workflow and a run with descriptive task names whose
+failing task raises a 2,000-character `ValueError` quoting row data
+(`{'ssn': '123-45-6789'}`); a second scratch deployment in another
+directory runs the fan-in workflow once. The journey checks that:
 
 - `flow catalog openlineage-engine` exports each run and the whole
-  deployment, skips nothing, and every event validates against the pinned
-  official OpenLineage 2-0-2 `RunEvent`, `ParentRunFacet` 1-1-0 and
-  `ErrorMessageRunFacet` 1-0-1 schemas in `fixtures/openlineage/`
-  (fetched from https://openlineage.io/spec/, Apache-2.0; their SHA-256 is
-  pinned below);
+  deployment, skips nothing, and every event, and every run, job and
+  dataset facet in it, validates against the pinned official OpenLineage
+  2-0-2 `RunEvent`, `ParentRunFacet` 1-1-0, `ErrorMessageRunFacet` 1-0-1,
+  `JobTypeJobFacet` 2-0-3 and `DatasetVersionDatasetFacet` 1-0-1 schemas in
+  `fixtures/openlineage/` (from https://openlineage.io/spec/, Apache-2.0;
+  their SHA-256 is pinned below) and the RustFlow `rflow_attempt` and
+  `rflow_task` 1-0-0 schemas in `schemas/openlineage/` (R32-G02-2);
+- the two fan-in runs are one job set (`fan_in`, `fan_in.TASK`) and one
+  value dataset set (`fan_in/TASK/SLOT`), with two run IDs per job; every
+  task attempt's `parent` has a `root`, every job a `jobType`, and the
+  RustFlow facets state their evidence levels (R32-G02-1);
+- exporting the same store again gives byte-identical output (R32-G02-3);
+- the second deployment has another namespace for the same job names, and
+  no event names the deployment's incarnation, host name, a local path, a
+  value or (by default) the failure text (R32-G02-4);
 - by default the `FAIL` event's `errorMessage` and the static catalog's
   attempt `error` carry only the failure class; with `--failure-messages` they
   carry the redacted message, cut to 1,024 bytes with ` [truncated]`;
 - `flow inspect` still shows the message.
 
 The schema check is a small draft 2020-12 evaluator for the keywords those
-three schemas use, so no validator package is installed.
+schemas use, so no validator package is installed.
 """
 
 import argparse
@@ -25,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -42,7 +54,13 @@ PINNED = {
     "OpenLineage-2-0-2.json": "69f68bee00b9beac88a87059c0102410e7bb05f3f43c46d02a0409831eceb0d2",
     "ParentRunFacet-1-1-0.json": "8c35b1347582d71b880f35effc005fda0910e34a6a2bbbcb5f0e2ac3d717096c",
     "ErrorMessageRunFacet-1-0-1.json": "b11b4ee8b0f99f6846264f87cad48390255c7ef142ce623216660c7097be0ea6",
+    "JobTypeJobFacet-2-0-3.json": "2083652917d6fd40bcd04ff5af4fdb4923d09fd8887c66dcadd4ab7019e13f3e",
+    "DatasetVersionDatasetFacet-1-0-1.json": "91f57b67bc6d639bb6d600e26b827dac551e3520a233d1785d65870da263dc34",
 }
+# The RustFlow facet schemas the export names in `_schemaURL`.
+RFLOW_SCHEMAS = ROOT / "schemas" / "openlineage"
+RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json")
+PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
 FAN_IN = """\
@@ -121,6 +139,9 @@ class Schemas:
             require(hashlib.sha256(raw).hexdigest() == digest, f"pinned schema changed: {name}")
             doc = json.loads(raw)
             self.docs[doc["$id"]] = doc
+        for name in RFLOW:
+            doc = json.loads((RFLOW_SCHEMAS / name).read_bytes())
+            self.docs[doc["$id"]] = doc
 
     def resolve(self, url, base):
         absolute, _, fragment = url.partition("#")
@@ -157,6 +178,11 @@ class Schemas:
                 return
         if "enum" in schema and value not in schema["enum"]:
             yield f"{at}: {value!r} not in {schema['enum']}"
+        if "const" in schema and value != schema["const"]:
+            yield f"{at}: {value!r} is not {schema['const']!r}"
+        if ("minimum" in schema and self.is_type(value, "number")
+                and value < schema["minimum"]):
+            yield f"{at}: {value!r} below {schema['minimum']}"
         if isinstance(value, str) and "format" in schema:
             yield from self.format(value, schema["format"], at)
         if isinstance(value, dict):
@@ -198,19 +224,71 @@ class Schemas:
             yield f"{at}: {value!r} is not a {kind}"
 
 
-def lineage(env, work, *args):
-    export = json.loads(flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite", *args))
+def lineage(env, work, *args, db="runs.sqlite"):
+    raw = flow(env, work, "catalog", "openlineage-engine", "--db", db, *args)
+    export = json.loads(raw)
     require(export["schema"] == "rustflow.openlineage-export/1", f"schema: {export['schema']}")
     require(export["skipped"] == [], f"skipped events: {export['skipped']}")
+    require(re.fullmatch(r"rflow://[0-9a-f]{32}", export["namespace"]),
+            f"namespace: {export['namespace']}")
     return export["events"]
+
+
+def facets(event):
+    """Every facet of an event, by where it is."""
+    yield from (("run", n, f) for n, f in event["run"].get("facets", {}).items())
+    yield from (("job", n, f) for n, f in event["job"].get("facets", {}).items())
+    for side in ("inputs", "outputs"):
+        for dataset in event.get(side, ()):
+            yield from ((side, n, f) for n, f in dataset.get("facets", {}).items())
 
 
 def validate(schemas, events):
     for event in events:
         errors = schemas.errors(event, event["schemaURL"])
-        for name, facet in event["run"].get("facets", {}).items():
-            errors += [f"facet {name}: {e}" for e in schemas.errors(facet, facet["_schemaURL"])]
+        require(PRODUCER.fullmatch(event["producer"]), f"producer: {event['producer']}")
+        for where, name, facet in facets(event):
+            errors += [f"{where} facet {name}: {e}" for e in schemas.errors(facet, facet["_schemaURL"])]
+            require(facet["_producer"] == event["producer"], f"{name} producer")
         require(not errors, f"{event['eventType']} {event['job']['name']}: {errors}")
+
+
+def identities(events, dag, tasks):
+    """R32-G02-1: one job set and one dataset set, two run IDs per job, standard
+    and RustFlow facets with their evidence levels."""
+    jobs = {e["job"]["name"] for e in events}
+    require(jobs == {dag} | {f"{dag}.{t}" for t in tasks}, f"jobs: {sorted(jobs)}")
+    for job in jobs:
+        ids = {e["run"]["runId"] for e in events if e["job"]["name"] == job}
+        require(len(ids) == 2, f"{job}: run IDs {ids}")
+    datasets = {(d["namespace"], d["name"]) for e in events
+                for side in ("inputs", "outputs") for d in e.get(side, ())}
+    [namespace] = {e["job"]["namespace"] for e in events}
+    values = namespace.replace("rflow://", "rflow-value://")
+    require(datasets == {(values, f"{dag}/{t}/return") for t in tasks},
+            f"datasets: {sorted(datasets)}")
+    for e in events:
+        kind = e["job"]["facets"]["jobType"]
+        require((kind["processingType"], kind["integration"]) == ("BATCH", "RFLOW"), kind)
+        if e["job"]["name"] == dag:
+            require(kind["jobType"] == "DAG", kind)
+            continue
+        require(kind["jobType"] == "TASK", kind)
+        task = e["job"]["facets"]["rflow_task"]
+        require((task["level"], task["dag"], task["dagSource"]) == ("declared", dag, "module"), task)
+        require(task["code"]["file"] == f"{dag}.py" and task["code"]["line"] >= 1, task)
+        parent = e["run"]["facets"]["parent"]
+        require(parent["job"] == {"namespace": namespace, "name": dag}, parent)
+        require(parent["root"] == {"run": parent["run"], "job": parent["job"]}, parent)
+        attempt = e["run"]["facets"]["rflow_attempt"]
+        require(attempt["level"] == "observed", attempt)
+        require(("inputs" in e) == (attempt.get("inputs") == {"level": "supplied"}), attempt)
+        if e["eventType"] == "COMPLETE":
+            require(attempt["outputs"]["level"] == "accepted", attempt)
+            for output in e["outputs"]:
+                require(output["facets"]["version"]["datasetVersion"], output)
+        else:
+            require("outputs" not in attempt, attempt)
 
 
 def failed(events):
@@ -231,18 +309,51 @@ def journey(work, env):
     (work / "fan_in.py").write_text(FAN_IN, encoding="utf-8")
     (work / "descriptive.py").write_text(DESCRIPTIVE, encoding="utf-8")
     flow(env, work, "run", "fan_in.py", "--db", "runs.sqlite", "--run-id", "fan-in")
+    flow(env, work, "run", "fan_in.py", "--db", "runs.sqlite", "--run-id", "fan-in-again")
     flow(env, work, "run", "descriptive.py", "--db", "runs.sqlite", "--run-id", "descriptive", code=1)
 
     # Each run and the whole deployment export; every event is standard.
     fan_in = lineage(env, work, "--run-id", "fan-in")
     [summary] = [e for e in fan_in if e["eventType"] == "COMPLETE"
-                 and e["job"]["name"] == "fan-in.build_sales_summary"]
+                 and e["job"]["name"] == "fan_in.build_sales_summary"]
     require(len(summary["inputs"]) == 3, f"fan-in inputs: {summary['inputs']}")
+    again = lineage(env, work, "--run-id", "fan-in-again")
     descriptive = lineage(env, work, "--run-id", "descriptive")
     deployment = lineage(env, work)
-    require(len(deployment) == len(fan_in) + len(descriptive), "whole deployment holds both runs")
-    for events in (fan_in, descriptive, deployment):
+    require(len(deployment) == len(fan_in) + len(again) + len(descriptive),
+            "whole deployment holds every run")
+    for events in (fan_in, again, descriptive, deployment):
         validate(schemas, events)
+
+    # Two runs of one workflow: one job set, one dataset set, two run IDs each.
+    identities(fan_in + again, "fan_in", ("extract_customers", "extract_orders",
+                                          "extract_products", "build_sales_summary"))
+    # Replaying the same store gives the same bytes.
+    first = flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite")
+    require(first == flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite"),
+            "replay differs")
+
+    # Another scratch deployment: same job names, another namespace.
+    other = work / "other"
+    other.mkdir()
+    (other / "fan_in.py").write_text(FAN_IN, encoding="utf-8")
+    flow(env, other, "run", "fan_in.py", "--db", "runs.sqlite", "--run-id", "fan-in")
+    elsewhere = lineage(env, other, "--run-id", "fan-in")
+    validate(schemas, elsewhere)
+    require({e["job"]["name"] for e in elsewhere} == {e["job"]["name"] for e in fan_in},
+            "same workflow, same job names")
+    namespaces = {e["job"]["namespace"] for e in fan_in}, {e["job"]["namespace"] for e in elsewhere}
+    require(len(namespaces[0]) == len(namespaces[1]) == 1 and namespaces[0] != namespaces[1],
+            f"namespaces: {namespaces}")
+    require(not {e["run"]["runId"] for e in fan_in} & {e["run"]["runId"] for e in elsewhere},
+            "run IDs differ between deployments")
+
+    # Names, digests and numbers only: no incarnation, host, path or value.
+    incarnation = json.loads(first)["deployment"]
+    text = json.dumps(deployment) + json.dumps(elsewhere)
+    for leak in (incarnation, json.dumps(socket.gethostname()), str(work), str(work.parent), SSN,
+                 '"amount"', "bad row"):
+        require(leak not in text, f"exported {leak!r}")
 
     # Only the failure class leaves the deployment by default.
     default = failed(deployment)

@@ -18,7 +18,8 @@ shared v2 reader only:
 - ``flow history export-engine`` writes every accepted outcome to Parquet
   batches from ``event_outbox`` and a second call finds nothing pending;
 - ``flow catalog openlineage-engine`` writes the runs as OpenLineage 2-0-2
-  run events, byte-identical when replayed;
+  run events of the jobs ``dag`` and ``dag.TASK``, byte-identical when
+  replayed;
 - ``flow inspect --run-id --attempts`` reads one run with every attempt.
 
 With the source database renamed away, Chromium on a plain static GET
@@ -148,10 +149,11 @@ def build(args, work, evidence):
     assert lineage == flow(installed, env, work, "catalog", "openlineage-engine", *source,
                            "--run-id", "etl"), "replay differs"
     events = json.loads(lineage)["events"]
+    # Jobs are named by the DAG (the plan's module `dag`), not by the run.
     kinds = sorted((e["job"]["name"], e["eventType"]) for e in events)
-    assert ("etl", "START") in kinds and ("etl", "FAIL") in kinds, kinds
-    assert ("etl.audit", "FAIL") in kinds and ("etl.audit", "COMPLETE") in kinds, kinds
-    assert ("etl.report", "FAIL") in kinds and ("etl.notify", "START") not in kinds, kinds
+    assert ("dag", "START") in kinds and ("dag", "FAIL") in kinds, kinds
+    assert ("dag.audit", "FAIL") in kinds and ("dag.audit", "COMPLETE") in kinds, kinds
+    assert ("dag.report", "FAIL") in kinds and ("dag.notify", "START") not in kinds, kinds
     (evidence / "openlineage-etl.json").write_text(lineage.decode())
 
     inspected = json.loads(flow(installed, env, work, "inspect", "--run-id", "etl", "--attempts",
