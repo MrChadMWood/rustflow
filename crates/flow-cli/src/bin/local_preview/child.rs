@@ -1054,7 +1054,7 @@ fn exchange_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, fs, os::unix::fs::OpenOptionsExt};
+    use std::{collections::BTreeMap, fs};
 
     #[test]
     fn repair_contract_change_is_distinct_from_other_refusals() {
@@ -1303,16 +1303,10 @@ def consumer(b, a):
             "flow-local-child-group-test-{}",
             std::process::id()
         ));
-        let mut script = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o700)
-            .open(&path)
-            .unwrap();
-        script
-            .write_all(b"#!/bin/sh\n/bin/cat >/dev/null\n/bin/sleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\"\n")
-            .unwrap();
-        drop(script);
+        crate::test_executable::write_executable(
+            &path,
+            b"#!/bin/sh\n/bin/cat >/dev/null\n/bin/sleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\"\n",
+        );
         let reply = exchange(
             Launch::Direct(&path),
             "unused",
@@ -1357,16 +1351,7 @@ def consumer(b, a):
     fn child_that_never_reads_cannot_keep_exchange_open() {
         let path =
             std::env::temp_dir().join(format!("flow-local-child-test-{}", std::process::id()));
-        let mut script = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o700)
-            .open(&path)
-            .unwrap();
-        script
-            .write_all(b"#!/bin/sh\nexec /bin/sleep 30\n")
-            .unwrap();
-        drop(script);
+        crate::test_executable::write_executable(&path, b"#!/bin/sh\nexec /bin/sleep 30\n");
         let now = Instant::now();
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+#[path = "fixtures/executable.rs"]
+mod executable;
 #[path = "schedule_operator/installed_batch_handoff.rs"]
 mod installed_batch_handoff;
 #[path = "schedule_operator/installed_empty_capture.rs"]
@@ -341,8 +343,7 @@ fn timer_shim(fixture: &Fixture) -> PathBuf {
     let script = format!(
         "#!/bin/sh\n[ \"$1\" = schedule ] || exit 99\nshift\nexec '{native}' __daily_schedule_operator \"$@\"\n"
     );
-    write_private(&flow, script.as_bytes());
-    fs::set_permissions(&flow, fs::Permissions::from_mode(0o700)).unwrap();
+    executable::write_executable(&flow, script.as_bytes());
     flow
 }
 

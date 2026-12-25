@@ -101,6 +101,9 @@ mod schedule_operator;
 #[cfg(target_os = "linux")]
 #[path = "../schedule_task.rs"]
 mod schedule_task;
+#[cfg(all(target_os = "linux", test))]
+#[path = "../../tests/fixtures/executable.rs"]
+mod test_executable;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
