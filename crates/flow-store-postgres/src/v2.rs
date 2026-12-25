@@ -459,6 +459,16 @@ queries! {
     UNFINISHED_RUNS = "SELECT count(*) FROM @run r WHERE r.flow = $1 AND (NOT r.sealed
         OR EXISTS (SELECT 1 FROM @invocation i WHERE i.run = r.run AND i.state NOT IN
         ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))";
+    // Active runs of flow $1 ahead of run $2 (created at $3), or every
+    // active run when $2 is null.
+    RUN_ADMISSION = "SELECT count(*) FROM @run r WHERE r.flow = $1
+        AND ($2::text IS NULL OR (r.run <> $2::text AND (r.created_at_ms < $3::bigint
+             OR (r.created_at_ms = $3::bigint AND r.run < $2::text)
+             OR EXISTS (SELECT 1 FROM @attempt a WHERE a.run = r.run))))
+        AND ((NOT r.sealed AND r.cancel_requested_at_ms IS NULL) OR EXISTS (
+          SELECT 1 FROM @invocation i WHERE i.run = r.run AND i.state NOT IN
+          ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))";
+    RUN_STARTED = "SELECT EXISTS (SELECT 1 FROM @attempt a WHERE a.run = $1)";
 }
 
 const LOCK_MARK: &str = "/*lock*/";
@@ -1392,6 +1402,7 @@ impl Tx for PostgresTx<'_> {
             inputs: InputContext::default(),
             placement: PlacementContext::default(),
             checkpoint: None,
+            run_limit: None,
         }))
     }
 
@@ -1907,6 +1918,49 @@ impl Tx for PostgresTx<'_> {
             .query_opt(Q::UNFINISHED_RUNS, &[&flow])?
             .ok_or_else(|| corrupt("count"))?;
         get(&row, 0)
+    }
+
+    fn load_run_admission(
+        &mut self,
+        flow: &str,
+        run: Option<&RunRow>,
+        wait: bool,
+    ) -> StoreResult<Option<RunAdmission>> {
+        if self.intent == Intent::Write {
+            // The flow's admission anchor: a transaction-level advisory lock
+            // on the deployment's ("run_limit", flow), like a scope anchor.
+            let lock = if wait {
+                Q::SCOPE_LOCK
+            } else {
+                Q::SCOPE_TRY_LOCK
+            };
+            let taken = self
+                .query_opt(lock, &[&"run_limit", &flow])?
+                .map(|row| get::<Option<bool>>(&row, 0))
+                .transpose()?
+                .flatten();
+            if taken != Some(true) && !wait {
+                return Ok(None);
+            }
+        }
+        let (name, created_at_ms) = match run {
+            Some(row) => (Some(row.run.as_str()), row.created_at_ms),
+            None => (None, 0),
+        };
+        let row = self
+            .query_opt(Q::RUN_ADMISSION, &[&flow, &name, &created_at_ms])?
+            .ok_or_else(|| corrupt("count"))?;
+        let ahead = get(&row, 0)?;
+        let started = match name {
+            Some(name) => {
+                let row = self
+                    .query_opt(Q::RUN_STARTED, &[&name])?
+                    .ok_or_else(|| corrupt("exists"))?;
+                get(&row, 0)?
+            }
+            None => false,
+        };
+        Ok(Some(RunAdmission { ahead, started }))
     }
 
     fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>> {

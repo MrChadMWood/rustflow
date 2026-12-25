@@ -152,6 +152,7 @@ LATEST_JOURNEYS = {
         "shared_deployment_workers", "shared_deployment_eligibility", "shared_deployment_isolated_nodes",
         "shared_deployment_control", "shared_deployment_modes", "maintenance_jobs",
         "postgres-maintenance_jobs", "worker_roles", "postgres-worker_roles",
+        "run_concurrency", "postgres-run_concurrency",
     ),
     "native S3 observation route": ("s3-observation-route",),
     "lineage and catalog exports": (

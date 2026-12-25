@@ -35,11 +35,34 @@ with `WORKER_PROFILE_WIDENED` if they would widen it.
 
 `flow run --target T [FLOW]` is the single scheduled-job command: it reads
 target `T` of the project (`sqlite`, `postgres` or a named `profile`
-backend), initializes a missing SQLite target, submits `FLOW` unless a run of
-its revision is unfinished (`--run-id` submits or replays that run), then
-runs one `flow worker --once` of the same worker loop: it continues every
-unfinished run, does due maintenance within its roles and bounds and exits;
-with nothing to do it registers no worker and writes nothing.
+backend), initializes a missing SQLite target, starts a new run of `FLOW`
+under a generated run id that records the flow's name (`run.flow`), also
+while other runs of it are unfinished (`--run-id` submits or replays that
+run), then runs one `flow worker --once` of the same worker loop: it works
+on every unfinished run, does due maintenance within its roles and bounds
+and exits; without `FLOW` and with nothing to do it registers no worker and
+writes nothing.
+
+Concurrent runs of a flow are allowed by default (decision of 25 December
+2026); a flow that must not overlap opts in with
+`flows.settings.FLOW.max-active-runs: N` (default unlimited) and `on-limit:
+wait | skip` (default `wait` once a limit is set), applied as values of the
+flow row (no column or table). A run is active while its submission is
+unfinished and not cancelled, or while any invocation is not terminal, so
+held, deferred, retry-waiting and limit-waiting runs count. With `skip`,
+`Engine::submit_as` and `submit_flow` refuse a new run at the limit with
+`RUN_LIMIT_REACHED` and write nothing; `flow run --target` and `deploy
+submit` then exit 3 with a `skipped` reply and start no worker. With `wait`,
+the run is admitted and guard 7 admits none of its tasks (`Wait::RunLimit`)
+until fewer than `N` of the flow's active runs have started or were created
+before it (first come by `(created_at_ms, run)`); a started run is never
+stopped by a limit lowered later. The command then waits within its idle
+exit and `--max-wall` like any worker. The decision is taken in the store
+transaction that admits the run or claims its task: SQLite's single writer,
+and on PostgreSQL a per-flow transaction advisory anchor (`run_limit/FLOW`,
+waited for on submission, tried on claim). When the project file sets a
+limit the target has not applied, `flow run --target` is refused with
+`RUN_LIMIT_NOT_APPLIED`. Replaying an existing run id is never refused.
 
 `flow worker --profile-name P` starts from worker profile `P` of the
 applied project (PC-03), and the applied `maintenance.strict` holds for
@@ -517,8 +540,13 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC04-2 maintenance-only worker | A worker with only the `maintenance` role never claims a task, and `tasks explain` lists it with reason `role_not_held` |
 | PC04-3 strict maintenance | With `maintenance.strict`, a worker with the default roles claims no job |
 | PC04-4 bounded exit | `--max-wall` (and `--max-items`) makes a worker stop claiming and drain while work remains ready, exiting 0 with `exit: bounded` |
-| PC04-5 single command | `flow run --target` twice on a finished flow writes no rows the second time |
+| PC04-5 single command | `flow run --target T FLOW --run-id R` twice on a finished run, and `flow run --target T` with no flow and nothing to do, write no rows (superseded wording: without `--run-id` each invocation starts a new run, PC04-8) |
 | PC04-6 no widening | Command-line flags cannot widen a worker profile |
+| PC04-7 limit reported | `flow project show` and `flow project plan` report `max-active-runs` (default `null`, unlimited) and `on-limit` (default `wait`) for every flow; `on-limit` alone is refused |
+| PC04-8 concurrent runs | Two `flow run --target T FLOW` invocations at once, without a limit, start two runs with distinct ids whose tasks run at the same time, and both finish |
+| PC04-9 skip at the limit | With `max-active-runs: 1, on-limit: skip` and one active run, `flow run --target T FLOW` prints `RUN_LIMIT_REACHED`, exits 3 and writes nothing; a limit the target has not applied is refused with `RUN_LIMIT_NOT_APPLIED` |
+| PC04-10 wait at the limit | With `max-active-runs: 1` (`on-limit: wait`), a second invocation creates its run, which starts none of its tasks until the first run finishes, then completes; the two never overlap |
+| PC04-11 admission on every store | Engine conformance on the memory, SQLite and PostgreSQL stores: concurrent runs without a limit, skip refusal and replay, first-come admission by creation, a waiting run never hiding an admitted run's work, held runs counting and a started run unaffected by a lowered limit; the installed PostgreSQL lane repeats PC04-8 to PC04-10 across separate worker processes |
 | PC03-1 plan an empty deployment | A plan against an empty deployment lists `create` for every flow, the policy and each settings resource, every value with its origin. Planning twice gives identical bytes |
 | PC03-2 apply and replay | Apply gives generation 1. Applying the same file again answers `replayed: true` and row counts are unchanged |
 | PC03-3 detailed exit code | Re-plan with no edits: zero actions, exit 0 with `--detailed-exitcode`; after an edit, exit 2 and exactly the edited values show `before` and `after` |

@@ -35,14 +35,15 @@ options:
                         explicit first run in the exact deployment from
                         provision-postgres
   --target T            the single scheduled-job command on target T of the
-                        project: submit FLOW (a project flow name, in place of
-                        SOURCE) unless a run of it is unfinished, then
-                        continue every unfinished run and do due maintenance
-                        within the worker options --role, --max-wall and
-                        --max-items, and exit; maintenance that deletes runs
-                        only where the target's auto-maintenance is on (off
-                        for SQLite; see `flow deploy --help` and `flow
-                        maintenance run`)
+                        project: start a new run of FLOW (a project flow name,
+                        in place of SOURCE; exit 3 with RUN_LIMIT_REACHED when
+                        its max-active-runs with on-limit skip refuses it),
+                        then work on every unfinished run and do due
+                        maintenance within the worker options --role, --max-
+                        wall and --max-items, and exit; maintenance that
+                        deletes runs only where the target's auto-maintenance
+                        is on (off for SQLite; see `flow deploy --help` and
+                        `flow maintenance run`)
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and
                         starts one only when there is none)

@@ -294,6 +294,15 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_unfinished_runs(flow)
     }
 
+    fn load_run_admission(
+        &mut self,
+        flow: &str,
+        run: Option<&RunRow>,
+        wait: bool,
+    ) -> StoreResult<Option<RunAdmission>> {
+        self.inner.load_run_admission(flow, run, wait)
+    }
+
     fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {
         self.inner.load_tombstone(run)
     }

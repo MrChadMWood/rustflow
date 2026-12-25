@@ -4379,7 +4379,7 @@
       "family": "PROJECT",
       "source_case_id": "PC04-5",
       "title": "Single scheduled-job command",
-      "expected_result": "flow run --target twice on a finished flow writes no rows the second time",
+      "expected_result": "flow run --target T FLOW --run-id R twice on a finished run, and flow run --target T with no flow and nothing to do, write no rows; without --run-id each invocation starts a new run (R32-PC04-8)",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -4392,7 +4392,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
-        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. Superseded by the 25 December 2026 decision: flow run --target FLOW without --run-id starts a new run on every invocation (R32-PC04-8), so the no-rows repetition is shown with --run-id and without FLOW.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },
@@ -4415,6 +4415,116 @@
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
         "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
         "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-7",
+      "family": "PROJECT",
+      "source_case_id": "PC04-7",
+      "title": "Active-run limit reported with its default",
+      "expected_result": "flow project show and flow project plan report max-active-runs (default null, unlimited) and on-limit (default wait) for every flow; on-limit without max-active-runs is refused",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-7 limit reported"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" --postgres --image postgres:16.4 && PYTHONPATH=. python3 -m unittest tools.tests.test_docs_project_file",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows free (no limit), guarded (max-active-runs 1, on-limit skip) and serial (max-active-runs 1, on-limit defaulted to wait): project show reports max-active-runs null with origin default and on-limit wait with origin default for free, the explicit values for guarded and serial, and project plan carries both values; tools/tests/test_docs_project_file.py keeps the documented flow settings table equal to flow_sdk._project.FLOW_FIELDS.",
+        "limitations": "The refusal of on-limit alone is checked by the SDK parser, not by an installed case.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-8",
+      "family": "PROJECT",
+      "source_case_id": "PC04-8",
+      "title": "Concurrent runs of one flow",
+      "expected_result": "Two flow run --target T FLOW invocations at once, without a limit, start two runs with distinct generated ids whose tasks run at the same time, and both finish",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-8 concurrent runs"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows free (no limit), guarded (max-active-runs 1, on-limit skip) and serial (max-active-runs 1, on-limit defaulted to wait): two flow run --target shared free processes started together each answer action started with a distinct run id; each run's task waits until the other's has started, and both runs succeed. The engine conformance case a_flow_without_a_limit_admits_concurrent_runs_with_distinct_keys runs on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "The two processes run on one host against one deployment; separate hosts are represented by separate processes on the PostgreSQL lane.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-9",
+      "family": "PROJECT",
+      "source_case_id": "PC04-9",
+      "title": "Skip at the active-run limit",
+      "expected_result": "With max-active-runs 1 and on-limit skip and one active run, flow run --target T FLOW prints RUN_LIMIT_REACHED, exits 3 and writes nothing; a limit the target has not applied is refused with RUN_LIMIT_NOT_APPLIED",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-9 skip at the limit"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows free (no limit), guarded (max-active-runs 1, on-limit skip) and serial (max-active-runs 1, on-limit defaulted to wait): before project apply, run --target guarded is refused with RUN_LIMIT_NOT_APPLIED and the full deployment dump is unchanged; after apply, with run held submitted by deploy submit --flow guarded, deploy submit --flow guarded of another run and run --target guarded exit 3 with RUN_LIMIT_REACHED and a skipped reply, the dump unchanged; replaying held answers replayed; once held finished, run --target guarded starts and finishes a run. The engine conformance case a_skip_limit_refuses_a_new_run_and_writes_nothing covers submit_as and submit_flow refusal, replay at the limit, plain submissions outside the flow and a cancelled run no longer counting.",
+        "limitations": "Exit 3 is the documented status of a skip; the scheduler, not RustFlow, decides what to do with it. The skip check counts runs that record their flow (run.flow), so runs submitted without --flow or --target do not count.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-10",
+      "family": "PROJECT",
+      "source_case_id": "PC04-10",
+      "title": "Wait at the active-run limit",
+      "expected_result": "With max-active-runs 1 and on-limit wait, a second invocation creates its run, which starts none of its tasks until the first run finishes, then completes; the runs never overlap",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-10 wait at the limit"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/run_concurrency.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite deployment and a socket-only PostgreSQL 16.4 deployment that a project target names, with flows free (no limit), guarded (max-active-runs 1, on-limit skip) and serial (max-active-runs 1, on-limit defaulted to wait): while the first run --target serial process holds its task, a second process answers action started with run_limit waiting true and ahead 1, claims nothing and exits idle; tasks explain of its task gives the wait RunLimit; after the first task is released both runs succeed and the task marks show start, end, start, end. On the PostgreSQL lane the two processes are separate workers of one deployment. The engine conformance cases a_wait_limit_admits_runs_first_come_by_creation and a_wide_waiting_run_never_hides_an_admitted_runs_work run on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "A waiting run is taken by whichever worker is running once it may start; a flow run --target whose idle exit comes first leaves it to a later worker.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-11",
+      "family": "PROJECT",
+      "source_case_id": "PC04-11",
+      "title": "Run admission on every store",
+      "expected_result": "Engine conformance on the memory, SQLite and PostgreSQL stores admits concurrent runs without a limit, refuses at a skip limit, admits waiting runs first come by creation, never hides an admitted run's work behind a waiting run, counts held runs and leaves a started run running when the limit is lowered",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-11 admission on every store"
+      },
+      "task_ids": [
+        "R32-M6-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The engine conformance cases in crates/flow-engine/src/conformance/runs.rs (a_flow_without_a_limit_admits_concurrent_runs_with_distinct_keys, a_skip_limit_refuses_a_new_run_and_writes_nothing, a_wait_limit_admits_runs_first_come_by_creation, a_wide_waiting_run_never_hides_an_admitted_runs_work, a_started_run_keeps_running_and_a_held_run_counts_as_active) on the memory store, the SQLite v2 store and the PostgreSQL v2 store; PostgreSQL takes the per-flow run_limit advisory anchor (waited for on submission, tried on claim). The installed PostgreSQL lane of R32-PC04-8 to R32-PC04-10 runs the cases across separate worker processes.",
+        "limitations": "Conformance runs the transactions of one process in sequence; the cross-process ordering is exercised by the installed PostgreSQL lane.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
     },

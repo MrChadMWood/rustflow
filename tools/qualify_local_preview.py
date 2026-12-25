@@ -703,6 +703,11 @@ _JOURNEY_GROUPS = (
             # the role guard and run --target on socket-only PostgreSQL.
             journey("worker_roles"),
             postgres("worker_roles"),
+            # Concurrent runs of one flow and the opt-in active-run limit
+            # (skip and wait) through `flow run --target`, on SQLite and
+            # across worker processes on socket-only PostgreSQL.
+            journey("run_concurrency"),
+            postgres("run_concurrency"),
             # Project plan and apply on a SQLite and a socket-only PostgreSQL
             # deployment: stale, edited and replayed plans, and registered
             # flows submitted by name.

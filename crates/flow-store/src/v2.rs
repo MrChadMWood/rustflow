@@ -844,6 +844,7 @@ impl Tx for SqliteTx<'_> {
             inputs: InputContext::default(),
             placement: PlacementContext::default(),
             checkpoint: None,
+            run_limit: None,
         }))
     }
 
@@ -1614,6 +1615,46 @@ impl Tx for SqliteTx<'_> {
                 |r| r.get(0),
             )
             .map_err(db)
+    }
+
+    // A write transaction is `BEGIN IMMEDIATE`: it already excludes every
+    // other writer, so no anchor is taken.
+    fn load_run_admission(
+        &mut self,
+        flow: &str,
+        run: Option<&RunRow>,
+        _wait: bool,
+    ) -> StoreResult<Option<RunAdmission>> {
+        let (name, created_at_ms) = match run {
+            Some(row) => (Some(row.run.as_str()), row.created_at_ms),
+            None => (None, 0),
+        };
+        let ahead: i64 = self
+            .tx
+            .query_row(
+                "SELECT count(*) FROM run r WHERE r.flow = ?1
+                   AND (?2 IS NULL OR (r.run <> ?2 AND (r.created_at_ms < ?3
+                        OR (r.created_at_ms = ?3 AND r.run < ?2)
+                        OR EXISTS (SELECT 1 FROM attempt a WHERE a.run = r.run))))
+                   AND ((NOT r.sealed AND r.cancel_requested_at_ms IS NULL) OR EXISTS (
+                     SELECT 1 FROM invocation i WHERE i.run = r.run AND i.state NOT IN
+                     ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))",
+                rusqlite::params![flow, name, created_at_ms],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        let started = match name {
+            Some(name) => self
+                .tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM attempt WHERE run = ?1)",
+                    [name],
+                    |r| r.get(0),
+                )
+                .map_err(db)?,
+            None => false,
+        };
+        Ok(Some(RunAdmission { ahead, started }))
     }
 
     fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {

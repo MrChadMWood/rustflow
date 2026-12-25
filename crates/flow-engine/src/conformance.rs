@@ -23,6 +23,7 @@ mod maintenance;
 mod project;
 mod protected;
 mod retention;
+mod runs;
 mod values;
 
 use crate::*;
@@ -130,6 +131,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(lineage::cases::<B>());
     cases.extend(generation::cases::<B>());
     cases.extend(values::cases::<B>());
+    cases.extend(runs::cases::<B>());
     cases
 }
 

@@ -22,6 +22,7 @@ pub mod protect;
 mod restore;
 pub mod retention;
 pub mod retry;
+pub mod runs;
 pub mod structure;
 pub mod trigger;
 pub mod values;
@@ -46,6 +47,7 @@ pub use protect::{
 };
 pub use restore::RestoreReport;
 pub use retry::{Backoff, RetryOn, RetryPolicy};
+pub use runs::{OnLimit, RUN_LIMIT_REACHED, RunLimit, RunLimitView};
 pub use workers::{Published, TaskExplanation, TaskView, WorkerInspection, WorkerVerdict};
 
 use decide::{ClaimDecision, CompleteDecision, DeferDecision};
@@ -54,6 +56,7 @@ use flow_model::native_task::{
     Recovery, Rejection, RunCancellation, valid_key,
 };
 use flow_store_api::*;
+use std::collections::BTreeMap;
 use std::fmt;
 
 #[derive(Debug)]
@@ -528,6 +531,11 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 None => {
+                    // A new run of a flow with `on-limit: skip` is refused
+                    // at the flow's active-run limit, nothing written.
+                    if let Some(flow) = flow {
+                        runs::admit_new(&mut tx, flow)?;
+                    }
                     let linked = match rerun {
                         Some(rerun) => {
                             let parent =
@@ -683,6 +691,7 @@ impl<S: Store> Engine<S> {
         // The applied `generation` resource, read once in this transaction
         // like the placement rows; each candidate's flow reduces it.
         let mut generation: Option<generation::GenerationSettings> = None;
+        let mut limits = runs::ClaimLimits::default();
         // `last_seen_at_ms`, decided from the first context's locked worker
         // row, or read on its own when there is no candidate at all.
         let mut seen: Option<Option<Mutation>> = None;
@@ -700,6 +709,7 @@ impl<S: Store> Engine<S> {
             }
             Self::load_inputs(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
+            limits.fill(&mut tx, &mut ctx)?;
             // The accepted placement rows are read once, under the
             // deployment lock this transaction holds, so a concurrent policy
             // publication or capability change is ordered before or after
@@ -743,6 +753,20 @@ impl<S: Store> Engine<S> {
                 }
                 // Candidates come in eligibility order: nothing later is due either.
                 ClaimDecision::Wait(Wait::NotBefore(_)) => break,
+                // A run waiting for its flow's limit waits with every task:
+                // the cursor passes its other tasks of the same instant (a
+                // task key is never `~`, which sorts after every key byte).
+                ClaimDecision::Wait(Wait::RunLimit { .. } | Wait::RunLimitBusy)
+                    if selector.only.is_none() =>
+                {
+                    examined += 1;
+                    selector.after = Some(ClaimCursor {
+                        not_before_ms: ctx.invocation.not_before_ms,
+                        run: ctx.invocation.id.run,
+                        task: "~".to_owned(),
+                    });
+                    continue;
+                }
                 ClaimDecision::Wait(_) => {}
             }
             examined += 1;
@@ -1274,6 +1298,7 @@ impl<S: Store> Engine<S> {
         if let Some(ctx) = &mut ctx {
             Self::load_inputs(&mut tx, ctx)?;
             Self::load_scopes(&mut tx, ctx)?;
+            runs::ClaimLimits::default().fill(&mut tx, ctx)?;
             ctx.placement = Self::load_placement(&mut tx, ctx.worker.as_ref())?;
         }
         Ok(ctx.map(|ctx| Explanation {
