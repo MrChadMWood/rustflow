@@ -139,7 +139,7 @@ fn standalone_passive_readers_keep_snapshot_origin_expiry_and_early_validation()
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
     let targets = Targets::load(&snapshot);
     let before = image(&snapshot.connection);
-    snapshot.opened_at = Instant::now()
+    snapshot.opened_at = crate::deadline_clock::now()
         .checked_sub(std::time::Duration::from_millis(
             p.limit("reader_lifetime_ms").unwrap() as u64 + 1,
         ))

@@ -950,7 +950,7 @@ fn composed_required_windows(
     let operation =
         read_operation::Operation::begin(&snapshot.connection, p, snapshot.opened_at).unwrap();
     run(&snapshot, p).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(
+    crate::deadline_clock::elapse(std::time::Duration::from_millis(
         p.limit("reader_lifetime_ms").unwrap() as u64,
     ));
     assert!(matches!(run(&snapshot, p), Err(Error("ARTIFACT_DEADLINE"))));

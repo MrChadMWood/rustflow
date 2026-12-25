@@ -3837,7 +3837,7 @@ def down(payload): return payload + 22
             assert_eq!(reader.connection.total_changes(), 0);
         }
         let mut expired = Snapshot::open(&path, &p).unwrap();
-        expired.opened_at = Instant::now()
+        expired.opened_at = crate::deadline_clock::now()
             .checked_sub(std::time::Duration::from_millis(
                 p.limit("reader_lifetime_ms").unwrap() as u64,
             ))

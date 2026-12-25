@@ -29,7 +29,7 @@ fn standalone_summary_keeps_snapshot_origin_deadline() {
     let p = profile();
     let (_scratch, root, _, _) = fixture(&p);
     let mut snapshot = Snapshot::open(&root, &p).unwrap();
-    snapshot.opened_at = Instant::now()
+    snapshot.opened_at = crate::deadline_clock::now()
         .checked_sub(std::time::Duration::from_millis(
             p.limit("reader_lifetime_ms").unwrap() as u64 + 1,
         ))

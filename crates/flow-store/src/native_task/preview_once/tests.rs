@@ -6,11 +6,10 @@ use flow_model::{
     protected_admission::StableKey,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use std::{thread, time::Duration};
 
-/// A lease that must outlive the work under test. Leases are wall-clock
-/// bounds; only claims meant to be lost use a short lease and then sleep past
-/// it, which stays deterministic on a loaded host.
+/// A lease that must outlive the work under test. Leases are database-clock
+/// bounds; a lease meant to be lost is expired explicitly with
+/// [`expire_lease`], never by sleeping past a short lease on a loaded host.
 const LIVE_LEASE_MS: u32 = flow_model::native_task::MAX_LEASE_MS;
 
 fn invocation(revision: &str, task: &str) -> Invocation {
@@ -60,6 +59,21 @@ fn success(store: &mut SqliteTaskStore, fence: &Fence) {
             &bundle,
         )
         .unwrap();
+}
+
+/// Lose a live lease deterministically: move its database-clock deadline into
+/// the past instead of sleeping past a short lease under load.
+fn expire_lease(store: &SqliteTaskStore, fence: &Fence) {
+    assert_eq!(
+        store
+            .conn
+            .execute(
+                "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+                [&fence.attempt]
+            )
+            .unwrap(),
+        1
+    );
 }
 
 fn state(store: &SqliteTaskStore, name: &str) -> String {
@@ -187,10 +201,13 @@ fn lost_once_scope_is_held_and_never_dispatched_again_while_independent_scopes_r
         .unwrap()
         .unwrap();
     success(&mut store, &first.fence);
-    let admitted = store.claim(&held.id, &worker, 50).unwrap().unwrap();
+    let admitted = store
+        .claim(&held.id, &worker, LIVE_LEASE_MS)
+        .unwrap()
+        .unwrap();
     assert_eq!(admitted.fence.epoch, 1);
     // Lose the lease after admission; the hold outlives it.
-    thread::sleep(Duration::from_millis(80));
+    expire_lease(&store, &admitted.fence);
     assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
     assert_eq!(state(&store, "protected"), "held");
     assert!(
@@ -359,8 +376,11 @@ mod resolution {
             .unwrap()
             .unwrap();
         success(&mut store, &first.fence);
-        store.claim(&held.id, &worker, 50).unwrap().unwrap();
-        thread::sleep(Duration::from_millis(80));
+        let admitted = store
+            .claim(&held.id, &worker, LIVE_LEASE_MS)
+            .unwrap()
+            .unwrap();
+        expire_lease(&store, &admitted.fence);
         assert_eq!(store.recover_expired(&held.id).unwrap(), Recovery::Held);
         Graph {
             _scratch: scratch,
@@ -703,11 +723,11 @@ mod resolution {
         graph.store.record_once_recovery(&request).unwrap();
         let fence = graph
             .store
-            .reserve_once_recovery(&request, &graph.worker, 50)
+            .reserve_once_recovery(&request, &graph.worker, LIVE_LEASE_MS)
             .unwrap()
             .unwrap();
         assert!(graph.store.authorize_gated_dispatch(&fence).unwrap());
-        thread::sleep(Duration::from_millis(80));
+        expire_lease(&graph.store, &fence);
         let replacement = replacement_id(&held);
         assert_eq!(
             graph.store.recover_expired(&replacement).unwrap(),

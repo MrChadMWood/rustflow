@@ -94,7 +94,7 @@ impl Store<'_> {
                 u64::try_from(budget).map_err(|_| Error("RESOURCE_LIMIT"))?,
             ))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("INVOCATION_DEADLINE"));
         }
         Ok(())

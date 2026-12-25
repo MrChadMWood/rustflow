@@ -843,7 +843,7 @@ impl Snapshot<'_> {
                     .map_err(|_| Error("RESOURCE_LIMIT"))?,
             ))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         // Close the coherent metadata transaction before opening artifact files.
@@ -888,7 +888,7 @@ impl Snapshot<'_> {
             }
             Some(_) => "DIFFERS_FROM_REGISTRATION",
         };
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         let report = object!({"intent_id":id,"launch_id":launch_id,"workspace_id":self.header["workspace_id"],"incarnation":self.header["incarnation"],"read_cut":self.cut.to_string(),
@@ -911,7 +911,7 @@ impl Snapshot<'_> {
             .opened_at
             .checked_add(std::time::Duration::from_millis(window))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         let Some(bound) = load(&self.connection, self.profile, id, self.cut)? else {

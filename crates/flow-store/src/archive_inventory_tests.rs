@@ -240,7 +240,7 @@ fn running_cut(wait_in_producer: bool, profile_name: &str) {
     let inspected: Value = serde_json::from_slice(&inspected.stdout).unwrap();
     assert_eq!(inspected["data"], *before.view());
     if wait_in_producer {
-        thread::sleep(Duration::from_millis(
+        crate::deadline_clock::elapse(Duration::from_millis(
             profile.limit("reader_lifetime_ms").unwrap() as u64,
         ));
         assert_eq!(before.ensure_live(), Err(Error("ARTIFACT_DEADLINE")));

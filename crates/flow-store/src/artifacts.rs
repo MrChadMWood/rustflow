@@ -125,7 +125,7 @@ fn verify_file(file: &mut File, cap: usize, deadline: Instant) -> Result<(String
     let mut hasher = identity::BlobHasher::default();
     let mut total = 0u64;
     loop {
-        if Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         let count = file.read(&mut buffer).map_err(|_| Error("ARTIFACT_IO"))?;
@@ -239,7 +239,7 @@ impl Store<'_> {
         if stamp(&self.connection)? != self.stamp {
             return Err(Error("STALE_OWNER"));
         }
-        if Instant::now() >= self.artifact_deadline()? {
+        if crate::deadline_clock::now() >= self.artifact_deadline()? {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         Ok(())
@@ -979,7 +979,7 @@ impl Snapshot<'_> {
         if !unchanged(&before, &metadata(&file)?) || !unchanged(&before, &metadata(&current)?) {
             return Err(Error("ARTIFACT_CHANGED_DURING_VERIFY"));
         }
-        if Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         self._guard.verify(&self._root)
@@ -993,7 +993,7 @@ impl Snapshot<'_> {
                     .map_err(|_| Error("RESOURCE_LIMIT"))?,
             ))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         Ok(deadline)

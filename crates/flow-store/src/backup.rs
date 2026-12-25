@@ -78,7 +78,7 @@ impl Budget {
         Ok(())
     }
     pub fn check(&self) -> Result<(), Error> {
-        if Instant::now() >= self.deadline {
+        if crate::deadline_clock::now() >= self.deadline {
             Err(Error("BACKUP_DEADLINE"))
         } else {
             Ok(())

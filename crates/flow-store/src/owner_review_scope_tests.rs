@@ -148,12 +148,13 @@ fn owner_review_missing_query_keeps_exact_short_and_expired_parent() {
         assert_eq!(operation.finish(c, result), Err(error));
     }
     let operation = read_operation::Operation::begin(c, &p, Instant::now()).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(
+    crate::deadline_clock::elapse(std::time::Duration::from_millis(
         p.limit("reader_lifetime_ms").unwrap() as u64 + 1,
     ));
     let result = review(&store, &plan, &environment);
     assert_eq!(result, Err(Error("ARTIFACT_DEADLINE")));
     assert_eq!(operation.finish(c, result), Err(Error("ARTIFACT_DEADLINE")));
+    crate::deadline_clock::resume();
     assert_eq!(review(&store, &plan, &environment), Err(expected));
     assert_eq!(image(c), before);
     assert_eq!(c.total_changes(), changes);

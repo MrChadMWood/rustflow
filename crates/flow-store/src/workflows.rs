@@ -4329,7 +4329,7 @@ impl Snapshot<'_> {
                     .map_err(|_| Error("RESOURCE_LIMIT"))?,
             ))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         let Some(body) = outcome_at_root(&self.connection, self.profile, &self._root, id)? else {
@@ -4345,7 +4345,7 @@ impl Snapshot<'_> {
         if canonical(&body, self.profile)?.len() > self.profile.query_bytes {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         Ok(Some(body))

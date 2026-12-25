@@ -213,7 +213,7 @@ impl CommittedPermit<'_, '_> {
                 u64::try_from(millis).map_err(|_| Error("RESOURCE_LIMIT"))?,
             ))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("INVOCATION_DEADLINE"));
         }
         Ok(self

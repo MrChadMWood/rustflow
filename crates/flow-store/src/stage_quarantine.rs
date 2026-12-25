@@ -377,7 +377,7 @@ fn advance(
 }
 impl Context<'_> {
     fn check(&self) -> Result<(), Error> {
-        if Instant::now() >= self.deadline {
+        if crate::deadline_clock::now() >= self.deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         self.owner.verify(&self.root)?;

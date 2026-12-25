@@ -1198,7 +1198,7 @@ fn first_finalization_control(scenario: &str) {
     drop(joined_prepared(&store.connection, &p, &start).unwrap());
     drop(start);
     let writes = store.connection.total_changes();
-    std::thread::sleep(std::time::Duration::from_millis(
+    crate::deadline_clock::elapse(std::time::Duration::from_millis(
         p.limit("reader_lifetime_ms").unwrap() as u64 + 1,
     ));
     let result = store.finish_source_command(source);

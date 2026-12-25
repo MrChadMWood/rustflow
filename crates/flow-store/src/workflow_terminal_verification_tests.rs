@@ -2046,7 +2046,7 @@ fn reused_terminal_native_and_public_paths_keep_warm_deadline() {
                 p.limit("reader_lifetime_ms").unwrap() as u64,
             ))
             .unwrap();
-        std::thread::sleep(
+        crate::deadline_clock::elapse(
             expiry.saturating_duration_since(Instant::now()) + std::time::Duration::from_millis(1),
         );
         let result = query(&reader, id, native);

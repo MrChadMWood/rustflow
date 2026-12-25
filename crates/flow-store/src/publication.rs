@@ -2878,7 +2878,7 @@ mod boundary_tests {
                     move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
                         if table == "accepted_events" {
                             signal.store(true, std::sync::atomic::Ordering::SeqCst);
-                            std::thread::sleep(std::time::Duration::from_millis(1100));
+                            crate::deadline_clock::elapse(std::time::Duration::from_millis(1100));
                         }
                     },
                 ))

@@ -24,7 +24,7 @@ pub struct ArchivePayloadReader<'s> {
 }
 impl Read for ArchivePayloadReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if std::time::Instant::now() >= self.deadline {
+        if crate::deadline_clock::now() >= self.deadline {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "archive reader expired",
@@ -40,7 +40,9 @@ impl ArchiveWorkflow<'_, '_> {
             u64::try_from(self.snapshot.profile.limit("reader_lifetime_ms")?)
                 .map_err(|_| Error("RESOURCE_LIMIT"))?,
         );
-        if self.snapshot.opened_at.elapsed() >= lifetime {
+        if crate::deadline_clock::now().saturating_duration_since(self.snapshot.opened_at)
+            >= lifetime
+        {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         Ok(())
@@ -65,7 +67,7 @@ impl ArchiveWorkflow<'_, '_> {
                     .map_err(|_| Error("RESOURCE_LIMIT"))?,
             ))
             .ok_or(Error("RESOURCE_LIMIT"))?;
-        if std::time::Instant::now() >= deadline {
+        if crate::deadline_clock::now() >= deadline {
             return Err(Error("ARTIFACT_DEADLINE"));
         }
         let file = self

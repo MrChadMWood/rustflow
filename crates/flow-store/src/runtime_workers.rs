@@ -30,7 +30,7 @@ fn current_deadline(
     )? {
         deadline = deadline.min(segment.check()?);
     }
-    if Instant::now() >= deadline {
+    if crate::deadline_clock::now() >= deadline {
         return Err(Error("INVOCATION_DEADLINE"));
     }
     Ok(deadline)
@@ -55,7 +55,7 @@ fn owner_deadline(store: &Store<'_>, admission: &Value) -> Result<Instant, Error
             u64::try_from(budget).map_err(|_| Error("RESOURCE_LIMIT"))?,
         ))
         .ok_or(Error("RESOURCE_LIMIT"))?;
-    if Instant::now() >= deadline {
+    if crate::deadline_clock::now() >= deadline {
         return Err(Error("INVOCATION_DEADLINE"));
     }
     Ok(deadline)
@@ -1198,7 +1198,7 @@ impl TaskExecutionPermit<'_, '_> {
                 )?
             };
             if let Some(segment) = &monitor { deadline = deadline.min(segment.check()?); }
-            if Instant::now() >= deadline { return Err(Error("INVOCATION_DEADLINE")); }
+            if crate::deadline_clock::now() >= deadline { return Err(Error("INVOCATION_DEADLINE")); }
             if self.admitted["binding"]
                 != object!({"channel_id":binding.channel_id,"incarnation":binding.incarnation,"owner_generation":binding.owner_generation.to_string(),
             "run_id":binding.run_id,"attempt_id":binding.attempt_id,"segment_id":binding.segment_id,"task_path":binding.task_path})
@@ -1241,7 +1241,7 @@ impl TaskExecutionPermit<'_, '_> {
             }
             let mut deadline = owner_deadline(self.store, &self.admitted)?;
             if let Some(segment) = &monitor { deadline = deadline.min(segment.check()?); }
-            if Instant::now() >= deadline { return Err(Error("INVOCATION_DEADLINE")); }
+            if crate::deadline_clock::now() >= deadline { return Err(Error("INVOCATION_DEADLINE")); }
             // load_with_launch_read_parts authenticated the canonical containing
             // worker record under these limits and exact payload equality above.
             // Moving that equal private value needs neither a second encoding
