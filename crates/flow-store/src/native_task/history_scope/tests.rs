@@ -471,8 +471,10 @@ fn refuses_a_second_pairing_and_nonfresh_native_archive_history() {
 #[test]
 fn enrollment_respects_archive_lock_and_reopen_checks_sidecar_version() {
     let f = Fixture::new();
-    let existing_writer = File::open(&f.paths.archive).unwrap();
-    existing_writer.try_lock_shared().unwrap();
+    // Release on the description, as product guards do: closing alone leaves
+    // the lock held by a copy in a child another test thread is spawning.
+    let existing_writer =
+        crate::advisory_lock::Locked::shared(File::open(&f.paths.archive).unwrap()).unwrap();
     io_kind(f.enroll(), io::ErrorKind::WouldBlock);
     assert!(!f.paths.archive.join(MARKER).exists());
     drop(existing_writer);

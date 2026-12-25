@@ -25,6 +25,15 @@ fn io_fault(point: &str) -> bool {
     })
 }
 
+/// Elapses the operation's deadline before its next SQLite step, so that step
+/// is interrupted by the operation's own meter.
+#[cfg(test)]
+fn expire_at(point: &str, connection: &Connection) {
+    if io_fault(point) {
+        read_operation::advance_clock_to_deadline_for_test(connection);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeletionPreview {
@@ -202,7 +211,7 @@ impl<'p> BlobDeletion<'p> {
             return Err(Error("CONTENT_PROTECTED"));
         }
         let mut work = Self::open(path, p, &preview.digest)?;
-        (|| {
+        let result = (|| {
             let header = header(&work.root, p)?.ok_or(Error("INCOMPLETE_WORKSPACE"))?;
             if header["workspace_id"] != preview.workspace_id
                 || header["incarnation"] != preview.incarnation
@@ -233,12 +242,15 @@ impl<'p> BlobDeletion<'p> {
                 return Err(Error("ARTIFACT_INSTALL_REPLACED"));
             }
             work.verify_file(true)?;
+            #[cfg(test)]
+            expire_at("deadline", &work.connection);
             work.stamp = acquire_generation(&work.root, &work.owner, &mut work.connection, p)?;
             work.state.availability = BlobAvailability::Deleting;
             work.state.deletion = Some(confirmation.into());
             work.commit_state()?;
             work.check()
-        })()?;
+        })();
+        work.bounded(result)?;
         Ok(work)
     }
 
@@ -254,7 +266,10 @@ impl<'p> BlobDeletion<'p> {
         {
             return Err(Error("RETENTION_CONFIRMATION_REQUIRED"));
         }
-        work.stamp = acquire_generation(&work.root, &work.owner, &mut work.connection, p)?;
+        #[cfg(test)]
+        expire_at("deadline", &work.connection);
+        let stamp = acquire_generation(&work.root, &work.owner, &mut work.connection, p);
+        work.stamp = work.bounded(stamp)?;
         Ok(work)
     }
 
@@ -282,7 +297,7 @@ impl<'p> BlobDeletion<'p> {
             retention_state::blob(&connection, p, digest, publication::cut(&connection)?)?
                 .ok_or(Error("ARTIFACT_UNREGISTERED"))
         })();
-        let state = result?;
+        let state = result.map_err(|error| operation.bound(error))?;
         let stamp = stamp(&connection)?;
         Ok(Self {
             operation: Some(operation),
@@ -294,6 +309,15 @@ impl<'p> BlobDeletion<'p> {
             stamp,
             state,
             started,
+        })
+    }
+
+    /// Every step runs under the opening operation's allowance; an error it
+    /// caused (an interrupted SQLite step) reports the latched bound instead.
+    fn bounded<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
+        result.map_err(|error| match &self.operation {
+            Some(operation) => operation.bound(error),
+            None => error,
         })
     }
 
@@ -346,6 +370,10 @@ impl<'p> BlobDeletion<'p> {
     /// Actual owned unlink. Safe to repeat after a crash; surviving replacement
     /// files are refused, not adopted as the original object or deleted.
     pub fn unlink(&self) -> Result<(), Error> {
+        self.bounded(self.unlink_owned())
+    }
+
+    fn unlink_owned(&self) -> Result<(), Error> {
         self.check()?;
         if self.state.availability == BlobAvailability::Erased {
             return Ok(());
@@ -371,6 +399,10 @@ impl<'p> BlobDeletion<'p> {
     }
 
     pub fn synchronize(&self) -> Result<(), Error> {
+        self.bounded(self.synchronize_owned())
+    }
+
+    fn synchronize_owned(&self) -> Result<(), Error> {
         self.check()?;
         if self.state.availability == BlobAvailability::Erased {
             return Ok(());
@@ -388,12 +420,16 @@ impl<'p> BlobDeletion<'p> {
     /// Rechecks absence and synchronizes again so API call ordering cannot
     /// manufacture an ERASED receipt. A failed flush leaves durable DELETING.
     pub fn finish(mut self) -> Result<Value, Error> {
-        self.check()?;
-        if self.state.availability != BlobAvailability::Erased {
-            self.synchronize()?;
-            self.state.availability = BlobAvailability::Erased;
-            self.commit_state()?;
-        }
+        let erased = (|| {
+            self.check()?;
+            if self.state.availability != BlobAvailability::Erased {
+                self.synchronize_owned()?;
+                self.state.availability = BlobAvailability::Erased;
+                self.commit_state()?;
+            }
+            Ok(())
+        })();
+        self.bounded(erased)?;
         let result = object!({"blob_digest":self.state.digest,"availability":"ERASED","confirmation":self.state.deletion,"secure_erasure":false,"not_erased":["EXPORTS","BACKUPS","EXTERNAL_STORES","USER_AND_DEVICE_COPIES"]});
         self.operation
             .take()

@@ -405,6 +405,14 @@ impl Operation {
         self.outer.then_some(self.state.profile.as_ref())
     }
 
+    /// The error a caller reports while this operation stays open. As in
+    /// [`Self::finish`], the operation's own bound takes precedence: when its
+    /// meter interrupts a SQLite step, SQLite reports `SQLITE_INTERRUPT`,
+    /// which [`db_error`] cannot tell from an I/O failure.
+    pub(in crate::workspace) fn bound(&self, error: Error) -> Error {
+        self.state.check().err().unwrap_or(error)
+    }
+
     pub(in crate::workspace) fn finish<T>(
         self,
         connection: &Connection,

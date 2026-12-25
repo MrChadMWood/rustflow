@@ -354,6 +354,45 @@ fn retention_deletion_unsupported_empty_family_and_collection_are_not_empty_clos
     }
 }
 
+/// An elapsed allowance interrupts the next SQLite step through the
+/// operation's own meter. Confirmation and resume report that latched
+/// deadline, not the interruption's `STORAGE_IO`, and the interrupted
+/// generation acquisition leaves nothing durable behind.
+#[test]
+fn retention_deletion_deadline_interruption_reports_the_latched_deadline() {
+    let p = profile();
+    let path = fresh(&p, true);
+    let digest = install(&path, &p, b"deadline-interrupted deletion");
+    let plan = preview(&path, &p, &digest);
+    let availability = |expected: &str| {
+        let snapshot = Snapshot::open(&path, &p).unwrap();
+        assert_eq!(
+            snapshot.blob_availability(&digest).unwrap()["current_availability"],
+            expected
+        );
+    };
+    IO_FAULT.with(|f| f.set("deadline"));
+    assert_eq!(
+        BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).err(),
+        Some(Error("ARTIFACT_DEADLINE"))
+    );
+    assert_eq!(IO_FAULT.with(|f| f.get()), "");
+    availability("AVAILABLE_VERIFIED");
+    drop(BlobDeletion::confirm(&path, &p, &plan, &plan.confirmation).unwrap());
+    availability("DELETING");
+    IO_FAULT.with(|f| f.set("deadline"));
+    assert_eq!(
+        BlobDeletion::resume(&path, &p, &digest, &plan.confirmation).err(),
+        Some(Error("ARTIFACT_DEADLINE"))
+    );
+    assert_eq!(IO_FAULT.with(|f| f.get()), "");
+    availability("DELETING");
+    let work = BlobDeletion::resume(&path, &p, &digest, &plan.confirmation).unwrap();
+    work.unlink().unwrap();
+    assert_eq!(work.finish().unwrap()["availability"], "ERASED");
+    availability("ERASED");
+}
+
 #[test]
 fn retention_deletion_confirmation_pin_live_guard_tombstone_and_reinstall() {
     let p = profile();
