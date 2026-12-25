@@ -409,6 +409,8 @@ Retain observed/reported schema descriptions or references with stable schema id
 
 An empty poll can record a changed source schema without producing a landing materialization. Mixed historical batches retain their own schema/reader contracts. The user/adapter can allow compatible changes, normalize, quarantine or fail; metadata capture alone does not authorize destination DDL. Retain unknown/partial evidence honestly, and handle schema changes during reads/writes according to the actual adapter contract. Reuse identical schema records by identity rather than copying full structures on every event. OpenLineage schema facets are an interchange representation, not the native history/compatibility implementation. [S22]
 
+RustFlow may record the schema carried by a value it serializes itself. It does not infer a schema from task code and does not read row values to produce metadata.
+
 ## 9. Asset catalog and lineage
 
 Keep three distinguishable graph layers:
@@ -424,6 +426,8 @@ The catalog should support asset search, partition coverage, latest and historic
 Use namespaced identity and explicit aliases when mapping OpenLineage datasets into RustFlow AssetKeys. A display-name collision must not merge unrelated databases or tables. Preserve distinct declared and observed edges where they disagree.
 
 An asset may reference an Open Data Contract Standard document; RustFlow records its identity and shows its description, ownership, schema and service-level text in the catalog and lineage. RustFlow does not enforce it.
+
+A contract is an agreement its authors state in advance, so RustFlow does not generate one. Where an asset references a contract, RustFlow compares it with its own records: the schema it recorded, the timing it observed and the verdicts of checks named for contract rules. The catalog reports each stated element as consistent, conflicting or unverified. The report stays outside the contract, is not enforcement and does not change a run's outcome. RustFlow's own observations are published as catalog records and OpenLineage facets.
 
 For an incremental merge, preserve exact selected landing versions and prior-target context. A target read and written by the operation is the same asset at different states; record temporal provenance rather than creating a cyclic task dependency. Do not imply that the latest delta rebuilt all target contents. Schema references, SQL/dialect or a transform reference, direct value lineage and indirect match/filter influences can reuse the existing versioned metadata model. Small structured merge details are optional, producer-supplied metadata. The worked case specifies the inexpensive path and its limits.
 
@@ -454,6 +458,8 @@ Standard column lineage distinguishes value derivation from indirect JOIN/FILTER
 Imported events enrich lineage and observations. They do not independently mark a native RustFlow attempt successful, grant execution permission or publish an asset. A user may deliberately trust a producer's event to satisfy a readiness policy, with that origin recorded. This preserves optional integration without creating a second authority.
 
 Outbound OpenLineage can also be emitted through a durable outbox to files or object storage. It is optional; the importer and core engine should not require a receiver.
+
+Outbound lineage includes job and dataset events for the declared graph as well as run events. Every outbound claim is one of declared, supplied, accepted or observed, and says which. RustFlow emits no column-level value lineage for a native task; declared match, filter, order and group uses are emitted as declared influences.
 
 ## 11. Static web hosting
 
