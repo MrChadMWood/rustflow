@@ -127,7 +127,10 @@ impl ClaimLimits {
 /// submissions are counted in order.
 pub(crate) fn admit_new<T: Tx>(tx: &mut T, flow: &str) -> Result<()> {
     let row = tx.load_flow(flow)?;
-    if row.as_ref().is_some_and(|row| row.state == FlowState::Retired) {
+    if row
+        .as_ref()
+        .is_some_and(|row| row.state == FlowState::Retired)
+    {
         return Err(crate::project::retired(flow));
     }
     let Some(limit) = row.as_ref().and_then(run_limit) else {

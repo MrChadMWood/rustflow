@@ -457,9 +457,7 @@ fn ownership(
         ));
     }
     planned.forced = Some("adopt");
-    planned
-        .extra
-        .insert("managed_by".into(), json!(managed_by));
+    planned.extra.insert("managed_by".into(), json!(managed_by));
     Ok(())
 }
 
@@ -667,8 +665,12 @@ impl<S: Store> Engine<S> {
                     let stored = (row.digest.clone(), values.clone(), row.changed_generation);
                     let mut entry = Planned::new("flow", row.name.clone(), values, Some(stored));
                     entry.forced = Some("retire");
-                    entry.extra.insert("unfinished_runs".into(), json!(usage.unfinished_runs));
-                    entry.extra.insert("open_holds".into(), json!(usage.open_holds));
+                    entry
+                        .extra
+                        .insert("unfinished_runs".into(), json!(usage.unfinished_runs));
+                    entry
+                        .extra
+                        .insert("open_holds".into(), json!(usage.open_holds));
                     entry
                         .extra
                         .insert("once_admissions".into(), json!(usage.once_admissions));
@@ -777,7 +779,9 @@ impl<S: Store> Engine<S> {
             let mut entry = Planned::new(kind.as_str(), name, values, stored);
             entry.forced = forced;
             if entry.forced == Some("adopt") {
-                entry.extra.insert("managed_by".into(), json!(MANAGED_DIRECT));
+                entry
+                    .extra
+                    .insert("managed_by".into(), json!(MANAGED_DIRECT));
             }
             if let Some(row) = row {
                 ownership(&mut entry, &row.managed_by, &owner, desired)?;
@@ -900,7 +904,9 @@ impl<S: Store> Engine<S> {
                     .flows
                     .iter()
                     .find(|row| row.name == action.name && row.managed_by == owner)
-                    .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "a retired flow is not stored"))?;
+                    .ok_or_else(|| {
+                        refusal("PROJECT_PLAN_DIGEST", "a retired flow is not stored")
+                    })?;
                 mutations.push(Mutation::PutFlow {
                     expect_generation: Some(stored.changed_generation),
                     row: FlowRow {
@@ -1266,8 +1272,7 @@ impl Checked {
             if !matches!(
                 action.action.as_str(),
                 "create" | "update" | "none" | "adopt" | "drifted" | "reactivate" | "retire"
-            )
-                || field("after").as_deref() != Some(&values_digest(&action.values))
+            ) || field("after").as_deref() != Some(&values_digest(&action.values))
             {
                 return Err(edited());
             }
