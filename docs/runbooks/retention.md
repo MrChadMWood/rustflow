@@ -6,6 +6,9 @@ and the deployment's workers remove the finished runs the policy no longer
 keeps. Each removed run leaves a small **tombstone**, so its id still answers
 and is never reused.
 
+On a SQLite target nothing is removed on its own: run `flow maintenance run`
+when you want to clean up (see [Clean up a local deployment](#clean-up-a-local-deployment)).
+
 ## Set a policy
 
 ```yaml title="rflow_project.yml"
@@ -90,8 +93,9 @@ A pinned run is kept until it is unpinned. A removed run cannot be pinned
 
 Removal is the maintenance job `retention.runs` (the `retention` role; see
 "Maintenance" in [Run workers on a shared deployment](shared-deployments.md)).
-Any idle worker that holds the role claims it when it is due: while the
-policy sets a rule, every 15 minutes, and again at once while work is left.
+Where maintenance is automatic (a PostgreSQL target, by default), any idle
+worker that holds the role claims it when it is due: while the policy sets a
+rule, every 15 minutes, and again at once while work is left.
 
 1. One step decides again, from the applied policy, which runs to remove and
    marks them `expiring`.
@@ -201,3 +205,59 @@ A task that completes with an object the sweep has condemned is told to store
 it again: its worker confirms the object is in the store, records it, and the
 completion goes through. If the object was already being deleted, the attempt
 fails with `artifact_store` and its retry policy decides.
+
+## Clean up a local deployment
+
+Maintenance that deletes runs on its own only where the target's
+`auto-maintenance` is on. It is derived **off for a SQLite target** and on
+for a PostgreSQL target. On a SQLite target, `flow run --target` and `flow
+worker` still run your tasks, export catalogs and emit lineage, but no
+worker removes a worker registration, a run, a value, an artifact or an
+older catalog generation, however long it runs. `flow run tasks.py` never
+runs maintenance. A worker
+started with declared roles (`--role maintenance`, `--role
+maintenance:KIND` or a worker profile's `roles`) takes the jobs those roles
+allow on either backend.
+
+Clean up when you choose:
+
+```sh
+flow maintenance run --target local --dry-run   # what would go; writes nothing
+flow maintenance run --target local             # remove it now
+flow maintenance run --target local --job retention.runs --json
+```
+
+`flow maintenance run` takes the jobs that delete now, whether or not they
+are due, under the same rules, guards and leases as a worker, and names what
+it removed per job:
+
+| Job | Removes, as the rules allow |
+| --- | --- |
+| `workers.reap` | worker registrations unseen for `retention.workers.idle` (default `1d`) that never ran an attempt |
+| `retention.runs` | finished runs `retention.runs` no longer keeps, and with `retention.plans` the plan revisions only they used |
+| `retention.values` | value bytes `retention.values` lets go (the head and its record stay) |
+| `artifacts.sweep` | with `retention.orphans.sweep: true`, unreferenced objects of the target's artifact store older than `retention.orphans.grace`: one run condemns them, a run an hour or more later deletes them |
+| `catalog.export` | catalog generations beyond `retention.catalog.keep-generations` (default 2) in each catalog destination |
+
+With no rule nothing goes: no `retention.runs` keeps every run, and the
+orphan sweep is off by default. Pinned runs, runs a linked rerun uses and
+unfinished runs stay, as above. `--dry-run` reports each job's `removed`
+items (and the objects the sweep would condemn) and writes nothing. `--job
+KIND` repeats to choose jobs; a job that deletes nothing (`lineage.emit`)
+is refused with `MAINTENANCE_JOB`. The command also takes `--backend NAME`
+or `--profile FILE` in place of `--target`, and `--artifact-root DIR` or
+`--object-store CONFIG` for the sweep (a target's `artifacts: {local: DIR}`
+is used by default).
+
+To have a SQLite target clean up on its own, set it on the target:
+
+```yaml title="rflow_project.yml"
+targets:
+  local:
+    backend: {sqlite: .rflow/local.db}
+    auto-maintenance: true
+```
+
+and apply the project. `auto-maintenance: false` turns automatic cleanup off
+for a PostgreSQL target. `flow project show` and `flow maintenance status`
+report the value and whether it is derived or explicit.

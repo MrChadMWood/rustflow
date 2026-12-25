@@ -40,7 +40,10 @@ usage:
   flow domains list (--backend NAME | --profile FILE)
   flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
   flow domains release NAME (--backend NAME | --profile FILE)
-  flow maintenance status (--backend NAME | --profile FILE) [--json]
+  flow maintenance status (--backend NAME | --profile FILE | --target T) [--json]
+  flow maintenance run (--backend NAME | --profile FILE | --target T)
+                       [--job KIND]... [--dry-run] [--json]
+                       [--artifact-root DIR | --object-store CONFIG]
   flow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
                          [--after RUN_ID] [--limit N]
   flow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
@@ -79,7 +82,14 @@ commands:
   domains list          list placement domains and their owners
   maintenance status    show each maintenance job: its lease, last success,
                         items removed and when it is next due; a kind this
-                        build has no step for is listed, never claimed
+                        build has no step for is listed, never claimed;
+                        and whether maintenance that deletes is automatic
+  maintenance run       remove now what the retention rules let go: run the
+                        jobs that delete (workers.reap, retention.runs,
+                        retention.values, artifacts.sweep) and prune catalog
+                        generations (catalog.export), or only each --job
+                        KIND, and report what was removed; --dry-run reports
+                        what would be removed and writes nothing
   retention explain     why run RUN_ID is kept or due under the applied
                         retention.runs policy, or, for a removed run, its
                         tombstone; without RUN_ID, every retained run
@@ -104,8 +114,12 @@ worker options:
                         large values to; the orphan sweep (artifacts.sweep)
                         runs only on a worker with one
   --no-maintenance      claim no maintenance job (by default an idle worker
-                        takes one due job, such as removing worker
-                        registrations unseen for a day, before it exits)
+                        takes one due job before it exits; the jobs that
+                        delete, such as removing worker registrations
+                        unseen for a day, only when the deployment's
+                        maintenance is automatic (auto-maintenance: on for
+                        PostgreSQL, off for SQLite by default) or the
+                        worker declares a role that holds them)
   --role R              claim only this kind of work (default: every role):
                         tasks, automation, maintenance (retention, history,
                         lineage, catalog), maintenance:KIND, all

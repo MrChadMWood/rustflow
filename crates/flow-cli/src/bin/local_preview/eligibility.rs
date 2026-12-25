@@ -18,7 +18,7 @@ use flow_engine::decide::{Refusal, Verdict};
 use flow_engine::eligibility::{Eligibility, PolicySpec, TaskPlacement};
 use flow_engine::{Engine, TaskExplanation, WorkerInspection};
 use flow_model::native_task::{InvocationId, MAX_DISCOVERY_PAGE};
-use flow_store_api::{DomainRow, PolicyRow};
+use flow_store_api::{DomainRow, MaintenanceKind, PolicyRow};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -202,7 +202,7 @@ fn explanation_json(found: &TaskExplanation) -> Value {
     })
 }
 
-fn inspection_json(found: &WorkerInspection) -> Value {
+fn inspection_json(found: &WorkerInspection, taken: &[MaintenanceKind]) -> Value {
     json!({
         "version": 1,
         "incarnation": found.worker.incarnation,
@@ -232,7 +232,7 @@ fn inspection_json(found: &WorkerInspection) -> Value {
         "policy": policy_json(found.policy.as_ref()),
         "owns": found.owns.iter().map(domain_json).collect::<Vec<_>>(),
         // Which maintenance jobs this worker may claim, and why not.
-        "maintenance_kinds": super::maintenance_kinds_json(&found.maintenance),
+        "maintenance_kinds": super::maintenance_kinds_json(&found.maintenance, taken),
         "tasks": found.tasks.iter().map(|view| {
             let mut value = eligibility_json(&view.eligibility);
             value["task"] = json!(view.invocation.id.task);
@@ -295,11 +295,18 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
                     .inspect_worker(&incarnation, run.as_deref(), after.as_deref(), limit)
                     .map_err(engine_error)?;
                 let status = engine.maintenance().map_err(engine_error)?;
-                Ok::<_, Error>(found.map(|found| (found, status)))
+                let automatic = engine.applied_automatic().map_err(engine_error)?;
+                Ok::<_, Error>(found.map(|found| (found, status, automatic)))
             })?;
             match found {
-                Some((found, status)) => {
-                    let mut value = inspection_json(&found);
+                Some((found, status, automatic)) => {
+                    let declared = found
+                        .profile
+                        .as_ref()
+                        .is_ok_and(|profile| profile.roles.is_declared());
+                    let taken =
+                        super::automatic_kinds(super::automatic(&profile, automatic).0, declared);
+                    let mut value = inspection_json(&found, &taken);
                     // The maintenance jobs this incarnation holds a lease on.
                     value["maintenance"] = status
                         .jobs

@@ -39,7 +39,8 @@ DELEGATED = (
     (("tasks",), "_local_deployment", "explain which workers may run a task of a shared run"),
     (("policy",), "_local_deployment", "publish or show a shared deployment's worker policy"),
     (("domains",), "_local_deployment", "list, assign or release placement-domain owners"),
-    (("maintenance",), "_local_deployment", "show a shared deployment's maintenance jobs"),
+    (("maintenance",), "_local_deployment",
+     "show a deployment's maintenance jobs, or run the jobs that delete now"),
     (("retention",), "_local_deployment",
      "explain, pin or unpin the retention of a shared deployment's runs"),
     (("recovery",), "native", "inspect and resolve protected recovery holds"),
@@ -780,7 +781,9 @@ def build_parser():
                 help="the single scheduled-job command on target T of the project: submit FLOW "
                 "(a project flow name, in place of SOURCE) unless a run of it is unfinished, "
                 "then continue every unfinished run and do due maintenance within the worker "
-                "options --role, --max-wall and --max-items, and exit (see `flow deploy --help`)",
+                "options --role, --max-wall and --max-items, and exit; maintenance that deletes "
+                "runs only where the target's auto-maintenance is on (off for SQLite; see "
+                "`flow deploy --help` and `flow maintenance run`)",
             )
             run.add_argument(
                 "--new-run", action="store_true",

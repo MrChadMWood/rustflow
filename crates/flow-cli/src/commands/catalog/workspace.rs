@@ -2094,6 +2094,30 @@ pub(super) fn pending(
         || !head.removable(options.keep_generations)?.is_empty())
 }
 
+/// The generations of `destination` beyond `keep` (and those staged and
+/// never served), as a publish prunes them after the head moved: removed,
+/// or with `dry_run` only listed. A destination without a head has none.
+/// `flow maintenance run` prunes with it while a deployment's maintenance
+/// is not automatic.
+#[cfg(target_os = "linux")]
+pub(super) fn prune(
+    destination: &Path,
+    keep: Option<u32>,
+    dry_run: bool,
+) -> Result<Vec<String>, Error> {
+    if keep == Some(0) {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
+    let Some(head) = ReadHead::inspect(destination)? else {
+        return Ok(Vec::new());
+    };
+    if dry_run {
+        return head.removable(keep);
+    }
+    drop(head);
+    ReadHead::open(destination)?.prune(keep)
+}
+
 /// The selection of `sources`, once they and `options` are consistent.
 #[cfg(target_os = "linux")]
 fn checked_selection(

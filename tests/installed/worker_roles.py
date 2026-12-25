@@ -269,9 +269,12 @@ def run_target(case):
     lines = scheduled("first run --target", "orders", "--run-id", "nightly")
     submitted = next(line for line in lines if "action" in line)
     exited = next(line for line in lines if line.get("event") == "exited")
+    # PostgreSQL workers do the maintenance that deletes on their own; a
+    # SQLite target's do not (`auto-maintenance` is derived off).
+    kinds = [step["kind"] for step in exited["maintenance"]]
     require(submitted["action"] == "started" and exited["exit"] == "idle"
             and exited["claimed"] == exited["succeeded"] == 3
-            and [step["kind"] for step in exited["maintenance"]][:1] == ["workers.reap"],
+            and (kinds[:1] == ["workers.reap"] if case.postgres else "workers.reap" not in kinds),
             f"first run --target: {submitted} {exited}")
     before = dump(case)
     lines = scheduled("second run --target", "orders", "--run-id", "nightly")

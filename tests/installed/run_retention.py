@@ -160,7 +160,9 @@ class Case:
         else:
             self.database = self.root / "deployment.db"
             fields = {"backend": "sqlite", "path": str(self.database)}
-            self.backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
+            # Workers delete on a SQLite target only when it says so.
+            self.backend = (f"{{sqlite: {json.dumps(str(self.database))}}}"
+                            "\n    auto-maintenance: true")
         self.profile.write_text(json.dumps({"version": 1, "namespace": "keep", **fields}))
         self.profile.chmod(0o600)
         self.started_marker = self.root / "stuck.started"

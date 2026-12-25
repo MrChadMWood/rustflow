@@ -39,7 +39,10 @@ options:
                         SOURCE) unless a run of it is unfinished, then
                         continue every unfinished run and do due maintenance
                         within the worker options --role, --max-wall and
-                        --max-items, and exit (see `flow deploy --help`)
+                        --max-items, and exit; maintenance that deletes runs
+                        only where the target's auto-maintenance is on (off
+                        for SQLite; see `flow deploy --help` and `flow
+                        maintenance run`)
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and
                         starts one only when there is none)
