@@ -31,7 +31,7 @@ use super::engine;
 use super::wire::Plan;
 use super::{Error, Result, write_response};
 use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
-use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings};
+use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
 use flow_runtime::exec::{ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit};
 use flow_store_api::{MaintenanceJobRow, MaintenanceState, Store, StoreError, WorkerRow};
@@ -799,7 +799,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         "jobs": status
                             .jobs
                             .iter()
-                            .map(|job| maintenance_job_json(job, status.now_ms))
+                            .map(|job| maintenance_job_json(job, &status))
                             .collect::<Vec<_>>(),
                     }))?;
                     Ok(0)
@@ -965,7 +965,8 @@ fn with_capabilities<S: Store>(
 }
 
 /// One maintenance job as `flow maintenance status` reports it.
-pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, now_ms: i64) -> Value {
+pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, status: &MaintenanceStatus) -> Value {
+    let now_ms = status.now_ms;
     let leased = job.state == MaintenanceState::Leased;
     json!({
         "kind": job.kind.as_str(),
@@ -980,7 +981,9 @@ pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, now_ms: i64) -> Valu
             "expired": job.lease_until_ms.is_none_or(|until| until <= now_ms),
         })),
         "next_due_at_ms": job.due_at_ms,
-        "due": job.kind.implemented() && job.due_at_ms <= now_ms,
+        // Of a kind with a step and with work (`retention.runs` needs a
+        // policy rule or an expiring run).
+        "due": status.due(job),
         "last_success_at_ms": job.last_success_at_ms,
         "last_items_removed": job.last_items,
         "items_removed": job.total_items,

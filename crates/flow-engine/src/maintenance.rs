@@ -202,12 +202,23 @@ pub struct MaintenanceStep {
 pub struct MaintenanceStatus {
     pub now_ms: i64,
     pub jobs: Vec<MaintenanceJobRow>,
+    /// Whether `retention.runs` has work: the applied policy sets a rule or
+    /// a run is expiring ([`crate::retention::due`]).
+    pub retention_due: bool,
 }
 
 impl MaintenanceStatus {
-    /// Due now, not leased by anyone, and of a kind this build performs.
+    /// Due now and of a kind this build performs that has work: what a
+    /// claim would consider, whoever holds the lease.
+    pub fn due(&self, job: &MaintenanceJobRow) -> bool {
+        job.kind.implemented()
+            && (job.kind != MaintenanceKind::RetentionRuns || self.retention_due)
+            && job.due_at_ms <= self.now_ms
+    }
+
+    /// Due ([`Self::due`]) and not leased by anyone.
     pub fn claimable(&self, job: &MaintenanceJobRow) -> bool {
-        job.kind.implemented() && claimable(job, self.now_ms)
+        self.due(job) && claimable(job, self.now_ms)
     }
 }
 
@@ -303,9 +314,12 @@ impl<S: Store> Engine<S> {
     pub fn maintenance(&mut self) -> Result<MaintenanceStatus> {
         let mut tx = self.store.begin(Intent::Read)?;
         let (_, now_ms) = tx.load_deployment()?;
+        let jobs = tx.load_maintenance()?;
+        let retention_due = crate::retention::due(&mut tx)?;
         Ok(MaintenanceStatus {
             now_ms,
-            jobs: tx.load_maintenance()?,
+            jobs,
+            retention_due,
         })
     }
 

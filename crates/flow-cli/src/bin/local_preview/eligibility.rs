@@ -305,9 +305,7 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
                         .jobs
                         .iter()
                         .filter(|job| job.owner.as_deref() == Some(incarnation.as_str()))
-                        .map(|job| {
-                            crate::runner::deployment::maintenance_job_json(job, status.now_ms)
-                        })
+                        .map(|job| crate::runner::deployment::maintenance_job_json(job, &status))
                         .collect::<Vec<_>>()
                         .into();
                     value["deployment"] = profile.describe();

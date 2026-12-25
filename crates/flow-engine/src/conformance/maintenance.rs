@@ -68,11 +68,12 @@ fn unimplemented_never_claimed<B: Backend>(h: &mut Harness<B>) {
         .collect();
     assert_eq!(unimplemented.len(), 7);
     for job in &status.jobs {
-        // Due from init, but never claimable without a step.
+        // Due from init, but never claimable without a step;
+        // `retention.runs` has no work without a policy.
         assert!(job.due_at_ms <= status.now_ms);
         assert_eq!(
             status.claimable(job),
-            job.kind.implemented(),
+            job.kind == MaintenanceKind::WorkersReap,
             "{:?}",
             job.kind
         );
