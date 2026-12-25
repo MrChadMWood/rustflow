@@ -1,20 +1,29 @@
 """`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`,
-`flow domains` and `flow maintenance`: shared deployments.
+`flow domains`, `flow maintenance` and `flow run --target`: shared
+deployments.
 
 A backend profile names one deployment (a SQLite file, or one schema of a
 PostgreSQL database over a Unix socket or verified TLS). The native engine
 reads and validates the profile; this module only compiles plans for
 ``deploy submit`` and supervises ``flow worker`` so that SIGTERM/SIGINT drain
 it (a second signal stops it).
+
+``flow run --target T [FLOW]`` is the single scheduled-job command: it reads
+the project's target, submits FLOW unless a run of it is unfinished, then
+runs one ``flow worker --once`` that continues every unfinished run, does due
+maintenance its roles allow within its bounds, and exits.
 """
 
 import argparse
+import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
-from . import local
+from . import _project, local
 
 _USAGE = """usage:
   flow deploy init (--backend NAME | --profile FILE)
@@ -28,7 +37,10 @@ _USAGE = """usage:
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
               [--allow-task T]... [--allow-group G]...
               [--exclude-task T]... [--exclude-group G]...
-              [--no-maintenance]
+              [--role R]... [--max-wall DURATION] [--max-items N]
+              [--no-maintenance] [--once]
+  flow run --target T [FLOW] [--run-id RUN] [--project DIR]
+           [worker options]
   flow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
   flow workers drain INCARNATION (--backend NAME | --profile FILE)
@@ -52,6 +64,10 @@ commands:
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
+  run --target          the single scheduled-job command: submit FLOW (when
+                        no run of it is unfinished), then run one worker that
+                        continues every unfinished run, does due maintenance
+                        and exits once nothing it may do is left
   workers list          list worker incarnations and their drain state
   workers drain         stop one worker from claiming new tasks
   workers inspect       show one worker's capability, policy and domains;
@@ -81,7 +97,26 @@ worker options:
   --no-maintenance      claim no maintenance job (by default an idle worker
                         takes one due job, such as removing worker
                         registrations unseen for a day, before it exits)
-  Options followed by ... repeat.
+  --role R              claim only this kind of work (default: every role):
+                        tasks, automation, maintenance (retention, history,
+                        lineage, catalog), maintenance:KIND, all
+  --max-wall DURATION   stop claiming after this long (90s, 14m, 1h), finish
+                        what it holds, and exit 0 with exit "bounded"
+  --max-items N         stop claiming after N claims (tasks and maintenance
+                        jobs), and examine at most N rows per maintenance step
+  --once                do the work available now and exit; with none, exit
+                        without registering (what `flow run --target` runs)
+  Options followed by ... repeat. Roles and bounds are stored in the
+  worker's capability; flags may only narrow the worker's profile, never
+  widen it. Roles route work; they are not isolation.
+
+flow run --target T [FLOW] reads target T of the project at or above the
+current directory (or --project DIR). With FLOW, the flow's plan is submitted
+unless a run of this revision is unfinished; with --run-id RUN, that run is
+submitted, or replayed with nothing written. Repeated on a deployment with
+nothing left to do it writes nothing. A SQLite target that does not exist
+yet is initialized first. Schedule it as one job, for example:
+  */15 * * * *  cd /srv/project && flow run --target prod orders --max-wall 14m
 
 Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a
@@ -200,6 +235,118 @@ def _worker(argv):
     return _status(code)
 
 
+# `flow run --target` options passed on to `flow worker --once`.
+_WORKER_VALUES = ("--slots", "--logical-id", "--lease-ms", "--idle-exit", "--max-wall",
+                  "--max-items", "--reap-idle-ms", "--profile-document")
+_WORKER_REPEATED = ("--queue", "--pool", "--capability", "--allow-task", "--allow-group",
+                    "--exclude-task", "--exclude-group", "--role")
+_WORKER_FLAGS = ("--no-maintenance", "--maintenance-strict")
+
+
+def _target_profile(target, root, temp):
+    """Backend arguments for a project target, and whether it is a new SQLite file."""
+    backend = target["backend"]["value"]
+    namespace = target["namespace"]["value"]
+    if "profile" in backend:
+        return ["--backend", backend["profile"]], False
+    if "sqlite" in backend:
+        path = Path(backend["sqlite"])
+        path = path if path.is_absolute() else root / path
+        fields = {"backend": "sqlite", "path": str(path)}
+        fresh = not path.exists()
+    else:
+        postgres = backend["postgres"]
+        if "schema" not in postgres:
+            raise ValueError("a PostgreSQL target names its deployment's schema")
+        fields = {"backend": "postgres", "url": postgres["url"], "schema": postgres["schema"]}
+        password = postgres.get("password")
+        if password is not None and "file" in password:
+            secret = Path(password["file"])
+            fields["password_file"] = str(secret if secret.is_absolute() else root / secret)
+        elif password is not None:
+            fields["password_env"] = password["env"]
+        fresh = False
+    # The profile names the password by reference only; it holds no secret.
+    profile = Path(temp) / "profile.json"
+    with open(os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        json.dump({"version": 1, "namespace": namespace, **fields}, file)
+    return ["--profile", str(profile)], fresh
+
+
+def _run_target(argv):
+    parser = _Parser(prog="flow run", add_help=False, allow_abbrev=False)
+    parser.add_argument("flow", nargs="?")
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--run-id")
+    parser.add_argument("--project")
+    for flag in _WORKER_VALUES:
+        parser.add_argument(flag)
+    for flag in _WORKER_REPEATED:
+        parser.add_argument(flag, action="append", default=[])
+    for flag in _WORKER_FLAGS:
+        parser.add_argument(flag, action="store_true")
+    options = parser.parse_args(argv)
+    if options.run_id is not None and options.flow is None:
+        parser.error("--run-id requires FLOW")
+    worker = []
+    for flag in _WORKER_VALUES:
+        value = getattr(options, flag[2:].replace("-", "_"))
+        if value is not None:
+            worker += [flag, os.path.abspath(value) if flag == "--profile-document" else value]
+    for flag in _WORKER_REPEATED:
+        for value in getattr(options, flag[2:].replace("-", "_")):
+            worker += [flag, value]
+    worker += [flag for flag in _WORKER_FLAGS if getattr(options, flag[2:].replace("-", "_"))]
+    try:
+        root = _project.find_root(options.project if options.project is not None else os.getcwd())
+        document = _project.load(root, target=options.target)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    target = document["settings"]["targets"][options.target]
+    plan = None
+    if options.flow is not None:
+        flows = {flow["name"]: flow for flow in document["flows"]}
+        if options.flow not in flows:
+            print(f"flow: the project has no flow {options.flow}; see `flow project flows`",
+                  file=sys.stderr)
+            return 2
+        flow = flows[options.flow]
+        try:
+            if flow["kind"] == "yaml":
+                plan = local._execution_plan(
+                    str(root / flow["implementation"]), yaml=str(root / flow["file"]), code=True,
+                )
+            else:
+                plan = local._execution_plan(str(root / flow["file"]), eligibility=True, code=True)
+        except (OSError, ValueError, local.LocalCommandError) as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+    with tempfile.TemporaryDirectory(prefix="rflow-run-") as temp:
+        try:
+            backend, fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            print(f"flow: target {options.target}: {exc}", file=sys.stderr)
+            return 2
+        try:
+            if fresh:
+                code = _status(local._native((["deploy", "init", *backend], None),
+                                             capture=False).returncode)
+                if code != 0:
+                    return code
+            if plan is not None:
+                args = ["deploy", "submit", *backend]
+                if options.run_id is not None:
+                    args += ["--run", options.run_id]
+                code = _status(local._native((args, local._encode(plan)), capture=False).returncode)
+                if code != 0:
+                    return code
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+        return _worker([*backend, "--once", *worker])
+
+
 def _publish_policy(argv):
     if not argv or argv[0].startswith("-"):
         print(_USAGE, file=sys.stderr, end="")
@@ -218,7 +365,16 @@ def _publish_policy(argv):
         return 2
 
 
+def owns(argv):
+    """`flow run` is this module's only with `--target`."""
+    return argv[:1] != ["run"] or any(
+        arg == "--target" or arg.startswith("--target=") for arg in argv
+    )
+
+
 def main(argv):
+    if argv[:1] == ["run"] and "--help" not in argv and "-h" not in argv:
+        return _run_target(argv[1:])
     if len(argv) < 2 and argv[:1] != ["worker"] or "--help" in argv or "-h" in argv:
         print(_USAGE, end="")
         return 0 if ("--help" in argv or "-h" in argv) else 2

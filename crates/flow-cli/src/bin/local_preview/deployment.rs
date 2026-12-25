@@ -30,6 +30,7 @@
 use super::engine;
 use super::wire::Plan;
 use super::{Error, Result, write_response};
+use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
 use flow_engine::{Engine, MaintenanceSettings};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, valid_key};
 use flow_runtime::exec::{ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit};
@@ -62,6 +63,9 @@ struct ProfileFile {
     url: Option<String>,
     #[serde(default)]
     password_file: Option<PathBuf>,
+    /// The name of an environment variable holding the password.
+    #[serde(default)]
+    password_env: Option<String>,
     #[serde(default)]
     schema: Option<String>,
     #[serde(default)]
@@ -194,15 +198,43 @@ impl Profile {
                         "the URL holds a password; put it in password_file (mode 0600)",
                     ));
                 }
-                if let Some(password_file) = file.password_file {
-                    let mut password =
-                        private_file(&password_file, PASSWORD_LIMIT, "password file")?;
-                    while password.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
-                        password.pop();
+                let password = match (file.password_file, file.password_env) {
+                    (Some(_), Some(_)) => {
+                        return Err(refused(
+                            "DEPLOY_PROFILE",
+                            "name password_file or password_env, not both",
+                        ));
                     }
-                    if password.is_empty() {
-                        return Err(refused("DEPLOY_PROFILE", "the password file is empty"));
+                    (Some(password_file), None) => {
+                        let mut password =
+                            private_file(&password_file, PASSWORD_LIMIT, "password file")?;
+                        while password.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                            password.pop();
+                        }
+                        if password.is_empty() {
+                            return Err(refused("DEPLOY_PROFILE", "the password file is empty"));
+                        }
+                        Some(password)
                     }
+                    (None, Some(name)) => {
+                        // The name is shown in errors; the value never is.
+                        let value = std::env::var_os(&name)
+                            .filter(|value| !value.is_empty())
+                            .ok_or_else(|| {
+                                refused(
+                                    "DEPLOY_PROFILE",
+                                    format!("password_env names {name}, which is not set"),
+                                )
+                            })?;
+                        let bytes = value.into_encoded_bytes();
+                        if bytes.len() as u64 > PASSWORD_LIMIT {
+                            return Err(refused("DEPLOY_PROFILE", "the password is too large"));
+                        }
+                        Some(bytes)
+                    }
+                    (None, None) => None,
+                };
+                if let Some(password) = password {
                     endpoint = endpoint.with_password(&password);
                 }
                 Backend::Postgres {
@@ -211,7 +243,9 @@ impl Profile {
                 }
             }
             ("sqlite", None, Some(path))
-                if file.schema.is_none() && file.password_file.is_none() =>
+                if file.schema.is_none()
+                    && file.password_file.is_none()
+                    && file.password_env.is_none() =>
             {
                 if !path.is_absolute() {
                     return Err(refused("DEPLOY_PROFILE", "path must be absolute"));
@@ -221,7 +255,7 @@ impl Profile {
             _ => {
                 return Err(refused(
                     "DEPLOY_PROFILE",
-                    "backend is \"postgres\" (url, schema, optional password_file) or \"sqlite\" (path)",
+                    "backend is \"postgres\" (url, schema, optional password_file or password_env) or \"sqlite\" (path)",
                 ));
             }
         };
@@ -381,6 +415,20 @@ struct Options {
     /// maintenance ordering hook (`flow_runtime::exec::Maintenance::hold`).
     reap_idle_ms: Option<i64>,
     maintenance_hold: Option<PathBuf>,
+    /// `flow worker --role R`, `--max-wall`, `--max-items`: narrow the
+    /// worker's profile (stored in its capability).
+    roles: Vec<String>,
+    max_wall_ms: Option<u64>,
+    max_items: Option<u64>,
+    /// Test option until project settings supply `maintenance.strict`.
+    maintenance_strict: bool,
+    /// Test option until synced profiles: the roles and bounds of a
+    /// profile document that the flags narrow (`--profile-name` later
+    /// reads the same document from the deployment).
+    profile_document: Option<PathBuf>,
+    /// `flow worker --once` (`flow run --target`): do the work available
+    /// now and exit; with none, exit without registering.
+    once: bool,
     after: Option<String>,
     limit: Option<u32>,
     positional: Option<String>,
@@ -397,8 +445,9 @@ struct Options {
 }
 
 /// Flags that may repeat.
-const REPEATED: [&str; 7] = [
+const REPEATED: [&str; 8] = [
     "--queue",
+    "--role",
     "--pool",
     "--capability",
     "--allow-task",
@@ -440,6 +489,14 @@ fn parse(
         }
         if flag == "--no-maintenance" {
             options.no_maintenance = true;
+            continue;
+        }
+        if flag == "--maintenance-strict" {
+            options.maintenance_strict = true;
+            continue;
+        }
+        if flag == "--once" {
+            options.once = true;
             continue;
         }
         // Output is always JSON; `--json` says so explicitly.
@@ -512,6 +569,27 @@ fn parse(
                 }
                 options.maintenance_hold = Some(path);
             }
+            "--profile-document" => {
+                let path = PathBuf::from(value);
+                if !path.is_absolute() {
+                    return Err(Error::Usage);
+                }
+                options.profile_document = Some(path);
+            }
+            "--role" => {
+                if options.roles.len() == MAX_DECLARED {
+                    return Err(Error::Usage);
+                }
+                options.roles.push(key(value)?);
+            }
+            "--max-wall" => options.max_wall_ms = Some(wall_ms(&value)?),
+            "--max-items" => {
+                options.max_items = Some(
+                    Some(number(value)?)
+                        .filter(|n| (1..=MAX_BOUND).contains(n))
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--replace" => options.replace = Some(key(value)?),
             "--task" => options.task = Some(key(value)?),
             "--owner" => options.owner = Some(key(value)?),
@@ -578,8 +656,8 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 Some("status") => status(parse(args, &PROFILE_FLAGS, false)?.profile()?),
                 Some("submit") => {
                     let mut options = parse(args, &with_flags(&["--run"]), false)?;
-                    let run = options.run.take().ok_or(Error::Usage)?;
-                    submit(options.profile()?, &run, std::io::stdin().lock())
+                    let run = options.run.take();
+                    submit(options.profile()?, run.as_deref(), std::io::stdin().lock())
                 }
                 Some("inspect") => {
                     let mut options = parse(args, &with_flags(&["--run"]), false)?;
@@ -627,6 +705,12 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--no-maintenance",
                 "--reap-idle-ms",
                 "--maintenance-hold-file",
+                "--role",
+                "--max-wall",
+                "--max-items",
+                "--maintenance-strict",
+                "--profile-document",
+                "--once",
             ]),
             false,
         )?),
@@ -830,8 +914,13 @@ fn status(profile: Profile) -> Result<u8> {
 }
 
 /// Submit an ordinary plan (stdin) without executing it. Workers of the
-/// deployment run it. The same run name and plan repeat idempotently.
-fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
+/// deployment run it. The same run name and plan repeat idempotently and
+/// write nothing. Without a run name, the one unfinished run of the plan
+/// revision is continued (nothing is written once its submission is
+/// complete), or the next run of the revision is admitted when none is
+/// unfinished, as a plain `flow run` chooses. The report's `action` is
+/// `started`, `replayed` or `continued`.
+fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
     let mut raw = Vec::new();
     stdin
         .take(super::wire::MAX_RUN_BYTES as u64 + 1)
@@ -863,7 +952,7 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
         ));
     }
     let (plan, _) = routed?;
-    let mut lowered = engine::lower(&plan, Some(run))?;
+    let mut lowered = engine::lower(&plan, run)?;
     lowered.plan.placement = declared;
     for task in &mut lowered.plan.tasks {
         let authored = plan.tasks.iter().find(|t| t.name == task.task);
@@ -871,19 +960,47 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
             task.loss_policy = LossPolicy::RetrySafe;
         }
     }
-    let report = with_profile!(profile, |engine| {
+    let revision = lowered.plan.revision();
+    let (report, action) = with_profile!(profile, |engine| {
+        let mut continued = false;
+        if run.is_none() {
+            match engine::choose_run(engine, &revision)? {
+                engine::Choice::Continue(row) if row.sealed => {
+                    return Ok((engine::report_with(engine, &row.run)?, "continued"));
+                }
+                // An unsealed submission is finished by the same call.
+                engine::Choice::Continue(row) => {
+                    continued = true;
+                    lowered.request.run = Some(row.run);
+                }
+                engine::Choice::Start(key) => lowered.request.run = Some(key),
+            }
+        }
         let submitted = engine
             .submit(&lowered.plan, &lowered.request)
             .map_err(engine_error)?;
-        engine::report_with(engine, &submitted.run)
+        let action = match (continued, submitted.replayed) {
+            (true, _) => "continued",
+            (false, true) => "replayed",
+            (false, false) => "started",
+        };
+        Ok((engine::report_with(engine, &submitted.run)?, action))
     })?;
-    write_response(&report.json)?;
+    let mut json = report.json;
+    json["action"] = action.into();
+    write_response(&json)?;
     Ok(0)
 }
 
 /// What this node measures about itself; stored with its registration.
 /// Keys are sorted: equal measurements give equal documents.
-fn measure(python: &Path, slots: usize, options: &Options) -> String {
+fn measure(
+    python: &Path,
+    slots: usize,
+    options: &Options,
+    roles: &Roles,
+    bounds: &Bounds,
+) -> String {
     let queues = &options.queues;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let memory = std::fs::read_to_string("/proc/meminfo")
@@ -921,7 +1038,7 @@ fn measure(python: &Path, slots: usize, options: &Options) -> String {
     let selection =
         |tasks: &[String], groups: &[String]| json!({"tasks": set(tasks), "groups": set(groups)});
     // serde_json's map is ordered by key here (no `preserve_order`).
-    json!({
+    let mut document = json!({
         "allow": (!options.allow_tasks.is_empty() || !options.allow_groups.is_empty())
             .then(|| selection(&options.allow_tasks, &options.allow_groups)),
         "arch": std::env::consts::ARCH,
@@ -935,8 +1052,113 @@ fn measure(python: &Path, slots: usize, options: &Options) -> String {
         "python": python_version,
         "queues": queues,
         "slots": slots,
-    })
-    .to_string()
+    });
+    // Present only when declared: the default is every role, unbounded.
+    if let Some(names) = &roles.declared {
+        document["roles"] = json!(names);
+    }
+    if let Some(bounds) = bounds.json() {
+        document["bounds"] = bounds;
+    }
+    document.to_string()
+}
+
+/// `--max-wall`: whole seconds, or a number with `ms`, `s`, `m` or `h`.
+fn wall_ms(value: &str) -> Result<u64> {
+    let (digits, unit) = if let Some(digits) = value.strip_suffix("ms") {
+        (digits, 1)
+    } else if let Some(digits) = value.strip_suffix('s') {
+        (digits, 1_000)
+    } else if let Some(digits) = value.strip_suffix('m') {
+        (digits, 60_000)
+    } else if let Some(digits) = value.strip_suffix('h') {
+        (digits, 3_600_000)
+    } else {
+        (value, 1_000)
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Usage);
+    }
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .filter(|ms| (1..=MAX_BOUND).contains(ms))
+        .ok_or(Error::Usage)
+}
+
+const PROFILE_DOCUMENT_LIMIT: u64 = 64 * 1024;
+
+/// The roles and bounds this worker registers: its flags over the profile
+/// (the `--profile-document` test option, else the default profile: every
+/// role, unbounded). Flags may only narrow the profile; a flag that would
+/// widen it is refused before anything is written.
+fn worker_profile(options: &Options) -> Result<(Roles, Bounds)> {
+    let base = match &options.profile_document {
+        None => WorkerProfile::default(),
+        Some(path) => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| {
+                    file.take(PROFILE_DOCUMENT_LIMIT + 1)
+                        .read_to_end(&mut bytes)
+                })
+                .map_err(|_| refused("WORKER_PROFILE", "cannot read the profile document"))?;
+            if bytes.len() as u64 > PROFILE_DOCUMENT_LIMIT {
+                return Err(refused(
+                    "WORKER_PROFILE",
+                    "the profile document is too large",
+                ));
+            }
+            let text = String::from_utf8(bytes)
+                .map_err(|_| refused("WORKER_PROFILE", "the profile document is not UTF-8"))?;
+            WorkerProfile::parse(&text).map_err(|error| refused("WORKER_PROFILE", error))?
+        }
+    };
+    let requested = if options.roles.is_empty() {
+        Roles::default()
+    } else {
+        Roles::of(options.roles.iter().cloned())
+            .map_err(|error| refused("WORKER_PROFILE", error))?
+    };
+    let widened = |error: String| {
+        refused(
+            "WORKER_PROFILE_WIDENED",
+            format!("{error}; command-line flags may only narrow a profile; nothing was written"),
+        )
+    };
+    let roles = base.roles.narrow(&requested).map_err(widened)?;
+    let bounds = base
+        .bounds
+        .narrow(&Bounds {
+            max_wall_ms: options.max_wall_ms,
+            max_items: options.max_items,
+        })
+        .map_err(widened)?;
+    Ok((roles, bounds))
+}
+
+/// One maintenance kind's role guard for this worker, as reported.
+pub(super) fn maintenance_kinds_json(
+    kinds: &[(
+        flow_store_api::MaintenanceKind,
+        Option<flow_engine::MaintenanceRefusal>,
+    )],
+) -> Value {
+    kinds
+        .iter()
+        .map(|(kind, refusal)| {
+            json!({
+                "kind": kind.as_str(),
+                "claimable": refusal.is_none(),
+                "reason": refusal.as_ref().map(|refusal| match refusal.detail() {
+                    Some(detail) => json!({"code": refusal.code(), "detail": detail}),
+                    None => json!({"code": refusal.code()}),
+                }),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn hostname() -> String {
@@ -965,7 +1187,17 @@ fn worker(mut options: Options) -> Result<u8> {
     let profile = options.profile()?;
     let host = hostname();
     let logical_id = options.logical_id.take().unwrap_or_else(|| host.clone());
-    let capability = measure(&python, slots, &options);
+    let (roles, bounds) = worker_profile(&options)?;
+    let capability = measure(&python, slots, &options, &roles, &bounds);
+    let settings = MaintenanceSettings {
+        worker_idle_ms: options
+            .reap_idle_ms
+            .unwrap_or(flow_engine::maintenance::DEFAULT_WORKER_IDLE_MS),
+        strict: options.maintenance_strict,
+        ..MaintenanceSettings::default()
+    };
+    // `--once` does what is available now: a short idle exit by default.
+    let idle_exit = options.idle_exit.or(options.once.then_some(ONCE_IDLE_EXIT));
     let drain = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     if options.control_stdin {
@@ -991,7 +1223,7 @@ fn worker(mut options: Options) -> Result<u8> {
     let base = ExecOptions {
         slots,
         lease_ms: options.lease_ms.unwrap_or(ExecOptions::default().lease_ms),
-        idle_exit: options.idle_exit,
+        idle_exit,
         stop: Some(stop),
         drain: Some(drain),
         queues: options.queues.clone(),
@@ -999,12 +1231,7 @@ fn worker(mut options: Options) -> Result<u8> {
         host: host.clone(),
         capability: Some(capability.clone()),
         maintenance: (!options.no_maintenance).then(|| Maintenance {
-            settings: MaintenanceSettings {
-                worker_idle_ms: options
-                    .reap_idle_ms
-                    .unwrap_or(flow_engine::maintenance::DEFAULT_WORKER_IDLE_MS),
-                ..MaintenanceSettings::default()
-            },
+            settings,
             hold: options.maintenance_hold.take(),
             ..Maintenance::default()
         }),
@@ -1012,10 +1239,25 @@ fn worker(mut options: Options) -> Result<u8> {
     };
     let programs = PythonPrograms::new(python);
     let replace = options.replace.take();
+    let serve = Serve {
+        replace: replace.as_deref(),
+        once: options.once,
+        settings: (!options.no_maintenance).then_some(settings),
+    };
     let result = with_profile!(profile, |engine| {
-        serve_profile(engine, &programs, base, replace.as_deref(), &profile)
+        serve_profile(engine, &programs, base, &serve, &profile)
     })?;
-    let (exit, report) = result;
+    let Some((exit, report)) = result else {
+        // `--once` found nothing this worker could do and registered nothing.
+        event(&json!({
+            "event": "exited",
+            "exit": "no_work",
+            "registered": false,
+            "claimed": 0,
+            "maintenance": [],
+        }))?;
+        return Ok(0);
+    };
     event(&json!({
         "event": "exited",
         "exit": match exit {
@@ -1025,7 +1267,9 @@ fn worker(mut options: Options) -> Result<u8> {
             Exit::Deadline => "deadline",
             Exit::Settled => "settled",
             Exit::AttemptLimit => "attempt_limit",
+            Exit::Bounded => "bounded",
         },
+        "registered": true,
         "incarnation": report.incarnation,
         "claimed": report.claimed,
         "succeeded": report.succeeded,
@@ -1047,13 +1291,95 @@ fn worker(mut options: Options) -> Result<u8> {
     Ok(if exit == Exit::Interrupted { 3 } else { 0 })
 }
 
+/// How long `--once` waits with nothing claimable before it exits.
+const ONCE_IDLE_EXIT: Duration = Duration::from_secs(1);
+
+/// What `serve_profile` does besides serving.
+struct Serve<'a> {
+    replace: Option<&'a str>,
+    /// Register only if there is work this worker could do now.
+    once: bool,
+    /// The maintenance settings, or `None` with `--no-maintenance`.
+    settings: Option<MaintenanceSettings>,
+}
+
+/// Whether a run has work a worker could move now: its submission is
+/// unfinished, or a task is waiting, ready, running (its lease may need
+/// recovery), deferred or waiting to retry. A held task waits for an
+/// operator, so a run with only held work has none.
+fn movable<S: Store>(engine: &mut Engine<S>, row: &flow_store_api::RunRow) -> Result<bool> {
+    use flow_store_api::InvocationState as State;
+    if !row.sealed {
+        return Ok(true);
+    }
+    let Some(summary) = engine.run_summary(&row.run).map_err(engine_error)? else {
+        return Ok(false);
+    };
+    Ok(summary.states.iter().any(|(state, count)| {
+        *count > 0
+            && matches!(
+                state,
+                State::Waiting | State::Ready | State::Running | State::Deferred | State::RetryWait
+            )
+    }))
+}
+
+/// Whether a worker with this capability has anything to do now: a run with
+/// movable work (when it holds `tasks`), or a due maintenance job its roles
+/// hold. Reads only.
+fn work_available<S: Store>(
+    engine: &mut Engine<S>,
+    capability: &str,
+    settings: Option<&MaintenanceSettings>,
+) -> Result<bool> {
+    let profile = WorkerProfile::parse(capability);
+    if let Some(settings) = settings {
+        let status = engine.maintenance().map_err(engine_error)?;
+        let held = status.jobs.iter().any(|job| {
+            status.claimable(job)
+                && flow_engine::maintenance::refusal(&profile, settings, job.kind).is_none()
+        });
+        if held {
+            return Ok(true);
+        }
+    }
+    if !profile.as_ref().is_ok_and(|profile| profile.roles.tasks()) {
+        return Ok(false);
+    }
+    let mut after: Option<String> = None;
+    loop {
+        let page = engine
+            .runs(after.as_deref(), MAX_DISCOVERY_PAGE)
+            .map_err(engine_error)?;
+        for row in &page {
+            if movable(engine, row)? {
+                return Ok(true);
+            }
+        }
+        match page.last() {
+            Some(last) if page.len() == MAX_DISCOVERY_PAGE as usize => {
+                after = Some(last.run.clone());
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
 fn serve_profile<S: Store>(
     engine: &mut Engine<S>,
     programs: &PythonPrograms,
     mut options: ExecOptions,
-    replace: Option<&str>,
+    serve: &Serve<'_>,
     profile: &Profile,
-) -> Result<(Exit, flow_runtime::exec::WorkerReport)> {
+) -> Result<Option<(Exit, flow_runtime::exec::WorkerReport)>> {
+    let replace = serve.replace;
+    let capability = options
+        .capability
+        .clone()
+        .unwrap_or_else(|| flow_engine::EMPTY_CAPABILITY.to_owned());
+    if serve.once && !work_available(engine, &capability, serve.settings.as_ref())? {
+        return Ok(None);
+    }
     if let Some(old) = replace {
         let row = engine.worker(old).map_err(engine_error)?;
         if row.is_none() {
@@ -1104,7 +1430,12 @@ fn serve_profile<S: Store>(
         "deployment_incarnation": deployment.incarnation,
         "replaced": replace,
         "replaced_drain_requested_at_ms": replaced,
+        "maintenance_kinds": serve.settings.as_ref().map(|settings| maintenance_kinds_json(
+            &flow_engine::maintenance::refusals(&WorkerProfile::parse(&capability), settings)
+        )),
     }))?;
     options.incarnation = Some(incarnation);
-    serve_with_exit(engine, programs, &options).map_err(|error| refused("DEPLOY_WORKER", error))
+    serve_with_exit(engine, programs, &options)
+        .map(Some)
+        .map_err(|error| refused("DEPLOY_WORKER", error))
 }

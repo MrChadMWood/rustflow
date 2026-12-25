@@ -55,7 +55,7 @@ pub struct RunStatus { pub run: String, pub revision: String, pub state: RunStat
                        pub sealed: bool, pub cancel_requested: bool, pub tasks: u64,
                        pub counts: Counts }      // Counts: invocations per state
 pub enum RunState { Active, Succeeded, Failed, Cancelled, Blocked }
-pub enum Exit { Settled, Deadline, Interrupted, Idle, AttemptLimit }
+pub enum Exit { Settled, Deadline, Interrupted, Idle, AttemptLimit, Drained, Bounded }
 pub struct WorkerReport { pub incarnation: String, pub claimed: u64, pub succeeded: u64,
                           pub failed: u64, pub lost: u64, pub abandoned: u64,
                           pub renewals: u64, pub recovered_ready: u64,
@@ -79,6 +79,11 @@ pub enum ExecError { Options(&'static str), RunNotFound(String), RunNotSealed(St
   default `Hold` becomes `held`). Resume therefore waits up to one lease for such attempts.
 - `serve` is the loop without a followed run, for a resident worker: until `stop`,
   `deadline` or `idle_exit`.
+- The registered `capability` is parsed as a `WorkerProfile` (an unreadable one is
+  `ExecError::Options`). A worker without the `tasks` role claims no task. Its `bounds`
+  stop claiming: at `max_wall_ms` since the loop started, or after `max_items` claims
+  (task attempts plus maintenance steps; also the cap of one step's batch). A bounded
+  worker drains what it holds and returns `Exit::Bounded`, even while work is ready.
 - `run_status` is one read; `flow runs`/`inspect` can use it for the summary line.
 
 `RunState` is a summary, not an exit code policy. `Failed` means every invocation is

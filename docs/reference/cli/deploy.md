@@ -19,7 +19,10 @@ usage:
               [--replace INCARNATION] [--pool P]... [--capability FACT]...
               [--allow-task T]... [--allow-group G]...
               [--exclude-task T]... [--exclude-group G]...
-              [--no-maintenance]
+              [--role R]... [--max-wall DURATION] [--max-items N]
+              [--no-maintenance] [--once]
+  flow run --target T [FLOW] [--run-id RUN] [--project DIR]
+           [worker options]
   flow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
   flow workers drain INCARNATION (--backend NAME | --profile FILE)
@@ -43,6 +46,10 @@ commands:
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
+  run --target          the single scheduled-job command: submit FLOW (when
+                        no run of it is unfinished), then run one worker that
+                        continues every unfinished run, does due maintenance
+                        and exits once nothing it may do is left
   workers list          list worker incarnations and their drain state
   workers drain         stop one worker from claiming new tasks
   workers inspect       show one worker's capability, policy and domains;
@@ -72,7 +79,26 @@ worker options:
   --no-maintenance      claim no maintenance job (by default an idle worker
                         takes one due job, such as removing worker
                         registrations unseen for a day, before it exits)
-  Options followed by ... repeat.
+  --role R              claim only this kind of work (default: every role):
+                        tasks, automation, maintenance (retention, history,
+                        lineage, catalog), maintenance:KIND, all
+  --max-wall DURATION   stop claiming after this long (90s, 14m, 1h), finish
+                        what it holds, and exit 0 with exit "bounded"
+  --max-items N         stop claiming after N claims (tasks and maintenance
+                        jobs), and examine at most N rows per maintenance step
+  --once                do the work available now and exit; with none, exit
+                        without registering (what `flow run --target` runs)
+  Options followed by ... repeat. Roles and bounds are stored in the
+  worker's capability; flags may only narrow the worker's profile, never
+  widen it. Roles route work; they are not isolation.
+
+flow run --target T [FLOW] reads target T of the project at or above the
+current directory (or --project DIR). With FLOW, the flow's plan is submitted
+unless a run of this revision is unfinished; with --run-id RUN, that run is
+submitted, or replayed with nothing written. Repeated on a deployment with
+nothing left to do it writes nothing. A SQLite target that does not exist
+yet is initialized first. Schedule it as one job, for example:
+  */15 * * * *  cd /srv/project && flow run --target prod orders --max-wall 14m
 
 Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a

@@ -35,6 +35,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "a_soft_preference_waits_for_a_preferred_worker_then_falls_back_within_the_eligible_set",
             soft_preference,
         ),
+        (
+            "a_worker_without_the_tasks_role_never_claims_a_task_and_is_explained",
+            tasks_role_guard,
+        ),
     ]
 }
 
@@ -644,4 +648,44 @@ fn soft_preference<B: Backend>(h: &mut Harness<B>) {
         )),
         ["INVALID_POLICY"]
     );
+}
+
+fn tasks_role_guard<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let run = e
+        .submit(
+            &placed(vec![task("load")], &[("load", &[], &["etl"])]),
+            &request("roles"),
+        )
+        .unwrap();
+    let load = id(&run, "load");
+    let janitor = e
+        .register_worker_with("janitor", "h", r#"{"roles":["maintenance"]}"#)
+        .unwrap();
+    // Never claimed, targeted or not, and nothing is consumed.
+    assert_eq!(
+        refused(e.claim(&janitor, &Selector::only(&load), LEASE)),
+        Refusal::Ineligible(vec![Ineligibility::RoleNotHeld])
+    );
+    assert!(claim_all(&mut e, &janitor).is_empty());
+    let stored = row(&mut e, &load);
+    assert_eq!((stored.state, stored.epoch), (InvocationState::Ready, 0));
+    // `tasks explain` lists it with reason `role_not_held`, and still
+    // reports the task's groups.
+    let found = explain(&mut e, &load);
+    let listed = found
+        .workers
+        .iter()
+        .find(|w| w.worker.incarnation == janitor)
+        .expect("listed");
+    assert!(!listed.eligible());
+    assert_eq!(listed.eligibility.reasons, [Ineligibility::RoleNotHeld]);
+    assert_eq!(Ineligibility::RoleNotHeld.code(), "role_not_held");
+    assert_eq!(found.groups, ["etl"]);
+    // A worker holding `tasks` (declared, or by default) claims it.
+    let loader = e
+        .register_worker_with("loader", "h", r#"{"roles":["tasks"]}"#)
+        .unwrap();
+    assert_eq!(eligible_workers(&explain(&mut e, &load)), names(&[&loader]));
+    assert_eq!(tasks_of(&claim_all(&mut e, &loader)), ["load"]);
 }

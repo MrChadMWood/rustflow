@@ -125,6 +125,10 @@ one `exited` event with its counts (`claimed`, `succeeded`, `failed`, `lost`,
 | `--allow-task T`, `--allow-group G` | run only these tasks and groups (repeatable; default: every task) |
 | `--exclude-task T`, `--exclude-group G` | never run these tasks or groups (repeatable) |
 | `--no-maintenance` | claim no maintenance job (see "Maintenance") |
+| `--role R` | claim only this kind of work (repeatable; default: every role; see "Roles and bounds") |
+| `--max-wall DURATION` | stop claiming after this long (`90s`, `14m`, `1h`), drain, exit `bounded` |
+| `--max-items N` | stop claiming after N claims, drain, exit `bounded` |
+| `--once` | do the work available now and exit; with none, exit `no_work` without registering |
 
 Each process registers a fresh incarnation; a restarted logical worker is a
 new incarnation with the same `--logical-id`. Task bodies run in the worker's
@@ -166,6 +170,74 @@ retries with backoff and publishes nothing. A completion whose commit reply was
 lost is decided by looking up its commit identity on a new session, never by
 guessing. If the outage outlasts the lease, the attempt is fenced as above.
 
+### Roles and bounds
+
+A worker's **roles** say which kinds of work it claims. They are stored in its
+capability document (`"roles": [...]`) and shown by `workers inspect`.
+
+| Role | Work |
+| --- | --- |
+| `tasks` | claim and run workflow tasks |
+| `automation` | evaluate due schedules and sensors (recorded; no automation runs on workers yet) |
+| `retention` | the `workers.reap` maintenance job |
+| `history`, `lineage`, `catalog` | maintenance families with no job yet |
+| `maintenance` | every maintenance family |
+| `maintenance:KIND` | exactly one maintenance job, such as `maintenance:workers.reap` |
+| `all` | every role; the default |
+
+A worker without the `tasks` role never claims a task: `tasks explain` lists
+it with reason `role_not_held`. A worker without a role covering a job never
+claims it: `workers inspect` reports each job kind in `maintenance_kinds` with
+`claimable` and, when not, the reason. Roles route work; they are **not
+isolation**. Anyone with the deployment's credentials can start a worker with
+any role; database permissions are the enforcement, where you need one.
+
+**Bounds** stop a worker claiming: `--max-wall` at an age of the process,
+`--max-items` after that many claims (task attempts and maintenance steps;
+it also caps the rows one maintenance step examines). On reaching a bound the
+worker claims nothing more even while work is ready, finishes what it holds,
+and exits 0 with `"exit":"bounded"`. Bounds are stored as `"bounds":
+{"max_wall_ms": …, "max_items": …}` in the capability.
+
+Command-line flags only **narrow** a worker's profile: a role the profile does
+not hold, or a larger bound, is refused with `WORKER_PROFILE_WIDENED` and
+nothing is written. Profiles declared in the project and synced to the
+deployment (`--profile-name`) come with project apply; until then a worker's
+profile is the default, every role and no bound.
+
+### The single scheduled-job command
+
+`flow run --target T [FLOW]` reads target `T` of the project at or above the
+current directory (or `--project DIR`) and does everything its roles allow
+within its bounds, then exits:
+
+1. with `FLOW`, submits the flow's plan unless a run of this revision is
+   unfinished (`--run-id RUN` submits that run, or replays it with nothing
+   written);
+2. runs one `flow worker --once`, which continues every unfinished run of the
+   deployment, does due maintenance, and exits once nothing it may do is
+   left, or when a bound is reached.
+
+Worker options (`--role`, `--max-wall`, `--max-items`, `--slots`, …) pass
+through. A SQLite target that does not exist yet is initialized first. Run
+again with nothing left to do, it registers no worker and writes nothing. It
+uses the same worker loop as `flow worker`; there is no second scheduler.
+
+From cron, every 15 minutes, bounded below the interval:
+
+```console
+*/15 * * * *  cd /srv/sales && flow run --target prod orders --max-wall 14m
+```
+
+As a Kubernetes CronJob container command:
+
+```yaml
+command: ["flow", "run", "--target", "prod", "orders", "--max-wall", "14m", "--project", "/srv/sales"]
+```
+
+A maintenance-only job on a separate schedule:
+`flow run --target prod --role maintenance --max-wall 5m --max-items 5000`.
+
 ## Maintenance
 
 A deployment keeps its own records tidy through **maintenance jobs**. They
@@ -204,9 +276,13 @@ inspect` lists the jobs a worker currently holds. A worker's `exited` event
 reports `maintenance_checks` and each step it took (`kind`, `epoch`, `items`,
 and `refused` for a late completion).
 
-Start a worker with `--no-maintenance` to keep it from claiming any job, for
-example on a node that must only run tasks. At least one worker of the
-deployment should take maintenance.
+Start a worker with `--no-maintenance` (or `--role tasks`) to keep it from
+claiming any job, for example on a node that must only run tasks. At least one
+worker of the deployment should take maintenance. With the setting
+`maintenance.strict`, only a worker that declares a maintenance role claims a
+job; a worker with the default roles takes none. Until project settings carry
+it, `maintenance.strict` is the test option `--maintenance-strict` of `flow
+worker` and `flow workers inspect`.
 
 ## Which worker runs which task
 
@@ -366,11 +442,14 @@ authority over the whole deployment.
   removes it a day later (only if it never ran a task); its attempts are
   recovered when their leases end.
 - Maintenance settings: the idle age of `workers.reap` is fixed at one day,
-  and only `flow worker` takes maintenance, not `flow run`.
+  and `maintenance.strict` is a per-process test option; plain `flow run`
+  (without `--target`) takes no maintenance.
+- Synced worker profiles (`flow worker --profile-name P`) and the
+  `automation` role's work.
 - `requires` and `groups` with `--yaml` plans, and an operator command to
   change a running worker's capability (restart it with new flags instead).
-- `flow run` on a profile: submit with `flow deploy submit` and execute with
-  workers.
+- `flow run --backend` on a profile: use `flow run --target T` on a project
+  target, or submit with `flow deploy submit` and execute with workers.
 - Deployments created by earlier Alpha Preview builds, before worker capabilities
   were recorded, are refused; create a new deployment. Alpha Preview builds do
   not upgrade existing deployments.

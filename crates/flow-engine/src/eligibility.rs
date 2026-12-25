@@ -23,7 +23,8 @@ use flow_core::worker_policy::{
 use flow_model::identity::blob_digest;
 use flow_model::native_task::valid_key;
 use flow_store_api::{
-    DomainRow, InvocationRow, PlacementContext, PolicyHead, PolicyRow, TaskGroupRow, WorkerRow,
+    DomainRow, InvocationRow, MaintenanceKind, PlacementContext, PolicyHead, PolicyRow,
+    TaskGroupRow, WorkerRow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -623,6 +624,251 @@ pub struct WorkerProfile {
     pub exclude: Selection,
     /// Definition digests the worker can import; `None` is every one.
     pub definitions: Option<BTreeSet<String>>,
+    /// The kinds of work it may claim: every role unless it declared some.
+    pub roles: Roles,
+    /// When it stops claiming and drains.
+    pub bounds: Bounds,
+}
+
+/// Role names a capability document may declare, besides
+/// `maintenance:KIND` for one maintenance kind.
+pub const ROLE_NAMES: &[&str] = &[
+    "tasks",
+    "automation",
+    "retention",
+    "history",
+    "lineage",
+    "catalog",
+    "maintenance",
+    "all",
+];
+
+/// The maintenance role families. `maintenance` is all of them.
+const FAMILIES: &[&str] = &["retention", "history", "lineage", "catalog"];
+
+/// The role family that holds a maintenance kind.
+pub fn role_family(kind: MaintenanceKind) -> &'static str {
+    match kind {
+        MaintenanceKind::WorkersReap => "retention",
+    }
+}
+
+/// One unit of permission a role name grants.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Grant {
+    Tasks,
+    Automation,
+    Family(&'static str),
+    Kind(MaintenanceKind),
+}
+
+fn grants(name: &str) -> Option<Vec<Grant>> {
+    let family = |name: &str| {
+        FAMILIES
+            .iter()
+            .find(|f| **f == name)
+            .map(|f| Grant::Family(f))
+    };
+    Some(match name {
+        "tasks" => vec![Grant::Tasks],
+        "automation" => vec![Grant::Automation],
+        "maintenance" => FAMILIES.iter().map(|f| Grant::Family(f)).collect(),
+        "all" => [Grant::Tasks, Grant::Automation]
+            .into_iter()
+            .chain(FAMILIES.iter().map(|f| Grant::Family(f)))
+            .collect(),
+        other => match other.strip_prefix("maintenance:") {
+            Some(kind) => vec![Grant::Kind(MaintenanceKind::parse(kind)?)],
+            None => vec![family(other)?],
+        },
+    })
+}
+
+/// The roles of a worker: which kinds of work it claims. Roles route work;
+/// they are not isolation, since any holder of the deployment's credentials
+/// can register with any roles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Roles {
+    /// The declared role names; `None` holds every role by default.
+    pub declared: Option<BTreeSet<String>>,
+}
+
+impl Roles {
+    /// Exactly these roles. Each name is checked by [`Roles::parse`].
+    pub fn of<I: IntoIterator<Item = S>, S: Into<String>>(names: I) -> Result<Self, String> {
+        let names: BTreeSet<String> = names.into_iter().map(Into::into).collect();
+        Self::parse(Some(&Value::from(names.into_iter().collect::<Vec<_>>())))
+    }
+
+    /// The `roles` field of a capability document: absent or null holds
+    /// every role; otherwise a nonempty list of role names.
+    pub fn parse(value: Option<&Value>) -> Result<Self, String> {
+        let items = match value {
+            None | Some(Value::Null) => return Ok(Self::default()),
+            Some(Value::Array(items)) => items,
+            Some(_) => return Err("roles must be a list of role names".to_owned()),
+        };
+        if items.is_empty() {
+            return Err("roles must name at least one role".to_owned());
+        }
+        if items.len() > MAX_ENTRIES {
+            return Err("too many roles".to_owned());
+        }
+        let mut declared = BTreeSet::new();
+        for item in items {
+            let name = item.as_str().filter(|name| grants(name).is_some());
+            let Some(name) = name else {
+                return Err(format!(
+                    "unknown role {item}; roles are {} or maintenance:KIND",
+                    ROLE_NAMES.join(", ")
+                ));
+            };
+            declared.insert(name.to_owned());
+        }
+        Ok(Self {
+            declared: Some(declared),
+        })
+    }
+
+    fn grants(&self) -> BTreeSet<Grant> {
+        match &self.declared {
+            None => grants("all").expect("a role").into_iter().collect(),
+            Some(names) => names
+                .iter()
+                .flat_map(|name| grants(name).expect("validated"))
+                .collect(),
+        }
+    }
+
+    fn holds(&self, wanted: &Grant) -> bool {
+        let held = self.grants();
+        held.contains(wanted)
+            || matches!(wanted, Grant::Kind(kind) if held.contains(&Grant::Family(role_family(*kind))))
+    }
+
+    /// Whether the roles were declared rather than the default.
+    pub fn is_declared(&self) -> bool {
+        self.declared.is_some()
+    }
+
+    /// The worker claims workflow tasks.
+    pub fn tasks(&self) -> bool {
+        self.holds(&Grant::Tasks)
+    }
+
+    /// The worker evaluates due schedules and sensors.
+    pub fn automation(&self) -> bool {
+        self.holds(&Grant::Automation)
+    }
+
+    /// The worker claims maintenance jobs of `kind`.
+    pub fn maintenance(&self, kind: MaintenanceKind) -> bool {
+        self.holds(&Grant::Kind(kind))
+    }
+
+    /// The role names, `["all"]` for the default.
+    pub fn names(&self) -> Vec<String> {
+        match &self.declared {
+            None => vec!["all".to_owned()],
+            Some(names) => names.iter().cloned().collect(),
+        }
+    }
+
+    /// `requested` when it grants nothing these roles do not: a narrowing.
+    /// The error names the first role that would widen them.
+    pub fn narrow(&self, requested: &Roles) -> Result<Roles, String> {
+        let Some(names) = &requested.declared else {
+            return Ok(self.clone());
+        };
+        for name in names {
+            let widening = grants(name)
+                .expect("validated")
+                .iter()
+                .any(|grant| !self.holds(grant));
+            if widening {
+                return Err(format!(
+                    "role {name} is not held by the profile (roles: {})",
+                    self.names().join(", ")
+                ));
+            }
+        }
+        Ok(requested.clone())
+    }
+}
+
+/// Largest bound value a capability document may declare.
+pub const MAX_BOUND: u64 = 1 << 53;
+
+/// When a worker stops claiming and drains. `None` is unbounded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bounds {
+    /// Stop claiming this long after the worker started.
+    pub max_wall_ms: Option<u64>,
+    /// Stop claiming after this many claims (tasks and maintenance jobs);
+    /// also the most rows one maintenance step examines.
+    pub max_items: Option<u64>,
+}
+
+impl Bounds {
+    /// The `bounds` field of a capability document.
+    pub fn parse(value: Option<&Value>) -> Result<Self, String> {
+        let object = match value {
+            None | Some(Value::Null) => return Ok(Self::default()),
+            Some(Value::Object(object)) => object,
+            Some(_) => return Err("bounds must be an object".to_owned()),
+        };
+        let mut bounds = Self::default();
+        for (key, value) in object {
+            let slot = match key.as_str() {
+                "max_wall_ms" => &mut bounds.max_wall_ms,
+                "max_items" => &mut bounds.max_items,
+                other => return Err(format!("unknown bound {other}")),
+            };
+            *slot = match value {
+                Value::Null => None,
+                value => Some(
+                    value
+                        .as_u64()
+                        .filter(|n| (1..=MAX_BOUND).contains(n))
+                        .ok_or_else(|| format!("bound {key} must be a positive integer"))?,
+                ),
+            };
+        }
+        Ok(bounds)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The canonical `bounds` field, or `None` when unbounded.
+    pub fn json(&self) -> Option<Value> {
+        (!self.is_empty()).then(|| {
+            let mut object = serde_json::Map::new();
+            if let Some(items) = self.max_items {
+                object.insert("max_items".to_owned(), items.into());
+            }
+            if let Some(wall) = self.max_wall_ms {
+                object.insert("max_wall_ms".to_owned(), wall.into());
+            }
+            Value::Object(object)
+        })
+    }
+
+    /// `requested` over these bounds: a value given in both may only be
+    /// lower; a value given in one is kept. The error names the widening.
+    pub fn narrow(&self, requested: &Bounds) -> Result<Bounds, String> {
+        let pick = |name: &str, base: Option<u64>, wanted: Option<u64>| match (base, wanted) {
+            (Some(base), Some(wanted)) if wanted > base => {
+                Err(format!("{name} {wanted} is above the profile's {base}"))
+            }
+            (base, wanted) => Ok(wanted.or(base)),
+        };
+        Ok(Bounds {
+            max_wall_ms: pick("max_wall_ms", self.max_wall_ms, requested.max_wall_ms)?,
+            max_items: pick("max_items", self.max_items, requested.max_items)?,
+        })
+    }
 }
 
 fn strings(value: Option<&Value>) -> Result<BTreeSet<String>, String> {
@@ -700,6 +946,8 @@ impl WorkerProfile {
                 ),
                 Some(_) => return Err("definitions must be a list".to_owned()),
             },
+            roles: Roles::parse(object.get("roles"))?,
+            bounds: Bounds::parse(object.get("bounds"))?,
         })
     }
 
@@ -723,6 +971,8 @@ impl WorkerProfile {
 /// Why a worker may not run a task. Stable codes in [`Ineligibility::code`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ineligibility {
+    /// The worker's roles do not include `tasks`.
+    RoleNotHeld,
     /// The worker cannot import this definition revision.
     UnsupportedDefinition,
     /// The worker serves other queues.
@@ -745,6 +995,7 @@ pub enum Ineligibility {
 impl Ineligibility {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::RoleNotHeld => "role_not_held",
             Self::UnsupportedDefinition => "unsupported_definition",
             Self::QueueNotServed(_) => "queue_not_served",
             Self::OutsideAllowList => "outside_allow_list",
@@ -879,6 +1130,11 @@ pub fn evaluate(
         },
     };
     let mut verdict = Eligibility::default();
+    // A worker without the `tasks` role is never eligible. The rest is
+    // still evaluated, so its groups and domain are explained as for others.
+    if !profile.roles.tasks() {
+        verdict.reasons.push(Ineligibility::RoleNotHeld);
+    }
     let fail = |reason: String| Eligibility {
         reasons: vec![Ineligibility::Policy(reason)],
         ..Eligibility::default()
@@ -1079,4 +1335,116 @@ pub fn domain_members(policy: &PolicySpec, domain: &str) -> Option<BTreeSet<Stri
         .ok()?
         .expand(&spec.members.core())
         .ok()
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    fn roles(names: &[&str]) -> Roles {
+        Roles::of(names.iter().copied()).expect("valid roles")
+    }
+
+    #[test]
+    fn roles_expand_to_tasks_automation_and_maintenance_kinds() {
+        let reap = MaintenanceKind::WorkersReap;
+        let default = Roles::default();
+        assert!(default.tasks() && default.automation() && default.maintenance(reap));
+        assert!(!default.is_declared());
+        assert_eq!(default.names(), ["all"]);
+        let tasks = roles(&["tasks"]);
+        assert!(tasks.tasks() && !tasks.automation() && !tasks.maintenance(reap));
+        for holds in [
+            &["maintenance"][..],
+            &["retention"],
+            &["maintenance:workers.reap"],
+            &["all"],
+        ] {
+            let held = roles(holds);
+            assert!(held.maintenance(reap) && held.is_declared(), "{holds:?}");
+        }
+        for misses in [&["history"][..], &["lineage", "catalog"], &["automation"]] {
+            assert!(!roles(misses).maintenance(reap), "{misses:?}");
+            assert!(!roles(misses).tasks(), "{misses:?}");
+        }
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!(["janitor"]),
+            serde_json::json!(["maintenance:nothing"]),
+            serde_json::json!("tasks"),
+            serde_json::json!([1]),
+        ] {
+            assert!(Roles::parse(Some(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn flags_may_narrow_a_profile_and_never_widen_it() {
+        let all = Roles::default();
+        assert_eq!(all.narrow(&roles(&["tasks"])).unwrap(), roles(&["tasks"]));
+        assert_eq!(all.narrow(&Roles::default()).unwrap(), all);
+        let maintenance = roles(&["maintenance"]);
+        assert_eq!(
+            maintenance.narrow(&roles(&["retention"])).unwrap(),
+            roles(&["retention"])
+        );
+        assert!(
+            maintenance
+                .narrow(&roles(&["maintenance:workers.reap"]))
+                .is_ok()
+        );
+        assert!(maintenance.narrow(&roles(&["tasks"])).is_err());
+        assert!(
+            roles(&["retention"])
+                .narrow(&roles(&["maintenance"]))
+                .is_err()
+        );
+        assert!(
+            roles(&["maintenance:workers.reap"])
+                .narrow(&roles(&["retention"]))
+                .is_err()
+        );
+        assert!(roles(&["tasks"]).narrow(&roles(&["all"])).is_err());
+        // No requested roles keeps the profile's.
+        assert_eq!(maintenance.narrow(&Roles::default()).unwrap(), maintenance);
+
+        let base = Bounds {
+            max_wall_ms: Some(60_000),
+            max_items: None,
+        };
+        let lower = Bounds {
+            max_wall_ms: Some(1_000),
+            max_items: Some(5),
+        };
+        assert_eq!(base.narrow(&lower).unwrap(), lower);
+        assert_eq!(base.narrow(&Bounds::default()).unwrap(), base);
+        let longer = Bounds {
+            max_wall_ms: Some(120_000),
+            max_items: None,
+        };
+        assert!(base.narrow(&longer).is_err());
+        assert_eq!(Bounds::default().narrow(&longer).unwrap(), longer);
+    }
+
+    #[test]
+    fn bounds_round_trip_through_the_capability_document() {
+        let bounds = Bounds {
+            max_wall_ms: Some(840_000),
+            max_items: Some(5_000),
+        };
+        let document = serde_json::json!({"roles": ["tasks"], "bounds": bounds.json()});
+        let profile = WorkerProfile::parse(&document.to_string()).unwrap();
+        assert_eq!(profile.bounds, bounds);
+        assert_eq!(profile.roles, roles(&["tasks"]));
+        assert_eq!(Bounds::default().json(), None);
+        for bad in [
+            serde_json::json!({"max_wall_ms": 0}),
+            serde_json::json!({"max_wall_ms": -1}),
+            serde_json::json!({"max_items": "5"}),
+            serde_json::json!({"max_bytes": 5}),
+            serde_json::json!([5]),
+        ] {
+            assert!(Bounds::parse(Some(&bad)).is_err(), "{bad}");
+        }
+    }
 }

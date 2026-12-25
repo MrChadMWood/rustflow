@@ -7,8 +7,8 @@ Run a local Python DAG, or continue its unfinished run.
 ```text
 usage: flow run [-h] [--yaml DAG.yaml] [--assets FILE] (--db PATH |
                 --postgres | --retained NAME) [--check]
-                [--expect-incarnation ID] [--new-run] [--artifact-root PATH]
-                [--object-store FILE] [--trust-codecs]
+                [--expect-incarnation ID] [--target T] [--new-run]
+                [--artifact-root PATH] [--object-store FILE] [--trust-codecs]
                 [--keyed-child FUNCTION] [--config FILE]
                 [--max-attempts MAX_ATTEMPTS] [--slots N] [--run-id RUN]
                 [--workers N]
@@ -34,6 +34,12 @@ options:
   --expect-incarnation ID
                         explicit first run in the exact deployment from
                         provision-postgres
+  --target T            the single scheduled-job command on target T of the
+                        project: submit FLOW (a project flow name, in place of
+                        SOURCE) unless a run of it is unfinished, then
+                        continue every unfinished run and do due maintenance
+                        within the worker options --role, --max-wall and
+                        --max-items, and exit (see `flow deploy --help`)
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and
                         starts one only when there is none)

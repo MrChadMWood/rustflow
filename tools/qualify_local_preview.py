@@ -696,6 +696,10 @@ _JOURNEY_GROUPS = (
             # `workers.reap` removing unused registrations.
             journey("maintenance_jobs"),
             postgres("maintenance_jobs"),
+            # Worker roles and bounds, and `flow run --target`: SQLite, and
+            # the role guard and run --target on socket-only PostgreSQL.
+            journey("worker_roles"),
+            postgres("worker_roles"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

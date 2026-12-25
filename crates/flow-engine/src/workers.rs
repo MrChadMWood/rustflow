@@ -103,6 +103,12 @@ pub struct WorkerInspection {
     /// With a run: its tasks after `after`, in task order.
     pub tasks: Vec<TaskView>,
     pub next: Option<String>,
+    /// For every maintenance kind, why this worker may not claim its job
+    /// (`None`: it may), under this handle's maintenance settings.
+    pub maintenance: Vec<(
+        MaintenanceKind,
+        Option<crate::maintenance::MaintenanceRefusal>,
+    )>,
 }
 
 fn invalid(code: &'static str, message: impl Into<String>) -> Error {
@@ -465,19 +471,21 @@ impl<S: Store> Engine<S> {
                 });
             }
         }
+        let profile = placement
+            .capability
+            .as_deref()
+            .map_or(Err("capability revision is not stored".to_owned()), |doc| {
+                eligibility::WorkerProfile::parse(doc)
+            });
         Ok(Some(WorkerInspection {
+            maintenance: crate::maintenance::refusals(&profile, &self.maintenance),
             owns: placement
                 .domains
                 .iter()
                 .filter(|row| row.owner.as_deref() == Some(worker.incarnation.as_str()))
                 .cloned()
                 .collect(),
-            profile: placement
-                .capability
-                .as_deref()
-                .map_or(Err("capability revision is not stored".to_owned()), |doc| {
-                    eligibility::WorkerProfile::parse(doc)
-                }),
+            profile,
             capability: placement.capability,
             policy: placement.policy.map(|head| head.policy),
             worker,

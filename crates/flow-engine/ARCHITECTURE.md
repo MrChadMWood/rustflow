@@ -312,6 +312,15 @@ bounded step and completes it. Nothing runs while no worker runs.
   worker. An empty `kinds`, an unknown or draining worker, or a worker of another
   deployment incarnation claims nothing. The lease and the epoch fence are those of task
   attempts: `MaintenanceFence { deployment, kind, scope, worker_incarnation, epoch }`.
+- **Role guard.** In the claim transaction `claim_maintenance` reads the worker's
+  capability, parses its `WorkerProfile` and keeps only the kinds its roles hold
+  (`maintenance::refusal`): a declared role covering the kind, its family (`retention` for
+  `workers.reap`), `maintenance` or `all`; the default roles hold every kind unless
+  `MaintenanceSettings::strict`. An unreadable capability holds none. `workers inspect`
+  reports the same verdict per kind (`MaintenanceRefusal`: `role_not_held`,
+  `strict_requires_declared_role`, `capability`). The task-side guard is
+  `Ineligibility::RoleNotHeld` in guard 5 for a worker without the `tasks` role. Roles and
+  `bounds` live in the capability document; neither is a table column.
 - **Renew and complete** require the live lease of that exact fence: the job leased, the
   same epoch and owner, the lease not ended; anything else is `Rejection::Stale` and
   writes nothing. So a worker that stopped past its lease and continues later finds its
