@@ -333,6 +333,43 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_pin(kind, name)
     }
 
+    fn load_run_values(&mut self, run: &str) -> StoreResult<Vec<RunValue>> {
+        self.inner.load_run_values(run)
+    }
+
+    fn load_condemned(
+        &mut self,
+        store: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<CondemnedRow>> {
+        self.inner.load_condemned(store, after, limit)
+    }
+
+    fn load_condemned_object(
+        &mut self,
+        store: &str,
+        digest: &str,
+    ) -> StoreResult<Option<CondemnedRow>> {
+        self.inner.load_condemned_object(store, digest)
+    }
+
+    fn load_referenced(&mut self, store: &str, digests: &[String]) -> StoreResult<Vec<String>> {
+        self.inner.load_referenced(store, digests)
+    }
+
+    fn load_plan_candidates(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<PlanCandidate>> {
+        self.inner.load_plan_candidates(after, limit)
+    }
+
+    fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>> {
+        self.inner.load_flow_revisions(flow, limit)
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)
     }

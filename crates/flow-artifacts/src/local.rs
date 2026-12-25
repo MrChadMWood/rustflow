@@ -19,7 +19,10 @@
 //! identity; hosts that do not share the directory get different identities
 //! and guard 8 keeps a consumer away from a store it cannot read.
 
-use crate::{ArtifactError, ArtifactRef, ArtifactStore, Result, copy_verified, expect, random_hex};
+use crate::{
+    ArtifactError, ArtifactRef, ArtifactStore, Result, StoredObject, copy_verified, digest_hex,
+    digest_of, expect, list_bounds, random_hex, unix_ms,
+};
 use flow_model::native_task::valid_key;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -176,6 +179,73 @@ impl ArtifactStore for LocalCas {
             Ok(false) => Err(ArtifactError::Corrupt),
             Err(error) => Err(local(error)),
         }
+    }
+
+    fn list(&self, after: Option<&str>, limit: u32) -> Result<Vec<StoredObject>> {
+        let limit = list_bounds(after, limit)?;
+        let after = after.map(|digest| digest["sha256:".len()..].to_owned());
+        let objects = self.root.join(OBJECTS);
+        let mut shards: Vec<String> = fs::read_dir(&objects)
+            .map_err(local)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| {
+                name.len() == 2
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .collect();
+        shards.sort_unstable();
+        let mut found = Vec::new();
+        for shard in shards {
+            if after
+                .as_deref()
+                .is_some_and(|after| shard.as_str() < &after[..2])
+            {
+                continue;
+            }
+            let directory = objects.join(&shard);
+            let mut names: Vec<(String, String)> = fs::read_dir(&directory)
+                .map_err(local)?
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter_map(|name| {
+                    let hex = format!("{shard}{name}");
+                    digest_of(&hex).map(|digest| (hex, digest))
+                })
+                .filter(|(hex, _)| after.as_deref().is_none_or(|after| hex.as_str() > after))
+                .collect();
+            names.sort_unstable();
+            for (hex, digest) in names {
+                let meta = match fs::symlink_metadata(self.object_path(&hex)) {
+                    Ok(meta) if meta.is_file() => meta,
+                    // Removed since the directory was read, or not an object.
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(local(error)),
+                };
+                found.push(StoredObject {
+                    digest,
+                    size: meta.len(),
+                    modified_at_ms: meta.modified().map_or(0, unix_ms),
+                });
+                if found.len() == limit {
+                    return Ok(found);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn delete(&self, digest: &str) -> Result<()> {
+        let hex = digest_hex(digest)?;
+        let path = self.object_path(hex);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(local(error)),
+        }
+        // The removal survives a crash before the caller records it.
+        sync_dir(path.parent().expect("objects live in a shard directory")).map_err(local)
     }
 
     fn probe(&self, artifact: &ArtifactRef) -> Result<()> {

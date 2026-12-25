@@ -21,6 +21,7 @@ mod maintenance;
 mod project;
 mod protected;
 mod retention;
+mod values;
 
 use crate::*;
 use flow_model::identity::blob_digest;
@@ -124,6 +125,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(project::cases::<B>());
     cases.extend(retention::cases::<B>());
     cases.extend(catalog::cases::<B>());
+    cases.extend(values::cases::<B>());
     cases
 }
 

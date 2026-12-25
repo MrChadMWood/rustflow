@@ -666,6 +666,14 @@ fn engine_error(error: flow_engine::Error) -> Error {
         flow_engine::Error::CommitUnknown => Error::Engine(
             "ENGINE_COMMIT_UNKNOWN: the outcome is unknown; repeat the same command (it is idempotent) or inspect the run".to_owned(),
         ),
+        flow_engine::Error::StoreAgain(rows) => Error::Engine(format!(
+            "ENGINE_STORE_AGAIN: the orphan sweep is removing {}; store the objects again and \
+             repeat the command; nothing was written",
+            rows.iter()
+                .map(|row| format!("{} ({})", row.digest, row.state.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
 }
 

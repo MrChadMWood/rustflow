@@ -43,7 +43,7 @@ PUBLIC_PAGES = {
     "Cancel work": "runbooks/cancel.md",
     "Run workers on a shared deployment": "runbooks/shared-deployments.md",
     "Lay out a project": "runbooks/projects.md",
-    "Keep and remove old runs": "runbooks/retention.md",
+    "Keep and remove old runs, values and artifacts": "runbooks/retention.md",
     "Project file": "formats/project-file.md",
     "Project plan file": "formats/project-plan.md",
     "Glossary": "reference/glossary.md",

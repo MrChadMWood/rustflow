@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 88);
+    assert_eq!(all.len(), 94);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -372,7 +372,7 @@ fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
         }
         let sql = match table.deletable {
             // The idle registration is not referenced: only the others are tried.
-            schema::Deletion::Unreferenced(_) => format!(
+            schema::Deletion::Unreferenced(_) if table.name == "worker" => format!(
                 "DELETE FROM {schema}.\"{}\" WHERE incarnation <> '{idle}'",
                 table.name
             ),
@@ -394,6 +394,7 @@ fn every_table_refuses_deletes_but_propagation_and_unreferenced_workers() {
         "acceptance",
         "output",
         "worker",
+        "plan",
         "maintenance_job",
     ] {
         assert!(exercised.contains(&required), "{required}: {exercised:?}");
@@ -424,7 +425,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
         Err(error @ StoreError::Format { .. }) => {
             assert!(error.to_string().contains(&missing), "{error}");
             assert!(
-                error.to_string().contains("execution format 209"),
+                error.to_string().contains("execution format 210"),
                 "{error}"
             );
         }

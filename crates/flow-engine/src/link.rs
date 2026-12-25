@@ -139,6 +139,9 @@ pub struct ParentTask {
     /// Every one of those outputs still has its recorded bytes: an inline
     /// value in its row, an external one in its artifact store.
     pub intact: bool,
+    /// When value retention let one of those outputs go: the policy
+    /// generation of its `expired` record.
+    pub expired: Option<i64>,
 }
 
 /// Everything the decision reads, loaded from one transaction.
@@ -205,12 +208,25 @@ pub fn load<T: Tx + ?Sized>(
                 Some((_, commit)) => tx.load_outputs(commit)?,
                 None => Vec::new(),
             };
+            let expired = match (&success, outputs.iter().any(|o| o.expired_at_ms.is_some())) {
+                (Some((_, commit)), true) => Some(
+                    tx.load_inputs(std::slice::from_ref(commit))?
+                        .unavailable
+                        .iter()
+                        .filter(|record| record.fault == InputFault::Expired)
+                        .filter_map(|record| record.policy_generation)
+                        .max()
+                        .unwrap_or(0),
+                ),
+                _ => None,
+            };
             tasks.insert(
                 row.id.task.clone(),
                 ParentTask {
                     row,
                     success,
                     intact: outputs.iter().all(|output| output_intact(output, check)),
+                    expired,
                     outputs,
                 },
             );
@@ -363,15 +379,31 @@ pub fn decide(
         }
     };
     for (task, predecessor) in missing {
-        found.push(diagnostic(
-            "RERUN_MISSING_PREREQUISITE",
-            Some(task),
-            format!(
-                "predecessor {predecessor} has no retained, intact success in run {} \
-                 and is not selected; select it or include upstream",
-                parent.run.run
+        let expired = parent
+            .tasks
+            .get(predecessor)
+            .and_then(|before| before.expired);
+        found.push(match expired {
+            Some(generation) => diagnostic(
+                "RERUN_INPUT_EXPIRED",
+                Some(task),
+                format!(
+                    "the value of predecessor {predecessor} in run {} is expired \
+                     (fault expired, value retention policy generation {generation}); \
+                     include upstream to run its producer again, or restore it",
+                    parent.run.run
+                ),
             ),
-        ));
+            None => diagnostic(
+                "RERUN_MISSING_PREREQUISITE",
+                Some(task),
+                format!(
+                    "predecessor {predecessor} has no retained, intact success in run {} \
+                     and is not selected; select it or include upstream",
+                    parent.run.run
+                ),
+            ),
+        });
     }
     for task in run.keys() {
         let Some(before) = parent.tasks.get(*task) else {

@@ -134,6 +134,7 @@ impl Output {
             bytes,
             size: self.size(),
             digest: self.digest(),
+            expired_at_ms: None,
         }
     }
 

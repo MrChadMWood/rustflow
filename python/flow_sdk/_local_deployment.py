@@ -107,6 +107,10 @@ worker options:
                         run only these tasks and groups (default: every task)
   --exclude-task T, --exclude-group G
                         never run these tasks or groups
+  --artifact-root DIR, --object-store CONFIG
+                        the artifact stores this worker reads and writes
+                        large values to; the orphan sweep (artifacts.sweep)
+                        runs only on a worker with one
   --no-maintenance      claim no maintenance job (by default an idle worker
                         takes one due job, such as removing worker
                         registrations unseen for a day, before it exits)

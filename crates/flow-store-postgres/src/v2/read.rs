@@ -33,6 +33,7 @@ enum Bound {
     Text(String),
     Int(i64),
     Bool(bool),
+    Bytes(Vec<u8>),
     Null(Null),
 }
 
@@ -62,6 +63,7 @@ impl Bound {
             Param::Text(text) => Self::Text(text.to_owned()),
             Param::Int(value) => Self::Int(value),
             Param::Bool(value) => Self::Bool(value),
+            Param::Bytes(bytes) => Self::Bytes(bytes.to_vec()),
             Param::Null => Self::Null(Null),
         }
     }
@@ -71,6 +73,7 @@ impl Bound {
             Self::Text(text) => text,
             Self::Int(value) => value,
             Self::Bool(value) => value,
+            Self::Bytes(value) => value,
             Self::Null(value) => value,
         }
     }

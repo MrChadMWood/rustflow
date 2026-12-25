@@ -72,6 +72,9 @@ pub struct MaintenanceSettings {
     /// `catalog.export`: the shortest time between two probes of a resident
     /// worker, and how long after a failed step the job is due again.
     pub catalog_interval_ms: i64,
+    /// `artifacts.sweep`: how long after a finished pass it is due again,
+    /// and the least time an object stays condemned before it is deleted.
+    pub sweep_interval_ms: i64,
     /// `maintenance.strict`: a worker holding its roles only by default
     /// claims no maintenance job; it must declare a role that holds it.
     pub strict: bool,
@@ -84,6 +87,7 @@ impl Default for MaintenanceSettings {
             batch: DEFAULT_MAINTENANCE_BATCH,
             retention_interval_ms: DEFAULT_RETENTION_INTERVAL_MS,
             catalog_interval_ms: DEFAULT_CATALOG_INTERVAL_MS,
+            sweep_interval_ms: crate::values::DEFAULT_SWEEP_INTERVAL_MS,
             strict: false,
         }
     }
@@ -163,15 +167,16 @@ impl MaintenanceSettings {
             MaintenanceKind::WorkersReap => {
                 (self.worker_idle_ms / 4).clamp(1, MAX_REAP_INTERVAL_MS)
             }
-            MaintenanceKind::RetentionRuns => self.retention_interval_ms,
+            MaintenanceKind::RetentionRuns | MaintenanceKind::RetentionValues => {
+                self.retention_interval_ms
+            }
             MaintenanceKind::CatalogExport => self.catalog_interval_ms,
+            MaintenanceKind::ArtifactsSweep => self.sweep_interval_ms,
             // Never due: no step yet.
-            MaintenanceKind::ArtifactsSweep
-            | MaintenanceKind::ContractsGenerate
+            MaintenanceKind::ContractsGenerate
             | MaintenanceKind::HistoryCompact
             | MaintenanceKind::HistoryExport
-            | MaintenanceKind::LineageEmit
-            | MaintenanceKind::RetentionValues => MAX_REAP_INTERVAL_MS,
+            | MaintenanceKind::LineageEmit => MAX_REAP_INTERVAL_MS,
         }
     }
 
@@ -179,6 +184,7 @@ impl MaintenanceSettings {
         self.worker_idle_ms > 0
             && self.retention_interval_ms > 0
             && self.catalog_interval_ms > 0
+            && self.sweep_interval_ms > 0
             && (1..=MAX_DISCOVERY_PAGE).contains(&self.batch)
     }
 }
@@ -226,6 +232,11 @@ pub struct MaintenanceStatus {
     /// Whether `retention.runs` has work: the applied policy sets a rule or
     /// a run is expiring ([`crate::retention::due`]).
     pub retention_due: bool,
+    /// Whether `retention.values` has work: the applied value policy sets
+    /// a rule ([`crate::values`]).
+    pub values_due: bool,
+    /// Whether `artifacts.sweep` runs: `retention.orphans.sweep` is set.
+    pub sweep_due: bool,
     /// The applied catalog export: `catalog.export` has work only while
     /// it is `Some` ([`crate::catalog`]).
     pub catalog: Option<CatalogExport>,
@@ -237,6 +248,8 @@ impl MaintenanceStatus {
     pub fn due(&self, job: &MaintenanceJobRow) -> bool {
         job.kind.implemented()
             && (job.kind != MaintenanceKind::RetentionRuns || self.retention_due)
+            && (job.kind != MaintenanceKind::RetentionValues || self.values_due)
+            && (job.kind != MaintenanceKind::ArtifactsSweep || self.sweep_due)
             && (job.kind != MaintenanceKind::CatalogExport || self.catalog.is_some())
             && job.due_at_ms <= self.now_ms
     }
@@ -279,6 +292,16 @@ pub fn pick<'a>(
         .filter(|job| job.kind.implemented() && kinds.contains(&job.kind))
         .filter(|job| claimable(job, now_ms))
         .min_by(|a, b| (a.due_at_ms, a.kind, &a.scope).cmp(&(b.due_at_ms, b.kind, &b.scope)))
+}
+
+/// The job `fence` names while it holds the lease, read in `tx`.
+pub(crate) fn live_job<T: Tx + ?Sized>(
+    tx: &mut T,
+    fence: &MaintenanceFence,
+    now_ms: i64,
+) -> Result<MaintenanceJobRow> {
+    let jobs = tx.load_maintenance()?;
+    Ok(live(&jobs, fence, now_ms)?.clone())
 }
 
 /// The job a fence names, while that fence holds its lease.
@@ -341,11 +364,15 @@ impl<S: Store> Engine<S> {
         let (_, now_ms) = tx.load_deployment()?;
         let jobs = tx.load_maintenance()?;
         let retention_due = crate::retention::due(&mut tx)?;
+        let values_due = crate::values::values_due(&mut tx)?;
+        let sweep_due = crate::values::sweep_due(&mut tx)?;
         let catalog = crate::catalog::applied(&mut tx)?;
         Ok(MaintenanceStatus {
             now_ms,
             jobs,
             retention_due,
+            values_due,
+            sweep_due,
             catalog,
         })
     }
@@ -389,6 +416,13 @@ impl<S: Store> Engine<S> {
             .collect();
         if held.contains(&MaintenanceKind::RetentionRuns) && !crate::retention::due(&mut tx)? {
             held.retain(|kind| *kind != MaintenanceKind::RetentionRuns);
+        }
+        if held.contains(&MaintenanceKind::RetentionValues) && !crate::values::values_due(&mut tx)?
+        {
+            held.retain(|kind| *kind != MaintenanceKind::RetentionValues);
+        }
+        if held.contains(&MaintenanceKind::ArtifactsSweep) && !crate::values::sweep_due(&mut tx)? {
+            held.retain(|kind| *kind != MaintenanceKind::ArtifactsSweep);
         }
         let mut catalog = None;
         if held.contains(&MaintenanceKind::CatalogExport) {
@@ -492,6 +526,10 @@ impl<S: Store> Engine<S> {
                     crate::retention::step(&mut tx, &settings, job.cursor.as_deref(), now_ms)?;
                 (step.items, step.cursor, step.more, step.mutations)
             }
+            MaintenanceKind::RetentionValues => {
+                let step = crate::values::step(&mut tx, &settings, job.cursor.as_deref(), now_ms)?;
+                (step.items, step.cursor, step.more, step.mutations)
+            }
             // An external step is reported by `complete_external_maintenance`;
             // `pick` never leases a kind without a step.
             _ => return Err(Rejection::Stale.into()),
@@ -559,7 +597,13 @@ impl<S: Store> Engine<S> {
         Self::active(&self.deployment, &row)?;
         let jobs = tx.load_maintenance()?;
         let job = live(&jobs, fence, now_ms)?.clone();
+        // A sweep pass records its own position (`sweep_page`); at the end
+        // of a pass the next is an interval away.
+        let sweep = job.kind == MaintenanceKind::ArtifactsSweep;
         let due_at_ms = match outcome {
+            Ok(_) if sweep && job.cursor.is_none() => {
+                now_ms + self.maintenance.interval_ms(job.kind)
+            }
             Ok(_) => now_ms,
             Err(_) => now_ms + self.maintenance.interval_ms(job.kind),
         };
@@ -574,7 +618,11 @@ impl<S: Store> Engine<S> {
             owner: None,
             lease_until_ms: None,
             due_at_ms,
-            cursor: items.last().cloned().or(job.cursor.clone()),
+            cursor: if sweep {
+                job.cursor.clone()
+            } else {
+                items.last().cloned().or(job.cursor.clone())
+            },
             last_success_at_ms: if succeeded {
                 Some(now_ms)
             } else {
@@ -600,7 +648,7 @@ impl<S: Store> Engine<S> {
         })
     }
 
-    fn valid_fence(&self, fence: &MaintenanceFence) -> bool {
+    pub(crate) fn valid_fence(&self, fence: &MaintenanceFence) -> bool {
         fence.epoch > 0
             && valid_key(&fence.worker_incarnation)
             && fence.scope == MAINTENANCE_SCOPE

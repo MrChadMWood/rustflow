@@ -131,6 +131,9 @@ vocabulary! {
         Missing => "missing",
         // The store returned bytes of another size or digest.
         Corrupt => "corrupt",
+        // Value retention let the bytes go (`retention.values`); the
+        // output's head and its acceptance stay.
+        Expired => "expired",
     }
 }
 
@@ -222,7 +225,11 @@ impl MaintenanceKind {
     pub const fn implemented(self) -> bool {
         matches!(
             self,
-            Self::CatalogExport | Self::RetentionRuns | Self::WorkersReap
+            Self::ArtifactsSweep
+                | Self::CatalogExport
+                | Self::RetentionRuns
+                | Self::RetentionValues
+                | Self::WorkersReap
         )
     }
 
@@ -230,7 +237,7 @@ impl MaintenanceKind {
     /// files elsewhere) and is reported back under the job's fence; the
     /// engine decides only whether it is due and who may claim it.
     pub const fn external(self) -> bool {
-        matches!(self, Self::CatalogExport)
+        matches!(self, Self::ArtifactsSweep | Self::CatalogExport)
     }
 }
 
@@ -535,6 +542,10 @@ pub struct OutputRow {
     /// Size and content digest of the encoded value, whatever its representation.
     pub size: i64,
     pub digest: String,
+    /// When value retention let the value go: an inline value's bytes are
+    /// then empty, an external value's object is no longer named by this
+    /// row. Cleared by a restore.
+    pub expired_at_ms: Option<i64>,
 }
 
 impl OutputRow {
@@ -552,6 +563,7 @@ impl OutputRow {
             store: self.store.clone(),
             size: self.size,
             digest: self.digest.clone(),
+            expired_at_ms: self.expired_at_ms,
         }
     }
 }
@@ -566,6 +578,7 @@ pub struct OutputHead {
     pub store: Option<String>,
     pub size: i64,
     pub digest: String,
+    pub expired_at_ms: Option<i64>,
 }
 
 impl OutputHead {
@@ -639,6 +652,9 @@ pub struct InputUnavailableRow {
     /// Number of reports so far.
     pub reports: i64,
     pub cleared_at_ms: Option<i64>,
+    /// For an `expired` record: the project generation of the value
+    /// retention policy that let the value go. Absent for every other fault.
+    pub policy_generation: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -880,6 +896,54 @@ pub struct RunTombstoneRow {
     pub removed_at_ms: Option<i64>,
     /// The history batch holding the run's events (history export).
     pub archive_batch: Option<String>,
+}
+
+vocabulary! {
+    /// An unreferenced artifact object on its way out (`artifacts.sweep`).
+    /// `Condemned`: no output names the digest and the object is older
+    /// than the orphan grace; a completion that names it is told to store
+    /// it again. `Deleting`: a later sweep pass decided the removal; the
+    /// object may already be gone. `Deleted`: the object is gone; the row
+    /// stays one grace so a late completion is told to store again.
+    CondemnedState {
+        Condemned => "condemned",
+        Deleted => "deleted",
+        Deleting => "deleting",
+    }
+}
+
+/// One object of one artifact store that the orphan sweep is removing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CondemnedRow {
+    pub store: String,
+    pub digest: String,
+    pub size: i64,
+    pub state: CondemnedState,
+    pub condemned_at_ms: i64,
+    pub changed_at_ms: i64,
+}
+
+/// One output of one accepted outcome of a run, as value retention sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunValue {
+    pub task: String,
+    /// The dispatch whose outcome was accepted.
+    pub epoch: i64,
+    pub accepted_at_ms: i64,
+    /// The producing invocation's stored write scopes (`invocation.writes`).
+    pub writes: String,
+    pub output: OutputHead,
+}
+
+/// A plan revision no run row and no flow names, with what is left of
+/// its use: the tombstones of removed runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanCandidate {
+    pub revision: String,
+    /// The flow of its newest removed run, when that run had one.
+    pub flow: Option<String>,
+    /// When its newest removed run finished.
+    pub last_finished_at_ms: i64,
 }
 
 /// An operator's retention pin: the item is kept whatever the rules say.

@@ -15,6 +15,8 @@ pub trait ArtifactStore: Debug + Send + Sync {
     fn put(&self, digest: &str, size: u64, source: &mut dyn Read) -> Result<ArtifactRef>;
     fn read(&self, artifact: &ArtifactRef, sink: &mut dyn Write) -> Result<()>;
     fn probe(&self, artifact: &ArtifactRef) -> Result<()>;
+    fn list(&self, after: Option<&str>, limit: u32) -> Result<Vec<StoredObject>>;
+    fn delete(&self, digest: &str) -> Result<()>;
     // provided: put_bytes, get, verify
 }
 ```
@@ -29,6 +31,12 @@ pub trait ArtifactStore: Debug + Send + Sync {
 - `read` verifies size and digest of what it returns. `Missing` and `Corrupt`
   are authoritative answers about the object; `Unreachable` and `Denied`
   prove nothing about it.
+- `list` pages the store's objects in digest order after `after`, at most
+  `limit` (1..=`MAX_LIST`, 1000): digest, size and the store's own last
+  write time. Keys that are not objects of this layout are skipped. Only
+  the orphan sweep lists.
+- `delete` removes one object; deleting an absent object succeeds. Only the
+  orphan sweep deletes, after the engine recorded the decision.
 
 `ArtifactRef { store, digest, size }` is the whole reference. It carries no
 path, endpoint, credential or version.
@@ -37,8 +45,8 @@ path, endpoint, credential or version.
 
 | Store | Layout | Durability of `put` |
 | --- | --- | --- |
-| `LocalCas` | `<root>/sha256/<aa>/<62 hex>`, identity in `<root>/store-id` | temp file, `fsync`, verify, atomic rename, directory `fsync` |
-| `S3Store` | `<prefix>/sha256/<aa>/<62 hex>` in one bucket | bytes verified before sending, signed payload hash, `HEAD` after the `PUT` |
+| `LocalCas` | `<root>/sha256/<aa>/<62 hex>`, identity in `<root>/store-id` | temp file, `fsync`, verify, atomic rename, directory `fsync`; `list` reads the shard directories, `delete` unlinks and `fsync`s the directory |
+| `S3Store` | `<prefix>/sha256/<aa>/<62 hex>` in one bucket | bytes verified before sending, signed payload hash, `HEAD` after the `PUT`; `list` is `ListObjectsV2` with `start-after`, `delete` a `DELETE` |
 | `MemoryArtifacts` | in process | test double with injectable loss, damage, outage and write faults |
 
 `Stores` is the set one process can read; it publishes to the first.
@@ -59,7 +67,9 @@ did not register, or cannot reach, confirms nothing.
 A crash or lost commit after step 2 leaves an orphan: bytes no row names.
 Nothing reads a store except through a committed row, so an orphan is never
 an output. A retained envelope is completed again as it is; a replay never
-encodes or writes a value a second time. Orphans are not collected yet.
+encodes or writes a value a second time. Orphans are removed by the
+`artifacts.sweep` maintenance job (see `flow_engine::values`), only while
+`retention.orphans.sweep` is set and never before the grace.
 
 Bytes that disappear after the commit are a recorded condition, not a retry:
 the worker verifies every external input before task code runs and, on

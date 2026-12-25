@@ -44,6 +44,7 @@ pub enum Param<'a> {
     Text(&'a str),
     Int(i64),
     Bool(bool),
+    Bytes(&'a [u8]),
     Null,
 }
 
@@ -237,6 +238,8 @@ pub struct OutputMeta {
     pub store: Option<String>,
     pub size: i64,
     pub digest: String,
+    /// When value retention let the value go.
+    pub expired_at_ms: Option<i64>,
     /// The encoding an inline value of the default value registry announces
     /// in its leading tag ([`VALUE_FORMATS`]); `None` for any other value,
     /// including every external one. Matched in the statement, so no value
@@ -452,7 +455,7 @@ pub fn snapshot(
             &dialect,
             &format!(
                 "SELECT o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"representation\",
-                        o.\"store\", o.\"size\", o.\"digest\", {}
+                        o.\"store\", o.\"size\", o.\"digest\", o.\"expired_at_ms\", {}
                  FROM @output o JOIN @acceptance a ON a.\"commit_id\" = o.\"commit_id\"
                  {} ORDER BY o.\"commit_id\", o.\"slot\" LIMIT ?1",
                 format_case(&dialect),
@@ -471,6 +474,7 @@ pub fn snapshot(
             Type::Text,
             Type::Int,
             Type::Text,
+            Type::Int,
             Type::Text,
         ],
     };
@@ -490,6 +494,7 @@ pub fn snapshot(
                 store: c.opt_text()?,
                 size: c.int()?,
                 digest: c.text()?,
+                expired_at_ms: c.opt_int()?,
                 format: c.opt_text()?,
             })
         })

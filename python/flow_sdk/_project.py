@@ -45,7 +45,8 @@ _YAML_LIMIT = 256 * 1024
 _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
 # Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
-_MAINTENANCE_KINDS = ("catalog.export", "retention.runs", "workers.reap")
+_MAINTENANCE_KINDS = ("artifacts.sweep", "catalog.export", "retention.runs", "retention.values",
+                      "workers.reap")
 _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
 _LINEAGE_EVENTS = ("run", "job", "dataset")
 _DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
@@ -102,7 +103,8 @@ SETTINGS = (
     ("retention.values.store-expiry", "duration", None, "the artifact store's own expiry, when it has one"),
     ("retention.catalog.keep-generations", "int", 2, "catalog generations kept"),
     ("retention.workers.idle", "duration", "1d", "how long an idle worker registration is kept"),
-    ("retention.orphans.grace", "duration", "7d", "how long an unreferenced artifact is kept"),
+    ("retention.orphans.grace", "duration", "7d", "an unreferenced artifact younger than this is never removed"),
+    ("retention.orphans.sweep", "bool", False, "remove unreferenced artifacts older than retention.orphans.grace"),
     ("retention.tombstones.keep-for", "duration", "forever", "how long a removed run's tombstone is kept"),
     ("maintenance.max-delay", "duration", "24h", "a maintenance job overdue this long is claimed before tasks"),
     ("maintenance.max-items", "int", 1000, "items per maintenance batch"),

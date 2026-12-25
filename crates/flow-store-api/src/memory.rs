@@ -65,6 +65,8 @@ struct State {
     resources: BTreeMap<(ResourceKind, String), ResourceRow>,
     tombstones: BTreeMap<String, RunTombstoneRow>,
     pins: BTreeMap<(PinKind, String), RetentionPinRow>,
+    /// `(store, digest)`.
+    condemned: BTreeMap<Key2, CondemnedRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -1126,6 +1128,142 @@ impl Tx for MemoryTx<'_> {
         Ok(self.state.pins.get(&(kind, name.to_owned())).cloned())
     }
 
+    fn load_run_values(&mut self, run: &str) -> StoreResult<Vec<RunValue>> {
+        let state = &*self.state;
+        let mut found = Vec::new();
+        for acceptance in state
+            .acceptances
+            .values()
+            .filter(|a| a.invocation.run == run)
+        {
+            let Some(invocation) = state
+                .invocations
+                .get(&(run.to_owned(), acceptance.invocation.task.clone()))
+            else {
+                continue;
+            };
+            for (_, output) in state
+                .outputs
+                .range((acceptance.commit.clone(), String::new())..)
+                .take_while(|((c, _), _)| *c == acceptance.commit)
+            {
+                found.push(RunValue {
+                    task: acceptance.invocation.task.clone(),
+                    epoch: acceptance.epoch,
+                    accepted_at_ms: acceptance.accepted_at_ms,
+                    writes: invocation.writes.clone(),
+                    output: output.head(),
+                });
+            }
+        }
+        found.sort_by(|a, b| (&a.task, &a.output.slot).cmp(&(&b.task, &b.output.slot)));
+        Ok(found)
+    }
+
+    fn load_condemned(
+        &mut self,
+        store: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<CondemnedRow>> {
+        Ok(self
+            .state
+            .condemned
+            .range((store.to_owned(), after.unwrap_or_default().to_owned())..)
+            .take_while(|((s, _), _)| s == store)
+            .filter(|((_, digest), _)| after.is_none_or(|after| digest.as_str() > after))
+            .take(limit as usize)
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn load_condemned_object(
+        &mut self,
+        store: &str,
+        digest: &str,
+    ) -> StoreResult<Option<CondemnedRow>> {
+        Ok(self
+            .state
+            .condemned
+            .get(&(store.to_owned(), digest.to_owned()))
+            .cloned())
+    }
+
+    fn load_referenced(&mut self, store: &str, digests: &[String]) -> StoreResult<Vec<String>> {
+        let state = &*self.state;
+        let named = |digest: &String| {
+            state.outputs.values().any(|o| {
+                o.store.as_deref() == Some(store)
+                    && &o.digest == digest
+                    && o.expired_at_ms.is_none()
+            }) || state
+                .checkpoints
+                .values()
+                .any(|c| c.store.as_deref() == Some(store) && &c.digest == digest)
+        };
+        let found: BTreeSet<String> = digests.iter().filter(|d| named(d)).cloned().collect();
+        Ok(found.into_iter().collect())
+    }
+
+    fn load_plan_candidates(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<PlanCandidate>> {
+        let state = &*self.state;
+        Ok(state
+            .plans
+            .keys()
+            .filter(|revision| after.is_none_or(|after| revision.as_str() > after))
+            .filter(|revision| !state.runs.values().any(|r| &r.revision == *revision))
+            .filter(|revision| !state.flows.values().any(|f| &f.revision == *revision))
+            .filter_map(|revision| {
+                let newest = state
+                    .tombstones
+                    .values()
+                    .filter(|t| &t.revision == revision)
+                    .max_by(|a, b| (a.finished_at_ms, &a.run).cmp(&(b.finished_at_ms, &b.run)))?;
+                Some(PlanCandidate {
+                    revision: revision.clone(),
+                    flow: newest.flow.clone(),
+                    last_finished_at_ms: newest.finished_at_ms,
+                })
+            })
+            .take(limit as usize)
+            .collect())
+    }
+
+    fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>> {
+        let state = &*self.state;
+        let mut newest: BTreeMap<String, i64> = BTreeMap::new();
+        let uses = state
+            .runs
+            .values()
+            .filter(|r| r.flow.as_deref() == Some(flow))
+            .map(|r| (&r.revision, r.created_at_ms))
+            .chain(
+                state
+                    .tombstones
+                    .values()
+                    .filter(|t| t.flow.as_deref() == Some(flow))
+                    .map(|t| (&t.revision, t.created_at_ms)),
+            );
+        for (revision, at) in uses {
+            let entry = newest.entry(revision.clone()).or_insert(at);
+            *entry = (*entry).max(at);
+        }
+        let mut ordered: Vec<(i64, String)> = newest
+            .into_iter()
+            .map(|(revision, at)| (at, revision))
+            .collect();
+        ordered.sort_by(|a, b| b.cmp(a));
+        Ok(ordered
+            .into_iter()
+            .take(limit as usize)
+            .map(|(_, revision)| revision)
+            .collect())
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");
@@ -1353,6 +1491,10 @@ impl Tx for MemoryTx<'_> {
                     if row.size < 0
                         || external != row.store.is_some()
                         || (external && !row.bytes.is_empty())
+                        || (row.expired_at_ms.is_some() && !row.bytes.is_empty())
+                        || (row.expired_at_ms.is_none()
+                            && !external
+                            && row.bytes.len() as i64 != row.size)
                     {
                         return conflict("output representation");
                     }
@@ -1385,7 +1527,10 @@ impl Tx for MemoryTx<'_> {
                     }
                 }
                 Mutation::PutInputUnavailable(row) => {
-                    if row.epoch <= 0 || row.reports <= 0 {
+                    if row.epoch <= 0
+                        || row.reports <= 0
+                        || (row.fault == InputFault::Expired) != row.policy_generation.is_some()
+                    {
                         return conflict("unavailability record");
                     }
                     state
@@ -1498,6 +1643,61 @@ impl Tx for MemoryTx<'_> {
                 }
                 Mutation::DeletePin { kind, name } => {
                     state.pins.remove(&(kind, name));
+                }
+                Mutation::ExpireOutput {
+                    commit,
+                    slot,
+                    at_ms,
+                } => match state.outputs.get_mut(&(commit, slot)) {
+                    Some(row) if row.expired_at_ms.is_none() => {
+                        row.expired_at_ms = Some(at_ms);
+                        row.bytes.clear();
+                    }
+                    _ => return conflict("output missing or already expired"),
+                },
+                Mutation::RestoreOutput {
+                    commit,
+                    slot,
+                    bytes,
+                } => match state.outputs.get_mut(&(commit, slot)) {
+                    Some(row) if row.expired_at_ms.is_some() => {
+                        // The schema's own checks.
+                        let inline = row.representation == Representation::Inline;
+                        if (inline && bytes.len() as i64 != row.size)
+                            || (!inline && !bytes.is_empty())
+                        {
+                            return conflict("output representation");
+                        }
+                        row.expired_at_ms = None;
+                        row.bytes = bytes;
+                    }
+                    _ => return conflict("output missing or not expired"),
+                },
+                Mutation::PutCondemned(row) => {
+                    let key = (row.store.clone(), row.digest.clone());
+                    match state.condemned.get_mut(&key) {
+                        Some(known) => {
+                            known.state = row.state;
+                            known.changed_at_ms = row.changed_at_ms;
+                        }
+                        None => {
+                            state.condemned.insert(key, row);
+                        }
+                    }
+                }
+                Mutation::DeleteCondemned { store, digest } => {
+                    state.condemned.remove(&(store, digest));
+                }
+                Mutation::DeletePlan { revision } => {
+                    // The schema's guard.
+                    if state.runs.values().any(|r| r.revision == revision)
+                        || state.flows.values().any(|f| f.revision == revision)
+                    {
+                        return conflict("plan: delete rejected");
+                    }
+                    if state.plans.remove(&revision).is_none() {
+                        return conflict("plan missing");
+                    }
                 }
                 Mutation::InsertProjectRevision(row) => {
                     if state
@@ -1617,7 +1817,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 209"
+            "unsupported store format: found execution format 106, this build reads only execution format 210"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

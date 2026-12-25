@@ -366,7 +366,7 @@ fn lost_after_commit<B: Backend>(h: &mut Harness<B>) {
     let store = MemoryArtifacts::new("store-a");
     let damage = store.clone();
     journey(h, Arc::new(store), &mut |artifact, fault| match fault {
-        InputFault::Missing => assert!(damage.remove(&artifact.digest)),
+        InputFault::Missing | InputFault::Expired => assert!(damage.remove(&artifact.digest)),
         InputFault::Corrupt => assert!(damage.corrupt(&artifact.digest)),
     });
 }
@@ -469,7 +469,7 @@ pub fn damage_local(store: &LocalCas) -> impl FnMut(&ArtifactRef, InputFault) + 
     move |artifact, fault| {
         let path = store.object_path(&artifact.digest["sha256:".len()..]);
         match fault {
-            InputFault::Missing => std::fs::remove_file(path).unwrap(),
+            InputFault::Missing | InputFault::Expired => std::fs::remove_file(path).unwrap(),
             InputFault::Corrupt => {
                 let mut bytes = std::fs::read(&path).unwrap();
                 bytes[0] ^= 0xff;
@@ -612,4 +612,58 @@ pub fn store_contract(
     assert_eq!(store.probe(&artifact), Err(ArtifactError::Missing));
     assert_eq!(store.put_bytes(LARGE).unwrap(), artifact);
     store.verify(&artifact).unwrap();
+
+    list_and_delete(store);
+}
+
+/// `list` pages through every object in digest order and `delete` removes
+/// exactly one object, idempotently: the orphan sweep's two operations.
+fn list_and_delete(store: &dyn ArtifactStore) {
+    let mut listed = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = store.list(after.as_deref(), 2).unwrap();
+        assert!(page.len() <= 2);
+        assert!(page.windows(2).all(|w| w[0].digest < w[1].digest));
+        if let (Some(after), Some(first)) = (&after, page.first()) {
+            assert!(&first.digest > after);
+        }
+        let Some(last) = page.last() else { break };
+        after = Some(last.digest.clone());
+        listed.extend(page);
+    }
+    let values: [&[u8]; 3] = [b"", b"x", LARGE];
+    for value in values {
+        let object = listed
+            .iter()
+            .find(|object| object.digest == blob_digest(value))
+            .expect("every stored object is listed");
+        assert_eq!(object.size, value.len() as u64);
+        assert!(object.modified_at_ms > 0);
+    }
+    let doomed = store.put_bytes(b"swept").unwrap();
+    let kept = store.put_bytes(b"x").unwrap();
+    store.delete(&doomed.digest).unwrap();
+    assert_eq!(store.probe(&doomed), Err(ArtifactError::Missing));
+    // Absent already: still success.
+    store.delete(&doomed.digest).unwrap();
+    assert_eq!(store.probe(&kept), Ok(()));
+    assert!(
+        store
+            .list(None, crate::MAX_LIST)
+            .unwrap()
+            .iter()
+            .all(|object| object.digest != doomed.digest)
+    );
+    assert!(matches!(
+        store.delete("sha256:zz"),
+        Err(ArtifactError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.list(Some("nope"), 1),
+        Err(ArtifactError::Invalid(_))
+    ));
+    // A rewrite after a delete is an ordinary put.
+    assert_eq!(store.put_bytes(b"swept").unwrap(), doomed);
+    store.verify(&doomed).unwrap();
 }

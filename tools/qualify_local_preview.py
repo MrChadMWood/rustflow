@@ -713,6 +713,11 @@ _JOURNEY_GROUPS = (
             # RUN_EXPIRED and the schema's guarded deletes.
             journey("run_retention"),
             postgres("run_retention"),
+            # Value retention and the orphan sweep on SQLite and socket-only
+            # PostgreSQL: expired heads, RERUN_INPUT_EXPIRED, artifact-restore,
+            # a shared object, the grace and a completion told to store again.
+            journey("value_expiry"),
+            postgres("value_expiry"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

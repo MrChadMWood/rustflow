@@ -13,7 +13,10 @@
 //! configured CA bundle (or the system bundle). The process holds the
 //! credentials (an owner-private configuration file; never argv or logs).
 
-use crate::{ArtifactError, ArtifactRef, ArtifactStore, Result, copy_verified, expect};
+use crate::{
+    ArtifactError, ArtifactRef, ArtifactStore, Result, StoredObject, copy_verified, digest_hex,
+    digest_of, expect, list_bounds,
+};
 use flow_model::identity::{hex, sha256_bytes};
 use flow_model::native_task::valid_key;
 use std::{
@@ -29,6 +32,8 @@ use std::{
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_SMALL_BODY: usize = 64 * 1024;
+/// A `ListObjectsV2` answer of at most [`crate::MAX_LIST`] keys.
+const MAX_LIST_BODY: usize = 4 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -267,6 +272,17 @@ impl S3Store {
         body: Option<(&str, u64, &mut dyn Read)>,
         deadline: Instant,
     ) -> Result<Response> {
+        self.send_query(method, path, &[], body, deadline)
+    }
+
+    fn send_query(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<(&str, u64, &mut dyn Read)>,
+        deadline: Instant,
+    ) -> Result<Response> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| unavailable())?;
@@ -274,9 +290,15 @@ impl S3Store {
             Some((hash, size, _)) => (*hash, *size),
             None => (EMPTY_SHA256, 0),
         };
-        let authorization = self.authorization(method, path, "", payload_hash, now);
+        let query = canonical_query(query);
+        let authorization = self.authorization(method, path, &query, payload_hash, now);
+        let target = if query.is_empty() {
+            canonical_uri(path)
+        } else {
+            format!("{}?{query}", canonical_uri(path))
+        };
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nx-amz-date: {}\r\nx-amz-content-sha256: {payload_hash}\r\nAuthorization: {authorization}\r\nConnection: close\r\n",
+            "{method} {target} HTTP/1.1\r\nHost: {}\r\nx-amz-date: {}\r\nx-amz-content-sha256: {payload_hash}\r\nAuthorization: {authorization}\r\nConnection: close\r\n",
             self.endpoint.authority,
             amz_date(now.as_secs()),
         );
@@ -378,7 +400,7 @@ impl S3Store {
         let deadline = Instant::now() + self.timeout;
         let path = self.path(&hash);
         let mut response = match fault {
-            flow_store_api::InputFault::Missing => {
+            flow_store_api::InputFault::Missing | flow_store_api::InputFault::Expired => {
                 self.send("DELETE", &path, None, deadline).unwrap()
             }
             flow_store_api::InputFault::Corrupt => {
@@ -462,6 +484,79 @@ impl ArtifactStore for S3Store {
             Ok(true) => Ok(()),
             Ok(false) => Err(ArtifactError::Corrupt),
             Err(error) => Err(ArtifactError::Unreachable(format!("read: {error}"))),
+        }
+    }
+
+    fn list(&self, after: Option<&str>, limit: u32) -> Result<Vec<StoredObject>> {
+        let limit = list_bounds(after, limit)?;
+        let deadline = Instant::now() + self.timeout;
+        let root = self.path(&"0".repeat(64));
+        // `/<bucket>/<prefix>/sha256/`: the key prefix every object has.
+        let prefix = root[self.bucket.len() + 2..root.len() - 65].to_owned();
+        let start = after.map(|digest| {
+            let hex = &digest["sha256:".len()..];
+            format!("{prefix}{}/{}", &hex[..2], &hex[2..])
+        });
+        let max_keys = limit.to_string();
+        let mut query = vec![
+            ("list-type", "2"),
+            ("max-keys", max_keys.as_str()),
+            ("prefix", prefix.as_str()),
+        ];
+        if let Some(start) = &start {
+            query.push(("start-after", start.as_str()));
+        }
+        let path = format!("/{}", self.bucket);
+        let mut response = self.send_query("GET", &path, &query, None, deadline)?;
+        let status = response.status;
+        let body = response.bounded_body(deadline, MAX_LIST_BODY)?;
+        if status != 200 {
+            return Err(unexpected(status));
+        }
+        let text = std::str::from_utf8(&body).map_err(|_| protocol())?;
+        let mut found = Vec::new();
+        for contents in elements(text, "Contents") {
+            let key = element(contents, "Key").ok_or_else(protocol)?;
+            // Keys under the prefix that are not an object address are not
+            // objects of this store.
+            let Some(rest) = key.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            let Some(digest) = rest
+                .split_once('/')
+                .filter(|(shard, tail)| shard.len() == 2 && tail.len() == 62)
+                .and_then(|(shard, tail)| digest_of(&format!("{shard}{tail}")))
+            else {
+                continue;
+            };
+            let size = element(contents, "Size")
+                .and_then(|size| size.parse::<u64>().ok())
+                .ok_or_else(protocol)?;
+            let modified_at_ms = element(contents, "LastModified")
+                .and_then(parse_time_ms)
+                .ok_or_else(protocol)?;
+            found.push(StoredObject {
+                digest,
+                size,
+                modified_at_ms,
+            });
+        }
+        found.sort_by(|a, b| a.digest.cmp(&b.digest));
+        found.dedup_by(|a, b| a.digest == b.digest);
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    fn delete(&self, digest: &str) -> Result<()> {
+        let hash = digest_hex(digest)?;
+        let deadline = Instant::now() + self.timeout;
+        let mut response = self.send("DELETE", &self.path(hash), None, deadline)?;
+        let status = response.status;
+        let _ = response.small_body(deadline);
+        match status {
+            // S3 answers 204 for an absent key too.
+            200 | 204 => Ok(()),
+            other => Err(unexpected(other)),
         }
     }
 
@@ -644,6 +739,11 @@ impl Response {
 
     /// A bounded diagnostic or metadata body (identity or chunked framing).
     fn small_body(&mut self, deadline: Instant) -> Result<Vec<u8>> {
+        self.bounded_body(deadline, MAX_SMALL_BODY)
+    }
+
+    /// A body of at most `max` bytes (identity or chunked framing).
+    fn bounded_body(&mut self, deadline: Instant, max: usize) -> Result<Vec<u8>> {
         let chunked = self
             .header("transfer-encoding")
             .is_some_and(|value| value.eq_ignore_ascii_case("chunked"));
@@ -653,7 +753,7 @@ impl Response {
         let mut raw = Vec::new();
         let mut chunk = [0; 4096];
         loop {
-            if length.is_some_and(|length| raw.len() >= length) || raw.len() > MAX_SMALL_BODY {
+            if length.is_some_and(|length| raw.len() >= length) || raw.len() > max {
                 break;
             }
             if chunked && chunked_complete(&raw) {
@@ -667,7 +767,7 @@ impl Response {
             }
             raw.extend_from_slice(&chunk[..count]);
         }
-        if raw.len() > MAX_SMALL_BODY {
+        if raw.len() > max {
             return Err(protocol());
         }
         if chunked {
@@ -700,6 +800,58 @@ fn dechunk(mut raw: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(raw.get(..size)?);
         raw = raw.get(size..)?.strip_prefix(b"\r\n")?;
     }
+}
+
+/// The text of every `<name>...</name>` element of `xml`, in order. Enough
+/// for the flat answers of `ListObjectsV2`; never a general XML reader.
+fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    let mut found = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(&close) else { break };
+        found.push(&after[..end]);
+        rest = &after[end + close.len()..];
+    }
+    found
+}
+
+fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    elements(xml, name).into_iter().next()
+}
+
+/// Unix milliseconds of an S3 time such as `2026-12-24T10:00:00.000Z`.
+fn parse_time_ms(text: &str) -> Option<i64> {
+    let text = text.strip_suffix('Z')?;
+    let (date, time) = text.split_once('T')?;
+    let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    let (clock, fraction) = match time.split_once('.') {
+        Some((clock, fraction)) => (clock, fraction),
+        None => (time, "0"),
+    };
+    let mut clock = clock.split(':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let millis = format!("{fraction:0<3}")[..3].parse::<i64>().ok()?;
+    // Days since 1970-01-01 of a proleptic Gregorian date.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
 }
 
 fn remaining(deadline: Instant) -> Result<Duration> {
@@ -812,7 +964,6 @@ fn canonical_uri(path: &str) -> String {
     uri_encode(path, true)
 }
 
-#[cfg(test)]
 fn canonical_query(query: &[(&str, &str)]) -> String {
     let mut pairs: Vec<_> = query
         .iter()
@@ -1101,6 +1252,72 @@ mod tests {
             ..artifact
         };
         assert_eq!(store.get(&other), Err(ArtifactError::WrongStore));
+    }
+
+    #[test]
+    fn list_answers_are_parsed_and_foreign_keys_skipped() {
+        assert_eq!(parse_time_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(
+            parse_time_ms("2026-12-24T10:00:01.5Z"),
+            Some(1_798_106_401_500)
+        );
+        assert_eq!(
+            parse_time_ms("2026-12-24T10:00:01Z"),
+            Some(1_798_106_401_000)
+        );
+        assert_eq!(parse_time_ms("2026-13-01T00:00:00Z"), None);
+        assert_eq!(amz_date(1_798_106_401), "20261224T100001Z");
+        let hex = &blob_digest(b"x")[7..];
+        let other = &blob_digest(b"y")[7..];
+        let body = format!(
+            "<ListBucketResult><Contents><Key>p/sha256/{}/{}</Key>\
+             <LastModified>2026-12-24T10:00:01.000Z</LastModified><Size>1</Size></Contents>\
+             <Contents><Key>p/sha256/zz/readme</Key><LastModified>2026-12-24T10:00:01.000Z\
+             </LastModified><Size>3</Size></Contents>\
+             <Contents><Key>p/sha256/{}/{}</Key>\
+             <LastModified>2026-12-24T10:00:02.000Z</LastModified><Size>1</Size></Contents>\
+             </ListBucketResult>",
+            &other[..2],
+            &other[2..],
+            &hex[..2],
+            &hex[2..]
+        );
+        let (endpoint, requests) = serve(vec![
+            reply("200 OK", &[], body.as_bytes()),
+            reply("204 No Content", &[], b""),
+        ]);
+        let mut config = config(&endpoint);
+        config.prefix = "p".into();
+        let store = S3Store::new(config).unwrap();
+        let after = blob_digest(b"a");
+        let listed = store.list(Some(&after), 10).unwrap();
+        let mut expected = [blob_digest(b"x"), blob_digest(b"y")];
+        expected.sort();
+        assert_eq!(
+            listed.iter().map(|o| o.digest.clone()).collect::<Vec<_>>(),
+            expected
+        );
+        let request = requests.recv().unwrap();
+        let a = &after[7..];
+        assert!(
+            request.starts_with(&format!(
+                "GET /examplebucket?list-type=2&max-keys=10&prefix=p%2Fsha256%2F\
+                 &start-after=p%2Fsha256%2F{}%2F{} HTTP/1.1\r\n",
+                &a[..2],
+                &a[2..]
+            )),
+            "{request}"
+        );
+        store.delete(&blob_digest(b"x")).unwrap();
+        assert!(requests.recv().unwrap().starts_with(&format!(
+            "DELETE /examplebucket/p/sha256/{}/{} HTTP/1.1\r\n",
+            &hex[..2],
+            &hex[2..]
+        )));
+        assert!(matches!(
+            store.list(None, 0),
+            Err(ArtifactError::Invalid(_))
+        ));
     }
 
     #[test]

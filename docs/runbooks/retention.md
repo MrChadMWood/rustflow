@@ -1,4 +1,4 @@
-# Keep and remove old runs
+# Keep and remove old runs, values and artifacts
 
 A shared deployment keeps every run until its project says otherwise. Set
 `retention.runs` in `rflow_project.yml`, apply it with `flow project apply`,
@@ -100,8 +100,13 @@ policy sets a rule, every 15 minutes, and again at once while work is left.
 
 If a worker stops in the middle, the run stays `expiring` and the next worker
 finishes it. The database refuses to delete any part of a run that is not
-expiring, so nothing else can remove half a run. Plan revisions are kept, also
-when only removed runs used them.
+expiring, so nothing else can remove half a run.
+
+A plan revision is kept while any run or flow names it. With `retention.plans`
+set, the same job then removes a revision that only removed runs used, once
+its rules let it go: `keep-for` counts from when its newest removed run
+finished, `keep-last` keeps the newest N revisions of its flow. Without
+`retention.plans` every revision is kept.
 
 ## A removed run
 
@@ -111,3 +116,87 @@ count, created and finished times, the rule that removed it and when. Neither
 ever shows the rows that are left of a run being removed. Submitting a run
 with a removed run id, or rerunning from a removed parent, is refused with
 `RUN_EXPIRED` and writes nothing. Tombstones are kept.
+
+## Let old values go
+
+Values can go long before their runs. `retention.values` removes the stored
+value of a task output and keeps everything else: the run, the accepted
+attempt and the output's head (its contract, size and digest).
+
+```yaml title="rflow_project.yml"
+retention:
+  values:
+    keep-for: 14d
+    keep-last: 5
+    store-expiry: 30d
+```
+
+| Rule | Keeps |
+| --- | --- |
+| `keep-for` | every value younger than this age, counted from its acceptance |
+| `keep-last` | the values of the newest N finished runs of the same flow |
+| `store-expiry` | nothing: an external value older than this is gone, because the artifact store expires its objects itself |
+
+As with runs, the rules are a union and only rules written in the file count:
+with no `retention.values` nothing expires. A value always stays while its
+run is unfinished, pinned, or linked from a retained rerun. **Every value of
+a task that writes an asset is kept**: until asset-version retention decides
+which versions of an asset go, the deployment cannot tell an asset's current
+value from an old one, so it keeps them all.
+
+The maintenance job `retention.values` (the `retention` role) expires values
+in bounded steps, every 15 minutes while a rule is set. An expired output
+shows `expired` as its fault. A task that needs it does not start, and a
+rerun that needs it is refused with `RERUN_INPUT_EXPIRED`, naming the
+predecessor and the policy generation that let it go:
+
+```sh
+flow rerun dag.py --parent r-2026-12-01 --from report --profile team.json
+# RERUN_INPUT_EXPIRED: the value of predecessor extract in run r-2026-12-01 is
+# expired (fault expired, value retention policy generation 4); include
+# upstream to run its producer again, or restore it
+flow rerun dag.py --parent r-2026-12-01 --from report --upstream --profile team.json
+```
+
+To put the value back, give the exact bytes:
+
+```sh
+flow artifact-restore extract value.bin --run-id r-2026-12-01 --profile team.json \
+  --artifact-root /srv/rflow/artifacts
+```
+
+The copy is checked against the recorded size and digest first. An inline
+value goes back into its output row (no store option is needed); an external
+value's object is stored first. Either way the `expired` record is cleared and
+the answer shows `"found": "expired", "restored": true`. The next
+`retention.values` step expires the value again if the policy still lets it
+go: pin the run (`flow retention pin`) to keep it.
+
+## Remove unreferenced artifacts
+
+Objects in an artifact store that no value names any longer (expired values,
+removed runs, uploads of attempts that never completed) stay until the orphan
+sweep removes them. The sweep is **off by default**:
+
+```yaml title="rflow_project.yml"
+retention:
+  orphans:
+    sweep: true
+    grace: 7d
+```
+
+The maintenance job `artifacts.sweep` is run by a worker with the
+`retention` role and an artifact store (`--artifact-root` or
+`--object-store`), at most hourly. One pass lists the store in pages. An
+object that no unexpired output and no checkpoint names, and that the store
+wrote more than `grace` ago, is **condemned**; a later pass, an hour or more
+after, deletes it if nothing has named it in between. An object younger than
+`grace` is never removed, whatever names it. One object named by two outputs
+stays until both values expired. The store and prefix a deployment writes to
+belong to that deployment: the sweep removes every object there that the
+deployment does not name.
+
+A task that completes with an object the sweep has condemned is told to store
+it again: its worker confirms the object is in the store, records it, and the
+completion goes through. If the object was already being deleted, the attempt
+fails with `artifact_store` and its retry policy decides.

@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (209). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (210). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -173,6 +173,15 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `load_newest_terminal(flow, revision, limit)` returns the newest sealed all-terminal
   untombstoned runs of one group; `load_run_extent(run)` counts the rows of each
   `RunTable`; `load_tombstone`, `load_tombstones` and `load_pin` read those rows.
+- Value and sweep loads take no locks and run their SQL once (`src/values.rs`):
+  `load_run_values(run)` the accepted outputs of one run with their task's
+  epoch, acceptance time and write scopes; `load_condemned(store, after, limit)` and
+  `load_condemned_object(store, digest)` the sweep rows; `load_referenced(store,
+  digests)` the digests an unexpired output or a checkpoint names;
+  `load_plan_candidates(after, limit)` the plan revisions no run or flow names and
+  a tombstone does, with the newest such run's finish; `load_flow_revisions(flow,
+  limit)` a flow's newest revisions. `ExpireOutput`, `RestoreOutput`,
+  `PutCondemned`, `DeleteCondemned` and `DeletePlan` write them.
   `DeleteRunRows{run, table, limit}` deletes at most `limit` rows of one table in key
   order; the schema guard refuses it without an expiring tombstone. `SetTombstoneRemoved`
   expects an expiring row.
@@ -234,9 +243,10 @@ queries read a fresh READ COMMITTED snapshot.
 | `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
-| `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes |
+| `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes; `expired_at_ms` once value retention let the value go (an expired inline output has no bytes; `RestoreOutput` puts them back). Indexed on `(store, digest)` for the orphan sweep |
 | `checkpoint` | `(run, task, epoch)`; unique `commit_id` | the checkpoint a deferred attempt committed: codec contract, size, digest, `representation` as for `output`, delay, wake time and commit time. Immutable, never deleted |
-| `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt: state `open` or `cleared`, fault, the reporting run, task and epoch, report count and times |
+| `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt, or that value retention expired: state `open` or `cleared`, fault (`missing`, `corrupt` or `expired`), the reporting run, task and epoch, report count and times, and for `expired` exactly the `policy_generation` |
+| `artifact_condemned` | `(store, digest)` | the orphan sweep's decision about one object: size, state `condemned`, `deleting` or `deleted`, condemned and changed times. A completion naming a row's object is refused until the row is removed (`DeleteCondemned`) |
 | `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims and renewals). Deleted only by `workers.reap`, and only while unreferenced |
 | `project_revision` | `generation`; unique `plan_digest` | one applied project plan: project, desired digest, the plan document without its bodies, actor, source ref, applied time. Append-only; the greatest generation is current |
 | `flow` | `name` | a registered flow: the plan revision new runs use, state `active` or `retired`, owner (`project:<name>` or `direct`), digest and document of its effective values, the project generation that changed it |

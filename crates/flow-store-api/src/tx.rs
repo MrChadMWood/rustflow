@@ -523,6 +523,33 @@ pub enum Mutation {
         kind: PinKind,
         name: String,
     },
+    /// Value retention lets an output's value go: sets `expired_at_ms` and
+    /// empties inline bytes. Fails unless the output exists unexpired.
+    ExpireOutput {
+        commit: String,
+        slot: String,
+        at_ms: i64,
+    },
+    /// A restore of an expired output: clears `expired_at_ms` and puts the
+    /// inline bytes back (empty for an external value). Fails unless the
+    /// output exists expired.
+    RestoreOutput {
+        commit: String,
+        slot: String,
+        bytes: Vec<u8>,
+    },
+    /// Insert or replace the sweep row of `(store, digest)`.
+    PutCondemned(CondemnedRow),
+    /// No effect when absent.
+    DeleteCondemned {
+        store: String,
+        digest: String,
+    },
+    /// Remove a plan revision. The schema's guard refuses (as
+    /// [`StoreError::Conflict`]) while a run or a flow names it.
+    DeletePlan {
+        revision: String,
+    },
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -773,6 +800,43 @@ pub trait Tx {
 
     /// One retention pin. Takes no lock.
     fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>>;
+
+    /// Every output of every accepted outcome of `run`, expired or not,
+    /// ascending by `(task, slot)`. Locks nothing.
+    fn load_run_values(&mut self, run: &str) -> StoreResult<Vec<RunValue>>;
+
+    /// Up to `limit` sweep rows of `store` with digest greater than
+    /// `after`, ascending. Locks nothing.
+    fn load_condemned(
+        &mut self,
+        store: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<CondemnedRow>>;
+
+    /// The sweep row of one object, or `None`. Locks nothing.
+    fn load_condemned_object(
+        &mut self,
+        store: &str,
+        digest: &str,
+    ) -> StoreResult<Option<CondemnedRow>>;
+
+    /// The digests among `digests` that an unexpired output or a
+    /// checkpoint of `store` names, ascending. Locks nothing.
+    fn load_referenced(&mut self, store: &str, digests: &[String]) -> StoreResult<Vec<String>>;
+
+    /// Up to `limit` plan revisions with key greater than `after` that no
+    /// run and no flow names and that a tombstone names, ascending.
+    fn load_plan_candidates(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<PlanCandidate>>;
+
+    /// The newest `limit` plan revisions registered flow `flow` used, by
+    /// the newest creation time of a run or tombstone naming each, newest
+    /// first. Locks nothing.
+    fn load_flow_revisions(&mut self, flow: &str, limit: u32) -> StoreResult<Vec<String>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

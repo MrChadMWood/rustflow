@@ -20,6 +20,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
+| `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
 | `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases and `conformance/faults.rs` the fault corpus |
 
@@ -265,7 +266,8 @@ Refusals, all before anything is written: `RERUN_UNKNOWN_PARENT`, `RERUN_PARENT_
 whose parent invocation is not terminal (live, waiting or held work); `RERUN_ONCE_ONLY` for
 a re-executed once-only task that the parent admitted; `RERUN_MISSING_PREREQUISITE` for a
 re-executed task with an unselected predecessor that cannot be bound, unless `upstream`
-approves the expansion. The decision is stored with the run (`run_link`, immutable): every
+approves the expansion (`RERUN_INPUT_EXPIRED`, with the value retention policy generation,
+when the predecessor cannot be bound because its value expired). The decision is stored with the run (`run_link`, immutable): every
 continuation page, a continuation after a crash and a replay use it, so a parent that
 changes meanwhile does not change a submission in progress. The run key and the canonical
 request are the idempotency key; a different request or plan under the key is `Conflict`.
@@ -362,7 +364,18 @@ bounded step and completes it. Nothing runs while no worker runs.
   is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
   `pin_run` and `unpin_run` serve `flow retention`; `run_summary` and the CLI read model
   answer a tombstoned run from its tombstone, and `submit`/`submit_linked`/
-  `preview_rerun` refuse a tombstoned run id or parent with `RUN_EXPIRED`.
+  `preview_rerun` refuse a tombstoned run id or parent with `RUN_EXPIRED`. While
+  `retention_policy/plans` has an explicit rule, the job continues after its run pages
+  with a plan phase (cursor `plans/…`) that deletes revisions only removed runs used.
+- **`retention.values`, `artifacts.sweep`** (`src/values.rs`, operator guide
+  `docs/runbooks/retention.md`). Value retention expires values of finished runs under the
+  exclusive lock (`ExpireOutput` plus an open `expired` guard-8 record carrying the policy
+  generation); `values::asset_bound` is the G-04 hook that keeps every value of a task
+  with a write scope. The sweep is external: the worker lists its publication store and
+  calls `sweep_page` per page and `sweep_deleted` after deleting; `complete` and `defer`
+  answer `Error::StoreAgain` when a value names a swept object, and `stored_again`
+  removes an unchanged, not-`deleting` row once the worker confirmed the object.
+  `restore_value` puts an expired value back.
 
 ## Project plan and apply
 

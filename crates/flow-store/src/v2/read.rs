@@ -19,6 +19,7 @@ fn value(param: &Param<'_>) -> Value {
         Param::Text(text) => Value::Text(text.to_owned()),
         Param::Int(value) => Value::Integer(value),
         Param::Bool(value) => Value::Integer(i64::from(value)),
+        Param::Bytes(bytes) => Value::Blob(bytes.to_vec()),
         Param::Null => Value::Null,
     }
 }
