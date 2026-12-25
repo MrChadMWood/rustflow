@@ -170,8 +170,8 @@ a target's backend is used only to open the deployment. See the
 
 Applying the same file again writes nothing and says so (`already applied`).
 If the deployment changed after the plan was written, for example by another
-apply or by `flow policy publish`, the apply is refused with
-`PROJECT_PLAN_STALE`: plan again. A plan file edited by hand is refused with
+apply or by `flow policy publish --override-project`, the apply is refused
+with `PROJECT_PLAN_STALE`: plan again. A plan file edited by hand is refused with
 `PROJECT_PLAN_DIGEST`. `flow project status` shows what the deployment last
 applied.
 
@@ -186,7 +186,8 @@ A run keeps the revision it started with. If you change a flow and apply
 while one of its runs is unfinished, that run completes with the old code and
 the next run uses the new one. A flow you delete from the project is not
 removed from the deployment: the plan warns `FLOW_MISSING` with the number of
-its unfinished runs, and the flow still accepts submissions.
+its unfinished runs, and the flow still accepts submissions. To stop it, see
+[Retire a flow](#retire-a-flow).
 
 Workers read the applied settings when they start: `retention.workers.idle`,
 the age after which an unseen worker registration is removed, and
@@ -219,6 +220,47 @@ A plan applied after another apply landed is refused as stale, so two merges
 never overwrite each other silently. Keep the plan file as a build artifact:
 it is the exact record of what was applied.
 
+## Retire a flow
+
+Delete the flow's file, then plan with `--prune`:
+
+```sh
+flow project plan --target dev --out plan.json --prune
+flow project apply plan.json
+```
+
+```text
+retire flow etl.orders (1 unfinished runs, 0 open holds, 0 once admissions)
+1 changes; plan written to plan.json
+```
+
+The plan counts what the flow still has. After the apply the flow is
+`retired`: runs already started finish on their own code, under the flow's
+`max-active-runs`, and holds stay open until you resolve them. A new run of
+the flow is refused with `FLOW_RETIRED`. Its history stays until retention
+removes it. To retire every flow you delete without the flag, set
+`flows: {on-missing: retire}` in the project file; `ignore` silences the
+warning instead.
+
+A flow with `protect: true` in `flows.settings` cannot be retired: the plan
+fails with `FLOW_PROTECTED`. Apply `protect: false` first, then delete the
+flow. To bring a retired flow back, add its file again; the plan shows
+`reactivate`.
+
+## Take over what is already there
+
+A routing policy published with `flow policy publish` before the first apply
+appears in the plan as `adopt`: the apply replaces it with the project's and
+the project manages it from then on. After that, `flow policy publish` is
+refused with `RESOURCE_MANAGED_BY_PROJECT`. To change the policy in an
+emergency, publish with `--override-project`; the next plan shows the policy
+as `drifted`, and applying it puts the project's policy back. Change the
+project to keep the new policy.
+
+If another project applied a flow or resource your project declares, the plan
+is refused with `RESOURCE_OWNED_ELSEWHERE`. Plan with `--take-ownership` to
+move it to your project; the plan shows `adopt` and the previous owner.
+
 ## Fix a refusal
 
 The command exits 2 and names the file and line:
@@ -231,8 +273,11 @@ The command exits 2 and names the file and line:
 | `... holds a password` or `must be a reference` | Use `{env: NAME}` or `{file: PATH}`. |
 | `PROJECT_PLAN_STALE` | The deployment changed after the plan: plan again and apply the new file. |
 | `PROJECT_PLAN_DIGEST` | The plan file was changed after it was written: plan again. |
-| `RESOURCE_OWNED_ELSEWHERE` | Another project applied that flow or resource; rename yours or use that project. |
+| `RESOURCE_OWNED_ELSEWHERE` | Another project applied that flow or resource; rename yours, use that project, or plan with `--take-ownership`. |
 | `FLOW_NOT_REGISTERED` | No applied project has that flow: plan and apply first. |
+| `FLOW_RETIRED` | The flow was retired: add it to the project again and apply. |
+| `FLOW_PROTECTED` | The plan would retire a protected flow: keep its file, or apply `protect: false` first. |
+| `RESOURCE_MANAGED_BY_PROJECT` | A project manages the routing policy: change the project, or publish with `--override-project`. |
 
 The [project file reference](../formats/project-file.md) lists every setting
 and its default.

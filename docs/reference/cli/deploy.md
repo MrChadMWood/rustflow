@@ -35,7 +35,7 @@ usage:
   flow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
                      [--after INCARNATION] [--limit N]
   flow policy publish POLICY.json (--backend NAME | --profile FILE)
-                      [--expect-generation N]
+                      [--expect-generation N] [--override-project]
   flow policy show (--backend NAME | --profile FILE)
   flow domains list (--backend NAME | --profile FILE)
   flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
@@ -75,7 +75,11 @@ commands:
   workers inspect       show one worker's capability, policy and domains;
                         with --run-id, which of the run's tasks it can claim
   tasks explain         show which workers may run one task, and why not
-  policy publish        publish a new worker policy generation
+  policy publish        publish a new worker policy generation; a policy an
+                        applied project manages is refused
+                        (RESOURCE_MANAGED_BY_PROJECT) unless
+                        --override-project, and that project's next plan
+                        shows it drifted
   policy show           show the current worker policy
   domains assign        give a placement domain to one worker incarnation
   domains release       leave a placement domain without an owner

@@ -10,16 +10,22 @@ it was computed against. This page is the reference for that document,
 
 ```text
 flow project plan [--target T] [--project DIR] --out FILE [--json] [--detailed-exitcode]
+                  [--prune] [--take-ownership]
 flow project apply FILE [--target T | --backend NAME | --profile FILE] [--project DIR]
                         [--actor NAME] [--source-ref REF] [--json]
 flow project status [--target T | --backend NAME | --profile FILE] [--project DIR] [--json]
 flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
+flow policy publish POLICY.json (--backend NAME | --profile FILE) [--override-project]
 ```
 
 `plan` exits 0 and `apply` exits 0 on success; a refusal exits 2. With
 `--detailed-exitcode`, `plan` exits 0 when nothing would change, 2 when
 something would change and 1 on an error. `apply` uses the target the plan
 names unless you give another target or a backend profile.
+
+`--prune` retires the flows this project applied and no longer declares, as
+`flows.on-missing: retire` does for every plan. `--take-ownership` adopts
+the flows and resources another project applied instead of refusing them.
 
 ## The document
 
@@ -76,6 +82,10 @@ writes the same bytes.
 | `create` | The deployment has no such flow or resource. |
 | `update` | The values differ from the applied ones; `before` and `after` are the digests of the two. |
 | `none` | The values equal the applied ones. Listed so the plan is complete. |
+| `adopt` | No project applied it (`managed_by: "direct"`, such as a routing policy published by hand), or, with `--take-ownership`, another project did (`managed_by` names it). Apply writes the values and takes ownership. |
+| `drifted` | The routing policy was published over this project's (`flow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. |
+| `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have. |
+| `reactivate` | A retired flow the project declares again. Changed values show `before` and `after`. |
 
 Each action lists every effective value with its `origin` (`explicit`,
 `default` or `derived`) and `source` (`FILE:LINE` relative to the project
@@ -108,13 +118,22 @@ the overrides of the run's flow, when they claim a task. The other settings
 are stored and shown.
 
 A flow or resource that another project applied is refused with
-`RESOURCE_OWNED_ELSEWHERE`.
+`RESOURCE_OWNED_ELSEWHERE`, unless the plan takes ownership. A plan that
+would retire a flow whose applied `protect` is true fails with
+`FLOW_PROTECTED`.
+
+A retired flow keeps its revision and values. Its unfinished runs continue
+on their own revision under its `max-active-runs` and `on-limit`; nothing is
+cancelled and no hold is resolved. A new run of it is refused with
+`FLOW_RETIRED`, nothing written; an admitted run replays. Once a project
+manages the routing policy, `flow policy publish` is refused with
+`RESOURCE_MANAGED_BY_PROJECT` unless `--override-project` is given.
 
 ### Warnings
 
 | `code` | Meaning |
 | --- | --- |
-| `FLOW_MISSING` | A flow this project applied is no longer in it. The plan has no action for it; `unfinished_runs` counts its runs that are not finished. The flow keeps accepting submissions. |
+| `FLOW_MISSING` | A flow this project applied is no longer in it, with `flows.on-missing: warn` (the default) and without `--prune`. The plan has no action for it; `unfinished_runs` counts its runs that are not finished. The flow keeps accepting submissions. With `ignore` there is no warning; a retired flow is not missing. |
 | `RESOURCE_MISSING` | A resource this project applied is no longer in it; nothing is done to it. |
 | `NAMESPACE_DIFFERS` | The deployment's namespace is not the target's. |
 | `ROUTE_QUEUES_NOT_ENFORCED` | A route names queues; they are recorded but not enforced yet. |

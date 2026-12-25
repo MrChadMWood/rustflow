@@ -713,6 +713,11 @@ _JOURNEY_GROUPS = (
             # flows submitted by name.
             journey("project_apply"),
             postgres("project_apply"),
+            # Prune, protect, adopt and drift on a SQLite and a socket-only
+            # PostgreSQL deployment: retired flows finish their runs and
+            # refuse new ones, and a hand-published policy is drifted.
+            journey("project_prune"),
+            postgres("project_prune"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

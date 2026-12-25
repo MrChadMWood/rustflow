@@ -501,7 +501,10 @@ $ flow policy show --backend team
 ```
 
 Each publication is a new **generation**; publishing the same document again
-replays. `--expect-generation N` refuses the publication if another one came
+replays. Once a project manages the policy
+([Lay out a project](projects.md#take-over-what-is-already-there)), a
+publication is refused with `RESOURCE_MANAGED_BY_PROJECT` unless you add
+`--override-project`. `--expect-generation N` refuses the publication if another one came
 first. A route lists `pools` and/or `workers`; with `strict_routes` a task
 without any route is refused for every worker. Publication is refused, with
 nothing written, for `AMBIGUOUS_HARD_ROUTE` (a group cycle, or a task
