@@ -493,6 +493,8 @@ def facts(case):
                 "SELECT commit_id, slot, size, digest FROM output ORDER BY commit_id, slot"):
             stored[commit] = (slot, size, digest)
     catalog, twin = case.root / "facts-site", case.root / "facts-twin"
+    catalog.mkdir(mode=0o700)
+    twin.mkdir(mode=0o700)
     args = ["catalog", "export-engine"]
     first = json.loads(case.command("export facts", *args, catalog, "--db", db))
     second = json.loads(case.command("export facts again", *args, twin, "--db", db))
