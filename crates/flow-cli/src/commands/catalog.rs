@@ -80,6 +80,11 @@ mod invocation_detail;
 #[cfg(target_os = "linux")]
 pub(crate) mod managed;
 mod observed;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "installed flow-local entry point")
+)]
+pub(crate) mod plan_facts;
 #[cfg(target_os = "linux")]
 #[allow(
     dead_code,

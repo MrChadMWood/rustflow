@@ -460,3 +460,245 @@ fn an_engine_run_replays_as_identical_standard_openlineage_events() {
         events.iter().filter(|e| e["eventType"] == "START").count()
     );
 }
+
+/// The plan of `facts_run`: three tasks of one bundled module, each with its
+/// `def` line and docstring at a known place.
+const FACTS_MODULE: &str = "\
+\"\"\"Orders pipeline.\"\"\"
+import json
+
+
+def extract():
+    \"\"\"Read today's orders.
+
+    Returns one Arrow table.
+    \"\"\"
+    return fetch_rows_from_the_orders_api()
+
+
+@task(retry={\"max_retries\": 2, \"delay_ms\": 500})
+def clean(
+    rows,
+):
+    'Drop cancelled orders.'
+    return [r for r in rows if keep_this_row(r)]
+
+
+async def report(clean):
+    return summarize_the_cleaned_rows(clean)
+";
+
+/// A value computed at run time: neither the plan nor its code contains it.
+fn secret() -> Vec<u8> {
+    ["\"g01-", "secret-", "value-", "7f3a\""]
+        .concat()
+        .into_bytes()
+}
+
+fn complete(
+    engine: &mut Engine<SqliteStore>,
+    worker: &str,
+    id: &InvocationId,
+    outputs: Vec<Output>,
+) {
+    let admission = engine
+        .claim(worker, &Selector::only(id), 60_000)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{} admitted", id.task));
+    engine
+        .complete(&Envelope {
+            fence: admission.fence.clone(),
+            commit: format!("{}-1", id.task),
+            status: Status::Succeeded,
+            outputs,
+            report: b"{}".to_vec(),
+        })
+        .unwrap();
+    while engine.propagate(16).unwrap() {}
+}
+
+/// `pipelines.orders`: extract (Arrow) -> clean (retried, JSON text) ->
+/// report (a declared `json` codec), all accepted.
+fn facts_run(db: &Path) {
+    use flow_runtime::exec::python::{CodeRef, DEFAULT_CODEC, codec_contract};
+    let mut engine = Engine::open(SqliteStore::initialize(db, "workspace:facts").unwrap()).unwrap();
+    let default = codec_contract(DEFAULT_CODEC);
+    let json_codec = r#"{"id":"json","version":1}"#;
+    let declared = codec_contract(json_codec);
+    let slot = |codec: &str| SlotContract {
+        slot: "return".into(),
+        codec_contract: codec.into(),
+        required: true,
+    };
+    let mut extract = spec("extract", TriggerRule::AllSuccess, Vec::new());
+    extract.outputs = vec![slot(&default)];
+    let mut clean = spec("clean", TriggerRule::AllSuccess, vec![data("extract")]);
+    clean.outputs = vec![slot(&default)];
+    clean.retry = Some(RetryPolicy::fixed(2, 500));
+    let mut report = spec("report", TriggerRule::AllSuccess, vec![data("clean")]);
+    report.after[0].parameter = Some("clean".into());
+    report.outputs = vec![slot(&declared)];
+    let mut tasks = vec![extract, clean, report];
+    tasks.sort_by(|a, b| a.task.cmp(&b.task));
+    let mut plan = PlanSpec::new(tasks);
+    plan.code = Some(CodeRef::single_file("pipelines.orders", FACTS_MODULE).to_code());
+    plan.codecs.insert(declared.clone(), json_codec.into());
+    let run = engine
+        .submit(
+            &plan,
+            &RunRequest {
+                run: Some("orders-1".into()),
+                parameters: identity::blob_digest(b"p"),
+                deadline_at_ms: None,
+                max_running: None,
+            },
+        )
+        .unwrap();
+    let worker = engine
+        .register_worker("facts-worker", "facts-host")
+        .unwrap();
+    let at = |task: &str| InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: task.into(),
+    };
+    let mut arrow = b"\0rustflow:arrow/1\0".to_vec();
+    arrow.extend(secret());
+    complete(
+        &mut engine,
+        &worker,
+        &at("extract"),
+        vec![Output::inline("return", &default, arrow)],
+    );
+    complete(
+        &mut engine,
+        &worker,
+        &at("clean"),
+        vec![Output::inline("return", &default, secret())],
+    );
+    complete(
+        &mut engine,
+        &worker,
+        &at("report"),
+        vec![Output::inline("return", &declared, secret())],
+    );
+}
+
+/// R32-G01: a three-task export states each task's file and line,
+/// docstring, retry policy and declared slots, each accepted value's size,
+/// digest, codec and format, and the run's job; a second read of the
+/// unchanged store is the same generation; no value byte, source text or
+/// local path is exported.
+#[test]
+fn an_engine_export_states_code_location_docstring_retry_and_value_metadata() {
+    let dir = scratch("engine-facts");
+    let db = dir.0.join("facts.db");
+    facts_run(&db);
+    let projection = project("g1", vec![engine_source(&db)]).unwrap();
+    assert_eq!(projection.root["data"]["format"]["version"], "2.3");
+    let tasks: BTreeMap<String, Value> = collection(&projection, "tasks")
+        .into_iter()
+        .map(|t| (t["id"].as_str().unwrap().to_owned(), t))
+        .collect();
+    let code = |task: &str| &tasks[task]["code"];
+    assert_eq!(code("extract")["ref"], "pipelines/orders.py:5");
+    assert_eq!(code("clean")["ref"], "pipelines/orders.py:14");
+    assert_eq!(code("report")["ref"], "pipelines/orders.py:21");
+    let bundle = flow_runtime::exec::python::CodeRef::single_file("pipelines.orders", FACTS_MODULE)
+        .identity();
+    for (task, line) in [("extract", 5), ("clean", 14), ("report", 21)] {
+        let revision = &tasks[task]["code"]["revision"];
+        assert_eq!(
+            code(task),
+            &json!({"ref":format!("pipelines/orders.py:{line}"),"revision":revision,
+                "kind":"python-bundle/1","module":"pipelines.orders","function":task,
+                "file":"pipelines/orders.py","line":line,"bundle":bundle})
+        );
+    }
+    assert_eq!(
+        tasks["extract"]["description"],
+        "Read today's orders.\n\nReturns one Arrow table."
+    );
+    assert_eq!(tasks["clean"]["description"], "Drop cancelled orders.");
+    assert_eq!(tasks["report"]["description"], Value::Null);
+    assert_eq!(tasks["extract"]["retry_policy"], json!({"max_retries":0}));
+    assert_eq!(
+        tasks["clean"]["retry_policy"],
+        serde_json::to_value(RetryPolicy::fixed(2, 500)).unwrap()
+    );
+    assert_eq!(tasks["extract"]["inputs"], json!([]));
+    assert_eq!(
+        tasks["report"]["inputs"],
+        json!([{"parameter":"clean","task":{"type":"task","id":"clean",
+            "deployment":tasks["report"]["deployment"]["id"]},"slot":"return","optional":false}])
+    );
+    assert_eq!(
+        tasks["clean"]["outputs"],
+        json!([{"slot":"return","required":true,"codec":"default/1"}])
+    );
+    assert_eq!(
+        tasks["report"]["outputs"],
+        json!([{"slot":"return","required":true,"codec":"json/1"}])
+    );
+    assert_eq!(tasks["report"]["roles"], json!([]));
+
+    let value = secret();
+    let mut arrow = b"\0rustflow:arrow/1\0".to_vec();
+    arrow.extend(&value);
+    let outputs: BTreeMap<String, Value> = members(&projection, "invocations")
+        .into_iter()
+        .map(|i| (i["task"].as_str().unwrap().to_owned(), i["outputs"].clone()))
+        .collect();
+    let expect = |bytes: &[u8], codec: &str, format: Value| {
+        json!([{"slot":"return","bytes":bytes.len(),"digest":identity::blob_digest(bytes),
+            "codec":codec,"representation":"inline","format":format}])
+    };
+    assert_eq!(
+        outputs["extract"],
+        expect(&arrow, "default/1", json!("arrow/1"))
+    );
+    assert_eq!(
+        outputs["clean"],
+        expect(&value, "default/1", json!("value/1"))
+    );
+    assert_eq!(outputs["report"], expect(&value, "json/1", Value::Null));
+    let runs = collection(&projection, "runs");
+    assert_eq!(runs[0]["job"], "pipelines.orders");
+
+    // Two exports of one store: the same cut, generation and bodies.
+    let again = project("g1", vec![engine_source(&db)]).unwrap();
+    let uncaptured = |root: &Value| {
+        let mut root = root.clone();
+        root["data"]["captured_at"] = Value::Null;
+        for source in root["data"]["cut"]["sources"].as_array_mut().unwrap() {
+            source["captured_at"] = Value::Null;
+        }
+        root
+    };
+    assert_eq!(uncaptured(&projection.root), uncaptured(&again.root));
+    assert_eq!(projection.packs, again.packs);
+    let generation = |source| {
+        select(vec![source])
+            .unwrap()
+            .generation(&ExportOptions::default())
+            .unwrap()
+    };
+    assert_eq!(
+        generation(engine_source(&db)),
+        generation(engine_source(&db))
+    );
+
+    // Names, digests, sizes and lines only.
+    let mut exported = serde_json::to_vec(&projection.root).unwrap();
+    for pack in projection.packs.values() {
+        exported.extend(pack);
+    }
+    let contains = |needle: &[u8]| exported.windows(needle.len()).any(|w| w == needle);
+    assert!(!contains(b"secret-value"), "a value byte was exported");
+    assert!(!contains(b"keep_this_row"), "source text was exported");
+    assert!(!contains(b"rustflow:arrow"), "a value tag was exported");
+    assert!(
+        !contains(dir.0.to_str().unwrap().as_bytes()),
+        "a local path was exported"
+    );
+}

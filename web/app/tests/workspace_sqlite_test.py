@@ -45,10 +45,15 @@ from flow_sdk.local import task
 
 @task
 def extract():
+    '''Count the source rows.'''
     return 3
 
 @task(inputs={"rows": "extract"})
 def clean(rows):
+    '''Add the late row.
+
+    One more than its input.
+    '''
     return rows + 1
 
 @task(inputs={"rows": "clean"})
@@ -128,7 +133,7 @@ def export(call, catalog, dbs, *options, error=None, crash=None):
 def check_export(catalog, sources, runs, reply):
     ex = Export(catalog)
     root, data = ex.root, ex.data
-    assert data["format"]["version"] == "2.2" and data["captured_at"].endswith("Z")
+    assert data["format"]["version"] == "2.3" and data["captured_at"].endswith("Z")
     assert root["generation"] == reply["generation"] and data["cut"]["digest"] == reply["cut"]
     assert (catalog / "generations" / root["generation"] / "root.json").read_bytes() == ex.raw
     # The web app is the whole frontend; the legacy reader is not shipped.
@@ -219,6 +224,35 @@ def check_export(catalog, sources, runs, reply):
     assert sorted((e["from"]["task"], e["evidence"]["parameter"]) for e in inputs) == [
         ("enrich", "rows"), ("extract", "base")], inputs
     assert all(e["layer"] == "execution" for e in inputs)
+    # R32-G01: each engine task's code location, docstring, retry policy and
+    # declared slots, and each accepted value's size and digest, never its
+    # bytes; the old-route sources do not record them.
+    lines = DAG.splitlines()
+    tasks = {(t["deployment"]["id"], t["id"]): t for t in ex.collection("tasks")}
+    for name in DAG_TASKS:
+        task = tasks[(inc["dag"], name)]
+        code = task["code"]
+        assert code["kind"] == "python-bundle/1" and code["function"] == name, code
+        assert not code["file"].startswith("/") and code["file"].endswith(".py"), code
+        assert lines[code["line"] - 1].startswith(f"def {name}("), code
+        assert code["ref"] == f'{code["file"]}:{code["line"]}' and code["bundle"].startswith("sha256:")
+        assert task["outputs"] == [{"slot": "return", "required": True, "codec": "default/1"}], task
+        value = dag[name]["outputs"]
+        assert [(v["slot"], v["codec"], v["representation"], v["format"]) for v in value] == [
+            ("return", "default/1", "inline", "value/1")], value
+        assert value[0]["bytes"] > 0 and value[0]["digest"].startswith("sha256:")
+    assert tasks[(inc["dag"], "extract")]["description"] == "Count the source rows."
+    assert tasks[(inc["dag"], "clean")]["description"] == "Add the late row.\n\nOne more than its input."
+    assert tasks[(inc["dag"], "report")]["description"] is None
+    # The PostgreSQL journey runs this DAG as approved runs, which take no
+    # retry; catalog_export_job covers a declared policy.
+    assert all(tasks[(inc["dag"], name)]["retry_policy"] == {"max_retries": 0} for name in DAG_TASKS)
+    assert [(i["parameter"], i["task"]["id"]) for i in tasks[(inc["dag"], "report")]["inputs"]] == [
+        ("rows", "enrich"), ("base", "extract")]
+    assert engine["job"], engine
+    old = [t for (d, _), t in tasks.items() if d != inc["dag"]]
+    assert old and all(t["code"] is None for t in old)
+    assert all("outputs" not in i for i in invocations if i["deployment"]["id"] != inc["dag"])
     # One run's resource and relations are one pack.
     chain = ex.get("runs", {"type": "run", "id": "local-materialization-v1", "deployment": inc["chain"]})
     assert chain["links"]["invocations"]["pack"] == chain["links"]["attempts"]["pack"]
@@ -327,13 +361,26 @@ def journey(catalog, root, inc, hops, runs, evidence):
             s.shot("engine-run")
             page.locator(".gantt button.bar, main table button.link-btn").first.click()
             expect(page.locator(".attempt h3")).to_be_visible()
+            # The accepted value's slot, size and digest; never its bytes.
+            values = page.get_by_test_id("attempt-values")
+            expect(values).to_contain_text("return")
+            expect(values).to_contain_text("sha256:")
+            expect(values).to_contain_text("default/1")
             s.shot("engine-attempt")
             visit(s, f"#/tasks/report?d={inc['dag']}")
             browser_test.wait_ready(page, "report")
             inputs = page.locator("section.card", has=page.get_by_role("heading", name="Inputs and outputs"))
             for upstream in ("enrich", "extract"):
                 expect(inputs.get_by_role("link", name=upstream, exact=True).first).to_be_visible()
+            expect(page.get_by_test_id("task-declared")).to_contain_text("base")
+            report_code = ex.get("tasks", {"type": "task", "id": "report", "deployment": inc["dag"]})["code"]
+            expect(page.get_by_test_id("task-code")).to_contain_text(report_code["ref"])
+            expect(page.get_by_test_id("task-retry")).to_have_text("none")
             s.shot("engine-task")
+            visit(s, f"#/tasks/clean?d={inc['dag']}")
+            browser_test.wait_ready(page, "clean")
+            expect(page.get_by_test_id("task-description")).to_contain_text("Add the late row.")
+            expect(page.get_by_test_id("task-retry")).to_have_text("none")
 
             # One stock run ID in two old-route deployments: search lists
             # each; the engine run is found by its own ID.

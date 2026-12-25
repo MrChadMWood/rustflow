@@ -117,6 +117,7 @@ fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
         plan_budgets: Vec::new(),
         structures: Vec::new(),
         run_flows: BTreeMap::new(),
+        facts: Default::default(),
     };
     for (n, w) in items.into_iter().enumerate() {
         let epoch = w.attempts.len() as i64;
@@ -432,7 +433,7 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
     let projection = project("g1", sources()).unwrap();
     let root = &projection.root;
     assert_eq!(root["schema"], "rustflow.read/2");
-    assert_eq!(root["data"]["format"]["version"], "2.2");
+    assert_eq!(root["data"]["format"]["version"], "2.3");
     // Anchored at the newest recorded instant (an attempt's end), not at
     // the capture clock.
     assert_eq!(root["data"]["window"]["to"], "2026-11-30T00:01:01.000Z");

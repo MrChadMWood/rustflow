@@ -309,6 +309,7 @@ pub(crate) fn source(
             .iter()
             .filter_map(|r| r.flow.clone().map(|flow| (r.run.clone(), flow)))
             .collect(),
+        facts: super::plan_facts::facts(snapshot)?,
     };
     if !source.validate() {
         return Err(UNAVAILABLE);

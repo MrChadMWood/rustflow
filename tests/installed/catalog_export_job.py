@@ -47,6 +47,14 @@ checks that:
    generation under the same name, and ``maintenance status`` reports the
    job's last success and the generations published.
 
+9. (R32-G01) a three-task ``flow run`` store exports, per task, the
+   function's bundle-relative file and ``def`` line, its docstring, its
+   retry policy and declared slots, and per accepted value the slot, size
+   and digest the store holds; each run of a registered flow names it as
+   its ``job``. Two exports of the store name one generation with the same
+   packs, a re-export of the unchanged store is ``unchanged``, and no value,
+   source text or local path appears in any exported body.
+
 PostgreSQL shares the publication path (only the source reader differs; its
 reader is exercised by ``backend_parity``), so this journey runs on SQLite;
 the engine conformance case covers the job's due and claim rule on SQLite,
@@ -54,7 +62,9 @@ PostgreSQL and the memory store.
 """
 
 import argparse
+import gzip
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -104,6 +114,32 @@ workers:
       roles: [catalog]
       destinations: [site, mirror]
 """
+# R32-G01: three tasks; the returned value is computed at run time, so it is
+# in no source line or docstring.
+FACTS = """\
+from flow_sdk.local import task
+
+
+@task
+def extract():
+    \"\"\"Read the order rows.
+
+    One row per order.
+    \"\"\"
+    return "-".join(["g01", "private", "value"])
+
+
+@task(inputs={"rows": "extract"}, retry={"delay_ms": 1000})
+def clean(rows):
+    'Drop cancelled orders.'
+    return rows.upper()
+
+
+@task(inputs={"rows": "clean"})
+def report(rows):
+    return len(rows) + len("never-exported-source-text")
+"""
+SECRET = b"g01-private-value"
 CRASH = "RUSTFLOW_CATALOG_CRASH"
 JOB = "catalog.export"
 
@@ -217,6 +253,9 @@ def unchanged(case):
     attempted = {a["worker"]["id"] for a in export.attempts()}
     workers = {w["id"] for w in export.collection("workers")}
     require(workers == attempted, f"exported workers {workers} != workers of attempts {attempted}")
+    # The job of a run submitted by flow name is that flow (R32-G01).
+    jobs = {r["id"]: r["job"] for r in export.collection("runs")}
+    require(jobs == {case.runs[0]: "etl.orders", case.runs[1]: "etl.refunds"}, f"jobs: {jobs}")
     other = case.root / "workspace"
     same = case.export(other, verb="export-workspace")
     require(same["generation"] == first["generation"],
@@ -426,6 +465,85 @@ def interrupted(case, previous):
             and job["cursor"] == leftover[0], f"status after the restage: {job}")
 
 
+def bodies(directory, generation):
+    """Every exported byte of one generation, decompressed."""
+    out = [(directory / "catalog-v1.json").read_bytes()]
+    root = directory / "generations" / generation
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            out.append(gzip.decompress(data) if path.name.endswith(".gz") else data)
+    return b"\n".join(out)
+
+
+def facts(case):
+    # 9. R32-G01: the facts the store already holds, and nothing else.
+    work = case.root / "facts"
+    work.mkdir()
+    source = work / "tasks.py"
+    source.write_text(FACTS, encoding="utf-8")
+    db = work / "facts.sqlite"
+    report = json.loads(case.command("flow run facts", "run", source, "--db", db, cwd=work))
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"flow run: {report}")
+    # The export reads the plan's stored bundle, not the checkout.
+    source.rename(work / "moved.py")
+    stored = {}
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        for commit, slot, size, digest in conn.execute(
+                "SELECT commit_id, slot, size, digest FROM output ORDER BY commit_id, slot"):
+            stored[commit] = (slot, size, digest)
+    catalog, twin = case.root / "facts-site", case.root / "facts-twin"
+    catalog.mkdir(mode=0o700)
+    twin.mkdir(mode=0o700)
+    args = ["catalog", "export-engine"]
+    first = json.loads(case.command("export facts", *args, catalog, "--db", db))
+    second = json.loads(case.command("export facts again", *args, twin, "--db", db))
+    require(first["generation"] == second["generation"] and first["cut"] == second["cut"],
+            f"two exports of one store: {first} {second}")
+    packs = lambda d: sorted(p.name for p in (d / "generations" / first["generation"] / "packs").iterdir())
+    require(packs(catalog) == packs(twin), "two exports of one store differ in their packs")
+    again = json.loads(case.command("export facts unchanged", *args, catalog, "--db", db))
+    require(again["unchanged"] is True and again["generation"] == first["generation"],
+            f"unchanged evidence, another generation: {again}")
+    export = served(catalog)
+    require(export.data["format"]["version"] == "2.3", f"format: {export.data['format']}")
+    lines = FACTS.splitlines()
+    tasks = {t["id"]: t for t in export.collection("tasks")}
+    require(sorted(tasks) == ["clean", "extract", "report"], f"tasks: {sorted(tasks)}")
+    for name, task in tasks.items():
+        code = task["code"]
+        require(code["kind"] == "python-bundle/1" and code["function"] == name
+                and code["file"] == "tasks.py" and code["bundle"].startswith("sha256:"),
+                f"{name} code: {code}")
+        require(lines[code["line"] - 1].startswith(f"def {name}("), f"{name} line: {code}")
+        require(task["outputs"] == [{"slot": "return", "required": True, "codec": "default/1"}],
+                f"{name} outputs: {task['outputs']}")
+    require(tasks["extract"]["description"] == "Read the order rows.\n\nOne row per order."
+            and tasks["clean"]["description"] == "Drop cancelled orders."
+            and tasks["report"]["description"] is None,
+            f"descriptions: {[t['description'] for t in tasks.values()]}")
+    require(tasks["extract"]["retry_policy"] == {"max_retries": 0}
+            and tasks["clean"]["retry_policy"]["max_retries"] == 1
+            and tasks["clean"]["retry_policy"]["delay_ms"] == 1000,
+            f"retry: {tasks['clean']['retry_policy']}")
+    require([(i["parameter"], i["task"]["id"]) for i in tasks["report"]["inputs"]] == [("rows", "clean")],
+            f"inputs: {tasks['report']['inputs']}")
+    invocations = export.invocations()
+    require(len(invocations) == 3, f"invocations: {invocations}")
+    for invocation in invocations:
+        slot, size, digest = stored[invocation["commit"]]
+        require(invocation["outputs"] == [{"slot": slot, "bytes": size, "digest": digest,
+                                           "codec": "default/1", "representation": "inline",
+                                           "format": "value/1"}],
+                f"{invocation['task']} values: {invocation['outputs']}")
+    [run] = export.collection("runs")
+    require(run["job"] == "tasks", f"job of a plain run: {run['job']}")
+    exported = bodies(catalog, first["generation"])
+    for needle in (SECRET, SECRET.upper(), b"never-exported-source-text",
+                   str(case.root).encode(), str(work).encode()):
+        require(needle not in exported, f"exported {needle!r}")
+
+
 def run(journey):
     case = Case(journey)
     case.setup()
@@ -437,6 +555,7 @@ def run(journey):
     generation = destination(case)
     generation = exits_after_tasks(case, generation)
     interrupted(case, generation)
+    facts(case)
 
 
 def main():

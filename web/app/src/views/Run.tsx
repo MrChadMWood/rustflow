@@ -78,7 +78,8 @@ function RunBody({ d, params }: { d: Loaded; params: URLSearchParams }) {
           {run.partition_key ? <> · partition <Partition k={run.partition_key} /></> : null}
           {" · deployment "}<span class="mono" title={run.deployment.id}>{shortId(run.deployment.id ?? "", 12)}</span></>}
         actions={<details class="cmds"><summary class="btn">Commands</summary><div class="cmd-pop"><p class="muted">A static export cannot act. Run these on an authorized host.</p><Copy cmd={cmd.resume()} />{firstTask && <Copy cmd={cmd.rerunDry(firstTask)} />}</div></details>} />
-      {run.coverage && run.coverage !== "complete" && <p class="gap-note">Coverage of this run: {humanize(run.coverage)}. Unaccepted work and run status are not evaluated.</p>}
+      {run.coverage === "outside_window" ? <p class="gap-note">This run is outside the export window: its status and counts are exported, its attempts and invocations are not. Re-export with a wider window to see them.</p>
+        : run.coverage && run.coverage !== "complete" && <p class="gap-note">Coverage of this run: {humanize(run.coverage)}. Unaccepted work and run status are not evaluated.</p>}
       <div class="grid g-4">
         <Stat label="Duration" value={run.duration_ms != null ? duration(run.duration_ms) : run.status === "running" ? "running" : <NR />} foot={run.started_at ? `started ${dateTime(run.started_at)}` : "start not recorded"} />
         <Stat label="Tasks · attempts" value={<>{count(run.counts?.invocations ?? invs.size)}<small>{count(run.counts?.attempts ?? atts.length)} attempts</small></>}
@@ -183,6 +184,7 @@ export function AttemptPanel({ a, workers }: { a: Attempt; workers: Map<string, 
     if (!inv) return null;
     return (await app.src.relatedAll<Materialization>(inv, "materializations", 200))?.rows.filter(m => !m.attempt || m.attempt.id === a.id) ?? null;
   }, [a.id]);
+  const values = useAsync(async () => a.accepted ? (await app.src.get<Invocation>(a.invocation))?.outputs ?? null : null, [a.id]);
   const queued = ["queued", "blocked", "waiting", "ready", "deferred"].includes(a.status);
   return (
     <div class="attempt">
@@ -220,6 +222,18 @@ export function AttemptPanel({ a, workers }: { a: Attempt; workers: Map<string, 
       <Show a={outputs} what="Reading outputs">{o => o === null ? <p><NR kind="not exported" /></p> : o.length ? (
         <ul class="outputs">{o.map(m => <li key={m.id}><St code={(m.type as string) === "coverage" ? "completed_empty" : "materialized"} /> <RefLink r={m.asset} /> <Partition k={m.partition_key} /></li>)}</ul>
       ) : a.outcome === "completed_empty" ? <p>Completed with no data (recorded as completion evidence).</p> : <p class="muted">No outputs recorded for this attempt.</p>}</Show>
+      <Show a={values} what="Reading values">{v => v && v.length ? <>
+        <h4>Values</h4>
+        <table data-testid="attempt-values"><caption class="sr-only">Accepted values</caption>
+          <thead><tr><th scope="col">Slot</th><th scope="col" class="r">Size</th><th scope="col">Digest</th><th scope="col">Codec</th><th scope="col">Format</th></tr></thead>
+          <tbody>{v.map(x => <tr key={x.slot}>
+            <td class="mono">{x.slot}</td>
+            <td class="r num" title={`${x.bytes} bytes`}>{bytes(x.bytes)}</td>
+            <td class="mono" title={x.digest}>{shortId(x.digest, 18)}</td>
+            <td>{x.codec ?? <NR />}</td>
+            <td>{x.format ?? (x.representation === "external" ? <span class="faint">external</span> : <NR />)}</td>
+          </tr>)}</tbody></table>
+      </> : null}</Show>
       <h4>Logs</h4>
       <p class="muted">Logs are not part of this export. Inspect the retained report on an authorized host:</p>
       <Copy cmd={cmd.inspect()} />

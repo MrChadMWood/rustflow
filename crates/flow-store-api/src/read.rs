@@ -237,6 +237,38 @@ pub struct OutputMeta {
     pub store: Option<String>,
     pub size: i64,
     pub digest: String,
+    /// The encoding an inline value of the default value registry announces
+    /// in its leading tag ([`VALUE_FORMATS`]); `None` for any other value,
+    /// including every external one. Matched in the statement, so no value
+    /// byte leaves the store.
+    pub format: Option<String>,
+}
+
+/// The leading tags of the default value registry's binary encodings
+/// (`flow_sdk._values`) and the format each names. A default value without
+/// one is `value/1` JSON text.
+pub const VALUE_FORMATS: [(&[u8], &str); 2] = [
+    (b"\0rustflow:arrow/1\0", "arrow/1"),
+    (b"\0rustflow:npy/1\0", "npy/1"),
+];
+
+/// `CASE` over an inline value's leading bytes: the [`VALUE_FORMATS`] name
+/// it starts with, else NULL.
+fn format_case(dialect: &Dialect) -> String {
+    let mut sql = String::from("CASE");
+    for (tag, name) in VALUE_FORMATS {
+        let hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+        let literal = match dialect {
+            Dialect::Sqlite => format!("X'{hex}'"),
+            Dialect::Postgres(_) => format!("'\\x{hex}'::bytea"),
+        };
+        sql.push_str(&format!(
+            " WHEN substr(o.\"bytes\", 1, {}) = {literal} THEN '{name}'",
+            tag.len()
+        ));
+    }
+    sql.push_str(" END");
+    sql
 }
 
 /// One `event_outbox` row with its sequence and export state.
@@ -405,9 +437,10 @@ pub fn snapshot(
             &dialect,
             &format!(
                 "SELECT o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"representation\",
-                        o.\"store\", o.\"size\", o.\"digest\"
+                        o.\"store\", o.\"size\", o.\"digest\", {}
                  FROM @output o JOIN @acceptance a ON a.\"commit_id\" = o.\"commit_id\"
                  {} ORDER BY o.\"commit_id\", o.\"slot\" LIMIT ?1",
+                format_case(&dialect),
                 if run.is_some() {
                     "WHERE a.\"run\" = ?2"
                 } else {
@@ -422,6 +455,7 @@ pub fn snapshot(
             Type::Text,
             Type::Text,
             Type::Int,
+            Type::Text,
             Type::Text,
         ],
     };
@@ -441,6 +475,7 @@ pub fn snapshot(
                 store: c.opt_text()?,
                 size: c.int()?,
                 digest: c.text()?,
+                format: c.opt_text()?,
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;

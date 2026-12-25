@@ -342,6 +342,108 @@ pub struct CatalogWorkspaceBinding {
     pub uses_origin: &'static str,
 }
 
+/// What the stored plans and accepted output rows of an engine source state
+/// beyond its run graph: names, digests, sizes and line numbers, never a
+/// value or source text. Empty for a source that does not record them.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CatalogWorkspaceFacts {
+    /// Whether accepted values are recorded: then `values` lists every one.
+    pub values_recorded: bool,
+    /// Accepted values' metadata, sorted by (commit, slot).
+    pub values: Vec<CatalogWorkspaceValue>,
+    /// Declared task facts per plan revision, sorted by (revision, task).
+    pub tasks: Vec<CatalogWorkspaceTask>,
+    /// Native run ID to its job: the registered flow, else the plan's module.
+    pub run_jobs: BTreeMap<String, String>,
+}
+
+impl CatalogWorkspaceFacts {
+    pub fn is_empty(&self) -> bool {
+        !self.values_recorded && self.tasks.is_empty() && self.run_jobs.is_empty()
+    }
+
+    /// The accepted values of one commit, by slot.
+    pub fn values_of(&self, commit: &str) -> &[CatalogWorkspaceValue] {
+        let start = self.values.partition_point(|v| v.commit.as_str() < commit);
+        let end = self.values.partition_point(|v| v.commit.as_str() <= commit);
+        &self.values[start..end]
+    }
+
+    /// The declared facts of one task in one plan revision.
+    pub fn task(&self, revision: &str, task: &str) -> Option<&CatalogWorkspaceTask> {
+        self.tasks
+            .binary_search_by(|t| (t.revision.as_str(), t.task.as_str()).cmp(&(revision, task)))
+            .ok()
+            .map(|at| &self.tasks[at])
+    }
+}
+
+/// One accepted value: where it is, how big and which digest, never its bytes.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceValue {
+    pub commit: String,
+    pub slot: String,
+    pub bytes: u64,
+    pub digest: String,
+    /// The codec descriptor's `id/version` (`default/1`, `json/1`, ...).
+    pub codec: Option<String>,
+    /// `inline` (in the store) or `external` (in an artifact store).
+    pub representation: &'static str,
+    /// The encoding a default-codec value announces (`arrow/1`, `npy/1`,
+    /// `value/1`); `None` when its bytes were not read (external) or a
+    /// declared codec names it.
+    pub format: Option<String>,
+}
+
+/// One task as one plan revision declares it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceTask {
+    pub revision: String,
+    pub task: String,
+    pub code: Option<CatalogWorkspaceCode>,
+    /// The function's docstring, cleaned as `inspect.cleandoc` does.
+    pub description: Option<String>,
+    /// The declared retry policy as stored; `None` means none (no retries).
+    pub retry_policy: Option<serde_json::Value>,
+    /// DATA inputs, in plan order.
+    pub inputs: Vec<CatalogWorkspaceInput>,
+    pub outputs: Vec<CatalogWorkspaceOutput>,
+}
+
+/// Where a task's function is: names, a bundle-relative file and line, and
+/// the code identity; never a local path or source text.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceCode {
+    /// `python-bundle/1` or `python-installed/1`.
+    pub kind: String,
+    pub module: String,
+    pub function: String,
+    /// Relative to the bundle root; `None` when the function is not a
+    /// top-level definition of the module's own file, or the module is
+    /// installed.
+    pub file: Option<String>,
+    /// 1-based line of the `def`.
+    pub line: Option<u32>,
+    /// The source bundle's digest; `None` for an installed module.
+    pub bundle: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceInput {
+    pub parameter: String,
+    /// The producing task and its slot.
+    pub task: String,
+    pub slot: Option<String>,
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceOutput {
+    pub slot: String,
+    pub required: bool,
+    pub codec: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CatalogWorkspaceSource {
     pub deployment: Deployment,
@@ -383,6 +485,10 @@ pub struct CatalogWorkspaceSource {
     /// revision. Absent from the evidence cut when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub run_flows: BTreeMap<String, String>,
+    /// Plan and output facts (engine sources). Absent from the evidence cut
+    /// when empty, so a source without them keeps its cut.
+    #[serde(skip_serializing_if = "CatalogWorkspaceFacts::is_empty")]
+    pub facts: CatalogWorkspaceFacts,
 }
 
 impl CatalogWorkspaceSource {
@@ -961,6 +1067,7 @@ impl SqliteTaskStore {
             plan_budgets: read_plan_budgets(tx)?,
             structures: Vec::new(),
             run_flows: BTreeMap::new(),
+            facts: Default::default(),
         };
         require(source.validate())?;
         for n in bundled {
