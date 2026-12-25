@@ -119,7 +119,7 @@ fn class_only<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(
         record["generate"],
         json!({"generation": 0, "flow_generation": null, "failure_text": "message",
-               "resources": true})
+               "resources": true, "observed_schema": true})
     );
 
     apply(
@@ -138,6 +138,7 @@ fn class_only<B: Backend>(h: &mut Harness<B>) {
             flow_generation: None,
             failure_text: FailureText::Class,
             resources: true,
+            observed_schema: true,
         }
     );
     assert_eq!(record["generate"], admission.generation.record());

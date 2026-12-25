@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_schema:1-0-0",
+  "$defs": {
+    "RflowSchemaField": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "nullable": { "type": "boolean" },
+        "fields": {
+          "description": "The nullability of a nested field's children.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/RflowSchemaField" }
+        }
+      },
+      "required": ["name", "nullable"],
+      "additionalProperties": false
+    },
+    "RflowSchemaDatasetFacet": {
+      "description": "What the RustFlow worker observed when it encoded this dataset's value: an arrow/1 value's schema (names and types are the standard schema facet; its rows are outputStatistics.rowCount) or an npy/1 value's dtype and shape. Read from the encoded value's metadata, never from a cell value, and never inferred: a value that states no schema has no facet.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: the worker observed this when it encoded the value, and the deployment recorded it with the acceptance.",
+              "type": "string",
+              "const": "observed"
+            },
+            "format": {
+              "description": "The value's encoding.",
+              "type": "string",
+              "enum": ["arrow/1", "npy/1"]
+            },
+            "digest": {
+              "description": "The digest of the canonical schema text: field names, types and nullability (arrow/1) or the dtype (npy/1), never a count. More rows keep it; a changed type changes it.",
+              "type": "string"
+            },
+            "fields": {
+              "description": "arrow/1: each field's nullability, in schema order, by the names of the schema facet.",
+              "type": "array",
+              "items": { "$ref": "#/$defs/RflowSchemaField" }
+            },
+            "dtype": {
+              "description": "npy/1: the array's dtype as npy states it (for example <i8).",
+              "type": "string"
+            },
+            "shape": {
+              "description": "npy/1: the array's shape.",
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "required": ["level", "format", "digest"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_schema": {
+      "$ref": "#/$defs/RflowSchemaDatasetFacet"
+    }
+  }
+}

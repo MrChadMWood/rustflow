@@ -20,7 +20,7 @@ use flow_runtime::exec::python::{
 };
 use flow_store::native_task::{
     CatalogWorkspaceCode, CatalogWorkspaceFacts, CatalogWorkspaceInput, CatalogWorkspaceOutput,
-    CatalogWorkspaceTask, CatalogWorkspaceValue,
+    CatalogWorkspaceSchema, CatalogWorkspaceTask, CatalogWorkspaceValue,
 };
 use flow_store_api::read::Snapshot;
 use flow_store_api::{EdgeKind, Representation};
@@ -102,8 +102,14 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
     let mut values = Vec::with_capacity(snapshot.outputs.len());
     for output in &snapshot.outputs {
         let inline = output.representation == Representation::Inline;
+        let schema = snapshot
+            .output_schema(&output.commit, &output.slot)
+            .map(|(link, schema)| observed(link, schema))
+            .transpose()?;
         let format = match (&output.format, inline) {
             (Some(format), true) => Some(format.clone()),
+            // The observation names the format of bytes that were not read.
+            _ if schema.is_some() => schema.as_ref().map(|s| s.format.clone()),
             // A default value without a binary tag is JSON text; another
             // codec names its own encoding, and external bytes are not read.
             (None, true) if output.codec_contract == default_contract => {
@@ -120,6 +126,7 @@ pub(crate) fn facts(snapshot: &Snapshot) -> Result<CatalogWorkspaceFacts, flow_m
             codec: label(&output.codec_contract),
             representation: output.representation.as_str(),
             format,
+            schema,
         });
     }
     values.sort_by(|a, b| (&a.commit, &a.slot).cmp(&(&b.commit, &b.slot)));
@@ -225,4 +232,38 @@ fn code_location(code: &PlanCode, task: &str) -> (Option<CatalogWorkspaceCode>, 
             None,
         ),
     }
+}
+
+/// The catalog form of one stored observation. A stored body that does not
+/// parse as the engine writes it refuses, as a corrupt row does.
+fn observed(
+    link: &flow_store_api::OutputSchemaRow,
+    schema: &flow_store_api::ObservedSchemaRow,
+) -> Result<CatalogWorkspaceSchema, flow_model::Error> {
+    let body: serde_json::Value = serde_json::from_str(&schema.body).map_err(|_| UNAVAILABLE)?;
+    if body["format"].as_str() != Some(schema.format.as_str()) {
+        return Err(UNAVAILABLE);
+    }
+    let shape = link
+        .shape
+        .as_deref()
+        .map(serde_json::from_str::<Vec<u64>>)
+        .transpose()
+        .map_err(|_| UNAVAILABLE)?;
+    Ok(CatalogWorkspaceSchema {
+        digest: schema.digest.clone(),
+        format: schema.format.clone(),
+        fields: match body.get("fields") {
+            Some(fields @ serde_json::Value::Array(_)) => fields.clone(),
+            Some(_) => return Err(UNAVAILABLE),
+            None => serde_json::Value::Array(Vec::new()),
+        },
+        dtype: body["dtype"].as_str().map(str::to_owned),
+        rows: link
+            .rows
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| UNAVAILABLE)?,
+        shape,
+    })
 }

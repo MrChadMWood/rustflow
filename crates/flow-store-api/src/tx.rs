@@ -484,6 +484,12 @@ pub enum Mutation {
     InsertMaterialization(MaterializationRow),
     /// One check verdict of an accepted success. Never replaced.
     InsertCheckResult(CheckResultRow),
+    /// One observed schema, stored once per digest: inserted when absent,
+    /// kept when the same digest already holds the same body, refused when
+    /// it holds another.
+    InsertObservedSchema(ObservedSchemaRow),
+    /// The observed schema of one accepted output. Never replaced.
+    InsertOutputSchema(OutputSchemaRow),
     /// The checkpoint of a deferral. Never replaced.
     InsertCheckpoint(CheckpointRow),
     /// Insert, or replace every mutable column of, the unavailability
@@ -689,6 +695,13 @@ pub trait Tx {
         &mut self,
         commit: &str,
     ) -> StoreResult<(Vec<MaterializationRow>, Vec<CheckResultRow>)>;
+
+    /// The observed schemas an acceptance recorded for its outputs, each with
+    /// its schema row, ascending by slot. Rows are immutable; takes no lock.
+    fn load_output_schemas(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Vec<(OutputSchemaRow, ObservedSchemaRow)>>;
 
     /// The checkpoint an invocation committed at `epoch`, or with `None`
     /// the one of its greatest epoch. Takes no lock of its own: rows are

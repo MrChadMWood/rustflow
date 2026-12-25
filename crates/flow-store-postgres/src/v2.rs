@@ -239,6 +239,10 @@ queries! {
         ORDER BY asset, partition_key";
     CHECK_RESULTS = "SELECT commit_id, check_name, asset, partition_key, run, task, severity,
         verdict, accepted_at_ms FROM @check_result WHERE commit_id = $1 ORDER BY check_name";
+    OUTPUT_SCHEMAS = "SELECT o.commit_id, o.slot, o.run, o.task, o.schema_digest,
+        o.row_count, o.shape, s.digest, s.format, s.body FROM @output_schema o
+        JOIN @observed_schema s ON s.digest = o.schema_digest WHERE o.commit_id = $1
+        ORDER BY o.slot";
     CHECKPOINT = "SELECT run, task, epoch, commit_id, codec_contract, representation, store,
         bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms FROM @checkpoint
         WHERE run = $1 AND task = $2 AND ($3::bigint IS NULL OR epoch = $3)
@@ -381,6 +385,11 @@ queries! {
     INSERT_CHECK_RESULT = "INSERT INTO @check_result (commit_id, check_name, asset,
         partition_key, run, task, severity, verdict, accepted_at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+    INSERT_OBSERVED_SCHEMA = "INSERT INTO @observed_schema (digest, format, body)
+        VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING";
+    OBSERVED_SCHEMA = "SELECT format, body FROM @observed_schema WHERE digest = $1";
+    INSERT_OUTPUT_SCHEMA = "INSERT INTO @output_schema (commit_id, slot, run, task,
+        schema_digest, row_count, shape) VALUES ($1, $2, $3, $4, $5, $6, $7)";
     INSERT_CHECKPOINT = "INSERT INTO @checkpoint (run, task, epoch, commit_id, codec_contract,
         representation, store, bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
@@ -1826,6 +1835,33 @@ impl Tx for PostgresTx<'_> {
         Ok((materializations, checks))
     }
 
+    fn load_output_schemas(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Vec<(OutputSchemaRow, ObservedSchemaRow)>> {
+        self.query(Q::OUTPUT_SCHEMAS, &[&commit])?
+            .iter()
+            .map(|r| {
+                Ok((
+                    OutputSchemaRow {
+                        commit: get(r, 0)?,
+                        slot: get(r, 1)?,
+                        run: get(r, 2)?,
+                        task: get(r, 3)?,
+                        schema: get(r, 4)?,
+                        rows: get(r, 5)?,
+                        shape: get(r, 6)?,
+                    },
+                    ObservedSchemaRow {
+                        digest: get(r, 7)?,
+                        format: get(r, 8)?,
+                        body: get(r, 9)?,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
         let outputs = self
             .query(Q::OUTPUT_HEADS, &[&commits])?
@@ -2685,6 +2721,46 @@ impl PostgresTx<'_> {
                     &row.severity.as_str(),
                     &row.verdict.as_str(),
                     &row.accepted_at_ms,
+                ],
+            ),
+            Mutation::InsertObservedSchema(row) => {
+                let inserted = self.execute(
+                    Q::INSERT_OBSERVED_SCHEMA,
+                    &[&row.digest, &row.format, &row.body],
+                )?;
+                if inserted == 1 {
+                    return Ok(());
+                }
+                let stored = self.query_opt(Q::OBSERVED_SCHEMA, &[&row.digest])?;
+                let stored = stored
+                    .map(|stored| {
+                        Ok::<_, StoreError>((
+                            get::<String>(&stored, 0)?,
+                            get::<String>(&stored, 1)?,
+                        ))
+                    })
+                    .transpose()?;
+                match stored {
+                    Some((format, body)) if format == row.format && body == row.body => Ok(()),
+                    _ => {
+                        self.poisoned = true;
+                        Err(StoreError::Conflict(
+                            "observed schema digest holds another schema".into(),
+                        ))
+                    }
+                }
+            }
+            Mutation::InsertOutputSchema(row) => self.one(
+                "output_schema",
+                Q::INSERT_OUTPUT_SCHEMA,
+                &[
+                    &row.commit,
+                    &row.slot,
+                    &row.run,
+                    &row.task,
+                    &row.schema,
+                    &row.rows,
+                    &row.shape,
                 ],
             ),
             Mutation::InsertCheckpoint(row) => self.one(

@@ -12,6 +12,7 @@ use flow_store_api::{EdgeKind, Intent, TriggerRule};
 
 mod assets;
 mod declared;
+mod observed;
 
 fn spec(name: &str, rule: TriggerRule, after: Vec<EdgeSpec>) -> TaskSpec {
     TaskSpec {
@@ -940,7 +941,7 @@ fn an_engine_export_states_code_location_docstring_retry_and_value_metadata() {
     let key = versions(&db);
     let expect = |bytes: &[u8], codec: &str, format: Value| {
         json!([{"slot":"return","bytes":bytes.len(),"version":key.id(&identity::blob_digest(bytes)),
-            "codec":codec,"representation":"inline","format":format}])
+            "codec":codec,"representation":"inline","format":format,"schema":null}])
     };
     assert_eq!(
         outputs["extract"],

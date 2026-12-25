@@ -37,6 +37,10 @@ struct State {
     materializations: BTreeMap<(String, String, String), MaterializationRow>,
     /// `(commit, check)`.
     check_results: BTreeMap<Key2, CheckResultRow>,
+    /// digest -> observed schema.
+    observed_schemas: BTreeMap<String, ObservedSchemaRow>,
+    /// `(commit, slot)`.
+    output_schemas: BTreeMap<Key2, OutputSchemaRow>,
     /// `(run, task, epoch)` of the dispatch that deferred.
     checkpoints: BTreeMap<(String, String, i64), CheckpointRow>,
     /// `(commit, slot)` of the output.
@@ -231,6 +235,7 @@ impl State {
             RunTable::Checkpoint => self.checkpoints.keys().filter(|(r, _, _)| of(r)).count(),
             RunTable::Binding => self.bindings.keys().filter(|(r, _)| of(r)).count(),
             RunTable::RunLink => usize::from(self.run_links.contains_key(run)),
+            RunTable::OutputSchema => self.output_schemas.values().filter(|o| of(&o.run)).count(),
             RunTable::CheckResult => self.check_results.values().filter(|c| of(&c.run)).count(),
             RunTable::Materialization => self
                 .materializations
@@ -305,6 +310,9 @@ impl State {
             }
             RunTable::RunLink => {
                 self.run_links.remove(run);
+            }
+            RunTable::OutputSchema => {
+                take(&mut self.output_schemas, limit, |_, o| of(&o.run));
             }
             RunTable::CheckResult => {
                 take(&mut self.check_results, limit, |_, c| of(&c.run));
@@ -790,6 +798,24 @@ impl Tx for MemoryTx<'_> {
                 .cloned()
                 .collect(),
         ))
+    }
+
+    fn load_output_schemas(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Vec<(OutputSchemaRow, ObservedSchemaRow)>> {
+        let state = &*self.state;
+        state
+            .output_schemas
+            .range((commit.to_owned(), String::new())..)
+            .take_while(|((c, _), _)| c == commit)
+            .map(|(_, row)| {
+                let schema = state.observed_schemas.get(&row.schema).ok_or_else(|| {
+                    StoreError::Corrupt("an output schema names no observed schema".into())
+                })?;
+                Ok((row.clone(), schema.clone()))
+            })
+            .collect()
     }
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
@@ -1623,6 +1649,27 @@ impl Tx for MemoryTx<'_> {
                         return conflict("check result exists");
                     }
                 }
+                Mutation::InsertObservedSchema(row) => {
+                    match state.observed_schemas.get(&row.digest) {
+                        Some(stored) if stored == &row => {}
+                        Some(_) => return conflict("observed schema digest holds another schema"),
+                        None if !["arrow/1", "npy/1"].contains(&row.format.as_str()) => {
+                            return conflict("observed schema format");
+                        }
+                        None => {
+                            state.observed_schemas.insert(row.digest.clone(), row);
+                        }
+                    }
+                }
+                Mutation::InsertOutputSchema(row) => {
+                    if row.rows.is_some_and(|rows| rows < 0) {
+                        return conflict("output schema");
+                    }
+                    let position = (row.commit.clone(), row.slot.clone());
+                    if state.output_schemas.insert(position, row).is_some() {
+                        return conflict("output schema exists");
+                    }
+                }
                 Mutation::InsertCheckpoint(row) => {
                     // The schema's own checks.
                     let external = row.representation == Representation::External;
@@ -1937,7 +1984,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 214"
+            "unsupported store format: found execution format 106, this build reads only execution format 215"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

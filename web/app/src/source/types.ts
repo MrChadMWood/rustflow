@@ -145,10 +145,18 @@ export interface TaskRole {
   parameter: string; asset: Ref; roles: Record<string, string[]>;
   uses: Record<string, string[]>; uses_origin: string;
 }
+/** One observed field: a name and type, never a value. */
+export interface ObservedField { name: string; type?: string | null; nullable?: boolean | null; fields?: ObservedField[] | null }
+/** What the worker observed when it encoded a value (store format 213). */
+export interface ObservedSchema {
+  digest: string; format: string; fields: ObservedField[];
+  dtype?: string | null; rows?: number | null; shape?: number[] | null;
+}
 /** Metadata of one accepted value; never its bytes. */
 export interface ValueMeta {
   slot: string; bytes: number; version: string; codec: string | null;
   representation: "inline" | "external" | string; format: string | null;
+  schema?: ObservedSchema | null;
 }
 
 export interface Invocation extends Resource {
@@ -217,7 +225,9 @@ export interface CheckResult extends Resource {
 
 export interface SchemaObservation extends Resource {
   type: "schema_observation"; id: string; observed_at?: Instant | null;
-  fields: { name: string; type?: string | null }[]; provenance?: string | null;
+  fields: ObservedField[]; provenance?: string | null;
+  asset?: Ref; materialization?: Ref | null; digest?: string | null; format?: string | null;
+  dtype?: string | null; rows?: number | null; shape?: number[] | null;
 }
 
 export interface RecoveryHold extends Resource {

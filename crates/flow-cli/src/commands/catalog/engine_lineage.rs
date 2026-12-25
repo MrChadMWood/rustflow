@@ -19,6 +19,15 @@
 //! check that was not evaluated, `error` or `not_run`, has no assertion).
 //! An asset a task only binds (structural columns) is never an output.
 //!
+//! An output whose value the worker observed when it encoded it (store
+//! format 213, [`flow_engine::observed`]) also carries what was observed:
+//! an `arrow/1` value the standard `schema` facet (field names and types)
+//! and `outputStatistics.rowCount`, and every observed value the RustFlow
+//! facet `rflow_schema` (`observed`: the format, the schema digest, each
+//! field's nullability, or an `npy/1` value's dtype and shape). Nothing is
+//! inferred: a `value/1` (JSON) output, or one under another codec, has
+//! none of them.
+//!
 //! Jobs and value datasets live in the deployment's [`Namespace`], derived
 //! from the deployment row's namespace and its first incarnation: stable
 //! across activations and restored copies, different for two deployments
@@ -75,6 +84,11 @@ const OUTPUT_STATISTICS: &str = "https://openlineage.io/spec/facets/1-0-2/Output
 const ASSERTIONS: &str = "https://openlineage.io/spec/facets/1-0-2/DataQualityAssertionsDatasetFacet.json#/$defs/DataQualityAssertionsDatasetFacet";
 /// `schemas/openlineage/RflowMaterializationDatasetFacet-1-0-0.json`.
 pub(crate) const RFLOW_MATERIALIZATION: &str = "urn:rustflow:openlineage:facet:rflow_materialization:1-0-0#/$defs/RflowMaterializationDatasetFacet";
+const SCHEMA_FACET: &str =
+    "https://openlineage.io/spec/facets/1-2-0/SchemaDatasetFacet.json#/$defs/SchemaDatasetFacet";
+/// `schemas/openlineage/RflowSchemaDatasetFacet-1-0-0.json`.
+pub(crate) const RFLOW_SCHEMA: &str =
+    "urn:rustflow:openlineage:facet:rflow_schema:1-0-0#/$defs/RflowSchemaDatasetFacet";
 /// `schemas/openlineage/RflowAttemptRunFacet-1-0-0.json`.
 pub(crate) const RFLOW_ATTEMPT: &str =
     "urn:rustflow:openlineage:facet:rflow_attempt:1-0-0#/$defs/RflowAttemptRunFacet";
@@ -462,6 +476,71 @@ fn value_dataset(namespace: &str, name: String, digest: Option<&str>) -> Value {
     dataset
 }
 
+/// `dataset` with what the worker observed of its value: the standard
+/// `schema` facet and `outputStatistics.rowCount` of an Arrow value, and
+/// `rflow_schema`. `size` is the stored value's size.
+fn with_schema(
+    mut dataset: Value,
+    schema: Option<&flow_store::native_task::CatalogWorkspaceSchema>,
+    size: u64,
+) -> Value {
+    let Some(schema) = schema else {
+        return dataset;
+    };
+    fn standard_fields(fields: &Value) -> Vec<Value> {
+        fields
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let mut out = json!({"name":f["name"],"type":f["type"]});
+                if let Some(children) = f.get("fields") {
+                    out["fields"] = json!(standard_fields(children));
+                }
+                out
+            })
+            .collect()
+    }
+    fn nullability(fields: &Value) -> Vec<Value> {
+        fields
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let mut out = json!({"name":f["name"],"nullable":f["nullable"]});
+                if let Some(children) = f.get("fields") {
+                    out["fields"] = json!(nullability(children));
+                }
+                out
+            })
+            .collect()
+    }
+    let mut observed = json!({"level":"observed","format":schema.format,"digest":schema.digest});
+    if !dataset["facets"].is_object() {
+        dataset["facets"] = json!({});
+    }
+    if schema.format == "npy/1" {
+        observed["dtype"] = json!(schema.dtype);
+        observed["shape"] = json!(schema.shape);
+    } else {
+        observed["fields"] = json!(nullability(&schema.fields));
+        dataset["facets"]["schema"] = standard(
+            SCHEMA_FACET,
+            json!({"fields":standard_fields(&schema.fields)}),
+        );
+        if let Some(rows) = schema.rows {
+            let statistics = &mut dataset["outputFacets"]["outputStatistics"];
+            if statistics.is_object() {
+                statistics["rowCount"] = json!(rows);
+            } else {
+                *statistics = standard(OUTPUT_STATISTICS, json!({"rowCount":rows,"size":size}));
+            }
+        }
+    }
+    dataset["facets"]["rflow_schema"] = standard(RFLOW_SCHEMA, observed);
+    dataset
+}
+
 /// The dataset of one accepted asset materialization.
 fn asset_dataset(
     snapshot: &Snapshot,
@@ -675,7 +754,7 @@ pub(crate) fn events(
                             .values_of(&c.commit)
                             .iter()
                             .map(|v| {
-                                match snapshot
+                                let dataset = match snapshot
                                     .materializations
                                     .iter()
                                     .find(|m| m.commit == c.commit && m.slot == v.slot)
@@ -686,7 +765,8 @@ pub(crate) fn events(
                                         format!("{}/{task}/{}", dag.0, v.slot),
                                         Some(&v.version),
                                     ),
-                                }
+                                };
+                                with_schema(dataset, v.schema.as_ref(), v.bytes)
                             })
                             .collect();
                         (

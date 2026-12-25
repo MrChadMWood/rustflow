@@ -1269,6 +1269,42 @@ impl Tx for SqliteTx<'_> {
         Ok((materializations, checks))
     }
 
+    fn load_output_schemas(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Vec<(OutputSchemaRow, ObservedSchemaRow)>> {
+        self.tx
+            .prepare(
+                "SELECT o.commit_id, o.slot, o.run, o.task, o.schema_digest, o.row_count, o.shape,
+                        s.digest, s.format, s.body
+                 FROM output_schema o JOIN observed_schema s ON s.digest = o.schema_digest
+                 WHERE o.commit_id = ?1 ORDER BY o.slot",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([commit], |r| {
+                        Ok((
+                            OutputSchemaRow {
+                                commit: r.get(0)?,
+                                slot: r.get(1)?,
+                                run: r.get(2)?,
+                                task: r.get(3)?,
+                                schema: r.get(4)?,
+                                rows: r.get(5)?,
+                                shape: r.get(6)?,
+                            },
+                            ObservedSchemaRow {
+                                digest: r.get(7)?,
+                                format: r.get(8)?,
+                                body: r.get(9)?,
+                            },
+                        ))
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)
+    }
+
     fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
         let mut commits: Vec<&String> = commits.iter().collect();
         commits.sort();
@@ -2210,6 +2246,35 @@ impl SqliteTx<'_> {
                     row.verdict.as_str(),
                     row.accepted_at_ms
                 ],
+            ),
+            Mutation::InsertObservedSchema(row) => {
+                let stored: Option<(String, String)> = self
+                    .tx
+                    .query_row(
+                        "SELECT format, body FROM observed_schema WHERE digest = ?1",
+                        [&row.digest],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                match stored {
+                    Some((format, body)) if format == row.format && body == row.body => Ok(()),
+                    Some(_) => Err(StoreError::Conflict(
+                        "observed schema digest holds another schema".into(),
+                    )),
+                    None => self.one(
+                        "observed_schema",
+                        "INSERT INTO observed_schema (digest, format, body) VALUES (?1, ?2, ?3)",
+                        params![row.digest, row.format, row.body],
+                    ),
+                }
+            }
+            Mutation::InsertOutputSchema(row) => self.one(
+                "output_schema",
+                "INSERT INTO output_schema
+                   (commit_id, slot, run, task, schema_digest, row_count, shape)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![row.commit, row.slot, row.run, row.task, row.schema, row.rows, row.shape],
             ),
             Mutation::InsertCheckpoint(row) => self.one(
                 "checkpoint",

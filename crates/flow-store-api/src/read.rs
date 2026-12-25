@@ -399,6 +399,11 @@ pub struct Snapshot {
     pub materializations: Vec<MaterializationRow>,
     /// Check results, ascending by `(run, task, check)`.
     pub check_results: Vec<CheckResultRow>,
+    /// Observed schemas of accepted outputs (format 213), ascending by
+    /// `(commit, slot)`.
+    pub output_schemas: Vec<OutputSchemaRow>,
+    /// The observed schemas `output_schemas` name, by digest.
+    pub schemas: BTreeMap<String, ObservedSchemaRow>,
     pub events: Vec<Event>,
     /// Stored plan documents of the runs' revisions, by revision.
     pub plans: BTreeMap<String, Vec<u8>>,
@@ -443,6 +448,20 @@ impl Snapshot {
         let start = self.edges.partition_point(|row| key(row) < (run, task));
         let end = self.edges.partition_point(|row| key(row) <= (run, task));
         &self.edges[start..end]
+    }
+
+    /// The observed schema of one accepted output, with its schema row.
+    pub fn output_schema(
+        &self,
+        commit: &str,
+        slot: &str,
+    ) -> Option<(&OutputSchemaRow, &ObservedSchemaRow)> {
+        let at = self
+            .output_schemas
+            .binary_search_by(|row| (row.commit.as_str(), row.slot.as_str()).cmp(&(commit, slot)))
+            .ok()?;
+        let row = &self.output_schemas[at];
+        Some((row, self.schemas.get(&row.schema)?))
     }
 
     pub fn outputs_of(&self, commit: &str) -> &[OutputMeta] {
@@ -546,6 +565,10 @@ pub fn snapshot(
     .into_iter()
     .map(check_result_row)
     .collect::<StoreResult<Vec<_>>>()?;
+    let output_schemas = load!("output_schema", "\"commit_id\", \"slot\"")
+        .into_iter()
+        .map(output_schema_row)
+        .collect::<StoreResult<Vec<_>>>()?;
     let events = load!("event_outbox", "\"seq\"")
         .into_iter()
         .map(event_row)
@@ -634,6 +657,7 @@ pub fn snapshot(
     let (mut runs, mut invocations, mut edges, mut attempts, mut acceptances, mut events) =
         (runs, invocations, edges, attempts, acceptances, events);
     let mut outputs = outputs;
+    let mut output_schemas = output_schemas;
     if !tombstones.is_empty() {
         let gone = |run: &str| {
             tombstones
@@ -646,6 +670,7 @@ pub fn snapshot(
         attempts.retain(|row| !gone(&row.invocation.run));
         acceptances.retain(|row| !gone(&row.invocation.run));
         events.retain(|row| !gone(&row.event.run));
+        output_schemas.retain(|row| !gone(&row.run));
         outputs.retain(|row| {
             acceptances
                 .iter()
@@ -675,6 +700,21 @@ pub fn snapshot(
         c.text()?;
         plans.insert(run.revision.clone(), c.bytes()?);
     }
+    // Observed schemas are immutable rows keyed by digest; one per digest
+    // the outputs in scope name.
+    let schema_statement = select(&dialect, "observed_schema", "WHERE \"digest\" = ?1");
+    let mut schemas = BTreeMap::new();
+    for row in &output_schemas {
+        if schemas.contains_key(&row.schema) {
+            continue;
+        }
+        let found = session
+            .query(&schema_statement, &[Param::Text(&row.schema)])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| corrupt("output schema of an unknown observed schema"))?;
+        schemas.insert(row.schema.clone(), observed_schema_row(found)?);
+    }
     Ok(Some(Snapshot {
         deployment,
         origin,
@@ -689,6 +729,8 @@ pub fn snapshot(
         outputs,
         materializations,
         check_results,
+        output_schemas,
+        schemas,
         events,
         plans,
         tombstones,
@@ -714,6 +756,30 @@ pub fn materialization_row(row: Vec<Cell>) -> StoreResult<MaterializationRow> {
         size: c.int()?,
         digest: c.text()?,
         accepted_at_ms: c.int()?,
+    })
+}
+
+/// An `output_schema` row in schema column order.
+pub fn output_schema_row(row: Vec<Cell>) -> StoreResult<OutputSchemaRow> {
+    let mut c = Cells::new(row);
+    Ok(OutputSchemaRow {
+        commit: c.text()?,
+        slot: c.text()?,
+        run: c.text()?,
+        task: c.text()?,
+        schema: c.text()?,
+        rows: c.opt_int()?,
+        shape: c.opt_text()?,
+    })
+}
+
+/// An `observed_schema` row in schema column order.
+pub fn observed_schema_row(row: Vec<Cell>) -> StoreResult<ObservedSchemaRow> {
+    let mut c = Cells::new(row);
+    Ok(ObservedSchemaRow {
+        digest: c.text()?,
+        format: c.text()?,
+        body: c.text()?,
     })
 }
 

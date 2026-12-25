@@ -18,6 +18,7 @@ pub mod history;
 pub mod lineage;
 pub mod link;
 pub mod maintenance;
+pub mod observed;
 pub mod plan;
 pub mod project;
 pub mod protect;
@@ -1052,6 +1053,19 @@ impl<S: Store> Engine<S> {
     ) -> Result<(Vec<MaterializationRow>, Vec<CheckResultRow>)> {
         require(valid_key(commit))?;
         Ok(self.store.begin(Intent::Read)?.load_asset_records(commit)?)
+    }
+
+    /// The observed schemas an acceptance recorded for its outputs, each
+    /// with its schema row, ascending by slot ([`observed`]).
+    pub fn output_schemas(
+        &mut self,
+        commit: &str,
+    ) -> Result<Vec<(OutputSchemaRow, ObservedSchemaRow)>> {
+        require(valid_key(commit))?;
+        Ok(self
+            .store
+            .begin(Intent::Read)?
+            .load_output_schemas(commit)?)
     }
 
     /// Invocations whose running attempt's lease has ended, oldest first.

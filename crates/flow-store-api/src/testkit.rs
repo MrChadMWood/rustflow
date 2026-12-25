@@ -233,6 +233,13 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_asset_records(commit)
     }
 
+    fn load_output_schemas(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<Vec<(OutputSchemaRow, ObservedSchemaRow)>> {
+        self.inner.load_output_schemas(commit)
+    }
+
     fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
         self.inner.load_inputs(commits)
     }

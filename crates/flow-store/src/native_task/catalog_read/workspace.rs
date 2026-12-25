@@ -411,6 +411,29 @@ pub struct CatalogWorkspaceValue {
     /// `value/1`); `None` when its bytes were not read (external) or a
     /// declared codec names it.
     pub format: Option<String>,
+    /// The schema the worker observed when it encoded the value (store
+    /// format 213), when it observed one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<CatalogWorkspaceSchema>,
+}
+
+/// An observed schema: field names and types an `arrow/1` value stated, or
+/// an `npy/1` value's dtype, with the counts its metadata stated. Never a
+/// value.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogWorkspaceSchema {
+    /// The digest of the canonical schema text: names and types only.
+    pub digest: String,
+    /// `arrow/1` or `npy/1`.
+    pub format: String,
+    /// Arrow fields as `{name, type, nullable, fields?}`; empty for npy.
+    pub fields: serde_json::Value,
+    /// The npy dtype (`<i8`); `None` for Arrow.
+    pub dtype: Option<String>,
+    /// The rows of an Arrow value.
+    pub rows: Option<u64>,
+    /// The shape of an npy value.
+    pub shape: Option<Vec<u64>>,
 }
 
 /// One task as one plan revision declares it.

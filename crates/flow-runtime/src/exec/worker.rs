@@ -74,6 +74,8 @@ struct Job {
     checkpoint_contract: Option<String>,
     artifacts: Stores,
     limits: Limits,
+    /// Whether outputs' schemas are observed (`generate.observed-schema`).
+    observe: bool,
 }
 
 /// The encoded outputs of a successful body, placed inline or made durable
@@ -101,12 +103,16 @@ struct Done {
 /// Writes that fail because the store did not answer are tried this often.
 const PUT_TRIES: u32 = 3;
 
+/// `observe`: whether each default-registry output's schema is observed
+/// from its encoded bytes before placement ([`flow_engine::observed`]).
 fn place_outputs(
     artifacts: &Stores,
     limits: &Limits,
     declared: &[SlotContract],
     outputs: Vec<(String, Vec<u8>)>,
+    observe: bool,
 ) -> Placed {
+    let default = observe.then(super::python::default_codec_contract);
     let mut placed = Vec::with_capacity(outputs.len());
     for (slot, bytes) in outputs {
         let Some(declared) = declared.iter().find(|known| known.slot == slot) else {
@@ -115,6 +121,10 @@ fn place_outputs(
         if bytes.len() > limits.object_bytes {
             return Placed::TooLarge;
         }
+        let observed = default
+            .as_ref()
+            .filter(|default| **default == declared.codec_contract)
+            .and_then(|_| flow_engine::observed::observe(&bytes));
         let mut tries = 0;
         // `place` takes the bytes; they are kept only while a retry is possible.
         let output = loop {
@@ -126,7 +136,7 @@ fn place_outputs(
                 &declared.codec_contract,
                 bytes.clone(),
             ) {
-                Ok(output) => break output,
+                Ok(output) => break output.with_observed(observed),
                 Err(ArtifactError::Invalid(_)) => return Placed::TooLarge,
                 Err(ArtifactError::Unreachable(_)) if tries < PUT_TRIES => {
                     thread::sleep(Duration::from_millis(200 * u64::from(tries)));
@@ -147,7 +157,7 @@ fn place_checkpoint(artifacts: &Stores, limits: &Limits, contract: &str, bytes: 
         required: true,
     }];
     let outputs = vec![(CHECKPOINT_SLOT.to_owned(), bytes)];
-    match place_outputs(artifacts, limits, &declared, outputs) {
+    match place_outputs(artifacts, limits, &declared, outputs, false) {
         Placed::Outputs(mut placed) => match placed.pop() {
             Some(output) => Placed::Checkpoint(output.value),
             None => Placed::Undeclared,
@@ -228,6 +238,7 @@ fn run_job(mut job: Job) -> Done {
                 &job.limits,
                 &job.attempt.outputs,
                 outputs,
+                job.observe,
             )),
             outcome: Outcome::Succeeded {
                 outputs: Vec::new(),
@@ -1453,6 +1464,7 @@ impl<S: Store> Worker<'_, S> {
             ..
         } = admission;
         let attempt = fence.attempt.clone();
+        let observe = generation.observed_schema;
         self.running.insert(
             attempt.clone(),
             Running {
@@ -1499,6 +1511,7 @@ impl<S: Store> Worker<'_, S> {
             checkpoint_contract,
             artifacts: self.options.artifacts.clone(),
             limits: self.engine.limits().clone(),
+            observe,
         };
         if self
             .jobs
@@ -1711,7 +1724,13 @@ impl<S: Store> Worker<'_, S> {
                 checks,
             } => {
                 let placed = placed.unwrap_or_else(|| {
-                    place_outputs(&self.options.artifacts, &limits, &running.outputs, outputs)
+                    place_outputs(
+                        &self.options.artifacts,
+                        &limits,
+                        &running.outputs,
+                        outputs,
+                        running.generation.observed_schema,
+                    )
                 });
                 match placed {
                     Placed::Outputs(outputs) => (Status::Succeeded, outputs, report, checks),

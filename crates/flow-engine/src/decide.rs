@@ -926,7 +926,8 @@ pub fn decide_complete(
     let next = next_state(&envelope.status, row, &attempt.id, now_ms)?;
     let class = envelope.failure_class().map(str::to_owned);
     // What the settings recorded at the claim let the store keep.
-    let report = GenerationSettings::of_record(&attempt.placement).stored_report(&envelope.report);
+    let settings = GenerationSettings::of_record(&attempt.placement);
+    let report = settings.stored_report(&envelope.report);
     let mut mutations = vec![update_attempt(attempt, |set| {
         set.state = match completion.status {
             OutcomeStatus::Succeeded => AttemptState::Succeeded,
@@ -960,6 +961,11 @@ pub fn decide_complete(
             let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope) else {
                 return Err(Rejection::Conflict.into());
             };
+            let observed = if settings.observed_schema {
+                crate::observed::records(&acceptance, &envelope.outputs)
+            } else {
+                Vec::new()
+            };
             mutations.push(Mutation::InsertAcceptance(acceptance));
             mutations.extend(
                 envelope
@@ -968,6 +974,7 @@ pub fn decide_complete(
                     .map(|output| Mutation::InsertOutput(output.row(&completion.commit))),
             );
             mutations.extend(recorded);
+            mutations.extend(observed);
             mutations.push(event(
                 &row.id,
                 row.epoch,
