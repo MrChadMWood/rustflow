@@ -4,7 +4,7 @@
 
 Initialize, inspect or submit runs to a shared deployment.
 
-This page also covers `flow worker`, `flow workers`, `flow tasks`, `flow policy`, `flow domains` and `flow maintenance`, which print the same help.
+This page also covers `flow worker`, `flow workers`, `flow tasks`, `flow policy`, `flow domains`, `flow maintenance` and `flow retention`, which print the same help.
 
 ```text
 usage:
@@ -38,6 +38,10 @@ usage:
   flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
   flow domains release NAME (--backend NAME | --profile FILE)
   flow maintenance status (--backend NAME | --profile FILE) [--json]
+  flow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
+                         [--after RUN_ID] [--limit N]
+  flow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
+  flow retention unpin RUN_ID (--backend NAME | --profile FILE)
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -64,7 +68,13 @@ commands:
   domains release       leave a placement domain without an owner
   domains list          list placement domains and their owners
   maintenance status    show each maintenance job: its lease, last success,
-                        items removed and when it is next due
+                        items removed and when it is next due; a kind this
+                        build has no step for is listed, never claimed
+  retention explain     why run RUN_ID is kept or due under the applied
+                        retention.runs policy, or, for a removed run, its
+                        tombstone; without RUN_ID, every retained run
+  retention pin         keep run RUN_ID whatever the policy says
+  retention unpin       remove the pin of run RUN_ID
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

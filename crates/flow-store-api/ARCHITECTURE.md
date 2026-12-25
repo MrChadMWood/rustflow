@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (208). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (209). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -165,6 +165,17 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   generation or plan digest; `PutFlow` and `PutResource` insert when
   `expect_generation` is `None`, else replace every mutable column expecting the stored
   `changed_generation`.
+- Retention loads take no locks and run their SQL once, over `read::Session`
+  (`src/retention.rs`). `load_retention_facts(after, only, limit)` pages runs that have no
+  tombstone with the facts the guards and rules need: flow, revision, created and
+  finished times, cancel intent, invocation counts per state, open holds, active
+  reservations, retained linked children or binders, unexported events and the pin.
+  `load_newest_terminal(flow, revision, limit)` returns the newest sealed all-terminal
+  untombstoned runs of one group; `load_run_extent(run)` counts the rows of each
+  `RunTable`; `load_tombstone`, `load_tombstones` and `load_pin` read those rows.
+  `DeleteRunRows{run, table, limit}` deletes at most `limit` rows of one table in key
+  order; the schema guard refuses it without an expiring tombstone. `SetTombstoneRemoved`
+  expects an expiring row.
 - `load_plan(revision)` returns the stored plan document and `load_run_summary(run)` the
   run row with the number of invocations per state (ascending by state, positive counts
   only). Both take no locks and may be called with either intent.
@@ -207,7 +218,11 @@ guards reject updates of immutable columns. Deletion is per table (`schema::Dele
 `propagation` is `Always` deletable; `worker` is `Unreferenced`, so its guard
 (`worker_no_delete`, a `BEFORE DELETE` trigger on both dialects) refuses a row while an
 `attempt.worker_incarnation` or a `domain.owner` names it; every other table refuses every
-delete. The PostgreSQL guard is a row trigger: it runs after the row is locked and its
+delete except the per-run tables, which are `OfExpiringRun`: their guard
+(`<table>_no_delete`; on PostgreSQL the function `t_delete_guard()`) refuses a row unless
+the `run_tombstone` of its run is `expiring`. `output` and `input_unavailable` find their
+run through `attempt.commit_id`. Only `retention.runs` writes an expiring tombstone, so
+no other path can remove part of a run. The PostgreSQL guard is a row trigger: it runs after the row is locked and its
 queries read a fresh READ COMMITTED snapshot.
 
 | Table | Key | Notes |
@@ -226,7 +241,9 @@ queries read a fresh READ COMMITTED snapshot.
 | `project_revision` | `generation`; unique `plan_digest` | one applied project plan: project, desired digest, the plan document without its bodies, actor, source ref, applied time. Append-only; the greatest generation is current |
 | `flow` | `name` | a registered flow: the plan revision new runs use, state `active` or `retired`, owner (`project:<name>` or `direct`), digest and document of its effective values, the project generation that changed it |
 | `resource` | `(kind, name)` | a desired-state resource of kind `route_policy`, `worker_profile`, `generation`, `retention_policy` or `maintenance`: digest and document of its values, owner, changing generation. The routing policy also keeps its own `route_policy` generations |
-| `maintenance_job` | `(kind, scope)` | one row per engine maintenance duty (`workers.reap` on scope `deployment`), seeded at init: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
+| `run_tombstone` | `run` | what a removed run leaves: revision, flow, created and finished times, outcome, task count, the rule and policy generation that expired it, state `expiring` or `removed`, decided and removed times, and an `archive_batch` for the history export (PC-07). Never deleted; `removed_at_ms` is set once |
+| `retention_pin` | `(kind, name)` | an operator pin; kind `run` (`flow retention pin`): reason and time; deleted by `unpin` |
+| `maintenance_job` | `(kind, scope)` | one row per maintenance kind on scope `deployment` (`artifacts.sweep`, `catalog.export`, `contracts.generate`, `history.compact`, `history.export`, `lineage.emit`, `retention.runs`, `retention.values`, `workers.reap`), seeded at init; a kind whose `MaintenanceKind::implemented` is false is never due or claimed: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
 | `scope_generation` | `(kind, name)` | the last generation handed out for that name |

@@ -19,6 +19,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
+| `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
 | `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases and `conformance/faults.rs` the fault corpus |
 
@@ -316,8 +317,10 @@ bounded step and completes it. Nothing runs while no worker runs.
   attempts: `MaintenanceFence { deployment, kind, scope, worker_incarnation, epoch }`.
 - **Role guard.** In the claim transaction `claim_maintenance` reads the worker's
   capability, parses its `WorkerProfile` and keeps only the kinds its roles hold
-  (`maintenance::refusal`): a declared role covering the kind, its family (`retention` for
-  `workers.reap`), `maintenance` or `all`; the default roles hold every kind unless
+  (`maintenance::refusal`): a declared role covering the kind, its family
+  (`eligibility::role_family`: `retention` for `retention.*`, `artifacts.sweep` and
+  `workers.reap`; `history` for `history.*`; `lineage` for `lineage.emit`; `catalog` for
+  `catalog.export` and `contracts.generate`), `maintenance` or `all`; the default roles hold every kind unless
   `MaintenanceSettings::strict`. An unreadable capability holds none. `workers inspect`
   reports the same verdict per kind (`MaintenanceRefusal`: `role_not_held`,
   `strict_requires_declared_role`, `capability`). The task-side guard is
@@ -343,6 +346,23 @@ bounded step and completes it. Nothing runs while no worker runs.
   of a referenced registration on every backend; the step runs under the exclusive
   deployment lock, which orders it against claims and domain assignments. A live worker
   whose registration was reaped (it was drained) sees the missing row as a drain.
+- **Kinds without a step.** Every kind of `MaintenanceKind::ALL` has a job row; a kind
+  whose `implemented()` is false is never due in `MaintenanceStatus::claimable`, never
+  picked and never claimed, and its epoch stays 0.
+- **`retention.runs`** (`src/retention.rs`, operator guide `docs/runbooks/retention.md`)
+  is claimable only while the applied `retention_policy/runs` has an explicit rule or an
+  `expiring` tombstone exists. A step under the exclusive deployment lock either deletes
+  at most `batch` rows of one expiring run in `RunTable` order (and, when they all fit,
+  its run row and `SetTombstoneRemoved`, reporting the run as an item), or reads the
+  policy again and marks the removable runs of one facts page `expiring`
+  (`InsertTombstone`). Guards (unfinished, held or deferred task, open hold, active
+  reservation, pin, retained linked rerun, unexported history with a declared
+  destination) keep a run; otherwise the explicit rules `keep-for`, `keep-last` and
+  `failed.keep-for` are a union, and a run no explicit rule covers is kept. Its interval
+  is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
+  `pin_run` and `unpin_run` serve `flow retention`; `run_summary` and the CLI read model
+  answer a tombstoned run from its tombstone, and `submit`/`submit_linked`/
+  `preview_rerun` refuse a tombstoned run id or parent with `RUN_EXPIRED`.
 
 ## Project plan and apply
 
@@ -371,7 +391,8 @@ origin and source) with what the deployment applied, and applies the result.
   identity for later lineage and catalog jobs.
 - **Settings.** Resources are stored and shown. `applied_maintenance()` returns the
   handle's settings with `worker_idle_ms` from the applied `retention_policy/workers`
-  `idle` value and `strict` from `maintenance/default` `strict`; `flow worker` reads
+  `idle` value, `strict` from `maintenance/default` `strict` and `batch` from its
+  `max-items` (clamped to 1..=256); `flow worker` reads
   them at start (`--reap-idle-ms` overrides the idle age). `applied_worker_profile(name)`
   renders a `worker_profile` resource as the capability document
   `eligibility::WorkerProfile::parse` reads, plus `slots` and `idle_exit_ms`, for

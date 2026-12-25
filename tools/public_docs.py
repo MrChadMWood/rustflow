@@ -43,6 +43,7 @@ PUBLIC_PAGES = {
     "Cancel work": "runbooks/cancel.md",
     "Run workers on a shared deployment": "runbooks/shared-deployments.md",
     "Lay out a project": "runbooks/projects.md",
+    "Keep and remove old runs": "runbooks/retention.md",
     "Project file": "formats/project-file.md",
     "Project plan file": "formats/project-plan.md",
     "Glossary": "reference/glossary.md",
@@ -94,6 +95,7 @@ NAV_SECTIONS = {
         "runbooks/cancel.md",
         "runbooks/shared-deployments.md",
         "runbooks/projects.md",
+        "runbooks/retention.md",
     ],
     "Reference": [
         GENERATED,
@@ -605,6 +607,7 @@ CLI_GROUPS = (
             "policy",
             "domains",
             "maintenance",
+            "retention",
             "provision-postgres",
         ),
     ),

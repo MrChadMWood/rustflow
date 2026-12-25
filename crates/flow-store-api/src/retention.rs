@@ -22,7 +22,7 @@ fn statement(session: &dyn Session, sql: &str, columns: Vec<Type>) -> Statement 
     }
 }
 
-fn tombstone_row(row: Vec<Cell>) -> StoreResult<RunTombstoneRow> {
+pub(crate) fn tombstone_row(row: Vec<Cell>) -> StoreResult<RunTombstoneRow> {
     let mut c = Cells::new(row);
     Ok(RunTombstoneRow {
         run: c.text()?,

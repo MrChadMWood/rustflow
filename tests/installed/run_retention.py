@@ -15,8 +15,8 @@ socket-only PostgreSQL 16.4 deployment. Through the installed ``flow``:
    ``pinned`` (``flow retention pin``), ``unfinished_task``, and
    ``held_task`` with ``open_hold`` for a run whose worker was killed; a
    pinned run stays until ``flow retention unpin``;
-3. (SQLite) a parent run bound by a retained linked rerun (``flow rerun
-   --parent``) is kept with ``linked_rerun``;
+3. (SQLite, last) a parent run bound by a retained linked rerun (``flow
+   rerun --parent``) is kept with ``linked_rerun`` while an older run goes;
 4. a worker killed during a removal leaves ``expiring`` tombstones; while
    they are expiring ``flow deploy inspect`` and ``retention explain``
    answer from the tombstone, never from the remaining rows; the next
@@ -289,13 +289,6 @@ def steps(case, journey, postgres):
     case.flow("deploy", "submit", "--flow", "daily", "--run-id", "open")
     revisions = case.query("SELECT count(*) FROM plan")
 
-    # 3. A retained linked rerun binds its parent (SQLite: `flow rerun --db`).
-    linked = not postgres
-    if linked:
-        journey.command("flow rerun", [
-            journey.flow, "rerun", case.project / "flows" / "daily.py", "--parent", "r5",
-            "--run-id", "child", "--from", "second", "--db", case.database],
-            cwd=case.empty, env=case.env, timeout=600)
     case.flow("retention", "pin", "r1", "--reason", "audit")
 
     states = case.states()
@@ -304,12 +297,12 @@ def steps(case, journey, postgres):
         "r2": ("due", ["keep_last"]),
         "r3": ("due", ["keep_last"]),
         "r4": ("kept", ["keep_last"]),
-        "r5": ("kept", ["linked_rerun"] if linked else ["keep_last"]),
+        "r5": ("kept", ["keep_last"]),
         "open": ("kept", ["unfinished_task"]),
         "held": ("kept", ["held_task", "open_hold"]),
     }
     for run_id, want in expected.items():
-        require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}")
+        require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}: {states}")
 
     # 6. Loosened between the claim and the step: nothing is marked.
     hold = case.root / "hold-loosen"
@@ -336,10 +329,13 @@ def steps(case, journey, postgres):
                     "--maintenance-hold-file", hold, "--maintenance-hold-step", "3")
     case.wait("the third claim", lambda: Path(f"{hold}.claimed").exists(), killed)
     killed.kill()
-    for run_id in ("r2", "r3"):
+    # A mark step examines one page of `max-items` runs, so r2 (the first
+    # removable run in run order) is expiring and r3 may still be due.
+    expiring = [run_id for run_id in ("r2", "r3") if case.explain(run_id)["state"] == "expiring"]
+    require(expiring[:1] == ["r2"], f"expiring after the kill: {expiring}")
+    for run_id in expiring:
         view = case.explain(run_id)
-        require(view["state"] == "expiring" and view["tombstone"]["state"] == "expiring",
-                f"explain {run_id} while expiring: {view}")
+        require(view["tombstone"]["state"] == "expiring", f"explain {run_id}: {view}")
         report = case.inspect(run_id)
         require(report["state"] == "expiring" and "tasks" not in report
                 and report["task_count"] == 2, f"inspect {run_id} while expiring: {report}")
@@ -385,11 +381,35 @@ def steps(case, journey, postgres):
     status = case.flow("maintenance", "status", "--json")
     job = next(job for job in status["jobs"] if job["kind"] == "retention.runs")
     require(job["items_removed"] == 3 and job["implemented"], f"the job: {job}")
-    size = case.query("SELECT avg(length(run) + length(revision) + length(rule) + 64) "
-                      "FROM run_tombstone") if not postgres else case.query(
+    # SQLite: the text bytes, at most 8 per integer and a 14-byte record
+    # header; PostgreSQL: the stored row.
+    size = case.query("SELECT avg(length(run) + coalesce(length(flow), 0) + length(revision)"
+                      " + length(outcome) + length(rule) + length(state)"
+                      " + coalesce(length(archive_batch), 0) + 7 * 8 + 14)"
+                      " FROM run_tombstone") if not postgres else case.query(
         "SELECT avg(pg_column_size(t.*)) FROM run_tombstone t")
-    print(f"tombstone size ({'PostgreSQL row' if postgres else 'SQLite estimate'}): "
+    if not postgres:
+        linked_parent(case, journey)
+    print(f"tombstone size ({'PostgreSQL row' if postgres else 'SQLite record, at most'}): "
           f"{float(size[0]):.0f} bytes")
+
+
+def linked_parent(case, journey):
+    """3. A retained linked rerun binds its parent (`flow rerun --db`)."""
+    journey.command("flow rerun", [
+        journey.flow, "rerun", case.project / "flows" / "daily.py", "--parent", "r5",
+        "--run-id", "child", "--from", "second", "--db", case.database],
+        cwd=case.empty, env=case.env, timeout=600)
+    # The child is the newest run of `daily`: keep-last 2 keeps it and r5,
+    # which the guard names first; r4 is now due.
+    states = case.states()
+    for run_id, want in {"child": ("kept", ["keep_last"]), "r5": ("kept", ["linked_rerun"]),
+                         "r4": ("due", ["keep_last"])}.items():
+        require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}")
+    removed = [item for step in Worker(case, "linked", *RETAIN).exited()["maintenance"]
+               for item in step["items"]]
+    require(removed == ["r4"], f"with a linked child: {removed}")
+    require(case.inspect("r5")["state"] == "succeeded", "the linked parent was removed")
 
 
 def main():

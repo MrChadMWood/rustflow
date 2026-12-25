@@ -274,6 +274,10 @@ pub struct Snapshot {
     pub events: Vec<Event>,
     /// Stored plan documents of the runs' revisions, by revision.
     pub plans: BTreeMap<String, Vec<u8>>,
+    /// Tombstones of runs retention removed or is removing, by run. A run
+    /// with a tombstone has no row in any other field, also while its rows
+    /// are being deleted (`expiring`), so a reader never sees part of it.
+    pub tombstones: Vec<RunTombstoneRow>,
 }
 
 impl Snapshot {
@@ -360,6 +364,10 @@ pub fn snapshot(
             }
         };
     }
+    let tombstones = load!("run_tombstone", "\"run\"")
+        .into_iter()
+        .map(crate::retention::tombstone_row)
+        .collect::<StoreResult<Vec<_>>>()?;
     let runs = load!("run", "\"run\"")
         .into_iter()
         .map(run_row)
@@ -464,6 +472,36 @@ pub fn snapshot(
                 .any(|attempt| attempt.worker_incarnation == worker.incarnation)
         });
     }
+    // Leave out every row of a run that has a tombstone: only an expiring
+    // run still has rows, and they are a part of it.
+    let (mut runs, mut invocations, mut edges, mut attempts, mut acceptances, mut events) =
+        (runs, invocations, edges, attempts, acceptances, events);
+    let mut outputs = outputs;
+    if !tombstones.is_empty() {
+        let gone = |run: &str| {
+            tombstones
+                .binary_search_by(|t| t.run.as_str().cmp(run))
+                .is_ok()
+        };
+        runs.retain(|row| !gone(&row.run));
+        invocations.retain(|row| !gone(&row.id.run));
+        edges.retain(|row| !gone(&row.run));
+        attempts.retain(|row| !gone(&row.invocation.run));
+        acceptances.retain(|row| !gone(&row.invocation.run));
+        events.retain(|row| !gone(&row.event.run));
+        outputs.retain(|row| {
+            acceptances
+                .iter()
+                .any(|acceptance| acceptance.commit == row.commit)
+        });
+        if run.is_some() {
+            workers.retain(|worker| {
+                attempts
+                    .iter()
+                    .any(|attempt| attempt.worker_incarnation == worker.incarnation)
+            });
+        }
+    }
     // Plans are immutable rows keyed by revision; one per revision in scope.
     let plan_statement = select(&dialect, "plan", "WHERE \"revision\" = ?1");
     let mut plans = BTreeMap::new();
@@ -492,6 +530,7 @@ pub fn snapshot(
         outputs,
         events,
         plans,
+        tombstones,
     }))
 }
 

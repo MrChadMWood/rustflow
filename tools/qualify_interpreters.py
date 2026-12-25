@@ -157,6 +157,7 @@ LATEST_JOURNEYS = {
     "lineage and catalog exports": ("engine_lineage_export",),
     "project file and effective configuration": ("project_show",),
     "project plan and apply": ("project_apply", "postgres-project_apply"),
+    "run retention": ("run_retention", "postgres-run_retention"),
 }
 
 # Wheel-installed native consumers: cargo tests that drive one lane's

@@ -566,3 +566,53 @@ fn forbidden_deletes<B: Backend>(h: &mut Harness<B>) {
         "{refused:?}"
     );
 }
+
+/// The shared reader never returns part of a run: a run being removed is
+/// only its tombstone.
+pub(super) fn snapshot_of_an_expiring_run<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: flow_store_api::read::Sessions,
+{
+    use flow_store_api::read::{self, Scope};
+    let mut e = engine(h, 3);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let plan = plan_of(vec![task("a"), task("b"), task("c"), task("d")]);
+    for name in ["old", "new"] {
+        let run = e.submit(&plan, &request(name)).unwrap();
+        finish(&mut e, &worker, &run, &[]);
+        h.controls.advance(SLACK);
+    }
+    apply_policy(&mut e, vec![rule("keep-last", json!(1))]);
+    for _ in 0..2 {
+        // The mark, then one bounded delete: "old" is partly deleted.
+        let claim = e.claim_maintenance(&worker, RUNS, LEASE).unwrap().unwrap();
+        let step = e.complete_maintenance(&claim.fence).unwrap();
+        assert!(step.items.is_empty() && step.more);
+    }
+    let mut store = h.connect();
+    for scope in [Scope::Deployment, Scope::Run("old")] {
+        let s = read::session(&mut store, Intent::Read, |session| {
+            read::snapshot(session, scope, 1_000)
+        })
+        .unwrap()
+        .expect("within bounds");
+        let tombstones: Vec<_> = s
+            .tombstones
+            .iter()
+            .map(|t| (t.run.as_str(), t.state))
+            .collect();
+        assert_eq!(tombstones, [("old", TombstoneState::Expiring)]);
+        assert!(s.runs.iter().all(|r| r.run == "new"));
+        assert!(s.invocations.iter().all(|r| r.id.run == "new"));
+        assert!(s.attempts.iter().all(|r| r.invocation.run == "new"));
+        assert!(s.acceptances.iter().all(|r| r.invocation.run == "new"));
+        assert!(s.events.iter().all(|r| r.event.run == "new"));
+        assert!(s.edges.iter().all(|r| r.run == "new"));
+        let commits: Vec<_> = s.acceptances.iter().map(|a| a.commit.as_str()).collect();
+        assert!(
+            s.outputs
+                .iter()
+                .all(|o| commits.contains(&o.commit.as_str()))
+        );
+    }
+}

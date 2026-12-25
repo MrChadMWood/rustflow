@@ -705,6 +705,11 @@ _JOURNEY_GROUPS = (
             # flows submitted by name.
             journey("project_apply"),
             postgres("project_apply"),
+            # Run retention applied by a project on SQLite and socket-only
+            # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
+            # RUN_EXPIRED and the schema's guarded deletes.
+            journey("run_retention"),
+            postgres("run_retention"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

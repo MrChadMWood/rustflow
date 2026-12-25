@@ -147,6 +147,15 @@ settings.
 derived from whether a destination of that kind is declared, and the source
 is that destination's line.
 
+Applied with `flow project apply`, `retention.runs` removes finished runs
+(see [the retention runbook](../runbooks/retention.md)). Only rules set in
+the file count, and a run stays while any of `keep-for`, `keep-last` (per
+registered flow) or, for a failed run, `failed.keep-for` keeps it; a run no
+set rule covers, and every run while none is set, is kept forever. A removed
+run leaves a small tombstone. `maintenance.max-items` bounds the rows one
+maintenance step deletes (at most 256). The other `retention` classes are
+stored and shown but not yet enforced.
+
 `generate.overrides` maps a flow-name pattern (`"hr.*"`) to part of the
 `generate` block, and may only reduce what is generated: `false` for a
 switch, `class` for failure text, or a shorter `lineage.events` list. A flow's

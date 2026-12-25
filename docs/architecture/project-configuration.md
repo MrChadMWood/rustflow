@@ -83,7 +83,9 @@ Resources: flows (with their plan and source bundle), the routing policy
 settings resources are stored and shown. A worker reads, when it starts,
 the applied `retention.workers.idle` (the `workers.reap` idle age; the
 compiled default when no project applied one, `--reap-idle-ms` overrides
-it) and `maintenance.strict`. `flow worker --profile-name P` reads the
+it), `maintenance.strict` and `maintenance.max-items` (the rows one
+maintenance step examines or deletes); `retention.runs` reads the applied
+`retention.runs.*` at every step (PC-05). `flow worker --profile-name P` reads the
 applied worker profile `P` (roles, bounds `max-wall`, `max-items` and
 `idle-exit`, pools, queues, capabilities, allow and exclude lists, slots):
 an absent flag takes the profile's value and a given flag may only narrow
@@ -106,6 +108,54 @@ as a value but not lowered into the registered plan; route `queues` are
 recorded and warned about (`ROUTE_QUEUES_NOT_ENFORCED`), not enforced; a
 hand-published policy is shown as an `update` of the project's policy
 rather than adopted (PC-12).
+
+## PC-05 run retention
+
+The applied `retention_policy` resource `runs` decides which finished runs
+are removed; the operator guide is
+[docs/runbooks/retention.md](../runbooks/retention.md) and the code is
+`flow_engine::retention`. Only explicitly set rules count, and they are a
+union: a run stays while `runs.keep-for`, `runs.keep-last` (newest finished
+runs of the same registered flow, or of the same plan revision for runs
+submitted without a flow) or, for a failed run, `runs.failed.keep-for`
+keeps it. A run that no explicit rule applies to stays forever, so a
+deployment without a policy removes nothing. These are the documented
+retention rules R32-I refers to.
+
+Guards keep a run whatever the policy says, and `flow retention explain`
+names each: `unfinished_task`, `held_task`, `deferred_task`, `open_hold`,
+`active_reservation`, `pinned` (`flow retention pin RUN_ID [--reason
+TEXT]`, removed with `flow retention unpin RUN_ID`), `linked_rerun` (a
+retained linked rerun names the run as parent or binds one of its
+acceptances) and, when a history destination is declared,
+`unexported_history` (the history export itself is PC-07). The rules give
+`keep_for`, `keep_last`, `failed_keep_for` or `no_rule`.
+
+Removal is the maintenance job `retention.runs` (role family `retention`),
+claimed only while the policy has an explicit rule or a run is expiring. A
+step either marks every removable run of one page `expiring` in one
+transaction, deciding again under the exclusive deployment lock, or
+deletes at most `maintenance.max-items` (at most 256) rows of one expiring
+run in the order of `flow_store_api::RunTable`, then its run row and
+records it `removed`. Store format 209 adds `run_tombstone` (the small
+summary a removed run leaves; it is never deleted), `retention_pin`, and
+delete guards on every per-run table (`Deletion::OfExpiringRun`): a row of
+a run can only be deleted while its tombstone is `expiring`. A worker that
+stops mid-removal leaves the tombstone `expiring` and the next step
+finishes it. `flow deploy inspect` and `retention explain` answer an
+expiring or removed run from its tombstone, never from what is left of its
+rows, and a submission with a tombstoned run id, or a rerun of a tombstoned
+parent, is refused with `RUN_EXPIRED` and writes nothing. A policy
+loosened after a claim keeps the run, because the marking step reads the
+applied policy again. Plan revisions are not removed (PC-06), and
+resolution and once-admission records outlive their runs.
+
+Format 209 also gives every maintenance kind of section 6.7 its job row
+(`artifacts.sweep`, `catalog.export`, `contracts.generate`,
+`history.compact`, `history.export`, `lineage.emit`, `retention.runs`,
+`retention.values`, `workers.reap`); a kind without a step in this build
+(`MaintenanceKind::implemented`) is listed by `flow maintenance status`
+and never claimed.
 
 ## Acceptance cases
 
@@ -135,3 +185,10 @@ rather than adopted (PC-12).
 | PC03-8 revision of a running run | Start a run, stop it unfinished, edit the flow, apply: the unfinished run completes on its original revision and a new run uses the new one |
 | PC03-9 submit by name | `deploy submit --flow NAME` works from an empty directory |
 | PC03-10 no secrets | The plan file contains no password and no environment value |
+| PC05-1 keep-last | With `keep-last: 2`, five finished runs leave two runs and three `removed` tombstones, and a plan revision used only by removed runs survives |
+| PC05-2 guards | A run with a held task, a deferred task, an open hold, a reservation or a pin is never removed, and `flow retention explain` names the reason |
+| PC05-3 linked parent | A parent run bound by a retained linked rerun is kept |
+| PC05-4 interrupted removal | A worker killed mid-removal leaves `expiring` tombstones that the next worker finishes; `inspect` never returns a partially removed run |
+| PC05-5 expired id | Resubmitting a removed run id answers `RUN_EXPIRED` and creates nothing |
+| PC05-6 loosened policy | Loosening the policy between selection and deletion keeps the run |
+| PC05-7 guarded delete | A direct `DELETE` on `attempt` of a run without an `expiring` tombstone fails on SQLite and PostgreSQL |

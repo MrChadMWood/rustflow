@@ -661,3 +661,89 @@ impl<S: Store> Engine<S> {
         Ok(existed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_store_api::{PinKind, RetentionPinRow};
+
+    fn facts(states: &[(InvocationState, i64)]) -> RetentionFacts {
+        RetentionFacts {
+            run: RunRow {
+                run: "r".into(),
+                revision: "sha256:0".into(),
+                parameters: "{}".into(),
+                created_at_ms: 0,
+                deadline_at_ms: None,
+                max_running: None,
+                tasks: states.iter().map(|(_, n)| n).sum(),
+                sealed: true,
+                cancel_requested_at_ms: None,
+                flow: Some("daily".into()),
+            },
+            states: states.to_vec(),
+            finished_at_ms: 0,
+            open_holds: 0,
+            active_reservations: 0,
+            pin: None,
+            linked_runs: 0,
+            unexported_events: 3,
+        }
+    }
+
+    #[test]
+    fn every_guard_is_named_and_a_finished_run_has_none() {
+        use InvocationState as S;
+        let policy = RunPolicy::default();
+        assert_eq!(guards(&facts(&[(S::Succeeded, 2)]), &policy), vec![]);
+        assert_eq!(
+            guards(&facts(&[(S::Deferred, 1), (S::Succeeded, 1)]), &policy),
+            vec![Reason::DeferredTask]
+        );
+        assert_eq!(
+            guards(&facts(&[(S::Held, 1)]), &policy),
+            vec![Reason::HeldTask]
+        );
+        assert_eq!(
+            guards(&facts(&[(S::RetryWait, 1)]), &policy),
+            vec![Reason::UnfinishedTask]
+        );
+        let mut unsealed = facts(&[(S::Succeeded, 1)]);
+        unsealed.run.sealed = false;
+        assert_eq!(guards(&unsealed, &policy), vec![Reason::UnfinishedTask]);
+        let mut held = facts(&[(S::Succeeded, 1)]);
+        held.open_holds = 1;
+        held.active_reservations = 2;
+        held.linked_runs = 1;
+        held.pin = Some(RetentionPinRow {
+            kind: PinKind::Run,
+            name: "r".into(),
+            reason: None,
+            pinned_at_ms: 0,
+        });
+        assert_eq!(
+            guards(&held, &policy),
+            vec![
+                Reason::OpenHold,
+                Reason::ActiveReservation,
+                Reason::Pinned,
+                Reason::LinkedRerun
+            ]
+        );
+        // Unexported history keeps a run only when a destination is declared.
+        let exported = RunPolicy {
+            history_export: true,
+            ..RunPolicy::default()
+        };
+        let finished = facts(&[(S::Succeeded, 1)]);
+        assert_eq!(
+            guards(&finished, &exported),
+            vec![Reason::UnexportedHistory]
+        );
+        let mut none = finished;
+        none.unexported_events = 0;
+        assert_eq!(guards(&none, &exported), vec![]);
+        // A deferred run is not finished either.
+        assert_eq!(outcome(&facts(&[(S::Deferred, 1)])), None);
+    }
+}
