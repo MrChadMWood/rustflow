@@ -163,6 +163,7 @@ LATEST_JOURNEYS = {
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),
     "owner and runtime logins": ("postgres-deployment_roles",),
+    "generation settings": ("generation_settings", "postgres-generation_settings"),
 }
 
 # Wheel-installed native consumers: cargo tests that drive one lane's

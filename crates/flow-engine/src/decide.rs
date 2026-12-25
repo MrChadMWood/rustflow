@@ -4,6 +4,7 @@
 
 use crate::eligibility::{self, Ineligibility};
 use crate::envelope::{BodyStarted, Deferral, Deferred, Envelope, Status};
+use crate::generation::GenerationSettings;
 use crate::plan::SlotContract;
 use crate::protect;
 use crate::retry::RetryPolicy;
@@ -415,6 +416,8 @@ pub struct Admission {
     /// The committed checkpoint this dispatch re-enters with: the one of the
     /// latest deferral. `None` on a dispatch before any deferral.
     pub checkpoint: Option<CheckpointRow>,
+    /// The applied settings the attempt runs under: what its report keeps.
+    pub generation: GenerationSettings,
 }
 
 pub enum ClaimDecision {
@@ -512,7 +515,13 @@ fn settle(
     ]
 }
 
-pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, StoreError> {
+/// `generation` is the applied settings the attempt runs under
+/// ([`crate::generation::applied`]); the attempt's record keeps them.
+pub fn decide_claim(
+    ctx: &ClaimContext,
+    lease_ms: u32,
+    generation: &GenerationSettings,
+) -> Result<ClaimDecision, StoreError> {
     let row = &ctx.invocation;
     let verdict = GUARDS
         .iter()
@@ -627,6 +636,7 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                             worker,
                             &ctx.placement,
                             owned_domain(ctx).ok().flatten(),
+                            generation,
                         ),
                         None => return corrupt("admission without a worker"),
                     },
@@ -650,6 +660,7 @@ pub fn decide_claim(ctx: &ClaimContext, lease_ms: u32) -> Result<ClaimDecision, 
                 outputs,
                 checkpoint_contract: row.checkpoint.clone(),
                 checkpoint: ctx.checkpoint.clone(),
+                generation: generation.clone(),
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }
@@ -886,6 +897,8 @@ pub fn decide_complete(
     let now_ms = ctx.now_ms;
     let next = next_state(&envelope.status, row, &attempt.id, now_ms)?;
     let class = envelope.failure_class().map(str::to_owned);
+    // What the settings recorded at the claim let the store keep.
+    let report = GenerationSettings::of_record(&attempt.placement).stored_report(&envelope.report);
     let mut mutations = vec![update_attempt(attempt, |set| {
         set.state = match completion.status {
             OutcomeStatus::Succeeded => AttemptState::Succeeded,
@@ -896,7 +909,7 @@ pub fn decide_complete(
         set.status = Some(completion.status);
         set.outcome = Some(completion.outcome.clone());
         set.failure_class = class.clone();
-        set.report = envelope.report.clone();
+        set.report = report;
     })];
     let accept = || {
         Mutation::InsertAcceptance(AcceptanceRow {
@@ -1047,13 +1060,14 @@ pub fn decide_defer(
         commit: deferral.commit.clone(),
         wake_at_ms: checkpoint.wake_at_ms,
     };
+    let report = GenerationSettings::of_record(&attempt.placement).stored_report(&deferral.report);
     let mutations = vec![
         update_attempt(attempt, |set| {
             set.state = AttemptState::Deferred;
             set.ended_at_ms = Some(now_ms);
             set.commit = Some(deferral.commit.clone());
             set.outcome = Some(deferral.digest());
-            set.report = deferral.report.clone();
+            set.report = report;
         }),
         update(row, |set| {
             set.state = InvocationState::Deferred;

@@ -9,6 +9,7 @@ use super::{
     WorkerReport, worker_note,
 };
 use flow_artifacts::{ArtifactError, Stores, input_report, place};
+use flow_engine::generation::GenerationSettings;
 use flow_engine::{
     Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits,
     MaintenanceClaim, Output, PlanSpec, Selector, SlotContract, Status, Value,
@@ -271,6 +272,8 @@ struct Running {
     /// cannot extend it and is not attempted; the body is stopped at the
     /// deadline and its `deadline` failure is reported by this worker.
     capped: bool,
+    /// The applied generation settings of the claim: what a report keeps.
+    generation: GenerationSettings,
 }
 
 enum Completed {
@@ -1393,6 +1396,7 @@ impl<S: Store> Worker<'_, S> {
             outputs,
             checkpoint_contract,
             checkpoint,
+            generation,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -1408,6 +1412,7 @@ impl<S: Store> Worker<'_, S> {
                 lost: false,
                 deadline_at_ms,
                 capped,
+                generation,
             },
         );
         stop.lease_until(lease_before + self.lease());
@@ -1689,7 +1694,9 @@ impl<S: Store> Worker<'_, S> {
             fence: running.fence,
             status,
             outputs,
-            report: encode_report(&report, limits.report_bytes),
+            // Failure text and measurements the settings do not keep never
+            // leave the worker.
+            report: encode_report(&running.generation.report(report), limits.report_bytes),
         };
         if !envelope.satisfies(&running.outputs) {
             // A required slot is missing: a failure of the body, not a
@@ -1700,7 +1707,9 @@ impl<S: Store> Worker<'_, S> {
             };
             envelope.outputs.clear();
             envelope.report = encode_report(
-                &worker_note("the body did not return every required output"),
+                &running
+                    .generation
+                    .report(worker_note("the body did not return every required output")),
                 limits.report_bytes,
             );
         }
@@ -1752,7 +1761,7 @@ impl<S: Store> Worker<'_, S> {
             delay_ms,
             codec_contract,
             checkpoint,
-            report: encode_report(&report, limits.report_bytes),
+            report: encode_report(&running.generation.report(report), limits.report_bytes),
         };
         if !deferral.is_well_formed(&limits) {
             let why = "the deferral's delay is outside the deployment's limits";

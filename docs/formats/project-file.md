@@ -176,6 +176,18 @@ shown but not yet enforced.
 switch, `class` for failure text, or a shorter `lineage.events` list. A flow's
 entry in the output lists the overrides that apply to it.
 
+Applied with `flow project apply`, workers read `generate.failure-text.store`
+and `generate.attempt-report.resources` when they claim a task, with the
+overrides of the run's flow: `class` keeps a failed attempt's exception class
+(`ValueError`) and none of its message, and `false` keeps none of the times,
+CPU time and peak memory the worker measures. An override only ever reduces
+what the deployment keeps. `flow inspect --run-id R --attempts` shows, per
+attempt, the settings it ran under (`generate`) and the project generation
+they came from. `observed-schema`, `catalog.contracts`, `source-in-exports`
+and `lineage.include-maintenance`, and every override of another key, are
+stored and shown but not yet applied; set explicitly, each carries the
+warning `GENERATION_NOT_APPLIED`.
+
 ## Named entries
 
 ### Targets

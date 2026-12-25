@@ -12,6 +12,7 @@ pub mod conformance;
 pub mod decide;
 pub mod eligibility;
 pub mod envelope;
+pub mod generation;
 pub mod lineage;
 pub mod link;
 pub mod maintenance;
@@ -679,6 +680,9 @@ impl<S: Store> Engine<S> {
         let mut wrote = false;
         let (mut examined, mut skipped) = (0, 0);
         let mut placement: Option<PlacementContext> = None;
+        // The applied `generation` resource, read once in this transaction
+        // like the placement rows; each candidate's flow reduces it.
+        let mut generation: Option<generation::GenerationSettings> = None;
         // `last_seen_at_ms`, decided from the first context's locked worker
         // row, or read on its own when there is no candidate at all.
         let mut seen: Option<Option<Mutation>> = None;
@@ -704,7 +708,13 @@ impl<S: Store> Engine<S> {
                 placement = Some(Self::load_placement(&mut tx, ctx.worker.as_ref())?);
             }
             ctx.placement = placement.clone().unwrap_or_default();
-            match decide::decide_claim(&ctx, lease_ms)? {
+            let deployment = match generation.take() {
+                Some(deployment) => deployment,
+                None => generation::deployment(&mut tx)?,
+            };
+            let settings = generation::applied(&mut tx, &deployment, ctx.run.flow.as_deref())?;
+            generation = Some(deployment);
+            match decide::decide_claim(&ctx, lease_ms, &settings)? {
                 // Nothing written: a draining worker simply finds no work.
                 ClaimDecision::Refuse(Refusal::WorkerDraining) => return Ok(None),
                 // Not for this worker; the task stays ready for an eligible one.

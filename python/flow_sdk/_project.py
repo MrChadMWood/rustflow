@@ -168,6 +168,15 @@ _OVERRIDE_VALUES = {
     "catalog.export": (False,),
     "catalog.contracts": (False,),
 }
+# What workers enforce for each flow (PC-09); every other override is stored
+# and shown but not yet applied per flow.
+_OVERRIDES_APPLIED = ("failure-text.store", "attempt-report.resources")
+# Settings this build stores and shows but does not yet apply: what they
+# govern is not generated yet (observed schemas need G-05, generated
+# contracts G-09, source and maintenance lineage are never exported).
+_NOT_APPLIED = (
+    "observed-schema", "source-in-exports", "lineage.include-maintenance", "catalog.contracts",
+)
 _AUTO_DESTINATION = {
     "generate.history.export": "history",
     "generate.lineage.emit": "lineage",
@@ -1028,6 +1037,24 @@ def _overrides(document, flows):
     return patterns
 
 
+def _generation_warnings(generate, patterns, warnings):
+    """``GENERATION_NOT_APPLIED`` for each explicit setting this build stores
+    but does not apply."""
+    for path in _NOT_APPLIED:
+        leaf = generate
+        for part in path.split("."):
+            leaf = leaf[part]
+        if leaf["origin"] == "explicit":
+            warnings.append({"code": "GENERATION_NOT_APPLIED", "setting": f"generate.{path}",
+                             "source": leaf["source"]})
+    for pattern in sorted(patterns):
+        for sub, (_value, grand) in sorted(patterns[pattern].items()):
+            if sub not in _OVERRIDES_APPLIED:
+                warnings.append({"code": "GENERATION_NOT_APPLIED",
+                                 "setting": f"generate.overrides.{pattern}.{sub}",
+                                 "source": grand.where})
+
+
 def load(path=None, *, target=None):
     """The ``rflow.project/1`` document of the project at or above ``path``."""
     root = find_root(path if path is not None else os.getcwd())
@@ -1042,7 +1069,8 @@ def load(path=None, *, target=None):
     tasks = {f"{flow}.{task}" for flow, entry in flows.items() for task in entry["tasks"]}
     settings["workers"] = _workers(merged, settings, tasks, settings["destinations"])
     _flow_settings(merged, flows, config_paths, root)
-    _overrides(merged, flows)
+    patterns = _overrides(merged, flows)
+    _generation_warnings(settings["generate"], patterns, warnings)
     settings["flows"]["settings"] = {
         name: {"protect": flow["protect"], "config": flow["config"]} for name, flow in flows.items()
     }

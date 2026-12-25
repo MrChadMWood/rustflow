@@ -380,10 +380,15 @@ fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
                         "size":o.size,"digest":o.digest})).collect::<Vec<_>>()})),
                 "attempts":s.attempts_of(&i.id.run, &i.id.task).iter().map(|a| {
                     let report: Value = serde_json::from_slice(&a.report).unwrap_or(Value::Null);
+                    // The generation settings the attempt ran under (PC-09).
+                    let generate = flow_engine::generation::GenerationSettings::of_record(
+                        &a.placement,
+                    )
+                    .record();
                     json!({"id":a.id,"epoch":a.epoch,"state":a.state.as_str(),
                         "worker":a.worker_incarnation,"started_at_ms":a.started_at_ms,
                         "ended_at_ms":a.ended_at_ms,"commit":a.commit,
-                        "failure_class":a.failure_class,"report":report})
+                        "failure_class":a.failure_class,"report":report,"generate":generate})
                 }).collect::<Vec<_>>()})
         })
         .collect();
