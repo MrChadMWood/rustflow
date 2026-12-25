@@ -1431,6 +1431,13 @@ fn command() -> Result<u8> {
             }
             return authoring_yaml(io::stdin().lock(), flow_frontends::validate_ordinary_yaml);
         }
+        Some("project-yaml") => {
+            args.next();
+            if args.next().is_some() {
+                return Err(Error::Usage);
+            }
+            return authoring_yaml(io::stdin().lock(), flow_frontends::read_project_yaml);
+        }
         Some("authoring-assets") => {
             args.next();
             if args.next().is_some() {
@@ -2002,8 +2009,9 @@ fn command() -> Result<u8> {
     }
 }
 
-/// Parse a YAML DAG (`authoring-yaml`) or an asset-roles file
-/// (`authoring-assets`) and print its passive report.
+/// Parse a YAML DAG (`authoring-yaml`), an asset-roles file
+/// (`authoring-assets`) or a project YAML file (`project-yaml`) and print its
+/// passive report.
 fn authoring_yaml(
     input: impl Read,
     validate: fn(&str) -> std::result::Result<String, flow_frontends::Failure>,

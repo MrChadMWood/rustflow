@@ -1,0 +1,1149 @@
+"""The project file (`rflow_project.yml`) and its effective configuration.
+
+`flow project show` and `flow project flows` read the project file, its
+`config-paths` fragments and the flows under its `flow-paths`, offline: no
+backend is opened and no flow file is imported or run. Python flows are
+planned by the same static planner as `flow plan`; YAML flows are lowered
+with their implementation module like `flow plan --yaml`.
+
+Every setting resolves to an effective value with an ``origin``
+(``explicit``, ``default`` or ``derived``) and a ``source`` (``FILE:LINE``,
+relative to the project root, or ``builtin``). The documented defaults table
+is :data:`SETTINGS`; ``docs/formats/project-file.md`` is tested against it.
+Settings are stored and shown only: later work enforces them.
+
+Secrets are references (``{env: NAME}``, ``{file: PATH}``). A URL holding a
+password and a literal ``password`` value are refused, and no environment
+variable or secret file is read.
+"""
+
+import argparse
+import ast
+import fnmatch
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from . import local
+
+SCHEMA = "rflow.project/1"
+FLOWS_SCHEMA = "rflow.project-flows/1"
+PROJECT_FILE = "rflow_project.yml"
+_YAML_LIMIT = 256 * 1024
+_FLOW_LIMIT = 4096
+_ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
+_DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
+_LINEAGE_EVENTS = ("run", "job", "dataset")
+_DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+_FLOW_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
+_URL_PASSWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#@\s]*:[^/?#@\s]*@")
+_KEYWORD_PASSWORD = re.compile(r"(?:^|\s)password\s*=", re.IGNORECASE)
+# Retention data classes and what one item of each is.
+_RETENTION_CLASSES = {
+    "runs": "terminal runs per flow",
+    "values": "task values",
+    "plans": "plan revisions per flow",
+    "history": "history archive partitions",
+    "lineage-segments": "lineage segments",
+    "imported-lineage": "imported lineage payloads",
+    "captures": "capture batches",
+    "asset-versions": "versions per asset",
+    "contracts": "generated contracts per asset",
+}
+
+# Settings with a fixed path: (path, kind, default, description). The kind
+# names the accepted values; a default of None is shown as null, and
+# "derived" is computed from other settings. This is the documented defaults
+# table: docs/formats/project-file.md must list exactly these rows.
+SETTINGS = (
+    ("flow-paths", "paths", ["flows"], "directories searched for flows"),
+    ("config-paths", "paths", ["config"], "directories of YAML fragments and typed flow configuration"),
+    ("default-target", "name", None, "the target used without --target; derived as the only target when there is one"),
+    ("targets-file", "path", None, "a separate YAML file holding `targets:`"),
+    ("flows.on-missing", "ignore|warn|retire", "warn", "what a plan does with a flow no longer in the project"),
+    ("generate.failure-text.store", "message|class", "message", "failure text kept in the store"),
+    ("generate.failure-text.export", "message|class", "class", "failure text in lineage and catalog exports"),
+    ("generate.attempt-report.resources", "bool", True, "times, CPU and peak memory per attempt"),
+    ("generate.observed-schema", "bool", True, "observed column names and types"),
+    ("generate.source-in-exports", "bool", False, "task source in exports"),
+    ("generate.history.export", "auto|bool", "auto", "history export; auto is on when a history destination exists"),
+    ("generate.lineage.emit", "auto|bool", "auto", "lineage emission; auto is on when a lineage destination exists"),
+    ("generate.lineage.events", "run|job|dataset list", ["run", "job", "dataset"], "lineage event families"),
+    ("generate.lineage.include-maintenance", "bool", False, "lineage for RustFlow's own maintenance"),
+    ("generate.catalog.export", "auto|bool", "auto", "catalog export; auto is on when a catalog destination exists"),
+    ("generate.catalog.window.runs-per-flow", "int", 200, "runs per flow in one catalog export"),
+    ("generate.catalog.window.days", "int", 30, "days of runs in one catalog export"),
+    ("generate.catalog.contracts", "bool", True, "generated data contracts with the catalog"),
+    *(
+        row
+        for name, noun in _RETENTION_CLASSES.items()
+        for row in (
+            (f"retention.{name}.keep-for", "duration", "forever", f"keep {noun} at least this long"),
+            (f"retention.{name}.keep-last", "int", None, f"also keep the newest this many {noun}"),
+        )
+    ),
+    ("retention.runs.failed.keep-for", "duration", "derived", "keep failed runs for this age; derived from retention.runs.keep-for"),
+    ("retention.values.store-expiry", "duration", None, "the artifact store's own expiry, when it has one"),
+    ("retention.catalog.keep-generations", "int", 2, "catalog generations kept"),
+    ("retention.workers.idle", "duration", "1d", "how long an idle worker registration is kept"),
+    ("retention.orphans.grace", "duration", "7d", "how long an unreferenced artifact is kept"),
+    ("retention.tombstones.keep-for", "duration", "forever", "how long a removed run's tombstone is kept"),
+    ("maintenance.max-delay", "duration", "24h", "a maintenance job overdue this long is claimed before tasks"),
+    ("maintenance.max-items", "int", 1000, "items per maintenance batch"),
+    ("maintenance.strict", "bool", False, "only workers with a named profile run maintenance"),
+)
+
+# Fields of a named entry (a target, destination, worker profile, flow
+# setting): (field, kind, default, description). Shown for each entry.
+TARGET_FIELDS = (
+    ("backend", "sqlite|postgres|profile", None, "`{sqlite: PATH}`, `{postgres: {url, schema, password}}` or `{profile: NAME}`; required"),
+    ("artifacts", "local|s3", None, "`{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}`"),
+    ("namespace", "name", "derived", "the deployment namespace; derived from `name`"),
+    ("auto-apply", "bool", "derived", "apply before a local run; derived: on for SQLite, off otherwise"),
+)
+DESTINATION_FIELDS = (
+    ("kind", "lineage|catalog|history|contracts", None, "what the destination receives; required"),
+    ("location", "text", None, "where it is written; required"),
+    ("credentials", "secret", None, "`{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}`"),
+)
+PROFILE_FIELDS = (
+    ("roles", "role list", ["all"], "work the worker may claim"),
+    ("pools", "names", [], "worker pools"),
+    ("queues", "names", [], "queues"),
+    ("capabilities", "names", [], "declared capabilities"),
+    ("allow", "groups/tasks", {"groups": [], "tasks": []}, "the only tasks the worker may run; empty allows all"),
+    ("exclude", "groups/tasks", {"groups": [], "tasks": []}, "tasks the worker never runs"),
+    ("slots", "int", 1, "tasks run at once"),
+    ("destinations", "names", [], "destinations the worker may write"),
+    ("bounds.max-wall", "duration", None, "stop claiming at this age, then drain"),
+    ("bounds.max-items", "int", "derived", "items per maintenance batch; derived from maintenance.max-items"),
+    ("bounds.idle-exit", "duration", None, "exit after this long with no work"),
+    ("bounds.max-bytes", "int", None, "bytes per export batch"),
+)
+FLOW_FIELDS = (
+    ("protect", "bool", False, "a plan that would retire the flow fails"),
+    ("config", "path", "derived", "typed configuration; derived from `config/<flow>.json` when present"),
+)
+# Task-level effective values, from the task declaration.
+TASK_FIELDS = (
+    ("loss_policy", "hold|retry_safe", "hold", "what happens to an attempt whose worker is lost"),
+    ("queue", "name", "default", "the queue the task is claimed from"),
+    ("trigger_rule", "rule", "all_success", "when the task may start"),
+    ("retry", "policy", None, "`{delay_ms, max_retries, backoff}`"),
+    ("deadline_at_ms", "int", None, "absolute task deadline, Unix milliseconds"),
+    ("attempt_timeout_ms", "int", None, "per-attempt timeout"),
+)
+# Reductions a generate override may make.
+_OVERRIDE_VALUES = {
+    "failure-text.store": ("class",),
+    "failure-text.export": ("class",),
+    "attempt-report.resources": (False,),
+    "observed-schema": (False,),
+    "source-in-exports": (False,),
+    "history.export": (False,),
+    "lineage.emit": (False,),
+    "lineage.include-maintenance": (False,),
+    "catalog.export": (False,),
+    "catalog.contracts": (False,),
+}
+_AUTO_DESTINATION = {
+    "generate.history.export": "history",
+    "generate.lineage.emit": "lineage",
+    "generate.catalog.export": "catalog",
+}
+_FRAGMENT_KEYS = (
+    "targets", "destinations", "flows", "generate", "retention", "maintenance", "workers", "schedules",
+)
+_PROJECT_KEYS = (
+    "version", "name", "flow-paths", "config-paths", "default-target", "targets-file", *_FRAGMENT_KEYS,
+)
+
+
+class ProjectError(ValueError):
+    """A refused project; the message names the file and line."""
+
+
+class _Node:
+    """One located YAML value: ``kind`` is map, list or a scalar tag."""
+
+    __slots__ = ("kind", "value", "file", "line")
+
+    def __init__(self, kind, value, file, line):
+        self.kind, self.value, self.file, self.line = kind, value, file, line
+
+    @property
+    def where(self):
+        return f"{self.file}:{self.line}"
+
+
+def _leaf(value, origin, source):
+    return {"value": value, "origin": origin, "source": source}
+
+
+def _explicit(node):
+    return _leaf(_plain(node), "explicit", node.where)
+
+
+def _default(value):
+    return _leaf(value, "default", "builtin")
+
+
+def _plain(node):
+    if node.kind == "map":
+        return {key: _plain(child) for key, (child, _) in node.value.items()}
+    if node.kind == "list":
+        return [_plain(item) for item in node.value]
+    return node.value
+
+
+def _convert(tree, file):
+    tag, line = tree["tag"], tree["line"]
+    if tag == "map":
+        entries = {}
+        for entry in tree["entries"]:
+            child = _convert(entry["value"], file)
+            # A key's line is where a refusal of the key or its value points.
+            child.line = entry["line"] if child.kind in ("map", "list") else child.line
+            entries[entry["key"]] = (child, entry["line"])
+        return _Node("map", entries, file, line)
+    if tag == "list":
+        return _Node("list", [_convert(item, file) for item in tree["items"]], file, line)
+    value = {"null": None, "bool": tree.get("value"), "int": None, "float": tree.get("value"),
+             "text": tree.get("value")}[tag]
+    if tag == "int":
+        value = int(tree["value"])
+    return _Node(tag, value, file, line)
+
+
+def _read_yaml(root, path):
+    """The located tree of one YAML file; ``path`` is relative to ``root``."""
+    shown = path.as_posix()
+    try:
+        raw = local._read_regular_file(root / path, _YAML_LIMIT, shown)
+        raw.decode("utf-8")
+    except UnicodeError:
+        raise ProjectError(f"{shown}: YAML must be UTF-8") from None
+    except OSError:
+        raise ProjectError(f"{shown}: cannot read the file") from None
+    except ValueError as exc:
+        raise ProjectError(str(exc)) from None
+    if not raw.strip():
+        raise ProjectError(f"{shown}:1: the file is empty")
+    result = local._native((["project-yaml"], raw), capture=True, diagnostic=True)
+    if result.returncode == 2:
+        match = re.fullmatch(
+            rb"flow-local: ([A-Z][A-Z_0-9]{0,63})(?: at line ([0-9]{1,6}), column [0-9]{1,6})?"
+            rb"(?: \(first at line ([0-9]{1,6}), column [0-9]{1,6}\))?\n",
+            result.stderr,
+        )
+        if not match:
+            raise ProjectError(f"{shown}: the YAML is refused")
+        line = f":{int(match[2])}" if match[2] else ""
+        first = f" (first at line {int(match[3])})" if match[3] else ""
+        raise ProjectError(f"{shown}{line}: {match[1].decode()}{first}")
+    if result.returncode != 0:
+        raise local.LocalCommandError("project YAML reading did not complete safely")
+    try:
+        report = json.loads(result.stdout)
+        node = _convert(report["root"], shown)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise local.LocalCommandError("invalid project YAML response") from None
+    if node.kind != "map":
+        raise ProjectError(f"{shown}:{node.line}: the document must be a mapping")
+    return node
+
+
+def _fail(node, message):
+    raise ProjectError(f"{node.where}: {message}")
+
+
+def _map(node, path, keys=None):
+    if node.kind != "map":
+        _fail(node, f"{path} must be a mapping")
+    if keys is not None:
+        for key, (child, line) in node.value.items():
+            if key not in keys:
+                raise ProjectError(f"{child.file}:{line}: unknown key {_join(path, key)}")
+    return node.value
+
+
+def _join(path, key):
+    return f"{path}.{key}" if path else key
+
+
+def _text(node, path, pattern=None):
+    if node.kind != "text" or not node.value or (pattern and not pattern.fullmatch(node.value)):
+        _fail(node, f"{path} must be {'a valid name' if pattern else 'nonempty text'}")
+    return node.value
+
+
+def _names(node, path, pattern=_NAME, choices=None):
+    if node.kind != "list":
+        _fail(node, f"{path} must be a list")
+    values = []
+    for item in node.value:
+        value = _text(item, path, pattern)
+        if choices is not None and value not in choices:
+            _fail(item, f"{path} accepts {', '.join(choices)}")
+        if value in values:
+            _fail(item, f"{path} lists {value} twice")
+        values.append(value)
+    return values
+
+
+def _check_secrets(node, path=""):
+    """Refuse a literal password or a URL holding one, anywhere."""
+    if node.kind == "map":
+        for key, (child, _) in node.value.items():
+            if key.lower() in ("password", "passwd", "secret", "token") and child.kind != "map":
+                _fail(child, f"{_join(path, key)} must be a reference such as "
+                      "{env: NAME} or {file: PATH}, not a literal value")
+            _check_secrets(child, _join(path, key))
+    elif node.kind == "list":
+        for item in node.value:
+            _check_secrets(item, path)
+    elif node.kind == "text" and (
+        _URL_PASSWORD.match(node.value) or _KEYWORD_PASSWORD.search(node.value)
+    ):
+        _fail(node, f"{path} holds a password; use password: {{file: PATH}} or {{env: NAME}}")
+
+
+def _secret(node, path, many=False):
+    """A secret reference, returned as the reference itself."""
+    fields = _map(node, path, ("env", "file"))
+    if len(fields) != 1:
+        _fail(node, f"{path} must be {{env: NAME}} or {{file: PATH}}")
+    ((kind, (child, _)),) = fields.items()
+    if kind == "file":
+        return {"file": _text(child, _join(path, "file"))}
+    if many and child.kind == "list":
+        names = _names(child, _join(path, "env"), _ENV_NAME)
+        if not names:
+            _fail(child, f"{path}.env must name a variable")
+        return {"env": names}
+    return {"env": _text(child, _join(path, "env"), _ENV_NAME)}
+
+
+def _relative(node, path, root):
+    text = _text(node, path)
+    candidate = Path(text)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        _fail(node, f"{path} must be a path inside the project")
+    return candidate
+
+
+def _paths(node, path, root):
+    if node.kind != "list" or not node.value:
+        _fail(node, f"{path} must be a nonempty list of directories")
+    return [_relative(item, path, root) for item in node.value]
+
+
+# --- reading and merging -----------------------------------------------------
+
+
+def find_root(start):
+    """The nearest directory at or above ``start`` holding the project file."""
+    current = Path(start).resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / PROJECT_FILE).is_file():
+            return candidate
+    raise ProjectError(f"no {PROJECT_FILE} in {current} or any parent directory")
+
+
+def _merge(into, node, path=""):
+    """Merge fragment ``node`` into ``into``: a key set twice is refused."""
+    for key, (child, line) in node.value.items():
+        if key in into.value:
+            first, first_line = into.value[key]
+            if first.kind == "map" and child.kind == "map":
+                _merge(first, child, _join(path, key))
+                continue
+            raise ProjectError(
+                f"{child.file}:{line}: {_join(path, key)} is also defined at "
+                f"{first.file}:{first_line}; define each key once"
+            )
+        into.value[key] = (child, line)
+
+
+def _fragments(root, document, warnings):
+    """The project file merged with its fragments and targets file."""
+    paths = (
+        _paths(document.value["config-paths"][0], "config-paths", root)
+        if "config-paths" in document.value else None
+    )
+    files = []
+    for directory in paths or [Path("config")]:
+        full = root / directory
+        if not full.is_dir():
+            if paths is not None:
+                raise ProjectError(f"{PROJECT_FILE}: config path {directory.as_posix()} is not a directory")
+            continue
+        files.extend(
+            directory / name for name in sorted(os.listdir(full))
+            if name.endswith((".yml", ".yaml")) and (full / name).is_file()
+        )
+    merged = _Node("map", dict(document.value), document.file, document.line)
+    for relative in files:
+        fragment = _read_yaml(root, relative)
+        _map(fragment, "", _FRAGMENT_KEYS)
+        _merge(merged, fragment)
+    if "targets-file" in merged.value:
+        node = merged.value["targets-file"][0]
+        relative = _relative(node, "targets-file", root)
+        if (root / relative).is_file():
+            fragment = _read_yaml(root, relative)
+            _map(fragment, "", ("targets",))
+            files.append(relative)
+            _merge(merged, fragment)
+        else:
+            warnings.append({"code": "TARGETS_FILE_MISSING", "file": relative.as_posix(),
+                             "source": node.where})
+    return merged, [path.as_posix() for path in files]
+
+
+# --- settings ----------------------------------------------------------------
+
+
+def _set(tree, path, leaf):
+    parts = path.split(".")
+    for part in parts[:-1]:
+        tree = tree.setdefault(part, {})
+    tree[parts[-1]] = leaf
+
+
+def _lookup(document, path):
+    """The located node at a fixed settings path, or None."""
+    node = document
+    for part in path.split("."):
+        if node.kind != "map" or part not in node.value:
+            return None
+        node = node.value[part][0]
+    return node
+
+
+def _value(node, path, kind, choices=None):
+    if kind == "bool":
+        if node.kind != "bool":
+            _fail(node, f"{path} must be true or false")
+        return node.value
+    if kind == "int":
+        if node.kind != "int" or node.value < 1:
+            _fail(node, f"{path} must be a positive integer")
+        return node.value
+    if kind == "duration":
+        if node.kind != "text" or not _DURATION.fullmatch(node.value):
+            _fail(node, f"{path} must be forever or a duration such as 90d, 24h or 2y")
+        return node.value
+    if kind == "auto|bool":
+        if not (node.kind == "bool" or (node.kind == "text" and node.value == "auto")):
+            _fail(node, f"{path} must be auto, true or false")
+        return node.value
+    if kind == "run|job|dataset list":
+        values = _names(node, path, choices=_LINEAGE_EVENTS)
+        if not values:
+            _fail(node, f"{path} must name at least one event family")
+        return values
+    if kind == "paths":
+        return [item.as_posix() for item in _paths(node, path, None)]
+    if kind == "name":
+        return _text(node, path, _NAME)
+    if kind == "path":
+        return _relative(node, path, None).as_posix()
+    options = kind.split("|")
+    if node.kind != "text" or node.value not in options:
+        _fail(node, f"{path} accepts {', '.join(options)}")
+    return node.value
+
+
+def _check_shape(document):
+    """Refuse every key the settings tables do not name."""
+    fixed = {}
+    named = {"targets", "destinations", "flows.settings", "generate.overrides", "workers.profiles",
+             "workers.groups", "workers.routes", "schedules"}
+    for path in (*(row[0] for row in SETTINGS), *named):
+        parts = path.split(".")
+        for depth in range(len(parts)):
+            fixed.setdefault(".".join(parts[:depth]), set()).add(parts[depth])
+    fixed[""] |= {"version", "name"}
+
+    def walk(node, path):
+        if path in named or path not in fixed:
+            return
+        for key, (child, _) in _map(node, path, fixed[path]).items():
+            sub = _join(path, key)
+            if sub in fixed or sub in named:
+                if child.kind != "map":
+                    _fail(child, f"{sub} must be a mapping")
+                walk(child, sub)
+
+    walk(document, "")
+
+
+def _destinations(document):
+    out, kinds = {}, {}
+    node = _lookup(document, "destinations")
+    if node is None:
+        return out, kinds
+    for name, (entry, line) in _map(node, "destinations").items():
+        path = f"destinations.{name}"
+        if not _NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name")
+        fields = _map(entry, path, [field for field, *_ in DESTINATION_FIELDS])
+        resolved = {}
+        for field, kind, _default_value, _ in DESTINATION_FIELDS:
+            if field not in fields:
+                if field != "credentials":
+                    _fail(entry, f"{path} needs {field}")
+                resolved[field] = _default(None)
+                continue
+            child = fields[field][0]
+            if field == "credentials":
+                resolved[field] = _leaf(_secret(child, f"{path}.credentials", many=True),
+                                        "explicit", child.where)
+            elif field == "kind":
+                resolved[field] = _leaf(_value(child, f"{path}.kind", kind), "explicit", child.where)
+            else:
+                resolved[field] = _leaf(_text(child, f"{path}.location"), "explicit", child.where)
+        kinds.setdefault(resolved["kind"]["value"], []).append((name, entry.file, line))
+        out[name] = resolved
+    return out, kinds
+
+
+def _backend(node, path):
+    fields = _map(node, path, ("sqlite", "postgres", "profile"))
+    if len(fields) != 1:
+        _fail(node, f"{path} must be one of {{sqlite: PATH}}, {{postgres: ...}} or {{profile: NAME}}")
+    ((kind, (child, _)),) = fields.items()
+    if kind == "sqlite":
+        return "sqlite", {"sqlite": _text(child, f"{path}.sqlite")}
+    if kind == "profile":
+        return "profile", {"profile": _text(child, f"{path}.profile", _NAME)}
+    postgres = _map(child, f"{path}.postgres", ("url", "schema", "password"))
+    if "url" not in postgres:
+        _fail(child, f"{path}.postgres needs url")
+    value = {"url": _text(postgres["url"][0], f"{path}.postgres.url")}
+    if "schema" in postgres:
+        value["schema"] = _text(postgres["schema"][0], f"{path}.postgres.schema", _NAME)
+    if "password" in postgres:
+        value["password"] = _secret(postgres["password"][0], f"{path}.postgres.password")
+    return "postgres", {"postgres": value}
+
+
+def _artifacts(node, path):
+    fields = _map(node, path, ("local", "s3"))
+    if len(fields) != 1:
+        _fail(node, f"{path} must be {{local: PATH}} or {{s3: ...}}")
+    ((kind, (child, _)),) = fields.items()
+    if kind == "local":
+        return {"local": _text(child, f"{path}.local")}
+    s3 = _map(child, f"{path}.s3", ("bucket", "prefix", "region", "endpoint", "credentials"))
+    if "bucket" not in s3:
+        _fail(child, f"{path}.s3 needs bucket")
+    value = {}
+    for field in ("bucket", "prefix", "region", "endpoint"):
+        if field in s3:
+            value[field] = _text(s3[field][0], f"{path}.s3.{field}")
+    if "credentials" in s3:
+        value["credentials"] = _secret(s3["credentials"][0], f"{path}.s3.credentials", many=True)
+    return {"s3": value}
+
+
+def _targets(document, name_leaf):
+    out = {}
+    node = _lookup(document, "targets")
+    if node is None:
+        return out
+    for name, (entry, line) in _map(node, "targets").items():
+        path = f"targets.{name}"
+        if not _NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name")
+        fields = _map(entry, path, [field for field, *_ in TARGET_FIELDS])
+        if "backend" not in fields:
+            _fail(entry, f"{path} needs backend")
+        backend_node = fields["backend"][0]
+        kind, backend = _backend(backend_node, f"{path}.backend")
+        resolved = {"backend": _leaf(backend, "explicit", backend_node.where)}
+        if "artifacts" in fields:
+            child = fields["artifacts"][0]
+            resolved["artifacts"] = _leaf(_artifacts(child, f"{path}.artifacts"), "explicit", child.where)
+        else:
+            resolved["artifacts"] = _default(None)
+        if "namespace" in fields:
+            resolved["namespace"] = _explicit_value(fields["namespace"][0], f"{path}.namespace", "name")
+        else:
+            resolved["namespace"] = _leaf(name_leaf["value"], "derived", name_leaf["source"])
+        if "auto-apply" in fields:
+            child = fields["auto-apply"][0]
+            resolved["auto-apply"] = _explicit_value(child, f"{path}.auto-apply", "bool")
+            if kind == "postgres" and child.value:
+                _fail(child, f"{path}.auto-apply is always off for PostgreSQL")
+        else:
+            resolved["auto-apply"] = _leaf(kind == "sqlite", "derived", backend_node.where)
+        out[name] = resolved
+    return out
+
+
+def _explicit_value(node, path, kind):
+    return _leaf(_value(node, path, kind), "explicit", node.where)
+
+
+def _settings(document, root, warnings):
+    """Every setting with its effective value, origin and source."""
+    _check_shape(document)
+    _check_secrets(document)
+    settings = {}
+    fields = document.value
+    version = fields.get("version", (None,))[0]
+    if version is None:
+        raise ProjectError(f"{PROJECT_FILE}:1: version is required")
+    if version.kind != "int" or version.value != 1:
+        _fail(version, "version must be 1")
+    settings["version"] = _explicit(version)
+    if "name" not in fields:
+        raise ProjectError(f"{PROJECT_FILE}:1: name is required")
+    settings["name"] = _explicit_value(fields["name"][0], "name", "name")
+
+    destinations, kinds = _destinations(document)
+    targets = _targets(document, settings["name"])
+    settings["destinations"] = destinations
+    settings["targets"] = targets
+    for path, kind, default, _ in SETTINGS:
+        node = _lookup(document, path)
+        if node is not None:
+            leaf = _explicit_value(node, path, kind)
+        elif path == "default-target":
+            leaf = _default(None)
+            if len(targets) == 1:
+                (only,) = targets
+                leaf = _leaf(only, "derived", _lookup(document, f"targets.{only}").where)
+        elif default != "derived":
+            leaf = _default(default)
+        else:  # retention.runs.failed.keep-for
+            base = _lookup(document, "retention.runs.keep-for")
+            leaf = (_leaf(base.value, "derived", base.where) if base is not None
+                    else _leaf("forever", "derived", "builtin"))
+        if path in _AUTO_DESTINATION and leaf["value"] == "auto":
+            declared = kinds.get(_AUTO_DESTINATION[path], [])
+            source = f"{declared[0][1]}:{declared[0][2]}" if declared else (
+                node.where if node is not None else "builtin")
+            leaf = _leaf(bool(declared), "derived", source)
+        _set(settings, path, leaf)
+    target = settings["default-target"]
+    if target["value"] is not None and target["value"] not in targets:
+        _fail(_lookup(document, "default-target"), f"default-target names no target {target['value']}")
+    schedules = _lookup(document, "schedules")
+    if schedules is not None and schedules.value:
+        _fail(schedules, "schedules are not available yet; declare them after engine automations")
+    settings["schedules"] = {}
+    return settings, kinds
+
+
+def _workers(document, settings, tasks, destinations):
+    workers = {"groups": {}, "profiles": {}, "routes": {"groups": {}}}
+    groups = _lookup(document, "workers.groups")
+    for name, (entry, line) in (_map(groups, "workers.groups").items() if groups else ()):
+        path = f"workers.groups.{name}"
+        if not _NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name")
+        fields = _map(entry, path, ("tasks",))
+        if "tasks" not in fields:
+            _fail(entry, f"{path} needs tasks")
+        listed = _names(fields["tasks"][0], f"{path}.tasks", re.compile(r"[A-Za-z0-9_.-]{1,512}"))
+        for task, item in zip(listed, fields["tasks"][0].value):
+            if task not in tasks:
+                _fail(item, f"{path}.tasks names no task {task}; use FLOW.TASK")
+        workers["groups"][name] = {"tasks": _leaf(listed, "explicit", fields["tasks"][0].where)}
+    routes = _lookup(document, "workers.routes")
+    if routes is not None:
+        route_fields = _map(routes, "workers.routes", ("groups",))
+        if "groups" in route_fields:
+            for name, (entry, line) in _map(route_fields["groups"][0], "workers.routes.groups").items():
+                path = f"workers.routes.groups.{name}"
+                if name not in workers["groups"]:
+                    raise ProjectError(f"{entry.file}:{line}: {path} names no group in workers.groups")
+                fields = _map(entry, path, ("pools", "queues"))
+                workers["routes"]["groups"][name] = {
+                    field: (_leaf(_names(fields[field][0], f"{path}.{field}"), "explicit",
+                                  fields[field][0].where)
+                            if field in fields else _default([]))
+                    for field in ("pools", "queues")
+                }
+    profiles = _lookup(document, "workers.profiles")
+    max_items = settings["maintenance"]["max-items"]
+    for name, (entry, line) in (_map(profiles, "workers.profiles").items() if profiles else ()):
+        path = f"workers.profiles.{name}"
+        if not _NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name")
+        fields = _map(entry, path, {field.split(".")[0] for field, *_ in PROFILE_FIELDS})
+        bounds = _map(fields["bounds"][0], f"{path}.bounds",
+                      [field[7:] for field, *_ in PROFILE_FIELDS if field.startswith("bounds.")]
+                      ) if "bounds" in fields else {}
+        resolved = {}
+        for field, kind, default, _ in PROFILE_FIELDS:
+            node = (bounds.get(field[7:], (None,))[0] if field.startswith("bounds.")
+                    else fields.get(field, (None,))[0])
+            full = f"{path}.{field}"
+            if node is None:
+                leaf = (_leaf(max_items["value"], "derived", max_items["source"])
+                        if default == "derived" else _default(default))
+            elif field == "roles":
+                leaf = _leaf(_names(node, full, choices=_ROLES), "explicit", node.where)
+                if not leaf["value"]:
+                    _fail(node, f"{full} must name at least one role")
+            elif kind == "names":
+                leaf = _leaf(_names(node, full), "explicit", node.where)
+                if field == "destinations":
+                    for item in node.value:
+                        if item.value not in destinations:
+                            _fail(item, f"{full} names no destination {item.value}")
+            elif kind == "groups/tasks":
+                selector = _map(node, full, ("groups", "tasks"))
+                value = {"groups": [], "tasks": []}
+                for key, (child, _) in selector.items():
+                    value[key] = _names(child, f"{full}.{key}", re.compile(r"[A-Za-z0-9_.-]{1,512}"))
+                    known = workers["groups"] if key == "groups" else tasks
+                    for item in child.value:
+                        if item.value not in known:
+                            _fail(item, f"{full}.{key} names no {key[:-1]} {item.value}")
+                leaf = _leaf(value, "explicit", node.where)
+            else:
+                leaf = _explicit_value(node, full, kind)
+            _set(resolved, field, leaf)
+        workers["profiles"][name] = resolved
+    return workers
+
+
+# --- flows -------------------------------------------------------------------
+
+
+def _decorators(tree):
+    """Task name -> the ``task`` call (or name) that declares it."""
+    found, functions = {}, {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            functions[node.name] = node
+            if len(node.decorator_list) == 1 and local._task_decorator(node.decorator_list[0]):
+                found[node.name] = (node.decorator_list[0], node)
+            continue
+        backed = local._backing_statement(node)
+        if backed is None:
+            continue
+        name, (function, kind, call) = backed
+        if kind == "bind" and function in functions and functions[function].decorator_list:
+            found[name] = (functions[function].decorator_list[0], node)
+        elif kind != "bind":
+            found[name] = (call.func if isinstance(call.func, ast.Call) else None, node)
+    return found
+
+
+def _retry(policy):
+    if policy is None:
+        return None
+    return {"delay_ms": policy["delay_ms"], "max_retries": policy.get("max_retries", 1),
+            "backoff": policy.get("backoff", "fixed")}
+
+
+def _task_values(entry, explicit, where):
+    """The effective task-level values; ``explicit`` maps a field to its line."""
+    values = {
+        "loss_policy": entry.get("loss_policy", "hold"),
+        "queue": "default",
+        "trigger_rule": entry.get("trigger_rule", "all_success"),
+        "retry": _retry(entry.get("retry")),
+        "deadline_at_ms": entry.get("deadline_at_ms"),
+        "attempt_timeout_ms": None,
+    }
+    return {
+        field: (_leaf(value, "explicit", f"{where}:{explicit[field]}") if field in explicit
+                else _default(value))
+        for field, value in values.items()
+    }
+
+
+def _python_flow(root, relative):
+    shown = relative.as_posix()
+    try:
+        source = local._read_source(root / relative)
+        tree, _ = local._parse_source(source)
+        tasks = {}
+        _, tasks = local._plan(
+            source, allow_deferral=True, structure_out={}, open_scope_out=[], eligibility_out={},
+        )
+    except OSError:
+        raise ProjectError(f"{shown}: cannot read the flow") from None
+    except ValueError as exc:
+        message = str(exc)
+        if message == "local source needs at least one @task function":
+            return None
+        match = re.match(r"line ([0-9]+): (.*)\Z", message, re.DOTALL)
+        if match:
+            raise ProjectError(f"{shown}:{match[1]}: {match[2]}") from None
+        raise ProjectError(f"{shown}: {message}") from None
+    declared = _decorators(tree)
+    out = {}
+    for name in sorted(tasks):
+        decorator, statement = declared.get(name, (None, None))
+        explicit = {}
+        keywords = decorator.keywords if isinstance(decorator, ast.Call) else ()
+        for keyword in keywords:
+            if keyword.arg in ("loss_policy", "trigger_rule", "retry", "deadline_at_ms"):
+                explicit[keyword.arg] = keyword.lineno
+        line = statement.lineno if statement is not None else 1
+        out[name] = {"source": f"{shown}:{line}", **_task_values(tasks[name], explicit, shown)}
+    return out
+
+
+def _yaml_flow(root, relative, document, flow_path):
+    shown = relative.as_posix()
+    producers = _map(document.value["producers"][0], "producers")
+    modules = set()
+    lines = {}
+    for name, (entry, line) in producers.items():
+        fields = entry.value if entry.kind == "map" else {}
+        callable_node = fields.get("callable", (None,))[0]
+        if callable_node is None or callable_node.kind != "text" or "." not in callable_node.value:
+            raise ProjectError(f"{shown}:{line}: producer {name} needs callable MODULE.FUNCTION")
+        modules.add((callable_node.value.rpartition(".")[0], callable_node.line))
+        lines[name] = (line, {key: key_line for key, (_, key_line) in fields.items()})
+    if len({module for module, _ in modules}) != 1:
+        raise ProjectError(f"{shown}: every callable must name one implementation module")
+    module, module_line = sorted(modules)[0]
+    candidates = [relative.parent / Path(*module.split(".")).with_suffix(".py"),
+                  flow_path / Path(*module.split(".")).with_suffix(".py")]
+    implementation = next((path for path in candidates if (root / path).is_file()), None)
+    if implementation is None:
+        raise ProjectError(f"{shown}:{module_line}: no implementation module {module}.py beside the YAML")
+    try:
+        lowered = local._yaml_execution_plan(root / implementation, root / relative, allow_deferral=True)
+    except OSError:
+        raise ProjectError(f"{shown}: cannot read the flow") from None
+    except ValueError as exc:
+        message = str(exc)
+        match = re.match(r"(YAML|Python) line ([0-9]+)(?:, column [0-9]+)?: (.*)\Z", message, re.DOTALL)
+        if match:
+            file = shown if match[1] == "YAML" else implementation.as_posix()
+            raise ProjectError(f"{file}:{match[2]}: {match[3]}") from None
+        raise ProjectError(f"{shown}: {message}") from None
+    out = {}
+    for entry in sorted(lowered["tasks"], key=lambda task: task["name"]):
+        line, keys = lines[entry["name"]]
+        explicit = {field: keys[field] for field in ("loss_policy", "trigger_rule", "retry", "deadline_at_ms")
+                    if field in keys}
+        out[entry["name"]] = {"source": f"{shown}:{line}", **_task_values(entry, explicit, shown)}
+    return out, implementation.as_posix()
+
+
+def _discover(root, flow_paths, explicit_paths):
+    """Every flow under the flow paths: ``{name: flow}``, refusing duplicates."""
+    flows = {}
+    seen = 0
+    for flow_path in flow_paths:
+        full = root / flow_path
+        if not full.is_dir():
+            if explicit_paths:
+                raise ProjectError(f"{PROJECT_FILE}: flow path {flow_path.as_posix()} is not a directory")
+            continue
+        found = []
+        for directory, subdirectories, files in os.walk(full):
+            subdirectories[:] = sorted(
+                name for name in subdirectories if not name.startswith((".", "__"))
+            )
+            for name in sorted(files):
+                if name.endswith((".py", ".yaml", ".yml")) and not name.startswith((".", "__")):
+                    found.append(Path(directory, name).relative_to(root))
+        for relative in sorted(found):
+            seen += 1
+            if seen > _FLOW_LIMIT:
+                raise ProjectError(f"more than {_FLOW_LIMIT} flow files under the flow paths")
+            if relative.suffix == ".py":
+                inner = relative.relative_to(flow_path).with_suffix("")
+                if not all(_FLOW_PART.fullmatch(part) for part in inner.parts):
+                    continue
+                tasks = _python_flow(root, relative)
+                if tasks is None:
+                    continue
+                name, kind, implementation, line = ".".join(inner.parts), "python", None, None
+            else:
+                document = _read_yaml(root, relative)
+                if not {"dag_id", "producers"} <= document.value.keys():
+                    continue
+                dag_id = document.value["dag_id"][0]
+                name = _text(dag_id, "dag_id")
+                line = dag_id.line
+                tasks, implementation = _yaml_flow(root, relative, document, flow_path)
+                kind = "yaml"
+            where = relative.as_posix() + (f":{line}" if line else "")
+            if name in flows:
+                raise ProjectError(
+                    f"{where}: flow name {name} is also used by {flows[name]['where']}; "
+                    "flow names must be unique"
+                )
+            flows[name] = {"name": name, "kind": kind, "file": relative.as_posix(),
+                           "where": where, "tasks": tasks}
+            if implementation is not None:
+                flows[name]["implementation"] = implementation
+    return flows
+
+
+def _flow_settings(document, flows, config_paths, root):
+    node = _lookup(document, "flows.settings")
+    declared = _map(node, "flows.settings") if node is not None else {}
+    for name, (entry, line) in declared.items():
+        if name not in flows:
+            raise ProjectError(f"{entry.file}:{line}: flows.settings.{name} names no discovered flow")
+    for name, flow in flows.items():
+        fields = (_map(declared[name][0], f"flows.settings.{name}", [f for f, *_ in FLOW_FIELDS])
+                  if name in declared else {})
+        protect = fields.get("protect", (None,))[0]
+        flow["protect"] = (_explicit_value(protect, f"flows.settings.{name}.protect", "bool")
+                           if protect is not None else _default(False))
+        found = [directory / f"{name}.json" for directory in config_paths
+                 if (root / directory / f"{name}.json").is_file()]
+        config = fields.get("config", (None,))[0]
+        if config is not None:
+            if found:
+                _fail(config, f"flows.settings.{name}.config and {found[0].as_posix()} both "
+                      "configure the flow; keep one")
+            flow["config"] = _explicit_value(config, f"flows.settings.{name}.config", "path")
+        elif len(found) > 1:
+            raise ProjectError(f"{found[1].as_posix()}: also configures {name} "
+                               f"({found[0].as_posix()}); keep one")
+        elif found:
+            flow["config"] = _leaf(found[0].as_posix(), "derived", found[0].as_posix())
+        else:
+            flow["config"] = _default(None)
+        path = flow["config"]["value"]
+        if path is not None:
+            try:
+                from ._local_cli import _read_config
+                _read_config(root / path)
+            except ValueError as exc:
+                raise ProjectError(f"{path}: {exc}") from None
+
+
+def _overrides(document, flows):
+    node = _lookup(document, "generate.overrides")
+    if node is None:
+        return {}
+    patterns = {}
+    for pattern, (entry, line) in _map(node, "generate.overrides").items():
+        values = {}
+
+        def walk(child, prefix):
+            for key, (grand, _) in _map(child, f"generate.overrides.{pattern}{prefix}").items():
+                sub = f"{prefix[1:]}.{key}" if prefix else key
+                if grand.kind == "map":
+                    walk(grand, f"{prefix}.{key}")
+                    continue
+                full = f"generate.overrides.{pattern}.{sub}"
+                if sub == "lineage.events":
+                    values[sub] = (_value(grand, full, "run|job|dataset list"), grand)
+                elif sub not in _OVERRIDE_VALUES:
+                    _fail(grand, f"unknown key {full}")
+                elif grand.value not in _OVERRIDE_VALUES[sub] or grand.kind == "int":
+                    _fail(grand, f"{full} may only reduce what is generated "
+                          f"({', '.join(map(json.dumps, _OVERRIDE_VALUES[sub]))})")
+                else:
+                    values[sub] = (grand.value, grand)
+
+        walk(entry, "")
+        patterns[pattern] = values
+    for name, flow in flows.items():
+        applied = {}
+        for pattern in sorted(patterns):
+            if not fnmatch.fnmatchcase(name, pattern):
+                continue
+            for sub, (value, grand) in patterns[pattern].items():
+                if sub in applied and applied[sub]["value"] != value:
+                    _fail(grand, f"generate.overrides {pattern} and another pattern set "
+                          f"{sub} of flow {name} differently ({applied[sub]['source']})")
+                applied[sub] = _leaf(value, "explicit", grand.where)
+        if applied:
+            flow["generate"] = {}
+            for sub in sorted(applied):
+                _set(flow["generate"], sub, applied[sub])
+    return patterns
+
+
+def load(path=None, *, target=None):
+    """The ``rflow.project/1`` document of the project at or above ``path``."""
+    root = find_root(path if path is not None else os.getcwd())
+    document = _read_yaml(root, Path(PROJECT_FILE))
+    _map(document, "", _PROJECT_KEYS)
+    warnings = []
+    merged, files = _fragments(root, document, warnings)
+    settings, _kinds = _settings(merged, root, warnings)
+    flow_paths = [Path(item) for item in settings["flow-paths"]["value"]]
+    config_paths = [Path(item) for item in settings["config-paths"]["value"]]
+    flows = _discover(root, flow_paths, settings["flow-paths"]["origin"] == "explicit")
+    tasks = {f"{flow}.{task}" for flow, entry in flows.items() for task in entry["tasks"]}
+    settings["workers"] = _workers(merged, settings, tasks, settings["destinations"])
+    _flow_settings(merged, flows, config_paths, root)
+    _overrides(merged, flows)
+    settings["flows"]["settings"] = {
+        name: {"protect": flow["protect"], "config": flow["config"]} for name, flow in flows.items()
+    }
+    raw_overrides = _lookup(merged, "generate.overrides")
+    settings["generate"]["overrides"] = (
+        _leaf(_plain(raw_overrides), "explicit", raw_overrides.where) if raw_overrides is not None
+        else _default({})
+    )
+    if target is not None:
+        if target not in settings["targets"]:
+            raise ProjectError(f"--target {target} names no target in the project")
+        selected = _leaf(target, "explicit", "--target")
+    else:
+        selected = settings["default-target"]
+    for flow in flows.values():
+        del flow["where"], flow["protect"], flow["config"]
+    return {
+        "schema": SCHEMA,
+        "project": settings["name"]["value"],
+        "files": [PROJECT_FILE, *files],
+        "target": selected,
+        "settings": settings,
+        "flows": [flows[name] for name in sorted(flows)],
+        "warnings": warnings,
+    }
+
+
+# --- commands ----------------------------------------------------------------
+
+
+_ACCEPTS = {
+    "paths": "list of directories",
+    "name": "name",
+    "path": "path",
+    "bool": "true or false",
+    "int": "positive integer",
+    "duration": "`forever` or an age such as `90d`",
+    "auto|bool": "`auto`, true or false",
+    "run|job|dataset list": "list of `run`, `job`, `dataset`",
+    "role list": "list of roles",
+    "names": "list of names",
+    "groups/tasks": "`{groups: [...], tasks: [...]}`",
+    "sqlite|postgres|profile": "mapping",
+    "local|s3": "mapping",
+    "secret": "secret reference",
+    "text": "text",
+    "policy": "mapping",
+    "rule": "trigger rule",
+}
+
+
+def _accepts(kind):
+    if kind in _ACCEPTS:
+        return _ACCEPTS[kind]
+    options = [f"`{option}`" for option in kind.split("|")]
+    return ", ".join(options[:-1]) + " or " + options[-1]
+
+
+def defaults_table(rows=SETTINGS, heading="Setting"):
+    """A Markdown table of ``rows``: the documented defaults table."""
+    lines = [f"| {heading} | Accepts | Default | Meaning |", "| --- | --- | --- | --- |"]
+    for path, kind, default, meaning in rows:
+        shown = "derived" if default == "derived" else json.dumps(default)
+        lines.append(f"| `{path}` | {_accepts(kind)} | `{shown}` | {meaning} |")
+    return "\n".join(lines) + "\n"
+
+
+def _is_leaf(value):
+    return type(value) is dict and value.keys() == {"value", "origin", "source"}
+
+
+def _render(tree, prefix, out):
+    for key in sorted(tree):
+        value = tree[key]
+        path = _join(prefix, key)
+        if _is_leaf(value):
+            out.append(f"  {path} = {json.dumps(value['value'], sort_keys=True)}"
+                       f"  ({value['origin']}, {value['source']})")
+        elif type(value) is dict and value:
+            _render(value, path, out)
+
+
+def _human(document):
+    target = document["target"]
+    lines = [f"project {document['project']}: {', '.join(document['files'])}",
+             f"target: {target['value'] if target['value'] is not None else '(none)'}"
+             f"  ({target['origin']}, {target['source']})",
+             "settings:"]
+    _render(document["settings"], "", lines)
+    lines.append(f"flows: {len(document['flows'])}")
+    for flow in document["flows"]:
+        lines.append(f"  {flow['name']} ({flow['kind']}, {flow['file']})")
+        for name, task in flow["tasks"].items():
+            lines.append(f"    {name} ({task['source']})")
+            for field, _kind, _default_value, _ in TASK_FIELDS:
+                leaf = task[field]
+                lines.append(f"      {field} = {json.dumps(leaf['value'], sort_keys=True)}"
+                             f"  ({leaf['origin']}, {leaf['source']})")
+        if "generate" in flow:
+            _render({"generate": flow["generate"]}, "", lines)
+    for warning in document["warnings"]:
+        lines.append(f"warning: {warning['code']} {warning.get('file', '')} ({warning['source']})")
+    return "\n".join(lines)
+
+
+def _flows_document(document):
+    return {
+        "schema": FLOWS_SCHEMA,
+        "project": document["project"],
+        "flows": [
+            {"name": flow["name"], "kind": flow["kind"], "file": flow["file"],
+             **({"implementation": flow["implementation"]} if "implementation" in flow else {}),
+             "tasks": sorted(flow["tasks"])}
+            for flow in document["flows"]
+        ],
+    }
+
+
+def add_parser(commands):
+    """Add ``flow project show|flows`` to the ``flow`` argparse tree."""
+    project = commands.add_parser(
+        "project", help="show a project's flows and effective configuration, offline",
+        allow_abbrev=False,
+    )
+    operations = project.add_subparsers(dest="operation", required=True, metavar="COMMAND")
+    show = operations.add_parser(
+        "show", help="show every setting and task value with its origin and source",
+        allow_abbrev=False,
+    )
+    show.add_argument("--target", metavar="T", help="the target to select instead of default-target")
+    flows = operations.add_parser(
+        "flows", help="list the flows discovered under the flow paths", allow_abbrev=False,
+    )
+    for parser in (show, flows):
+        parser.add_argument(
+            "--project", metavar="DIR",
+            help=f"project directory (default: the nearest directory with {PROJECT_FILE})",
+        )
+        parser.add_argument("--json", action="store_true", help="print the document as JSON")
+    return project
+
+
+def run(options):
+    """Run a parsed ``flow project`` command; refusals exit 2."""
+    try:
+        document = load(options.project, target=getattr(options, "target", None))
+    except (ProjectError, local.LocalCommandError) as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    if options.operation == "flows":
+        report = _flows_document(document)
+        if options.json:
+            print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+        else:
+            for flow in report["flows"]:
+                print(f"{flow['name']}\t{flow['kind']}\t{flow['file']}\t{len(flow['tasks'])} tasks")
+        return 0
+    if options.json:
+        print(json.dumps(document, sort_keys=True, separators=(",", ":")))
+    else:
+        print(_human(document))
+    return 0
+

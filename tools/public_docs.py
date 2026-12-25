@@ -42,6 +42,8 @@ PUBLIC_PAGES = {
     "Rerun selected tasks": "runbooks/rerun.md",
     "Cancel work": "runbooks/cancel.md",
     "Run workers on a shared deployment": "runbooks/shared-deployments.md",
+    "Lay out a project": "runbooks/projects.md",
+    "Project file": "formats/project-file.md",
     "Glossary": "reference/glossary.md",
     "Compare with other tools": "compare.md",
     "Roadmap": "roadmap.md",
@@ -90,8 +92,9 @@ NAV_SECTIONS = {
         "runbooks/rerun.md",
         "runbooks/cancel.md",
         "runbooks/shared-deployments.md",
+        "runbooks/projects.md",
     ],
-    "Reference": [GENERATED, "reference/glossary.md"],
+    "Reference": [GENERATED, "formats/project-file.md", "reference/glossary.md"],
     "Project": [
         "roadmap.md",
         "development/build-and-test.md",
@@ -576,6 +579,7 @@ CLI_GROUPS = (
         ),
     ),
     ("Check and explain", ("validate-asset-yaml", "limits", "environment", "explain")),
+    ("Projects", ("project",)),
     (
         "Materialize assets",
         (

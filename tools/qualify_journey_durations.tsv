@@ -672,8 +672,10 @@ tools-tests/test_sdk_invocation_policy.py	0.001
 tools-tests/test_mapped_sdk.py	0.001
 tools-tests/test_named_output_authoring.py	0.001
 tools-tests/test_docs_inline_examples.py	0.001
+tools-tests/test_docs_project_file.py	0.001
 tools-tests/test_authoring_exit.py	0.000
 tools-tests/test_dx008_candidate_envelope.py	0.000
 ordinary_scheduled_reentry	7.941
 postgres-ordinary_scheduled_reentry	9.026
 engine_lineage_export	3.893
+project_show	3.000

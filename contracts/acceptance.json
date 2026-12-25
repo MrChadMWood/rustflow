@@ -4087,6 +4087,182 @@
         "limitations": "The static web catalog page does not render the structure yet; it is in the exported read model only.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs, a built flow-local and a CPython whose isolated mode imports flow_sdk from python/."
       }
+    },
+    {
+      "acceptance_id": "R32-PC01-1",
+      "family": "PROJECT",
+      "source_case_id": "PC01-1",
+      "title": "Three flows",
+      "expected_result": "A fixture with two Python flows and one YAML flow lists three flows named by the rule in section 6.1",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-1 three flows"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-2",
+      "family": "PROJECT",
+      "source_case_id": "PC01-2",
+      "title": "Deterministic output",
+      "expected_result": "`show --json` twice gives identical bytes",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-2 deterministic output"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-3",
+      "family": "PROJECT",
+      "source_case_id": "PC01-3",
+      "title": "Explicit default",
+      "expected_result": "Removing an explicit key that equals its default changes only `origin` (to `default`) and `source` (to `builtin`)",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-3 explicit default"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-4",
+      "family": "PROJECT",
+      "source_case_id": "PC01-4",
+      "title": "Every default",
+      "expected_result": "Every key in the documented defaults table appears in the output of a project file that has only `version` and `name`",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-4 every default"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-5",
+      "family": "PROJECT",
+      "source_case_id": "PC01-5",
+      "title": "Task values",
+      "expected_result": "Task values `loss_policy`, `queue`, `trigger_rule`, `retry` and both timeouts appear for every task, with the task's file and line when explicit",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-5 task values"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-6",
+      "family": "PROJECT",
+      "source_case_id": "PC01-6",
+      "title": "Refusals",
+      "expected_result": "An unknown key exits 2 with file and line. A duplicate flow name is refused. A key defined in two fragments is refused, naming both",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-6 refusals"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-7",
+      "family": "PROJECT",
+      "source_case_id": "PC01-7",
+      "title": "Secrets",
+      "expected_result": "A URL with a password and a literal `password:` string are refused. A `{env: NAME}` reference prints the name and never the value",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-7 secrets"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC01-8",
+      "family": "PROJECT",
+      "source_case_id": "PC01-8",
+      "title": "No execution",
+      "expected_result": "A flow file whose top level would write a marker file is discovered and the marker is absent",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC01-8 no execution"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "python3 -B tests/installed/project_show.py \"$PREVIEW_WHEEL\"",
+        "covers": "flow project flows and flow project show (readable and --json) on an installed wheel, offline, against a project with two Python flows, one YAML flow, a config fragment and two targets; the refusals exit 2 with file and line.",
+        "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
+      }
     }
   ]
 }

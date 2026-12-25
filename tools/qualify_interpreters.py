@@ -154,6 +154,7 @@ LATEST_JOURNEYS = {
     ),
     "native S3 observation route": ("s3-observation-route",),
     "lineage and catalog exports": ("engine_lineage_export",),
+    "project file and effective configuration": ("project_show",),
 }
 
 # Wheel-installed native consumers: cargo tests that drive one lane's

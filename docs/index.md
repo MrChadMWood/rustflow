@@ -88,12 +88,14 @@ machine with SQLite, without running a separate orchestration service.
 | Run some tasks again after fixing a problem | [Rerun selected tasks](runbooks/rerun.md) |
 | Stop a task or a whole run | [Cancel work](runbooks/cancel.md) |
 | Run tasks on several machines with PostgreSQL | [Run workers on a shared deployment](runbooks/shared-deployments.md) |
+| Keep flows and their settings in one project | [Lay out a project](runbooks/projects.md) |
 
 ## Reference
 
 - [Command-line reference](reference/cli/index.md),
   [Python SDK](reference/python-sdk.md), [limits](reference/limits.md) and
   [diagnostics](reference/diagnostics.md)
+- [Project file](formats/project-file.md)
 - [Glossary](reference/glossary.md)
 
 ## Project

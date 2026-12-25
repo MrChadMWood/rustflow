@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from . import local
+from . import _project, local
 from .local_config import ConfigSnapshot
 
 _CONFIG_FILE_LIMIT = 48 * 1024
@@ -605,6 +605,7 @@ def build_parser():
     _add_yaml(plan)
     _add_assets(plan)
     plan.add_argument("--json", action="store_true", help="show the YAML DAG plan as JSON")
+    _project.add_parser(commands)
     listing = commands.add_parser(
         "list", help="list tasks and direct dependencies from source", allow_abbrev=False
     )
@@ -1343,6 +1344,8 @@ def main(argv=None):
         )
     )
     export_engine_history = _subparser(parser, "history", "export-engine")
+    if options.command == "project":
+        return _project.run(options)
     if options.command == "cancel" and options.run_id is None and (options.task is None) != options.run:
         parser.error("select exactly one of TASK or --run")
     if options.command == "cancel" and options.run_id is not None and options.run:

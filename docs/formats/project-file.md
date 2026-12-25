@@ -1,0 +1,273 @@
+# Project file
+
+A project is a directory with one `rflow_project.yml` at its root. This page
+is the reference for that file, its configuration fragments and the document
+`flow project show --json` prints. For a walk-through, see
+[Lay out a project](../runbooks/projects.md).
+
+`flow project show` and `flow project flows` read the project offline. They
+open no backend, and they do not import or run any flow file. The settings
+are read and shown; nothing applies them to a backend yet.
+
+## The file
+
+```yaml
+version: 1
+name: sales                    # required: the project's name and namespace
+flow-paths: [flows]            # default
+config-paths: [config]         # default
+default-target: dev
+
+targets:
+  dev:
+    backend: {sqlite: .rflow/dev.db}
+    artifacts: {local: .rflow/artifacts}
+  prod:
+    backend:
+      postgres:
+        url: postgresql://rf_sales@db.internal:5432/rflow?sslrootcert=/etc/rflow/ca.pem
+        schema: sales
+        password: {file: /run/secrets/rflow-pg}   # or {env: RFLOW_PG_PASSWORD}
+    artifacts:
+      s3: {bucket: acme-rflow, prefix: sales/, credentials: {env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]}}
+
+destinations: {}
+flows: {on-missing: warn}
+generate: {}
+retention: {}
+maintenance: {}
+workers: {}
+schedules: {}
+```
+
+Rules:
+
+- `version: 1` and `name` are required; every other key is optional. A file
+  with only those two lines is a valid project, and every setting takes the
+  default below.
+- An unknown key is refused with its file and line, and the command exits 2.
+- The YAML is strict: no anchors, aliases, tags, merge keys, duplicate keys
+  or second document.
+- Secrets are references: `{env: NAME}`, `{env: [NAME, ...]}` or
+  `{file: PATH}`. A URL that holds a password, a `password=` keyword and a
+  literal `password:` value are refused. The output shows the reference; no
+  environment variable or secret file is read.
+- Paths are relative to the project root and stay inside it.
+- Commands find the project by walking up from the working directory, or
+  take `--project DIR`.
+
+## Fragments
+
+Every `*.yml` and `*.yaml` file directly in a `config-paths` directory is a
+fragment, read in name order. A fragment holds the same sections as the
+project file: `targets`, `destinations`, `flows`, `generate`, `retention`,
+`maintenance`, `workers` and `schedules`. Mappings merge key by key. A key
+defined in two places is refused, and the message names both files and
+lines; no file takes precedence over another.
+
+`targets-file: PATH` names one more file that may hold only `targets:`, so a
+repository can keep connection details out of review. When that file is
+absent, the output carries the warning `TARGETS_FILE_MISSING`.
+
+## Flows
+
+A flow is found under a `flow-paths` directory without being listed:
+
+- a `*.py` file whose tasks the static planner reads, as `flow plan` does.
+  Its name is the path below the flow directory with dots:
+  `flows/etl/orders.py` is `etl.orders`. A Python file with no `@task` is a
+  helper module and is skipped. A file that fails to plan is refused with its
+  file and line.
+- a `*.yaml` or `*.yml` file with `dag_id` and `producers`, as in
+  [Author a DAG in YAML](../runbooks/yaml-dag.md). Its name is the `dag_id`.
+  The module its callables name (`tasks.read_flag` names `tasks.py`) is read
+  from the YAML file's directory, or else from the flow directory. Other YAML
+  files are skipped.
+
+Two flows with the same name are refused. Directories whose names start with
+`.` or `__` are skipped.
+
+## Defaults
+
+Every setting below appears in the output of every project, with its value,
+`origin` and `source`. `derived` means the value is computed from other
+settings.
+
+| Setting | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `flow-paths` | list of directories | `["flows"]` | directories searched for flows |
+| `config-paths` | list of directories | `["config"]` | directories of YAML fragments and typed flow configuration |
+| `default-target` | name | `null` | the target used without --target; derived as the only target when there is one |
+| `targets-file` | path | `null` | a separate YAML file holding `targets:` |
+| `flows.on-missing` | `ignore`, `warn` or `retire` | `"warn"` | what a plan does with a flow no longer in the project |
+| `generate.failure-text.store` | `message` or `class` | `"message"` | failure text kept in the store |
+| `generate.failure-text.export` | `message` or `class` | `"class"` | failure text in lineage and catalog exports |
+| `generate.attempt-report.resources` | true or false | `true` | times, CPU and peak memory per attempt |
+| `generate.observed-schema` | true or false | `true` | observed column names and types |
+| `generate.source-in-exports` | true or false | `false` | task source in exports |
+| `generate.history.export` | `auto`, true or false | `"auto"` | history export; auto is on when a history destination exists |
+| `generate.lineage.emit` | `auto`, true or false | `"auto"` | lineage emission; auto is on when a lineage destination exists |
+| `generate.lineage.events` | list of `run`, `job`, `dataset` | `["run", "job", "dataset"]` | lineage event families |
+| `generate.lineage.include-maintenance` | true or false | `false` | lineage for RustFlow's own maintenance |
+| `generate.catalog.export` | `auto`, true or false | `"auto"` | catalog export; auto is on when a catalog destination exists |
+| `generate.catalog.window.runs-per-flow` | positive integer | `200` | runs per flow in one catalog export |
+| `generate.catalog.window.days` | positive integer | `30` | days of runs in one catalog export |
+| `generate.catalog.contracts` | true or false | `true` | generated data contracts with the catalog |
+| `retention.runs.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep terminal runs per flow at least this long |
+| `retention.runs.keep-last` | positive integer | `null` | also keep the newest this many terminal runs per flow |
+| `retention.values.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep task values at least this long |
+| `retention.values.keep-last` | positive integer | `null` | also keep the newest this many task values |
+| `retention.plans.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep plan revisions per flow at least this long |
+| `retention.plans.keep-last` | positive integer | `null` | also keep the newest this many plan revisions per flow |
+| `retention.history.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep history archive partitions at least this long |
+| `retention.history.keep-last` | positive integer | `null` | also keep the newest this many history archive partitions |
+| `retention.lineage-segments.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep lineage segments at least this long |
+| `retention.lineage-segments.keep-last` | positive integer | `null` | also keep the newest this many lineage segments |
+| `retention.imported-lineage.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep imported lineage payloads at least this long |
+| `retention.imported-lineage.keep-last` | positive integer | `null` | also keep the newest this many imported lineage payloads |
+| `retention.captures.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep capture batches at least this long |
+| `retention.captures.keep-last` | positive integer | `null` | also keep the newest this many capture batches |
+| `retention.asset-versions.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep versions per asset at least this long |
+| `retention.asset-versions.keep-last` | positive integer | `null` | also keep the newest this many versions per asset |
+| `retention.contracts.keep-for` | `forever` or an age such as `90d` | `"forever"` | keep generated contracts per asset at least this long |
+| `retention.contracts.keep-last` | positive integer | `null` | also keep the newest this many generated contracts per asset |
+| `retention.runs.failed.keep-for` | `forever` or an age such as `90d` | `derived` | keep failed runs for this age; derived from retention.runs.keep-for |
+| `retention.values.store-expiry` | `forever` or an age such as `90d` | `null` | the artifact store's own expiry, when it has one |
+| `retention.catalog.keep-generations` | positive integer | `2` | catalog generations kept |
+| `retention.workers.idle` | `forever` or an age such as `90d` | `"1d"` | how long an idle worker registration is kept |
+| `retention.orphans.grace` | `forever` or an age such as `90d` | `"7d"` | how long an unreferenced artifact is kept |
+| `retention.tombstones.keep-for` | `forever` or an age such as `90d` | `"forever"` | how long a removed run's tombstone is kept |
+| `maintenance.max-delay` | `forever` or an age such as `90d` | `"24h"` | a maintenance job overdue this long is claimed before tasks |
+| `maintenance.max-items` | positive integer | `1000` | items per maintenance batch |
+| `maintenance.strict` | true or false | `false` | only workers with a named profile run maintenance |
+
+`generate.history.export`, `generate.lineage.emit` and
+`generate.catalog.export` show `true` or `false`: with `auto`, the value is
+derived from whether a destination of that kind is declared, and the source
+is that destination's line.
+
+`generate.overrides` maps a flow-name pattern (`"hr.*"`) to part of the
+`generate` block, and may only reduce what is generated: `false` for a
+switch, `class` for failure text, or a shorter `lineage.events` list. A flow's
+entry in the output lists the overrides that apply to it.
+
+## Named entries
+
+### Targets
+
+`targets.NAME`: where a project is applied. Targets are connection details,
+not settings that are applied to a backend.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `backend` | mapping | `null` | `{sqlite: PATH}`, `{postgres: {url, schema, password}}` or `{profile: NAME}`; required |
+| `artifacts` | mapping | `null` | `{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}` |
+| `namespace` | name | `derived` | the deployment namespace; derived from `name` |
+| `auto-apply` | true or false | `derived` | apply before a local run; derived: on for SQLite, off otherwise |
+
+`auto-apply: true` is refused for PostgreSQL.
+
+### Destinations
+
+`destinations.NAME`: where generated lineage, catalogs, history or contracts
+are written.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `kind` | `lineage`, `catalog`, `history` or `contracts` | `null` | what the destination receives; required |
+| `location` | text | `null` | where it is written; required |
+| `credentials` | secret reference | `null` | `{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}` |
+
+### Worker profiles
+
+`workers.profiles.NAME`. Roles are `tasks`, `automation`, `retention`,
+`history`, `lineage`, `catalog`, `maintenance` (the last four together) and
+`all`. `workers.groups.NAME.tasks` lists tasks as `FLOW.TASK`, and
+`workers.routes.groups.NAME` gives a group's `pools` and `queues`. Every task,
+group and destination these name must exist.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `roles` | list of roles | `["all"]` | work the worker may claim |
+| `pools` | list of names | `[]` | worker pools |
+| `queues` | list of names | `[]` | queues |
+| `capabilities` | list of names | `[]` | declared capabilities |
+| `allow` | `{groups: [...], tasks: [...]}` | `{"groups": [], "tasks": []}` | the only tasks the worker may run; empty allows all |
+| `exclude` | `{groups: [...], tasks: [...]}` | `{"groups": [], "tasks": []}` | tasks the worker never runs |
+| `slots` | positive integer | `1` | tasks run at once |
+| `destinations` | list of names | `[]` | destinations the worker may write |
+| `bounds.max-wall` | `forever` or an age such as `90d` | `null` | stop claiming at this age, then drain |
+| `bounds.max-items` | positive integer | `derived` | items per maintenance batch; derived from maintenance.max-items |
+| `bounds.idle-exit` | `forever` or an age such as `90d` | `null` | exit after this long with no work |
+| `bounds.max-bytes` | positive integer | `null` | bytes per export batch |
+
+### Flow settings
+
+`flows.settings.FLOW`, for a discovered flow. A flow's typed configuration is
+`config/FLOW.json` in a config directory, or `flows.settings.FLOW.config`;
+setting both is refused.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `protect` | true or false | `false` | a plan that would retire the flow fails |
+| `config` | path | `derived` | typed configuration; derived from `config/<flow>.json` when present |
+
+`schedules` must be empty for now.
+
+## Task values
+
+Every task of every flow shows these values. An explicit value's source is
+the line of the task file where it is declared (the decorator argument, or
+the YAML producer field); otherwise the source is `builtin`.
+
+| Value | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `loss_policy` | `hold` or `retry_safe` | `"hold"` | what happens to an attempt whose worker is lost |
+| `queue` | name | `"default"` | the queue the task is claimed from |
+| `trigger_rule` | trigger rule | `"all_success"` | when the task may start |
+| `retry` | mapping | `null` | `{delay_ms, max_retries, backoff}` |
+| `deadline_at_ms` | positive integer | `null` | absolute task deadline, Unix milliseconds |
+| `attempt_timeout_ms` | positive integer | `null` | per-attempt timeout |
+
+## Output: `rflow.project/1`
+
+`flow project show --json` prints one JSON object with sorted keys. The same
+project gives the same bytes on every run.
+
+```json
+{"schema": "rflow.project/1",
+ "project": "sales",
+ "files": ["rflow_project.yml", "config/retention.yml"],
+ "target": {"value": "dev", "origin": "explicit", "source": "rflow_project.yml:5"},
+ "settings": {
+   "flow-paths": {"value": ["flows"], "origin": "default", "source": "builtin"},
+   "retention": {"runs": {"keep-for": {"value": "90d", "origin": "explicit",
+                                      "source": "config/retention.yml:2"}}},
+   "targets": {"prod": {"backend": {"value": {"postgres": {"url": "postgresql://rf_sales@db.internal:5432/rflow",
+                                                       "password": {"env": "RFLOW_PG_PASSWORD"}}},
+                                   "origin": "explicit", "source": "rflow_project.yml:12"}}}},
+ "flows": [
+   {"name": "etl.orders", "kind": "python", "file": "flows/etl/orders.py",
+    "tasks": {"load": {"source": "flows/etl/orders.py:13",
+                      "retry": {"value": {"delay_ms": 10, "max_retries": 2, "backoff": "fixed"},
+                                "origin": "explicit", "source": "flows/etl/orders.py:12"},
+                      "loss_policy": {"value": "hold", "origin": "default", "source": "builtin"}}}}],
+ "warnings": []}
+```
+
+(Abridged: every setting and every task value is present.)
+
+- `files`: the project file, then each fragment and the targets file read.
+- `target`: the selected target, from `--target` (source `--target`),
+  `default-target`, or the only target; `null` when there is none.
+- `settings`: a tree whose leaves are `{value, origin, source}`. `origin` is
+  `explicit`, `default` or `derived`. `source` is `FILE:LINE` relative to the
+  project root, or `builtin`.
+- `flows`: sorted by name. `kind` is `python` or `yaml`; a YAML flow also has
+  `implementation`, its Python module. `tasks` maps each task to its `source`
+  (where the task is declared) and the task values above. `generate` lists the
+  overrides that apply, when any do.
+- `warnings`: `{code, ...}` objects.
+
+`flow project flows --json` prints `rflow.project-flows/1`:
+`{"schema", "project", "flows": [{"name", "kind", "file", "implementation"?, "tasks": [NAME, ...]}]}`.
