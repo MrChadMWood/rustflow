@@ -307,7 +307,10 @@ def browse(host, raw, root, asset, key, hops, inc, engine, evidence):
             box.fill("approved:nightly")
             expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(1)
             box.fill(run)
-            expect(page.get_by_role("option").filter(has_text="run ·")).to_have_count(1)
+            # Both engine deployments ran the same plan as their first plain
+            # run, so its key (run-REVISION-1) names one run in each. Match the
+            # ID itself: the previous query's single option must not count.
+            expect(page.get_by_role("option").filter(has_text=run)).to_have_count(2)
             box.fill("report")
             expect(page.get_by_role("option").filter(has_text="task ·")).to_have_count(3)
             page.keyboard.press("Escape")
