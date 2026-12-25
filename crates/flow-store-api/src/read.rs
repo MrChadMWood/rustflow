@@ -120,7 +120,7 @@ pub fn render(dialect: &Dialect, sql: &str) -> String {
 }
 
 /// Every column of `table` in description order, and their types.
-fn columns(table: &str) -> (String, Vec<Type>) {
+pub(crate) fn columns(table: &str) -> (String, Vec<Type>) {
     let table = schema::table(table).expect("described table");
     let names = table
         .columns
@@ -135,7 +135,7 @@ fn columns(table: &str) -> (String, Vec<Type>) {
 }
 
 /// `SELECT <all columns> FROM @table <tail>` for `dialect`.
-fn select(dialect: &Dialect, table: &str, tail: &str) -> Statement {
+pub(crate) fn select(dialect: &Dialect, table: &str, tail: &str) -> Statement {
     let (names, types) = columns(table);
     Statement {
         sql: render(dialect, &format!("SELECT {names} FROM @{table} {tail}")),
@@ -148,54 +148,54 @@ fn corrupt(what: &str) -> StoreError {
 }
 
 /// Typed access to one result row.
-struct Cells(std::vec::IntoIter<Cell>);
+pub(crate) struct Cells(std::vec::IntoIter<Cell>);
 
 impl Cells {
-    fn new(row: Vec<Cell>) -> Self {
+    pub(crate) fn new(row: Vec<Cell>) -> Self {
         Self(row.into_iter())
     }
-    fn next(&mut self) -> StoreResult<Cell> {
+    pub(crate) fn next(&mut self) -> StoreResult<Cell> {
         self.0.next().ok_or_else(|| corrupt("short result row"))
     }
-    fn text(&mut self) -> StoreResult<String> {
+    pub(crate) fn text(&mut self) -> StoreResult<String> {
         match self.next()? {
             Cell::Text(text) => Ok(text),
             _ => Err(corrupt("expected text")),
         }
     }
-    fn opt_text(&mut self) -> StoreResult<Option<String>> {
+    pub(crate) fn opt_text(&mut self) -> StoreResult<Option<String>> {
         match self.next()? {
             Cell::Text(text) => Ok(Some(text)),
             Cell::Null => Ok(None),
             _ => Err(corrupt("expected text")),
         }
     }
-    fn int(&mut self) -> StoreResult<i64> {
+    pub(crate) fn int(&mut self) -> StoreResult<i64> {
         match self.next()? {
             Cell::Int(value) => Ok(value),
             _ => Err(corrupt("expected integer")),
         }
     }
-    fn opt_int(&mut self) -> StoreResult<Option<i64>> {
+    pub(crate) fn opt_int(&mut self) -> StoreResult<Option<i64>> {
         match self.next()? {
             Cell::Int(value) => Ok(Some(value)),
             Cell::Null => Ok(None),
             _ => Err(corrupt("expected integer")),
         }
     }
-    fn bool(&mut self) -> StoreResult<bool> {
+    pub(crate) fn bool(&mut self) -> StoreResult<bool> {
         match self.next()? {
             Cell::Bool(value) => Ok(value),
             _ => Err(corrupt("expected boolean")),
         }
     }
-    fn bytes(&mut self) -> StoreResult<Vec<u8>> {
+    pub(crate) fn bytes(&mut self) -> StoreResult<Vec<u8>> {
         match self.next()? {
             Cell::Bytes(value) => Ok(value),
             _ => Err(corrupt("expected bytes")),
         }
     }
-    fn word<T>(&mut self, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
+    pub(crate) fn word<T>(&mut self, parse: fn(&str) -> Option<T>) -> StoreResult<T> {
         let text = self.text()?;
         parse(&text).ok_or_else(|| StoreError::Corrupt(format!("unknown stored word {text:?}")))
     }
@@ -274,6 +274,10 @@ pub struct Snapshot {
     pub events: Vec<Event>,
     /// Stored plan documents of the runs' revisions, by revision.
     pub plans: BTreeMap<String, Vec<u8>>,
+    /// Tombstones of runs retention removed or is removing, by run. A run
+    /// with a tombstone has no row in any other field, also while its rows
+    /// are being deleted (`expiring`), so a reader never sees part of it.
+    pub tombstones: Vec<RunTombstoneRow>,
 }
 
 impl Snapshot {
@@ -360,6 +364,10 @@ pub fn snapshot(
             }
         };
     }
+    let tombstones = load!("run_tombstone", "\"run\"")
+        .into_iter()
+        .map(crate::retention::tombstone_row)
+        .collect::<StoreResult<Vec<_>>>()?;
     let runs = load!("run", "\"run\"")
         .into_iter()
         .map(run_row)
@@ -464,6 +472,36 @@ pub fn snapshot(
                 .any(|attempt| attempt.worker_incarnation == worker.incarnation)
         });
     }
+    // Leave out every row of a run that has a tombstone: only an expiring
+    // run still has rows, and they are a part of it.
+    let (mut runs, mut invocations, mut edges, mut attempts, mut acceptances, mut events) =
+        (runs, invocations, edges, attempts, acceptances, events);
+    let mut outputs = outputs;
+    if !tombstones.is_empty() {
+        let gone = |run: &str| {
+            tombstones
+                .binary_search_by(|t| t.run.as_str().cmp(run))
+                .is_ok()
+        };
+        runs.retain(|row| !gone(&row.run));
+        invocations.retain(|row| !gone(&row.id.run));
+        edges.retain(|row| !gone(&row.run));
+        attempts.retain(|row| !gone(&row.invocation.run));
+        acceptances.retain(|row| !gone(&row.invocation.run));
+        events.retain(|row| !gone(&row.event.run));
+        outputs.retain(|row| {
+            acceptances
+                .iter()
+                .any(|acceptance| acceptance.commit == row.commit)
+        });
+        if run.is_some() {
+            workers.retain(|worker| {
+                attempts
+                    .iter()
+                    .any(|attempt| attempt.worker_incarnation == worker.incarnation)
+            });
+        }
+    }
     // Plans are immutable rows keyed by revision; one per revision in scope.
     let plan_statement = select(&dialect, "plan", "WHERE \"revision\" = ?1");
     let mut plans = BTreeMap::new();
@@ -492,10 +530,11 @@ pub fn snapshot(
         outputs,
         events,
         plans,
+        tombstones,
     }))
 }
 
-fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
+pub(crate) fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
     let mut c = Cells::new(row);
     Ok(RunRow {
         run: c.text()?,

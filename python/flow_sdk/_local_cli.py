@@ -40,6 +40,8 @@ DELEGATED = (
     (("policy",), "_local_deployment", "publish or show a shared deployment's worker policy"),
     (("domains",), "_local_deployment", "list, assign or release placement-domain owners"),
     (("maintenance",), "_local_deployment", "show a shared deployment's maintenance jobs"),
+    (("retention",), "_local_deployment",
+     "explain, pin or unpin the retention of a shared deployment's runs"),
     (("recovery",), "native", "inspect and resolve protected recovery holds"),
 )
 

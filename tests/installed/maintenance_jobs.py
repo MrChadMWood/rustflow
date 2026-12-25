@@ -21,7 +21,8 @@ on a SQLite profile or (``--postgres``) a disposable socket-only PostgreSQL
    a higher epoch, and the first worker's late completion is refused and
    changes nothing;
 5. ``flow maintenance status --json`` reports the last success, the items
-   removed (the sum of what the workers report) and the next due time;
+   removed (the sum of what the workers report) and the next due time, and
+   lists every maintenance kind, the kinds without a step never claimed;
 6. a worker started with ``--no-maintenance`` claims no job.
 
 The pause of case 3 and 4 is the test-only ordering hook
@@ -46,6 +47,11 @@ from local_preview import ROOT, require
 from postgres_preview import Journey
 
 REAP_IDLE_MS = 8_000
+# Every maintenance kind has its job from init; these have a step.
+KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.compact",
+         "history.export", "lineage.emit", "retention.runs", "retention.values",
+         "workers.reap"]
+STEPS = {"retention.runs", "workers.reap"}
 SOURCE = """\
 from flow_sdk.local import task
 
@@ -145,10 +151,15 @@ class Case:
 
     def status(self):
         status = self.flow("maintenance", "status", "--json")
-        require(status["version"] == 1 and len(status["jobs"]) == 1, f"status: {status}")
-        job = status["jobs"][0]
-        require(job["kind"] == "workers.reap" and job["scope"] == "deployment",
-                f"job identity: {job}")
+        kinds = [job["kind"] for job in status["jobs"]]
+        require(status["version"] == 1 and kinds == KINDS, f"status: {status}")
+        # A kind without a step is listed and never claimed.
+        for other in status["jobs"]:
+            require(other["implemented"] == (other["kind"] in STEPS)
+                    and (other["kind"] in STEPS or (other["epoch"] == 0 and not other["due"])),
+                    f"job {other}")
+        job = next(job for job in status["jobs"] if job["kind"] == "workers.reap")
+        require(job["scope"] == "deployment", f"job identity: {job}")
         return status["now_ms"], job
 
     def workers(self):

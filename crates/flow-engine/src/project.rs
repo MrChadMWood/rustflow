@@ -233,7 +233,7 @@ fn values_document(values: &[Value]) -> String {
     canonical(&Json::Array(values.iter().map(value_json).collect()))
 }
 
-fn stored_values(document: &str) -> Option<Vec<Value>> {
+pub(crate) fn stored_values(document: &str) -> Option<Vec<Value>> {
     let parsed: Json = serde_json::from_str(document).ok()?;
     parsed.as_array()?.iter().map(parse_value).collect()
 }
@@ -885,8 +885,9 @@ impl<S: Store> Engine<S> {
     }
 
     /// These maintenance settings with `worker_idle_ms` from the applied
-    /// `retention.workers.idle` and `strict` from the applied
-    /// `maintenance.strict`, when a project applied them. `forever` never
+    /// `retention.workers.idle`, `batch` from the applied
+    /// `maintenance.max-items` (at most a discovery page) and `strict` from
+    /// the applied `maintenance.strict`, when a project applied them. `forever` never
     /// reaps a registration for being unseen.
     pub fn applied_maintenance(&mut self) -> Result<MaintenanceSettings> {
         let mut settings = self.maintenance;
@@ -903,6 +904,11 @@ impl<S: Store> Engine<S> {
             value(retention, "idle").and_then(|idle| idle.as_str().and_then(duration_ms))
         {
             settings.worker_idle_ms = idle.unwrap_or(i64::MAX);
+        }
+        if let Some(items) = value(maintenance.clone(), "max-items").and_then(|n| n.as_u64()) {
+            settings.batch = u32::try_from(items)
+                .unwrap_or(u32::MAX)
+                .clamp(1, MAX_DISCOVERY_PAGE);
         }
         if let Some(strict) = value(maintenance, "strict").and_then(|strict| strict.as_bool()) {
             settings.strict = strict;

@@ -17,6 +17,7 @@ pub mod plan;
 pub mod project;
 pub mod protect;
 mod restore;
+pub mod retention;
 pub mod retry;
 pub mod structure;
 pub mod trigger;
@@ -415,6 +416,9 @@ impl<S: Store> Engine<S> {
         }
         require(valid_key(&rerun.parent))?;
         let mut tx = self.store.begin(Intent::Read)?;
+        if tx.load_tombstone(&rerun.parent)?.is_some() {
+            return Err(retention::expired(&rerun.parent));
+        }
         let parent = link::load(&mut tx, &rerun.parent, self.artifacts.as_ref())?
             .ok_or_else(|| unknown_parent(rerun))?;
         link::decide(plan, rerun, &parent).map_err(Error::Invalid)
@@ -463,6 +467,16 @@ impl<S: Store> Engine<S> {
             };
             let ctx = tx.load_submit_context(&name)?;
             Self::active(&self.deployment, &ctx.deployment)?;
+            // A run id retention removed, or is removing, is never reused,
+            // and no rerun links to such a run.
+            if tx.load_tombstone(&name)?.is_some() {
+                return Err(retention::expired(&name));
+            }
+            if let Some(rerun) = rerun
+                && tx.load_tombstone(&rerun.parent)?.is_some()
+            {
+                return Err(retention::expired(&rerun.parent));
+            }
             let run_deadline = request.deadline_at_ms;
             let mut mutations = Vec::new();
             match &ctx.run {
@@ -1245,9 +1259,16 @@ impl<S: Store> Engine<S> {
 
     /// The run row and its invocation count per state. A summary for
     /// following and listing a run; no decision reads it.
+    /// `None` also for a run with a tombstone ([`Engine::tombstone`]): what
+    /// is left of a run being removed is never summarized.
     pub fn run_summary(&mut self, run: &str) -> Result<Option<RunSummary>> {
         require(valid_key(run))?;
-        Ok(self.store.begin(Intent::Read)?.load_run_summary(run)?)
+        let mut tx = self.store.begin(Intent::Read)?;
+        let summary = tx.load_run_summary(run)?;
+        if summary.is_some() && tx.load_tombstone(run)?.is_some() {
+            return Ok(None);
+        }
+        Ok(summary)
     }
 
     /// Up to `limit` runs of this deployment with key after `after`, in key

@@ -1,0 +1,450 @@
+"""Run retention on a shared deployment, from an exact installed wheel.
+
+    python3 -B tests/installed/run_retention.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. The journey writes a project whose
+``retention.runs`` keeps the last two runs, with ``maintenance.max-items: 4``
+so one removal takes several transactions, and applies it with ``flow
+project apply`` to a SQLite deployment or (``--postgres``) a disposable
+socket-only PostgreSQL 16.4 deployment. Through the installed ``flow``:
+
+1. with ``keep-last: 2``, five finished runs of one flow leave two runs and
+   three ``removed`` tombstones; the plan revision the removed runs used
+   survives;
+2. ``flow retention explain`` names why each run stays: ``keep_last``,
+   ``pinned`` (``flow retention pin``), ``unfinished_task``, and
+   ``held_task`` with ``open_hold`` for a run whose worker was killed; a
+   pinned run stays until ``flow retention unpin``;
+3. (SQLite, last) a parent run bound by a retained linked rerun (``flow
+   rerun --parent``) is kept with ``linked_rerun`` while an older run goes;
+4. a worker killed during a removal leaves ``expiring`` tombstones; while
+   they are expiring ``flow deploy inspect`` and ``retention explain``
+   answer from the tombstone, never from the remaining rows; the next
+   worker finishes the removal;
+5. resubmitting a removed run id answers ``RUN_EXPIRED`` and creates
+   nothing;
+6. a policy loosened (``keep-last: 10`` applied) between a worker's claim
+   of ``retention.runs`` and its step keeps every run;
+7. a direct ``DELETE`` on ``attempt`` of a run without an ``expiring``
+   tombstone is refused by the schema.
+
+Pauses use the test-only ordering hooks ``--maintenance-hold-file`` and
+``--maintenance-hold-step`` and the test-only ``--retention-interval-ms``;
+every wait polls a condition, bounded by the processes that can make it
+true.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+SCHEMA = "rf_keep"
+DATABASE = "retention"
+PASSWORD = "rflow-retention-password-never-in-a-plan"
+PROJECT = """\
+version: 1
+name: keep
+default-target: dev
+targets:
+  dev:
+    backend: {backend}
+maintenance:
+  max-items: 4
+retention:
+  runs: {{keep-last: {keep_last}}}
+"""
+DAILY = """\
+from flow_sdk.local import task
+
+
+@task
+def first():
+    return 1
+
+
+@task(inputs={"x": "first"})
+def second(x):
+    return x + 1
+"""
+STUCK = """\
+import time
+from pathlib import Path
+
+from flow_sdk.local import task
+
+STARTED = {started!r}
+
+
+@task
+def body():
+    Path(STARTED).write_text("started")
+    time.sleep(600)
+    return 1
+"""
+# Retention steps only: these workers claim no task and no other job.
+RETAIN = ("--role", "maintenance:retention.runs", "--retention-interval-ms", "1")
+
+
+class Worker:
+    """One ``flow worker`` process; its JSON events go to its own file."""
+
+    def __init__(self, case, name, *extra):
+        self.case, self.name = case, name
+        directory = case.root / "workers" / name
+        directory.mkdir(parents=True)
+        self.output = (directory / "worker.out").open("w+b")
+        self.process = subprocess.Popen(
+            [case.journey.flow, "worker", "--profile", case.profile, "--logical-id", name,
+             "--idle-exit", "1", *extra],
+            cwd=directory, env=case.env, stdin=subprocess.DEVNULL,
+            stdout=self.output, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        case.started.append(self)
+
+    def events(self):
+        self.output.flush()
+        self.output.seek(0)
+        found = []
+        for line in self.output.read().decode("utf-8", errors="replace").splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and "event" in value:
+                found.append(value)
+        return found
+
+    def exited(self):
+        code = self.process.wait()  # bounded by --idle-exit
+        events = [e for e in self.events() if e["event"] == "exited"]
+        self.output.seek(0)
+        require(code == 0 and len(events) == 1,
+                f"{self.name}: exit {code}: {self.output.read()[-2000:]!r}")
+        return events[0]
+
+    def kill(self):
+        os.killpg(self.process.pid, signal.SIGKILL)
+        self.process.wait()
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey, self.postgres = journey, postgres
+        self.root = journey.root / "retention"
+        self.project = self.root / "project"
+        (self.project / "flows").mkdir(parents=True)
+        self.empty = self.root / "empty"
+        self.empty.mkdir()
+        self.started = []
+        self.profile = self.root / "profile.json"
+        self.env = {**journey.env, "RFLOW_PASSWORD": PASSWORD}
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            fields = {"backend": "postgres", "url": url, "schema": SCHEMA}
+            self.backend = (f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}, "
+                            "password: {env: RFLOW_PASSWORD}}}")
+        else:
+            self.database = self.root / "deployment.db"
+            fields = {"backend": "sqlite", "path": str(self.database)}
+            self.backend = f"{{sqlite: {json.dumps(str(self.database))}}}"
+        self.profile.write_text(json.dumps({"version": 1, "namespace": "keep", **fields}))
+        self.profile.chmod(0o600)
+        self.started_marker = self.root / "stuck.started"
+        (self.project / "flows" / "daily.py").write_text(DAILY)
+        (self.project / "flows" / "stuck.py").write_text(
+            STUCK.format(started=str(self.started_marker)))
+        self.plans = 0
+
+    def apply(self, keep_last):
+        (self.project / "rflow_project.yml").write_text(
+            PROJECT.format(backend=self.backend, keep_last=keep_last))
+        self.plans += 1
+        out = self.root / f"plan-{self.plans}.json"
+        self.journey.command("project plan", [self.journey.flow, "project", "plan", "--out", out,
+                                              "--json"], cwd=self.project, env=self.env,
+                             timeout=600)
+        stdout = self.journey.command("project apply", [self.journey.flow, "project", "apply",
+                                                        out, "--json"],
+                                      cwd=self.project, env=self.env, timeout=600)
+        return json.loads(stdout)
+
+    def flow(self, *args, code=0, error=None):
+        stdout = self.journey.command(
+            f"flow {' '.join(str(a) for a in args[:2])}",
+            [self.journey.flow, *args, "--profile", self.profile],
+            cwd=self.empty, env=self.env, code=code, error=error, timeout=600)
+        return json.loads(stdout) if code == 0 and stdout.strip() else None
+
+    def explain(self, run=None):
+        report = self.flow("retention", "explain", *([run] if run else []), "--json")
+        require(report["version"] == 1, f"explain: {report}")
+        return report if run is None else report["runs"][0]
+
+    def states(self):
+        return {row["run"]: (row["state"], row["reasons"]) for row in self.explain()["runs"]}
+
+    def inspect(self, run):
+        return self.flow("deploy", "inspect", "--run-id", run)
+
+    def job(self):
+        status = self.flow("maintenance", "status", "--json")
+        return status["now_ms"], next(job for job in status["jobs"]
+                                      if job["kind"] == "retention.runs")
+
+    def wait(self, what, predicate, *processes):
+        """Poll `predicate`; fail once every named process has exited."""
+        while True:
+            ended = bool(processes) and all(p.process.poll() is not None for p in processes)
+            value = predicate()
+            if value:
+                return value
+            require(not ended, f"every process exited before {what}")
+            time.sleep(0.1)
+
+    def query(self, statement):
+        """One row of one SQL query against the deployment."""
+        if self.postgres:
+            stdout = self.journey.sql(DATABASE, statement.replace("FROM ", f"FROM {SCHEMA}."))
+            return tuple(stdout.strip().split("|"))
+        connection = sqlite3.connect(self.database)
+        try:
+            return tuple(str(v) for v in connection.execute(statement).fetchone())
+        finally:
+            connection.close()
+
+    def forbidden_delete(self, table, run):
+        statement = f"DELETE FROM {table} WHERE run = '{run}'"
+        if self.postgres:
+            self.journey.command(
+                f"delete from {table}",
+                [*self.journey.docker, "exec", self.journey.name, "psql", "-h", "/run/rustflow",
+                 "-U", "postgres", "-d", DATABASE, "-XAt", "-v", "ON_ERROR_STOP=1",
+                 "-c", statement.replace("FROM ", f"FROM {SCHEMA}.")],
+                code=1, error="delete rejected",
+            )
+            return
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute(statement)
+        except sqlite3.DatabaseError as error:
+            require("delete rejected" in str(error), f"delete from {table}: {error}")
+        else:
+            raise AssertionError(f"the schema allowed DELETE FROM {table}")
+        finally:
+            connection.close()
+
+
+def run(journey, postgres):
+    case = Case(journey, postgres)
+    try:
+        steps(case, journey, postgres)
+    finally:
+        for worker in case.started:
+            if worker.process.poll() is None:
+                worker.kill()
+
+
+def steps(case, journey, postgres):
+    case.flow("deploy", "init")
+    applied = case.apply(2)
+    require(applied["generation"] == 1, f"apply: {applied}")
+
+    # Five finished runs of `daily`, then one that cannot finish.
+    for n in range(1, 6):
+        case.flow("deploy", "submit", "--flow", "daily", "--run-id", f"r{n}")
+    worker = Worker(case, "tasks", "--no-maintenance")
+    require(worker.exited()["succeeded"] == 10, "five runs of two tasks")
+
+    # 2. A killed worker's task is held with an open hold.
+    case.flow("deploy", "submit", "--flow", "stuck", "--run-id", "held")
+    holder = Worker(case, "holder", "--no-maintenance", "--lease-ms", "1000")
+    case.wait("the stuck body", case.started_marker.exists, holder)
+    holder.kill()
+    recovered = []
+
+    def held():
+        # A live worker finds the expired lease and holds the task.
+        if case.flow("recovery", "list")["holds"]:
+            return True
+        recovered.append(Worker(case, f"recover{len(recovered)}", "--no-maintenance"))
+        recovered[-1].exited()
+        return False
+
+    case.wait("the hold", held)
+    case.flow("deploy", "submit", "--flow", "daily", "--run-id", "open")
+    revisions = case.query("SELECT count(*) FROM plan")
+
+    case.flow("retention", "pin", "r1", "--reason", "audit")
+
+    states = case.states()
+    expected = {
+        "r1": ("kept", ["pinned"]),
+        "r2": ("due", ["keep_last"]),
+        "r3": ("due", ["keep_last"]),
+        "r4": ("kept", ["keep_last"]),
+        "r5": ("kept", ["keep_last"]),
+        "open": ("kept", ["unfinished_task"]),
+        "held": ("kept", ["held_task", "open_hold"]),
+    }
+    for run_id, want in expected.items():
+        require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}: {states}")
+
+    # 6. Loosened between the claim and the step: nothing is marked.
+    hold = case.root / "hold-loosen"
+    loosen = Worker(case, "loosen", *RETAIN, "--lease-ms", "600000",
+                    "--maintenance-hold-file", hold)
+    claim = json.loads(case.wait("the claim", lambda: Path(f"{hold}.claimed").exists()
+                                 and Path(f"{hold}.claimed").read_text(), loosen))
+    require(claim["kind"] == "retention.runs", f"claim: {claim}")
+    case.apply(10)
+    hold.touch()
+    loosen.exited()
+    require(case.explain("r2")["state"] == "kept" and case.query(
+        "SELECT count(*) FROM run_tombstone") == ("0",), "a loosened policy removed a run")
+    case.apply(2)
+
+    # 7. No tombstone: the schema refuses a direct delete.
+    case.forbidden_delete("attempt", "r2")
+    case.forbidden_delete("invocation", "r4")
+
+    # 4. Killed mid-removal: mark (claim 1), one bounded delete (claim 2),
+    # then stopped before its third step completes.
+    hold = case.root / "hold-kill"
+    killed = Worker(case, "killed", *RETAIN, "--lease-ms", "1000",
+                    "--maintenance-hold-file", hold, "--maintenance-hold-step", "3")
+    case.wait("the third claim", lambda: Path(f"{hold}.claimed").exists(), killed)
+    killed.kill()
+    # A mark step examines one page of `max-items` runs, so r2 (the first
+    # removable run in run order) is expiring and r3 may still be due.
+    expiring = [run_id for run_id in ("r2", "r3") if case.explain(run_id)["state"] == "expiring"]
+    require(expiring[:1] == ["r2"], f"expiring after the kill: {expiring}")
+    for run_id in expiring:
+        view = case.explain(run_id)
+        require(view["tombstone"]["state"] == "expiring", f"explain {run_id}: {view}")
+        report = case.inspect(run_id)
+        require(report["state"] == "expiring" and "tasks" not in report
+                and report["task_count"] == 2, f"inspect {run_id} while expiring: {report}")
+    left = case.query("SELECT count(*) FROM attempt WHERE run = 'r2'")
+    events = case.query("SELECT count(*) FROM event_outbox WHERE run = 'r2'")
+    require(int(events[0]) < 8 or int(left[0]) < 2, f"nothing of r2 was deleted: {left} {events}")
+    case.wait("the lease to end", lambda: case.job()[1]["lease"] is None
+              or case.job()[1]["lease"]["expired"])
+    finisher = Worker(case, "finisher", *RETAIN)
+    removed = [item for step in finisher.exited()["maintenance"] for item in step["items"]]
+    require(removed == ["r2", "r3"], f"the finisher removed {removed}")
+
+    # 2. Unpinned, the oldest run goes too.
+    case.flow("retention", "unpin", "r1")
+    last = Worker(case, "last", *RETAIN)
+    removed = [item for step in last.exited()["maintenance"] for item in step["items"]]
+    require(removed == ["r1"], f"after unpin: {removed}")
+
+    # 1. Two runs and three tombstones of `daily`; the revision survives.
+    for run_id in ("r1", "r2", "r3"):
+        view = case.explain(run_id)
+        tombstone = view["tombstone"]
+        require(view["state"] == "removed" and tombstone["outcome"] == "succeeded"
+                and tombstone["rule"] == "keep_last" and tombstone["tasks"] == 2
+                and tombstone["removed_at_ms"] is not None, f"tombstone {run_id}: {view}")
+        require(case.inspect(run_id)["state"] == "removed", f"inspect {run_id}")
+        for table in ("run", "invocation", "attempt", "event_outbox"):
+            require(case.query(f"SELECT count(*) FROM {table} WHERE run = '{run_id}'")
+                    == ("0",), f"{table} rows of {run_id} remain")
+    require(case.query("SELECT count(*) FROM run_tombstone WHERE state = 'removed'")
+            == ("3",), "three tombstones")
+    for run_id in ("r4", "r5"):
+        require(case.inspect(run_id)["state"] == "succeeded", f"{run_id} is retained")
+    require(case.query("SELECT count(*) FROM plan") == revisions, "a plan revision was removed")
+
+    # 5. A removed run id is never reused.
+    runs = case.query("SELECT count(*) FROM run")
+    case.flow("deploy", "submit", "--flow", "daily", "--run-id", "r2", code=2,
+              error="RUN_EXPIRED")
+    require(case.query("SELECT count(*) FROM run") == runs, "the resubmission created a run")
+    require(case.explain("r2")["state"] == "removed", "the tombstone changed")
+
+    status = case.flow("maintenance", "status", "--json")
+    job = next(job for job in status["jobs"] if job["kind"] == "retention.runs")
+    require(job["items_removed"] == 3 and job["implemented"], f"the job: {job}")
+    # SQLite: the text bytes, at most 8 per integer and a 14-byte record
+    # header; PostgreSQL: the stored row.
+    size = case.query("SELECT avg(length(run) + coalesce(length(flow), 0) + length(revision)"
+                      " + length(outcome) + length(rule) + length(state)"
+                      " + coalesce(length(archive_batch), 0) + 7 * 8 + 14)"
+                      " FROM run_tombstone") if not postgres else case.query(
+        "SELECT avg(pg_column_size(t.*)) FROM run_tombstone t")
+    if not postgres:
+        linked_parent(case, journey)
+    print(f"tombstone size ({'PostgreSQL row' if postgres else 'SQLite record, at most'}): "
+          f"{float(size[0]):.0f} bytes")
+
+
+def linked_parent(case, journey):
+    """3. A retained linked rerun binds its parent (`flow rerun --db`)."""
+    journey.command("flow rerun", [
+        journey.flow, "rerun", case.project / "flows" / "daily.py", "--parent", "r5",
+        "--run-id", "child", "--from", "second", "--db", case.database],
+        cwd=case.empty, env=case.env, timeout=600)
+    # The child is the newest run of `daily`: keep-last 2 keeps it and r5,
+    # which the guard names first; r4 is now due.
+    states = case.states()
+    for run_id, want in {"child": ("kept", ["keep_last"]), "r5": ("kept", ["linked_rerun"]),
+                         "r4": ("due", ["keep_last"])}.items():
+        require(states.get(run_id) == want, f"explain {run_id}: {states.get(run_id)} != {want}")
+    removed = [item for step in Worker(case, "linked", *RETAIN).exited()["maintenance"]
+               for item in step["items"]]
+    require(removed == ["r4"], f"with a linked child: {removed}")
+    require(case.inspect("r5")["state"] == "succeeded", "the linked parent was removed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-keep-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                run(journey, args.postgres)
+    except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed run retention ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed run retention ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

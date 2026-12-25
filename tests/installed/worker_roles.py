@@ -128,7 +128,7 @@ class Case:
 
     def job(self):
         status = self.flow("maintenance", "status", "--json")
-        return status["jobs"][0]
+        return next(job for job in status["jobs"] if job["kind"] == "workers.reap")
 
     def submit(self, source, run):
         path = self.root / f"{run}.py"

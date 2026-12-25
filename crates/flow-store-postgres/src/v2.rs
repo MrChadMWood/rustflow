@@ -21,6 +21,7 @@
 //! mutation is one exchange.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
+use flow_store_api::retention;
 use flow_store_api::schema::{FORMAT, render_postgres};
 use flow_store_api::*;
 use postgres::error::SqlState;
@@ -834,6 +835,7 @@ impl Store for PostgresStore {
             prepared,
             exchanges,
             before_commit,
+            schema,
             ..
         } = self;
         let builder = client.build_transaction();
@@ -855,6 +857,7 @@ impl Store for PostgresStore {
             poisoned: false,
             exchanges,
             before_commit: before_commit.as_mut(),
+            schema,
         })
     }
 }
@@ -867,6 +870,7 @@ pub struct PostgresTx<'a> {
     poisoned: bool,
     exchanges: &'a mut u64,
     before_commit: Option<&'a mut Hook>,
+    schema: &'a str,
 }
 
 impl Drop for PostgresTx<'_> {
@@ -2008,6 +2012,46 @@ impl Tx for PostgresTx<'_> {
         Ok(Some(RunSummary { run: row, states }))
     }
 
+    fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {
+        self.retention(|session| retention::tombstone(session, run))
+    }
+
+    fn load_tombstones(
+        &mut self,
+        after: Option<&str>,
+        state: Option<TombstoneState>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunTombstoneRow>> {
+        self.retention(|session| retention::tombstones(session, after, state, limit))
+    }
+
+    fn load_retention_facts(
+        &mut self,
+        after: Option<&str>,
+        only: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RetentionFacts>> {
+        self.deployment()?;
+        self.retention(|session| retention::facts(session, after, only, limit))
+    }
+
+    fn load_newest_terminal(
+        &mut self,
+        flow: Option<&str>,
+        revision: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        self.retention(|session| retention::newest_terminal(session, flow, revision, limit))
+    }
+
+    fn load_run_extent(&mut self, run: &str) -> StoreResult<Vec<(RunTable, i64)>> {
+        self.retention(|session| retention::extent(session, run))
+    }
+
+    fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>> {
+        self.retention(|session| retention::pin(session, kind, name))
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -2649,6 +2693,38 @@ impl PostgresTx<'_> {
                     &row.changed_generation,
                 ],
             ),
+            Mutation::InsertTombstone(row) => {
+                self.retention(|session| retention::insert_tombstone(session, &row))
+            }
+            Mutation::SetTombstoneRemoved { run, at_ms } => {
+                self.retention(|session| retention::set_removed(session, &run, at_ms))
+            }
+            Mutation::DeleteRunRows { run, table, limit } => {
+                self.retention(|session| retention::delete_rows(session, &run, table, limit))
+            }
+            Mutation::PutPin(row) => self.retention(|session| retention::put_pin(session, &row)),
+            Mutation::DeletePin { kind, name } => {
+                self.retention(|session| retention::delete_pin(session, kind, &name))
+            }
         }
+    }
+
+    /// Run the shared retention statements (`flow_store_api::retention`) in
+    /// this transaction; a failure poisons it, as every statement's does.
+    fn retention<T>(
+        &mut self,
+        body: impl FnOnce(&mut dyn flow_store_api::read::Session) -> StoreResult<T>,
+    ) -> StoreResult<T> {
+        let tx = self.tx.as_mut().expect("open transaction");
+        let mut session = read::PostgresSession {
+            tx,
+            schema: self.schema,
+            exchanges: Some(&mut *self.exchanges),
+        };
+        let result = body(&mut session);
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
     }
 }

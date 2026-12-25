@@ -21,6 +21,10 @@ where
             "history_reservations_are_exact_resumable_and_acknowledged_once",
             history_reservations,
         ),
+        (
+            "snapshot_shows_an_expiring_run_only_as_its_tombstone",
+            super::retention::snapshot_of_an_expiring_run,
+        ),
     ]
 }
 

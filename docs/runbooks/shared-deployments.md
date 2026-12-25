@@ -254,12 +254,16 @@ from the earlier worker is refused and changes nothing. Each step removes at
 most a bounded batch of items and only rolls forward; a step that leaves work
 keeps the job due.
 
-The one job so far is **`workers.reap`**. It deletes worker registrations that
+Two jobs have a step so far. **`retention.runs`** removes finished runs that
+the project's `retention.runs` policy no longer keeps; see
+[Keep and remove old runs](retention.md). **`workers.reap`** deletes worker registrations that
 are drained, or that no claim or renewal has seen for the idle age (one day),
 and that no attempt names and that own no domain. Registrations of workers that
 ran tasks are kept, as is every live worker's: a running worker is seen at
 least every few hours of database time. The deployment's schema refuses the
-delete of a referenced registration (and every other delete) itself.
+delete of a referenced registration itself. `maintenance status` also lists
+the jobs later releases will run (`implemented: false`); they are never
+claimed.
 
 ```console
 $ flow maintenance status --backend team --json

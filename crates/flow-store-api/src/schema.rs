@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 208;
+pub const FORMAT: i64 = 209;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -125,7 +125,24 @@ pub enum Deletion {
     /// A row may be deleted only while no row of another table names it:
     /// each `Reference` is checked by the guard itself, in the database.
     Unreferenced(&'static [Reference]),
+    /// A row of one run: it may be deleted only while that run's
+    /// `run_tombstone` is `expiring`, which is how run retention removes a
+    /// run. Every other delete is rejected, as for [`Deletion::Never`].
+    OfExpiringRun(RunOf),
 }
+
+/// How a guard finds the run a row belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOf {
+    /// The row's own column names the run.
+    Column(&'static str),
+    /// The row's column is a commit id; the `attempt` that carries it names
+    /// the run. Such rows are deleted before the attempts.
+    Commit(&'static str),
+}
+
+const OF_RUN: Deletion = Deletion::OfExpiringRun(RunOf::Column("run"));
+const OF_COMMIT: Deletion = Deletion::OfExpiringRun(RunOf::Commit("commit_id"));
 
 /// `table.column` names a row of the guarded table by its `key` column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +207,7 @@ pub const TABLES: &[Table] = &[
         // A registered flow's unfinished runs (`flow project plan`).
         indexes: &[index("run_flow", &["flow", "run"]).where_present("flow")],
         checks: &["tasks >= 0"],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         name: "invocation",
@@ -230,7 +247,7 @@ pub const TABLES: &[Table] = &[
             index("invocation_running", &["run"]).where_in("state", &["running"]),
         ],
         checks: &["epoch >= 0", "retries_used >= 0"],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         name: "edge",
@@ -247,7 +264,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task", "predecessor", "binding"],
         indexes: &[index("edge_successor", &["run", "predecessor", "task"])],
         checks: &[],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         name: "attempt",
@@ -285,7 +302,7 @@ pub const TABLES: &[Table] = &[
             index("attempt_worker", &["worker_incarnation"]),
         ],
         checks: &["epoch > 0"],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         name: "acceptance",
@@ -303,7 +320,7 @@ pub const TABLES: &[Table] = &[
         // At most one accepted outcome per invocation.
         indexes: &[index("acceptance_invocation", &["run", "task"]).unique()],
         checks: &[],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         name: "output",
@@ -326,7 +343,7 @@ pub const TABLES: &[Table] = &[
             "(representation = 'external') = (store IS NOT NULL)",
             "representation = 'inline' OR length(bytes) = 0",
         ],
-        deletable: Deletion::Never,
+        deletable: OF_COMMIT,
     },
     // The checkpoint a dispatch committed when it deferred. Immutable; one
     // per dispatch that deferred.
@@ -356,7 +373,7 @@ pub const TABLES: &[Table] = &[
             "(representation = 'external') = (store IS NOT NULL)",
             "representation = 'inline' OR length(bytes) = 0",
         ],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     // Guard 8's memory: a committed output whose bytes a worker could not
     // read. Keyed by the output alone, so every consumer sees it.
@@ -380,7 +397,7 @@ pub const TABLES: &[Table] = &[
             index("input_unavailable_open", &["commit_id", "slot"]).where_in("state", &["open"])
         ],
         checks: &["epoch > 0", "reports > 0"],
-        deletable: Deletion::Never,
+        deletable: OF_COMMIT,
     },
     Table {
         name: "worker",
@@ -429,7 +446,7 @@ pub const TABLES: &[Table] = &[
             index("event_batch", &["batch", "commit_id"]).where_present("batch"),
         ],
         checks: &[],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         // One history export reservation (`PROTOCOLS.md` section 5): its
@@ -491,7 +508,7 @@ pub const TABLES: &[Table] = &[
         indexes: &[index("reservation_active", &["kind", "name", "slice"])
             .where_in("state", &["reserved", "held"])],
         checks: &["epoch > 0", "generation > 0"],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     // Keyed by the once-only target alone, never by run, attempt or worker.
     Table {
@@ -526,7 +543,7 @@ pub const TABLES: &[Table] = &[
         // Recovery listing.
         indexes: &[index("hold_open", &["run", "task", "epoch"]).where_in("state", &["open"])],
         checks: &[],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     Table {
         name: "resolution",
@@ -624,7 +641,7 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run"],
         indexes: &[index("run_link_parent", &["parent", "run"])],
         checks: &[],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     // One row per maintenance duty, from deployment init; updated in place.
     Table {
@@ -666,9 +683,10 @@ pub const TABLES: &[Table] = &[
             col("commit_id", Text),
         ],
         primary_key: &["run", "task"],
-        indexes: &[],
+        // Retention: a retained run that binds an outcome of this run.
+        indexes: &[index("binding_source", &["source_run", "run"])],
         checks: &[],
-        deletable: Deletion::Never,
+        deletable: OF_RUN,
     },
     // Applied project plans (`flow project apply`); the greatest generation
     // is current. Immutable and append-only, like `route_policy`.
@@ -724,6 +742,50 @@ pub const TABLES: &[Table] = &[
         indexes: &[],
         checks: &["changed_generation > 0"],
         deletable: Deletion::Never,
+    },
+    // What a removed run leaves: its identity and a small summary. The run
+    // identifier is never reused. Rows of a run are deletable only while
+    // its tombstone is `expiring` (`Deletion::OfExpiringRun`).
+    Table {
+        name: "run_tombstone",
+        columns: &[
+            col("run", Text),
+            col("flow", Text).null(),
+            col("revision", Text),
+            col("outcome", Text).one_of(RunOutcome::NAMES),
+            col("tasks", Int),
+            col("created_at_ms", Int),
+            col("finished_at_ms", Int),
+            col("rule", Text),
+            col("policy_generation", Int),
+            col("decided_at_ms", Int),
+            col("state", Text).mutable().one_of(TombstoneState::NAMES),
+            col("removed_at_ms", Int).null().mutable(),
+            col("archive_batch", Text).null().mutable(),
+        ],
+        primary_key: &["run"],
+        // Removals a later step (or the next worker) finishes.
+        indexes: &[index("run_tombstone_expiring", &["run"]).where_in("state", &["expiring"])],
+        checks: &[
+            "tasks >= 0",
+            "(state = 'removed') = (removed_at_ms IS NOT NULL)",
+        ],
+        deletable: Deletion::Never,
+    },
+    // Operator holds (`flow retention pin`): kept whatever the rules say.
+    // `unpin` deletes the pin and nothing else.
+    Table {
+        name: "retention_pin",
+        columns: &[
+            col("kind", Text).one_of(PinKind::NAMES),
+            col("name", Text),
+            col("reason", Text).null(),
+            col("pinned_at_ms", Int),
+        ],
+        primary_key: &["kind", "name"],
+        indexes: &[],
+        checks: &[],
+        deletable: Deletion::Always,
     },
 ];
 
@@ -870,6 +932,9 @@ fn render(dialect: Dialect, schema: Option<&str>) -> Vec<String> {
             Deletion::Unreferenced(references) => {
                 statements.extend(referenced_guard(dialect, table, references, &qualify));
             }
+            Deletion::OfExpiringRun(of) => {
+                statements.extend(expiring_guard(dialect, table, of, &qualify));
+            }
         }
     }
     statements
@@ -914,6 +979,54 @@ fn referenced_guard(
                     "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS \
                      $$ BEGIN IF {referenced} THEN \
                      RAISE EXCEPTION '%: referenced delete rejected', TG_TABLE_NAME; \
+                     END IF; RETURN OLD; END $$"
+                ),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE DELETE ON {on} FOR EACH ROW \
+                     EXECUTE FUNCTION {function}()"
+                ),
+            ]
+        }
+    }
+}
+
+/// The delete guard of a [`Deletion::OfExpiringRun`] table: one trigger,
+/// named like every other delete guard, that rejects the delete unless the
+/// row's run has an `expiring` tombstone. On PostgreSQL the check is a
+/// function of its own, run per row, like [`referenced_guard`].
+fn expiring_guard(
+    dialect: Dialect,
+    table: &Table,
+    of: RunOf,
+    qualify: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let run = match of {
+        RunOf::Column(column) => format!("OLD.{}", quoted(column)),
+        RunOf::Commit(column) => format!(
+            "(SELECT a.\"run\" FROM {} a WHERE a.\"commit_id\" = OLD.{})",
+            qualify("attempt"),
+            quoted(column)
+        ),
+    };
+    let expiring = format!(
+        "NOT EXISTS (SELECT 1 FROM {} t WHERE t.\"run\" = {run} AND t.\"state\" = 'expiring')",
+        qualify("run_tombstone")
+    );
+    let name = quoted(&format!("{}_no_delete", table.name));
+    let on = qualify(table.name);
+    match dialect {
+        Dialect::Sqlite => vec![format!(
+            "CREATE TRIGGER {name} BEFORE DELETE ON {on} WHEN {expiring} BEGIN \
+             SELECT RAISE(ABORT, '{}: delete rejected'); END",
+            table.name
+        )],
+        Dialect::Postgres => {
+            let function = qualify(&format!("{}_delete_guard", table.name));
+            vec![
+                format!(
+                    "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS \
+                     $$ BEGIN IF {expiring} THEN \
+                     RAISE EXCEPTION '%: delete rejected', TG_TABLE_NAME; \
                      END IF; RETURN OLD; END $$"
                 ),
                 format!(
@@ -994,7 +1107,7 @@ mod tests {
                 guarded
             );
         }
-        // Only `worker` admits a delete, and only of an unreferenced row.
+        // Only `worker` admits a delete while unreferenced.
         let conditional: Vec<_> = TABLES
             .iter()
             .filter(|table| matches!(table.deletable, Deletion::Unreferenced(_)))
@@ -1006,7 +1119,73 @@ mod tests {
             .filter(|table| table.deletable == Deletion::Always)
             .map(|table| table.name)
             .collect();
-        assert_eq!(always, ["propagation"]);
+        assert_eq!(always, ["propagation", "retention_pin"]);
+        // Exactly a run's rows are deletable, and only while it expires.
+        let mut of_run: Vec<_> = TABLES
+            .iter()
+            .filter(|table| matches!(table.deletable, Deletion::OfExpiringRun(_)))
+            .map(|table| table.name)
+            .collect();
+        of_run.sort_unstable();
+        let mut run_tables: Vec<_> = RunTable::NAMES
+            .iter()
+            .copied()
+            .filter(|name| *name != "propagation")
+            .collect();
+        run_tables.sort_unstable();
+        assert_eq!(of_run, run_tables);
+        for table in TABLES {
+            if let Deletion::OfExpiringRun(of) = table.deletable {
+                let column = match of {
+                    RunOf::Column(column) | RunOf::Commit(column) => column,
+                };
+                assert!(
+                    table.columns.iter().any(|c| c.name == column),
+                    "{}",
+                    table.name
+                );
+            }
+        }
+        assert!(sqlite.contains(
+            "CREATE TRIGGER \"attempt_no_delete\" BEFORE DELETE ON \"attempt\" WHEN NOT EXISTS \
+             (SELECT 1 FROM \"run_tombstone\" t WHERE t.\"run\" = OLD.\"run\" AND \
+             t.\"state\" = 'expiring') BEGIN SELECT RAISE(ABORT, 'attempt: delete rejected'); END"
+        ));
+        assert!(sqlite.contains(
+            "CREATE TRIGGER \"output_no_delete\" BEFORE DELETE ON \"output\" WHEN NOT EXISTS \
+             (SELECT 1 FROM \"run_tombstone\" t WHERE t.\"run\" = (SELECT a.\"run\" FROM \
+             \"attempt\" a WHERE a.\"commit_id\" = OLD.\"commit_id\") AND t.\"state\" = 'expiring')"
+        ));
+        assert!(postgres.contains(&format!(
+            "CREATE FUNCTION \"{POSTGRES_SCHEMA}\".\"run_delete_guard\"() RETURNS trigger \
+             LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS (SELECT 1 FROM \
+             \"{POSTGRES_SCHEMA}\".\"run_tombstone\" t WHERE t.\"run\" = OLD.\"run\" AND \
+             t.\"state\" = 'expiring') THEN RAISE EXCEPTION '%: delete rejected', TG_TABLE_NAME; \
+             END IF; RETURN OLD; END $$"
+        )));
+        assert!(postgres.contains(&format!(
+            "CREATE TRIGGER \"input_unavailable_no_delete\" BEFORE DELETE ON \
+             \"{POSTGRES_SCHEMA}\".\"input_unavailable\" FOR EACH ROW EXECUTE FUNCTION \
+             \"{POSTGRES_SCHEMA}\".\"input_unavailable_delete_guard\"()"
+        )));
+        // Never-removed records keep their unconditional guard.
+        for table in [
+            "once_admission",
+            "resolution",
+            "run_tombstone",
+            "deployment_incarnation",
+        ] {
+            assert_eq!(
+                super::table(table).unwrap().deletable,
+                Deletion::Never,
+                "{table}"
+            );
+        }
+        for kind in MaintenanceKind::NAMES {
+            assert!(
+                sqlite.contains(&format!("'{kind}'")) && postgres.contains(&format!("'{kind}'"))
+            );
+        }
         assert!(sqlite.contains(
             "CREATE TRIGGER \"worker_no_delete\" BEFORE DELETE ON \"worker\" WHEN \
              EXISTS (SELECT 1 FROM \"attempt\" WHERE \"worker_incarnation\" = OLD.\"incarnation\") \

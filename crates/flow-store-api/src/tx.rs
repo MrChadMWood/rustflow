@@ -500,6 +500,29 @@ pub enum Mutation {
     },
     /// One bound invocation of a linked run.
     InsertBinding(BindingRow),
+    /// The tombstone of a run whose removal is decided, in state
+    /// `expiring`. Fails on an existing tombstone.
+    InsertTombstone(RunTombstoneRow),
+    /// Expects the tombstone `expiring`; sets `removed` and the time.
+    SetTombstoneRemoved {
+        run: String,
+        at_ms: i64,
+    },
+    /// Deletes at most `limit` rows of `run` from `table`, in key order. No
+    /// effect when none is left. The schema's guard refuses (as
+    /// [`StoreError::Conflict`]) unless the run's tombstone is `expiring`.
+    DeleteRunRows {
+        run: String,
+        table: RunTable,
+        limit: u32,
+    },
+    /// Insert, or replace the reason and time of, a retention pin.
+    PutPin(RetentionPinRow),
+    /// No effect when absent.
+    DeletePin {
+        kind: PinKind,
+        name: String,
+    },
 }
 
 /// One transaction. Loads observe this transaction's own applied mutations.
@@ -706,6 +729,50 @@ pub trait Tx {
     /// invocation in a state that is not terminal. Locks nothing; a count
     /// for a plan's warning, never an input to a decision.
     fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64>;
+
+    /// The tombstone of `run`, or `None`. Takes no lock: a tombstone is
+    /// written under the exclusive deployment lock, which every writer that
+    /// could reference the run orders behind.
+    fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>>;
+
+    /// Up to `limit` tombstones with run greater than `after`, ascending,
+    /// only those in `state` when given. Locks nothing.
+    fn load_tombstones(
+        &mut self,
+        after: Option<&str>,
+        state: Option<TombstoneState>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunTombstoneRow>>;
+
+    /// The retention facts of up to `limit` runs without a tombstone with
+    /// key greater than `after`, ascending; with `only`, of that run alone
+    /// (none when it has a tombstone or does not exist). Locks nothing; a
+    /// removal reads it under the exclusive deployment lock.
+    fn load_retention_facts(
+        &mut self,
+        after: Option<&str>,
+        only: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RetentionFacts>>;
+
+    /// The keys of the newest `limit` terminal runs without a tombstone of
+    /// one group, newest first by `(created_at_ms, run)`: the runs of
+    /// registered flow `flow`, or with `flow` `None` the runs of plan
+    /// `revision` submitted without a flow. A run is terminal when sealed
+    /// and every invocation is terminal. Locks nothing.
+    fn load_newest_terminal(
+        &mut self,
+        flow: Option<&str>,
+        revision: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<String>>;
+
+    /// How many rows `run` has in each [`RunTable`], in removal order, only
+    /// tables with rows. Locks nothing.
+    fn load_run_extent(&mut self, run: &str) -> StoreResult<Vec<(RunTable, i64)>>;
+
+    /// One retention pin. Takes no lock.
+    fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

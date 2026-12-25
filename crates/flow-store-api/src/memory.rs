@@ -63,6 +63,8 @@ struct State {
     project_revisions: BTreeMap<i64, ProjectRevisionRow>,
     flows: BTreeMap<String, FlowRow>,
     resources: BTreeMap<(ResourceKind, String), ResourceRow>,
+    tombstones: BTreeMap<String, RunTombstoneRow>,
+    pins: BTreeMap<(PinKind, String), RetentionPinRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -185,6 +187,162 @@ impl State {
                 found: "no deployment".into(),
             }),
         }
+    }
+
+    /// The commit ids of `run`'s attempts.
+    fn commits_of(&self, run: &str) -> BTreeSet<String> {
+        self.attempt_epochs
+            .range((run.to_owned(), String::new(), i64::MIN)..)
+            .take_while(|((owner, _, _), _)| owner == run)
+            .filter_map(|(_, id)| self.attempts.get(id).and_then(|a| a.commit.clone()))
+            .collect()
+    }
+
+    /// The key-ordered rows of `run` in `table`, as removal deletes them.
+    fn run_rows(&self, run: &str, table: RunTable) -> usize {
+        let of = |owner: &String| owner == run;
+        let commits = || self.commits_of(run);
+        match table {
+            RunTable::Output => {
+                let commits = commits();
+                self.outputs
+                    .keys()
+                    .filter(|(c, _)| commits.contains(c))
+                    .count()
+            }
+            RunTable::InputUnavailable => {
+                let commits = commits();
+                self.unavailable
+                    .keys()
+                    .filter(|(c, _)| commits.contains(c))
+                    .count()
+            }
+            RunTable::Acceptance => self
+                .acceptances
+                .values()
+                .filter(|a| of(&a.invocation.run))
+                .count(),
+            RunTable::Checkpoint => self.checkpoints.keys().filter(|(r, _, _)| of(r)).count(),
+            RunTable::Binding => self.bindings.keys().filter(|(r, _)| of(r)).count(),
+            RunTable::RunLink => usize::from(self.run_links.contains_key(run)),
+            RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
+            RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
+            RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
+            RunTable::Hold => self.holds.keys().filter(|(r, _, _)| of(r)).count(),
+            RunTable::Propagation => self.propagation.keys().filter(|(r, _)| of(r)).count(),
+            RunTable::Attempt => self
+                .attempts
+                .values()
+                .filter(|a| of(&a.invocation.run))
+                .count(),
+            RunTable::Invocation => self.invocations.keys().filter(|(r, _)| of(r)).count(),
+            RunTable::Run => usize::from(self.runs.contains_key(run)),
+        }
+    }
+
+    /// `DeleteRunRows`, behind the guard both SQL renderings have.
+    fn delete_run_rows(&mut self, run: &str, table: RunTable, limit: usize) -> StoreResult<()> {
+        let expiring = self
+            .tombstones
+            .get(run)
+            .is_some_and(|t| t.state == TombstoneState::Expiring);
+        let any = self.run_rows(run, table) > 0;
+        if any && !expiring {
+            return conflict(format!("{}: delete rejected", table.as_str()));
+        }
+        fn take<K: Ord + Clone, V>(
+            map: &mut BTreeMap<K, V>,
+            limit: usize,
+            mut keep: impl FnMut(&K, &V) -> bool,
+        ) -> Vec<(K, V)> {
+            let keys: Vec<K> = map
+                .iter()
+                .filter(|(k, v)| keep(k, v))
+                .take(limit)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| map.remove(&k).map(|v| (k, v)))
+                .collect()
+        }
+        let of = |owner: &String| owner == run;
+        match table {
+            RunTable::Output => {
+                let commits = self.commits_of(run);
+                take(&mut self.outputs, limit, |(c, _), _| commits.contains(c));
+            }
+            RunTable::InputUnavailable => {
+                let commits = self.commits_of(run);
+                take(&mut self.unavailable, limit, |(c, _), _| {
+                    commits.contains(c)
+                });
+            }
+            RunTable::Acceptance => {
+                for (_, row) in take(&mut self.acceptances, limit, |_, a| of(&a.invocation.run)) {
+                    self.accepted
+                        .remove(&(row.invocation.run, row.invocation.task));
+                }
+            }
+            RunTable::Checkpoint => {
+                take(&mut self.checkpoints, limit, |(r, _, _), _| of(r));
+            }
+            RunTable::Binding => {
+                take(&mut self.bindings, limit, |(r, _), _| of(r));
+            }
+            RunTable::RunLink => {
+                self.run_links.remove(run);
+            }
+            RunTable::EventOutbox => {
+                let mut left = limit;
+                let mut kept = Vec::with_capacity(self.events.len());
+                for event in std::mem::take(&mut self.events) {
+                    if left > 0 && event.run == run {
+                        left -= 1;
+                        self.event_keys.remove(&(
+                            event.run.clone(),
+                            event.task.clone(),
+                            event.epoch,
+                            event.kind,
+                        ));
+                    } else {
+                        kept.push(event);
+                    }
+                }
+                self.events = kept;
+            }
+            RunTable::Edge => {
+                take(&mut self.edges, limit, |(r, _, _, _), _| of(r));
+            }
+            RunTable::Reservation => {
+                take(&mut self.reservations, limit, |(r, ..), _| of(r));
+            }
+            RunTable::Hold => {
+                take(&mut self.holds, limit, |(r, _, _), _| of(r));
+            }
+            RunTable::Propagation => {
+                take(&mut self.propagation, limit, |(r, _), _| of(r));
+            }
+            RunTable::Attempt => {
+                for (id, row) in take(&mut self.attempts, limit, |_, a| of(&a.invocation.run)) {
+                    self.attempt_epochs.remove(&(
+                        row.invocation.run,
+                        row.invocation.task,
+                        row.epoch,
+                    ));
+                    if let Some(commit) = row.commit {
+                        self.commits.remove(&commit);
+                    }
+                    let _ = id;
+                }
+            }
+            RunTable::Invocation => {
+                take(&mut self.invocations, limit, |(r, _), _| of(r));
+            }
+            RunTable::Run => {
+                self.runs.remove(run);
+            }
+        }
+        Ok(())
     }
 
     /// What the worker delete guard checks: an attempt names the worker
@@ -838,6 +996,136 @@ impl Tx for MemoryTx<'_> {
             .count() as i64)
     }
 
+    fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {
+        Ok(self.state.tombstones.get(run).cloned())
+    }
+
+    fn load_tombstones(
+        &mut self,
+        after: Option<&str>,
+        state: Option<TombstoneState>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunTombstoneRow>> {
+        Ok(self
+            .state
+            .tombstones
+            .values()
+            .filter(|row| after.is_none_or(|after| row.run.as_str() > after))
+            .filter(|row| state.is_none_or(|state| row.state == state))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn load_retention_facts(
+        &mut self,
+        after: Option<&str>,
+        only: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RetentionFacts>> {
+        let state = &*self.state;
+        let retained = |run: &str| !state.tombstones.contains_key(run);
+        Ok(state
+            .runs
+            .values()
+            .filter(|row| match only {
+                Some(only) => row.run == only,
+                None => after.is_none_or(|after| row.run.as_str() > after),
+            })
+            .filter(|row| retained(&row.run))
+            .take(limit as usize)
+            .map(|row| {
+                let run = row.run.as_str();
+                let mut states = BTreeMap::new();
+                for ((_, _), invocation) in state
+                    .invocations
+                    .range((run.to_owned(), String::new())..)
+                    .take_while(|((owner, _), _)| owner == run)
+                {
+                    *states.entry(invocation.state).or_insert(0) += 1;
+                }
+                let events = state.events.iter().filter(|e| e.run == run);
+                RetentionFacts {
+                    run: row.clone(),
+                    states: states.into_iter().collect(),
+                    finished_at_ms: events
+                        .clone()
+                        .map(|e| e.at_ms)
+                        .max()
+                        .unwrap_or(row.created_at_ms),
+                    open_holds: state
+                        .holds
+                        .values()
+                        .filter(|h| h.run == run && h.state == HoldState::Open)
+                        .count() as i64,
+                    active_reservations: state
+                        .reservations
+                        .values()
+                        .filter(|v| v.run == run && v.state != ReservationState::Released)
+                        .count() as i64,
+                    pin: state.pins.get(&(PinKind::Run, run.to_owned())).cloned(),
+                    linked_runs: (state
+                        .run_links
+                        .values()
+                        .filter(|l| l.parent == run && retained(&l.run))
+                        .count()
+                        + state
+                            .bindings
+                            .values()
+                            .filter(|b| b.source_run == run && b.run != run && retained(&b.run))
+                            .count()) as i64,
+                    // The memory store has no history exporter: every event
+                    // is unexported.
+                    unexported_events: events.count() as i64,
+                }
+            })
+            .collect())
+    }
+
+    fn load_newest_terminal(
+        &mut self,
+        flow: Option<&str>,
+        revision: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        let state = &*self.state;
+        let mut found: Vec<&RunRow> = state
+            .runs
+            .values()
+            .filter(|row| match flow {
+                Some(flow) => row.flow.as_deref() == Some(flow),
+                None => row.flow.is_none() && row.revision == revision,
+            })
+            .filter(|row| row.sealed && !state.tombstones.contains_key(&row.run))
+            .filter(|row| {
+                state
+                    .invocations
+                    .range((row.run.clone(), String::new())..)
+                    .take_while(|((owner, _), _)| *owner == row.run)
+                    .all(|(_, invocation)| invocation.state.is_terminal())
+            })
+            .collect();
+        found.sort_by(|a, b| (b.created_at_ms, &b.run).cmp(&(a.created_at_ms, &a.run)));
+        Ok(found
+            .into_iter()
+            .take(limit as usize)
+            .map(|row| row.run.clone())
+            .collect())
+    }
+
+    fn load_run_extent(&mut self, run: &str) -> StoreResult<Vec<(RunTable, i64)>> {
+        let state = &*self.state;
+        Ok(RunTable::ALL
+            .iter()
+            .map(|table| (*table, state.run_rows(run, *table) as i64))
+            .filter(|(_, count)| *count > 0)
+            .collect())
+    }
+
+    fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>> {
+        Ok(self.state.pins.get(&(kind, name.to_owned())).cloned())
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");
@@ -1187,6 +1475,30 @@ impl Tx for MemoryTx<'_> {
                         return conflict("binding exists");
                     }
                 }
+                Mutation::InsertTombstone(row) => {
+                    if state.tombstones.contains_key(&row.run) {
+                        return conflict("tombstone exists");
+                    }
+                    state.tombstones.insert(row.run.clone(), row);
+                }
+                Mutation::SetTombstoneRemoved { run, at_ms } => {
+                    match state.tombstones.get_mut(&run) {
+                        Some(row) if row.state == TombstoneState::Expiring => {
+                            row.state = TombstoneState::Removed;
+                            row.removed_at_ms = Some(at_ms);
+                        }
+                        _ => return conflict("tombstone missing or removed"),
+                    }
+                }
+                Mutation::DeleteRunRows { run, table, limit } => {
+                    state.delete_run_rows(&run, table, limit as usize)?;
+                }
+                Mutation::PutPin(row) => {
+                    state.pins.insert((row.kind, row.name.clone()), row);
+                }
+                Mutation::DeletePin { kind, name } => {
+                    state.pins.remove(&(kind, name));
+                }
                 Mutation::InsertProjectRevision(row) => {
                     if state
                         .project_revisions
@@ -1305,7 +1617,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 208"
+            "unsupported store format: found execution format 106, this build reads only execution format 209"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

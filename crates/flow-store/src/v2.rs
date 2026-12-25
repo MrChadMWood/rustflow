@@ -7,6 +7,7 @@
 //! Not reachable from a shipped command yet.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
+use flow_store_api::retention;
 use flow_store_api::schema::{FORMAT, SQLITE_APPLICATION_ID, render_sqlite};
 use flow_store_api::*;
 use rusqlite::{
@@ -1604,6 +1605,46 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {
+        retention::tombstone(&mut self.session(), run)
+    }
+
+    fn load_tombstones(
+        &mut self,
+        after: Option<&str>,
+        state: Option<TombstoneState>,
+        limit: u32,
+    ) -> StoreResult<Vec<RunTombstoneRow>> {
+        retention::tombstones(&mut self.session(), after, state, limit)
+    }
+
+    fn load_retention_facts(
+        &mut self,
+        after: Option<&str>,
+        only: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<RetentionFacts>> {
+        self.deployment()?;
+        retention::facts(&mut self.session(), after, only, limit)
+    }
+
+    fn load_newest_terminal(
+        &mut self,
+        flow: Option<&str>,
+        revision: &str,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        retention::newest_terminal(&mut self.session(), flow, revision, limit)
+    }
+
+    fn load_run_extent(&mut self, run: &str) -> StoreResult<Vec<(RunTable, i64)>> {
+        retention::extent(&mut self.session(), run)
+    }
+
+    fn load_pin(&mut self, kind: PinKind, name: &str) -> StoreResult<Option<RetentionPinRow>> {
+        retention::pin(&mut self.session(), kind, name)
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -2228,6 +2269,23 @@ impl SqliteTx<'_> {
                 "INSERT INTO binding (run, task, source_run, commit_id) VALUES (?1, ?2, ?3, ?4)",
                 params![row.run, row.task, row.source_run, row.commit],
             ),
+            Mutation::InsertTombstone(row) => retention::insert_tombstone(&mut self.session(), &row),
+            Mutation::SetTombstoneRemoved { run, at_ms } => {
+                retention::set_removed(&mut self.session(), &run, at_ms)
+            }
+            Mutation::DeleteRunRows { run, table, limit } => {
+                retention::delete_rows(&mut self.session(), &run, table, limit)
+            }
+            Mutation::PutPin(row) => retention::put_pin(&mut self.session(), &row),
+            Mutation::DeletePin { kind, name } => {
+                retention::delete_pin(&mut self.session(), kind, &name)
+            }
         }
+    }
+
+    /// The shared retention statements (`flow_store_api::retention`) run in
+    /// this transaction.
+    fn session(&self) -> read::SqliteSession<'_> {
+        read::SqliteSession { conn: &self.tx }
     }
 }
