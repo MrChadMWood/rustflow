@@ -19,11 +19,18 @@
 //! the next claim takes a higher epoch and continues from the cursor, and
 //! the late completion of the earlier epoch is refused as `Stale`.
 //!
+//! A worker claims a job only if its roles hold the job's kind
+//! ([`refusal`]): `maintenance`, the kind's family (`retention` for
+//! `workers.reap`) or `maintenance:KIND`. Every worker holds every role by
+//! default; with [`MaintenanceSettings::strict`] only a worker that declared
+//! its roles claims maintenance.
+//!
 //! `workers.reap` deletes worker registrations that are drained or unseen
 //! for [`MaintenanceSettings::worker_idle_ms`] and that no attempt names
 //! and no domain owns. The schema's delete guard on `worker` refuses any
 //! other delete, in the database, on every backend.
 
+use crate::eligibility::WorkerProfile;
 use crate::*;
 
 /// Default age after which an unseen, unreferenced registration is reaped.
@@ -41,6 +48,9 @@ pub struct MaintenanceSettings {
     pub worker_idle_ms: i64,
     /// Rows one step examines.
     pub batch: u32,
+    /// `maintenance.strict`: a worker holding its roles only by default
+    /// claims no maintenance job; it must declare a role that holds it.
+    pub strict: bool,
 }
 
 impl Default for MaintenanceSettings {
@@ -48,8 +58,65 @@ impl Default for MaintenanceSettings {
         Self {
             worker_idle_ms: DEFAULT_WORKER_IDLE_MS,
             batch: DEFAULT_MAINTENANCE_BATCH,
+            strict: false,
         }
     }
+}
+
+/// Why a worker may not claim a maintenance job of a kind. Stable codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaintenanceRefusal {
+    /// Its roles do not hold the kind.
+    RoleNotHeld,
+    /// `maintenance.strict` is on and the worker declared no roles.
+    StrictUndeclared,
+    /// Its capability document is unreadable or missing.
+    Capability(String),
+}
+
+impl MaintenanceRefusal {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::RoleNotHeld => "role_not_held",
+            Self::StrictUndeclared => "strict_requires_declared_role",
+            Self::Capability(_) => "capability",
+        }
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Capability(detail) => Some(detail),
+            _ => None,
+        }
+    }
+}
+
+/// The role guard of a maintenance claim: `None` when a worker with this
+/// profile may claim jobs of `kind`.
+pub fn refusal(
+    profile: &std::result::Result<WorkerProfile, String>,
+    settings: &MaintenanceSettings,
+    kind: MaintenanceKind,
+) -> Option<MaintenanceRefusal> {
+    match profile {
+        Err(error) => Some(MaintenanceRefusal::Capability(error.clone())),
+        Ok(profile) if !profile.roles.maintenance(kind) => Some(MaintenanceRefusal::RoleNotHeld),
+        Ok(profile) if settings.strict && !profile.roles.is_declared() => {
+            Some(MaintenanceRefusal::StrictUndeclared)
+        }
+        Ok(_) => None,
+    }
+}
+
+/// The role guard for every maintenance kind, in kind order.
+pub fn refusals(
+    profile: &std::result::Result<WorkerProfile, String>,
+    settings: &MaintenanceSettings,
+) -> Vec<(MaintenanceKind, Option<MaintenanceRefusal>)> {
+    MaintenanceKind::ALL
+        .iter()
+        .map(|kind| (*kind, refusal(profile, settings, *kind)))
+        .collect()
 }
 
 impl MaintenanceSettings {
@@ -218,8 +285,9 @@ impl<S: Store> Engine<S> {
 
     /// Lease the most overdue due job of `kinds` to `worker`, or nothing.
     /// A worker that is not registered or is draining claims nothing, as
-    /// guard 1 refuses it a task. The claim raises the job's epoch and
-    /// commits before any work.
+    /// guard 1 refuses it a task, and it claims only kinds its accepted
+    /// capability's roles hold ([`refusal`]). The claim raises the job's
+    /// epoch and commits before any work.
     pub fn claim_maintenance(
         &mut self,
         worker: &str,
@@ -233,15 +301,27 @@ impl<S: Store> Engine<S> {
         let mut tx = self.store.begin(Intent::Write)?;
         let (row, now_ms) = tx.load_deployment()?;
         Self::active(&self.deployment, &row)?;
-        let registered = tx.load_worker(worker)?;
-        if registered.is_none_or(|worker| {
-            worker.drain_requested_at_ms.is_some()
-                || worker.deployment_incarnation != row.incarnation
-        }) {
+        let Some(registered) = tx.load_worker(worker)? else {
+            return Ok(None);
+        };
+        if registered.drain_requested_at_ms.is_some()
+            || registered.deployment_incarnation != row.incarnation
+        {
             return Ok(None);
         }
+        let profile = tx
+            .load_capability(&registered.capability_revision)?
+            .map_or(Err("capability revision is not stored".to_owned()), |doc| {
+                WorkerProfile::parse(&doc)
+            });
+        let settings = self.maintenance;
+        let held: Vec<MaintenanceKind> = kinds
+            .iter()
+            .copied()
+            .filter(|kind| refusal(&profile, &settings, *kind).is_none())
+            .collect();
         let jobs = tx.load_maintenance()?;
-        let Some(job) = pick(&jobs, kinds, now_ms) else {
+        let Some(job) = pick(&jobs, &held, now_ms) else {
             return Ok(None);
         };
         let lease_until_ms = now_ms + i64::from(lease_ms);

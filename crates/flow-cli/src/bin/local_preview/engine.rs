@@ -1172,7 +1172,7 @@ const LISTED_RUNS: usize = 5;
 const SELECTION_SCAN: usize = 100_000;
 
 /// Every run of the deployment, in run-key order (bounded).
-fn all_runs<S: Store>(engine: &mut Engine<S>) -> Result<Vec<RunRow>> {
+pub(crate) fn all_runs<S: Store>(engine: &mut Engine<S>) -> Result<Vec<RunRow>> {
     let mut rows: Vec<RunRow> = Vec::new();
     loop {
         let after = rows.last().map(|row| row.run.clone());
@@ -1217,7 +1217,7 @@ fn ambiguous(rows: &[RunRow], what: &str) -> Error {
 /// invocations is waiting, ready, running, deferred, waiting to retry or
 /// held. Succeeded, failed (terminal) and cancelled runs are finished. Reads
 /// the run's per-state counts only.
-fn unfinished<S: Store>(engine: &mut Engine<S>, row: &RunRow) -> Result<bool> {
+pub(crate) fn unfinished<S: Store>(engine: &mut Engine<S>, row: &RunRow) -> Result<bool> {
     if row.cancel_requested_at_ms.is_some() {
         return Ok(false);
     }
@@ -1318,7 +1318,7 @@ fn plain_run_key(rows: &[RunRow], revision: &str) -> String {
 
 /// What a plain `run` (no `--run-id`, no `--new-run`) does.
 #[derive(Debug, PartialEq, Eq)]
-enum Choice {
+pub(crate) enum Choice {
     /// Continue the one unfinished run of the revision.
     Continue(RunRow),
     /// Admit a new run under this request key.
@@ -1327,7 +1327,7 @@ enum Choice {
 
 /// The plain `run` decision: continue the one unfinished run of `revision`,
 /// start one when there is none, refuse when there are several.
-fn choose_run<S: Store>(engine: &mut Engine<S>, revision: &str) -> Result<Choice> {
+pub(crate) fn choose_run<S: Store>(engine: &mut Engine<S>, revision: &str) -> Result<Choice> {
     let rows = all_runs(engine)?;
     let (_, mut open) = revision_runs(engine, &rows, revision)?;
     match open.len() {
