@@ -173,14 +173,18 @@ such a plan. Control edges carry no value and are not passed to the function.
 
 ## Outcome and failure classes
 
-A program returns `Outcome::Succeeded { outputs, report }`,
+A program returns `Outcome::Succeeded { outputs, report, checks }`,
 `Outcome::Failed { class, body_started, report }`,
 `Outcome::Deferred { delay_ms, checkpoint, report }` or, when `stop.reason()` made it give
 up, `Outcome::Stopped(reason)`. The class is what the task's retry policy classifies.
 `report` is a `flow_model::native_lifecycle::AttemptReport` (the child's clock and usage,
 and failure text already passed through `redact_failure`); it is stored as JSON with the
-attempt, bounded by `Limits::report_bytes`, and never decides anything. Classes the worker
-itself produces:
+attempt, bounded by `Limits::report_bytes`, and never decides anything. `checks` are
+the verdicts a `record_assets` task reported for its declared checks (`pass`, `fail`,
+`error`); the child receives `assets` (slot to asset key) and the declared check names,
+and a reply naming an undeclared check is a `child_protocol` failure. The worker puts
+the verdicts on the envelope; the engine records them, with `not_run` for a declared
+check without one. Classes the worker itself produces:
 
 | Class | When | `body_started` |
 | --- | --- | --- |

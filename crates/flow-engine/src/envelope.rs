@@ -4,6 +4,7 @@
 //! by identity: its [`Completion`] (fence, commit id, status and a digest of
 //! everything else) either matches the stored one exactly or conflicts.
 
+use crate::assets::ReportedCheck;
 use crate::plan::{Limits, SlotContract};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Completion, Fence, OutcomeStatus, valid_digest, valid_key};
@@ -233,6 +234,9 @@ pub struct Envelope {
     pub outputs: Vec<Output>,
     /// Bounded diagnostics. Never decides the outcome.
     pub report: Vec<u8>,
+    /// The check verdicts a success reports over its declared assets
+    /// ([`crate::assets`]); empty for a failure. Recorded, never deciding.
+    pub checks: Vec<ReportedCheck>,
 }
 
 impl Envelope {
@@ -282,6 +286,16 @@ impl Envelope {
             ));
         }
         text.push_str(&blob_digest(&self.report));
+        // Verdicts are part of the outcome; an envelope without any keeps
+        // the digest it had before checks existed.
+        if !self.checks.is_empty() {
+            let mut checks: Vec<&ReportedCheck> = self.checks.iter().collect();
+            checks.sort();
+            text.push_str("\0checks");
+            for check in checks {
+                text.push_str(&format!("\0{}\0{}", check.name, check.verdict.as_str()));
+            }
+        }
         blob_digest(text.as_bytes())
     }
 
@@ -312,6 +326,7 @@ impl Envelope {
                 .outputs
                 .iter()
                 .all(|output| output.is_well_formed(limits))
+            && crate::assets::reported_well_formed(&self.checks)
     }
 
     /// The contract check of the completion transaction: a failure publishes
@@ -319,7 +334,7 @@ impl Envelope {
     /// and each under its pinned codec contract.
     pub fn satisfies(&self, declared: &[SlotContract]) -> bool {
         if matches!(self.status, Status::Failed { .. }) {
-            return self.outputs.is_empty();
+            return self.outputs.is_empty() && self.checks.is_empty();
         }
         let produced = |slot: &str| self.outputs.iter().find(|output| output.slot == slot);
         declared

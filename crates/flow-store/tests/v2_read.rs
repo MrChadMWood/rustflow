@@ -118,6 +118,7 @@ fn run_tasks(engine: &mut Engine<SqliteStore>, run: &str, tasks: &[&str]) {
                 status: Status::Succeeded,
                 outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"1")],
                 report: Vec::new(),
+                checks: Vec::new(),
             })
             .unwrap();
     }

@@ -222,6 +222,12 @@ pub struct PlanSpec {
     /// program loader checks that each key is its descriptor's contract.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codecs: BTreeMap<String, String>,
+    /// Asset declarations by task: which output slot materializes which
+    /// asset, and the checks over them ([`crate::assets`]). A task without
+    /// an entry materializes nothing. Absent when no task declares any, so
+    /// a plan without assets keeps its revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, crate::assets::TaskAssets>,
 }
 
 impl PlanSpec {
@@ -232,7 +238,13 @@ impl PlanSpec {
             placement: BTreeMap::new(),
             structure: Structure::default(),
             codecs: BTreeMap::new(),
+            assets: BTreeMap::new(),
         }
+    }
+
+    /// The stored `invocation.assets` of a task: `{}` when it declares none.
+    pub fn assets_text(&self, task: &str) -> String {
+        self.assets.get(task).cloned().unwrap_or_default().text()
     }
 
     /// The stored `invocation.placement` of a task.
@@ -632,6 +644,23 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             ));
         }
         found.extend(placement.diagnostics(task));
+    }
+    for (task, assets) in &plan.assets {
+        let slots: Option<Vec<&str>> = index.get(task.as_str()).map(|at| {
+            plan.tasks[*at]
+                .outputs
+                .iter()
+                .map(|o| o.slot.as_str())
+                .collect()
+        });
+        let problem = match &slots {
+            None => Some("asset declarations name a task that is not in this plan".to_owned()),
+            Some(_) if assets.is_empty() => Some("an empty asset declaration".to_owned()),
+            Some(slots) => crate::assets::problem(assets, slots),
+        };
+        if let Some(message) = problem {
+            found.push(diagnostic("INVALID_TASK_ASSETS", Some(task), message));
+        }
     }
     for refusal in crate::structure::validate(
         &plan.structure,

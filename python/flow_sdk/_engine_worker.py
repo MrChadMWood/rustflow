@@ -35,6 +35,12 @@ A task with bound parameters (structural columns) also receives
 ``"bound": {parameter: {"key": ASSET, "roles": {role: [column, ...]}}}``
 from the stored plan revision; each parameter receives a frozen
 ``AssetView``.
+A ``record_assets`` task receives ``"assets": {slot: ASSET}``, one slot per
+declared asset key, and ``"checks": [NAME, ...]`` when it declares checks.
+It returns an ``AssetResult``, a dict whose keys are exactly the declared
+asset keys, or (one declared key) the asset's value itself; each value is
+encoded by the slot's codec. A succeeded reply carries the reported
+verdicts as ``"checks": {NAME: "pass" | "fail" | "error"}``.
 The reply's status is ``"succeeded"`` (every output file written),
 ``"failed"``, ``"retryable"``, ``"unavailable"``, ``"input_codec"`` (an input
 could not be decoded; the body did not start), ``"output_codec"`` (the
@@ -55,7 +61,7 @@ import types
 
 from . import _structure, _values
 from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
-from .local import RetryTask, _Defer, _decode, _identifier, _version_one
+from .local import AssetResult, RetryTask, _Defer, _decode, _identifier, _version_one
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
 # stores a small checkpoint inline and a larger one in the artifact store.
@@ -237,10 +243,47 @@ def _value_file(directory, entry, prefix):
     return os.path.join(directory, entry["file"]), _values.descriptor(entry["codec"], normalized=True)
 
 
+_VERDICTS = {True: "pass", False: "fail", "error": "error"}
+
+
+def _asset_values(value, assets, declared_checks):
+    """The slot values and reported verdicts of a ``record_assets`` body.
+
+    ``None`` (with the reason reported) when the return does not name
+    exactly the declared keys or reports a check it does not declare.
+    """
+    keys = set(assets.values())
+    if type(value) is AssetResult:
+        outputs, verdicts = value.outputs, value.checks
+    elif type(value) is dict and value.keys() == keys:
+        outputs, verdicts = value, {}
+    elif len(keys) == 1:
+        outputs, verdicts = {next(iter(keys)): value}, {}
+    else:
+        outputs, verdicts = value, {}
+    if type(outputs) is not dict or outputs.keys() != keys:
+        _REPORTED_FAILURE[0] = ValueError(
+            f"a record_assets task returns every declared asset key {sorted(keys)}: an "
+            "AssetResult, a dict with exactly those keys, or the value of its one key"
+        )
+        return None
+    if type(verdicts) is not dict or any(
+        type(name) is not str or name not in declared_checks
+        or not (type(verdict) is bool or verdict == "error")
+        for name, verdict in verdicts.items()
+    ):
+        _REPORTED_FAILURE[0] = ValueError(
+            "AssetResult checks map declared check names to True, False or \"error\""
+        )
+        return None
+    values = {slot: outputs[key] for slot, key in assets.items()}
+    return values, {name: _VERDICTS[verdicts[name]] for name in sorted(verdicts)}
+
+
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
-    optional = {"checkpoint", "checkpoint_hex", "bound", "function"}
+    optional = {"checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks"}
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
     code = _code(message["code"])
@@ -272,7 +315,22 @@ def _decode_request(raw):
     outputs = {
         slot: _value_file(directory, entry, "out") for slot, entry in message["outputs"].items()
     }
-    whole = outputs.keys() == {"return"}
+    assets = message.get("assets")
+    declared_checks = message.get("checks", [])
+    if assets is not None and (
+        type(assets) is not dict or assets.keys() != outputs.keys()
+        or not all(type(key) is str and key for key in assets.values())
+        or len(set(assets.values())) != len(assets)
+    ):
+        raise ValueError("invalid engine worker assets")
+    if (
+        type(declared_checks) is not list
+        or (declared_checks and assets is None)
+        or not all(type(name) is str and name for name in declared_checks)
+        or declared_checks != sorted(set(declared_checks))
+    ):
+        raise ValueError("invalid engine worker checks")
+    whole = assets is None and outputs.keys() == {"return"}
     views = {}
     if "bound" in message:
         views = _bound(message["bound"])
@@ -335,7 +393,13 @@ def _decode_request(raw):
                 "version": 1, "status": "deferred", "delay_ms": value.delay_ms,
                 "checkpoint_hex": value.checkpoint.hex(),
             }
-        if whole:
+        reported = {}
+        if assets is not None:
+            values = _asset_values(value, assets, declared_checks)
+            if values is None:
+                return {"version": 1, "status": "output_codec"}
+            values, reported = values
+        elif whole:
             values = {"return": value}
         elif type(value) is dict and value.keys() == outputs.keys():
             values = value
@@ -353,6 +417,8 @@ def _decode_request(raw):
                 return {"version": 1, "status": "output_codec"}
             with open(path, "xb") as sink:
                 sink.write(data)
+        if reported:
+            return {"version": 1, "status": "succeeded", "checks": reported}
         return {"version": 1, "status": "succeeded"}
 
     return run

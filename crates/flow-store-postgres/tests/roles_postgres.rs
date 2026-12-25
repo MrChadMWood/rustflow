@@ -199,7 +199,7 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         .unwrap();
     let runtime = member(&names.runtime);
     let all = cases::<AsRuntime>();
-    assert_eq!(all.len(), 104);
+    assert_eq!(all.len(), 107);
     let mut passed = 0;
     for (name, case) in all {
         eprintln!("conformance case as runtime: {name}");
@@ -216,7 +216,7 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         }));
         passed += 1;
     }
-    eprintln!("conformance as a runtime member: {passed} of 97 cases pass");
+    eprintln!("conformance as a runtime member: {passed} of 107 cases pass");
 }
 
 fn denied(error: &postgres::Error) -> bool {
@@ -254,6 +254,7 @@ fn neither_role_can_remove_a_guard_and_the_guard_binds_runtime() {
             status: Status::Succeeded,
             outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"null")],
             report: Vec::new(),
+            checks: Vec::new(),
         })
         .unwrap();
     drop(engine);

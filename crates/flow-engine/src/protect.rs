@@ -578,7 +578,7 @@ pub fn decide_resolve(
                 },
             });
             mutations.push(update(&|set| set.state = InvocationState::Succeeded));
-            mutations.push(Mutation::InsertAcceptance(AcceptanceRow {
+            let acceptance = AcceptanceRow {
                 commit: completion.commit.clone(),
                 invocation: id.clone(),
                 epoch: hold.epoch,
@@ -586,13 +586,23 @@ pub fn decide_resolve(
                 status: OutcomeStatus::Succeeded,
                 outcome: completion.outcome.clone(),
                 accepted_at_ms: now_ms,
-            }));
+            };
+            let Some(assets) = crate::assets::TaskAssets::parse(&row.assets) else {
+                return Err(
+                    StoreError::Corrupt("stored asset declarations do not parse".into()).into(),
+                );
+            };
+            let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope) else {
+                return Err(Rejection::Conflict.into());
+            };
+            mutations.push(Mutation::InsertAcceptance(acceptance));
             mutations.extend(
                 envelope
                     .outputs
                     .iter()
                     .map(|output| Mutation::InsertOutput(output.row(&completion.commit))),
             );
+            mutations.extend(recorded);
             mutations.push(event(EventKind::Succeeded, commit.as_deref()));
             mutations.push(propagate());
             release(&mut mutations, &mut affected)?;

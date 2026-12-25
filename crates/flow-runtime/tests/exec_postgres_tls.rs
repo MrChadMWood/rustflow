@@ -130,6 +130,7 @@ fn a_recovered_worker_is_fenced_over_tls_and_the_run_completes_on_another() {
         status: Status::Succeeded,
         outputs: vec![Output::inline(RETURN_SLOT, &blob_digest(b"codec"), *b"2")],
         report: Vec::new(),
+        checks: Vec::new(),
     };
     assert!(matches!(
         a.renew(&held.fence, 1_500),

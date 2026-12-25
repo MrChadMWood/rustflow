@@ -33,6 +33,10 @@ struct State {
     /// `(run, task)` -> commit id.
     accepted: BTreeMap<Key2, String>,
     outputs: BTreeMap<Key2, OutputRow>,
+    /// `(commit, asset, partition)`.
+    materializations: BTreeMap<(String, String, String), MaterializationRow>,
+    /// `(commit, check)`.
+    check_results: BTreeMap<Key2, CheckResultRow>,
     /// `(run, task, epoch)` of the dispatch that deferred.
     checkpoints: BTreeMap<(String, String, i64), CheckpointRow>,
     /// `(commit, slot)` of the output.
@@ -227,6 +231,12 @@ impl State {
             RunTable::Checkpoint => self.checkpoints.keys().filter(|(r, _, _)| of(r)).count(),
             RunTable::Binding => self.bindings.keys().filter(|(r, _)| of(r)).count(),
             RunTable::RunLink => usize::from(self.run_links.contains_key(run)),
+            RunTable::CheckResult => self.check_results.values().filter(|c| of(&c.run)).count(),
+            RunTable::Materialization => self
+                .materializations
+                .values()
+                .filter(|m| of(&m.run))
+                .count(),
             // The memory store has no lineage emitter.
             RunTable::LineageEvent => 0,
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
@@ -295,6 +305,12 @@ impl State {
             }
             RunTable::RunLink => {
                 self.run_links.remove(run);
+            }
+            RunTable::CheckResult => {
+                take(&mut self.check_results, limit, |_, c| of(&c.run));
+            }
+            RunTable::Materialization => {
+                take(&mut self.materializations, limit, |_, m| of(&m.run));
             }
             RunTable::LineageEvent => {}
             RunTable::EventOutbox => {
@@ -755,6 +771,27 @@ impl Tx for MemoryTx<'_> {
         .cloned())
     }
 
+    fn load_asset_records(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<(Vec<MaterializationRow>, Vec<CheckResultRow>)> {
+        let state = &*self.state;
+        Ok((
+            state
+                .materializations
+                .values()
+                .filter(|m| m.commit == commit)
+                .cloned()
+                .collect(),
+            state
+                .check_results
+                .values()
+                .filter(|c| c.commit == commit)
+                .cloned()
+                .collect(),
+        ))
+    }
+
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
         Ok(self
             .state
@@ -1195,12 +1232,24 @@ impl Tx for MemoryTx<'_> {
                 .range((acceptance.commit.clone(), String::new())..)
                 .take_while(|((c, _), _)| *c == acceptance.commit)
             {
+                let materialization = state
+                    .materializations
+                    .values()
+                    .find(|m| m.commit == output.commit && m.slot == output.slot)
+                    .map(|m| {
+                        !state.materializations.values().any(|n| {
+                            n.asset == m.asset
+                                && n.partition == m.partition
+                                && (n.accepted_at_ms, &n.commit) > (m.accepted_at_ms, &m.commit)
+                        })
+                    });
                 found.push(RunValue {
                     task: acceptance.invocation.task.clone(),
                     epoch: acceptance.epoch,
                     accepted_at_ms: acceptance.accepted_at_ms,
                     writes: invocation.writes.clone(),
                     output: output.head(),
+                    materialization,
                 });
             }
         }
@@ -1551,6 +1600,25 @@ impl Tx for MemoryTx<'_> {
                         return conflict("output exists");
                     }
                 }
+                Mutation::InsertMaterialization(row) => {
+                    if row.epoch <= 0 || row.size < 0 {
+                        return conflict("materialization");
+                    }
+                    let position = (
+                        row.commit.clone(),
+                        row.asset.clone(),
+                        row.partition.clone().unwrap_or_default(),
+                    );
+                    if state.materializations.insert(position, row).is_some() {
+                        return conflict("materialization exists");
+                    }
+                }
+                Mutation::InsertCheckResult(row) => {
+                    let position = (row.commit.clone(), row.check.clone());
+                    if state.check_results.insert(position, row).is_some() {
+                        return conflict("check result exists");
+                    }
+                }
                 Mutation::InsertCheckpoint(row) => {
                     // The schema's own checks.
                     let external = row.representation == Representation::External;
@@ -1865,7 +1933,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 211"
+            "unsupported store format: found execution format 106, this build reads only execution format 212"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

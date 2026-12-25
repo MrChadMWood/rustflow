@@ -12,6 +12,7 @@
 //! races between connections are backend-specific and live with each backend.
 
 mod artifacts;
+mod assets;
 mod catalog;
 mod checkpoints;
 mod eligibility;
@@ -132,6 +133,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(generation::cases::<B>());
     cases.extend(values::cases::<B>());
     cases.extend(runs::cases::<B>());
+    cases.extend(assets::cases::<B>());
     cases
 }
 
@@ -283,6 +285,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         status: Status::Succeeded,
         outputs: vec![Output::inline("return", &codec(), *b"null")],
         report: Vec::new(),
+        checks: Vec::new(),
     }
 }
 
@@ -296,6 +299,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         },
         outputs: Vec::new(),
         report: Vec::new(),
+        checks: Vec::new(),
     }
 }
 

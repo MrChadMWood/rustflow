@@ -280,6 +280,35 @@ vocabulary! {
 }
 
 vocabulary! {
+    /// A recorded check's verdict over one materialization: `Pass` and
+    /// `Fail` were evaluated; `Error` is a check the task reported it could
+    /// not evaluate, `NotRun` one it reported nothing for. Neither of the
+    /// last two is a pass.
+    CheckVerdict {
+        Pass => "pass",
+        Fail => "fail",
+        Error => "error",
+        NotRun => "not_run",
+    }
+}
+
+impl CheckVerdict {
+    /// Whether the check was evaluated: a pass or a fail.
+    pub const fn evaluated(self) -> bool {
+        matches!(self, Self::Pass | Self::Fail)
+    }
+}
+
+vocabulary! {
+    /// The declared severity of a check: a failed `Warn` check is a
+    /// warning. A verdict never decides the task's outcome.
+    CheckSeverity {
+        Error => "error",
+        Warn => "warn",
+    }
+}
+
+vocabulary! {
     /// What a retention pin holds. Only runs so far.
     PinKind {
         Run => "run",
@@ -297,6 +326,8 @@ vocabulary! {
         Checkpoint => "checkpoint",
         Binding => "binding",
         RunLink => "run_link",
+        CheckResult => "check_result",
+        Materialization => "materialization",
         LineageEvent => "lineage_event",
         EventOutbox => "event_outbox",
         Edge => "edge",
@@ -466,6 +497,10 @@ pub struct InvocationRow {
     /// Codec contract of the checkpoint this task may defer with. `None`:
     /// the task cannot defer. Fixed at submission.
     pub checkpoint: Option<String>,
+    /// Canonical asset declarations of the task (`{}` when none): which
+    /// output slot materializes which asset, and the checks over them.
+    /// Fixed at submission; the completion records from it.
+    pub assets: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -532,6 +567,43 @@ pub struct AcceptanceRow {
     pub attempt: String,
     pub status: OutcomeStatus,
     pub outcome: String,
+    pub accepted_at_ms: i64,
+}
+
+/// One asset materialization: the value an accepted success stored in
+/// the slot its plan declares for the asset. Written in the acceptance's
+/// transaction; immutable. `digest` and `size` are the value's, kept here
+/// so the history outlives value retention; exports publish the keyed
+/// version ID of `digest`, never the digest itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterializationRow {
+    pub commit: String,
+    pub asset: String,
+    /// The partition key; `None` for the whole asset.
+    pub partition: Option<String>,
+    pub run: String,
+    pub task: String,
+    pub epoch: i64,
+    pub attempt: String,
+    pub slot: String,
+    pub size: i64,
+    pub digest: String,
+    pub accepted_at_ms: i64,
+}
+
+/// One check verdict over the materialization `(commit, asset,
+/// partition)` of the same acceptance. Immutable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckResultRow {
+    pub commit: String,
+    /// The check's name as the plan declares it.
+    pub check: String,
+    pub asset: String,
+    pub partition: Option<String>,
+    pub run: String,
+    pub task: String,
+    pub severity: CheckSeverity,
+    pub verdict: CheckVerdict,
     pub accepted_at_ms: i64,
 }
 
@@ -951,6 +1023,11 @@ pub struct RunValue {
     /// The producing invocation's stored write scopes (`invocation.writes`).
     pub writes: String,
     pub output: OutputHead,
+    /// Whether the output is an asset materialization, and if so whether it
+    /// is its asset's (and partition's) current one: no materialization of
+    /// the same asset and partition was accepted after it. `None` for an
+    /// output that materializes no asset.
+    pub materialization: Option<bool>,
 }
 
 /// A plan revision no run row and no flow names, with what is left of

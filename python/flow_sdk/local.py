@@ -218,6 +218,8 @@ class AssetResult:
 
     ``outputs`` maps produced declared asset keys to bytes: every declared key,
     or for a subsettable task a nonempty subset (the rest stay unfilled).
+    Without an artifact root (the execution engine) every declared key is
+    required and a value may be any value the default codec stores.
     ``checks`` maps declared check names over produced keys to ``True``
     (pass), ``False`` (fail) or ``"error"`` (could not be evaluated). A
     declared check without a result is recorded as not run, never as passing.
@@ -485,9 +487,12 @@ def task(
     ``requested_assets``.
 
     Set ``record_assets=True`` to record the declared keys (one to sixteen) as
-    this task's outputs on ``flow run`` and ``resume`` with an artifact root
-    (fresh: no object store, retry, loss policy,
-    deadline, trigger rule, ``output_codec``, ``outputs`` or ``once``). The
+    this task's outputs on ``flow run`` (no retry, loss policy, deadline,
+    trigger rule, ``output_codec``, ``outputs`` or ``once``). Without an
+    artifact root the execution engine records each key's materialization
+    and every check verdict with the task's accepted success, on SQLite and
+    PostgreSQL; a key's value is any value of the default codec. With an
+    artifact root (``flow run`` or ``resume``, fresh, no object store) the
     task returns bytes (one key), a dict of keys to bytes, or an
     ``AssetResult``; up to 2 KiB in total. All declared keys are required
     unless ``subsettable=True`` (two or more keys), which accepts a nonempty

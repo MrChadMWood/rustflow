@@ -159,6 +159,7 @@ impl World {
             },
             outputs: Vec::new(),
             report: Vec::new(),
+            checks: Vec::new(),
         };
         let task = admission.invocation.id.task.clone();
         match engine.complete(&envelope) {

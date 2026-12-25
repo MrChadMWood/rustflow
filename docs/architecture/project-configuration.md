@@ -366,6 +366,19 @@ content digest ("Version IDs" in
 [local-preview-native.md](../formats/local-preview-native.md)). A store of
 an earlier format has no upgrade path; it is refused as before.
 
+Store format 212 adds the run tables `materialization` (one row per asset
+and partition that an accepted success of a `record_assets` task
+materialized: the commit, asset key, partition key (empty for the whole
+asset), run, task, epoch, attempt, slot, stored size, content digest and
+acceptance time) and `check_result` (one
+verdict per declared check: name, asset, partition, severity `error` or
+`warn`, verdict `pass`, `fail`, `error` or `not_run`), both written in the
+acceptance's transaction and removed with their run, and the
+invocation column `assets`: the task's stored asset declaration (`{}` when
+it has none), which the completion is checked against ("Asset
+materializations and checks" in
+[local-preview-native.md](../formats/local-preview-native.md)).
+
 ### Values, orphan objects and plan revisions (PC-06)
 
 Store format 210 adds what value expiry and the orphan sweep need.
@@ -393,10 +406,14 @@ without one), and `store-expiry`, which is not a keep rule but a fact: an
 external value older than the store's own expiry is expired whatever keeps
 it. The run guards (`unfinished_task`, `held_task`, `deferred_task`,
 `open_hold`, `active_reservation`, `pinned`, `linked_rerun`) keep every
-value of their run. A value bound to an asset is never expired:
-`flow_engine::values::asset_bound` is the hook asset-version retention
-(G-04) replaces, and until then it keeps every value of a task with a
-write scope. A restored value of a run the policy still lets go is
+value of their run. A value bound to an asset follows the asset's rules
+(`flow_engine::values::asset_kept`): the value of an asset's current
+materialization (no later acceptance, by acceptance time then commit,
+materializes the same asset and partition) is never expired, with reason
+`asset`; a superseded materialization's value follows the value rules
+above; and a task that writes an asset scope without recording
+materializations still keeps every value (`asset_bound`), since nothing
+says which of its values is current. A restored value of a run the policy still lets go is
 expired again by the next step unless the run is pinned.
 
 `artifacts.sweep` (role family `retention`) is an external step: the

@@ -5343,6 +5343,94 @@
       }
     },
     {
+      "acceptance_id": "R32-G04-1",
+      "family": "PROJECT",
+      "source_case_id": "G04-1",
+      "title": "Recorded materialization",
+      "expected_result": "A record_assets task on the engine records one materialization per asset in its acceptance's transaction, with the output's digest and size, the commit and the attempt, on SQLite and PostgreSQL",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G04-1 Recorded materialization"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey runs a three-task workflow with flow run and no artifact root on SQLite and on PostgreSQL; load (record_assets=True, sales:orders and sales:totals) takes the engine route and succeeds twice; each acceptance has exactly one materialization row per asset with partition_key '', epoch 1, the id of the attempt that committed it and the slot, size and digest of its own output row. The conformance case an_accepted_success_records_its_materializations_and_verdicts (memory, SQLite and PostgreSQL stores) shows the rows are written with the acceptance and read back by the shared reader, with the current materialization per asset by acceptance time then commit.",
+        "limitations": "YAML record_assets and subsettable recording tasks keep the artifact-root route; partitioned recorded assets are not lowered to the engine yet, so every recorded engine materialization is a whole asset.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G04-2",
+      "family": "PROJECT",
+      "source_case_id": "G04-2",
+      "title": "Verdict per check",
+      "expected_result": "Each declared check has one recorded verdict with its declared name and severity: pass, fail, or not_run when the task reports nothing; a verdict contradicting the declaration is refused and writes nothing",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G04-2 Verdict per check"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey's load declares positive and balanced (error) and labelled (warn) and reports positive and balanced only: the check_result rows are balanced fail then pass, labelled not_run and positive pass, with the declared severities. The conformance case a_verdict_contradicting_the_declaration_is_refused_and_writes_nothing refuses an undeclared, repeated or not_run-reported check with Conflict and nothing written; the runtime refuses a child reply naming an undeclared check as child_protocol.",
+        "limitations": "A verdict never decides the task outcome; error (could not evaluate) is recorded but no installed journey reports it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G04-3",
+      "family": "PROJECT",
+      "source_case_id": "G04-3",
+      "title": "Lineage outputs",
+      "expected_result": "COMPLETE names each materialized asset by its key in rflow://ID, with the keyed version, outputStatistics.size and dataQualityAssertions (success false for a failed check, no assertion for one not evaluated); a bound-only asset is never an output, and every event validates against the pinned official schemas and the RustFlow facet schemas",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G04-3 Lineage outputs"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace::tests::engine::assets catalog::engine_lineage",
+        "covers": "The installed journey exports flow catalog openlineage-engine after each run on SQLite and PostgreSQL: load's COMPLETE outputs are exactly sales:orders and sales:totals in the job namespace, each datasetVersion is Python's HMAC of the stored version_key and the output digest, no stored digest appears in any event, outputStatistics.size is the stored size, rflow_materialization (level accepted) lists every verdict and dataQualityAssertions holds one assertion per pass or fail verdict (balanced success false after the first run, true after the second; none for labelled); the bound-only sales:dim is never an output. Every event and facet (outputFacets included) validates against the pinned OpenLineage 2-0-2 schemas, OutputStatisticsOutputDatasetFacet 1-0-2 and DataQualityAssertionsDatasetFacet 1-0-2 (SHA-256 pinned in tests/installed/engine_lineage_export.py) and the RustFlow facet schemas, RflowMaterializationDatasetFacet 1-0-0 included. The flow-cli case an_engine_asset_task_exports_its_assets_and_assertions_as_outputs covers the same on a code-less plan, including the declared task job naming the same asset outputs.",
+        "limitations": "DataQualityAssertionsDatasetFacet is declared an input dataset facet; OpenLineage has no output-side assertion facet, so it is placed on the output dataset's facets, where its dataset-facet schema validates. rowCount and fileCount are not emitted.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-G04-4",
+      "family": "PROJECT",
+      "source_case_id": "G04-4",
+      "title": "Read model",
+      "expected_result": "Each asset shows its latest materialization and history with keyed versions and bytes, its check results, and a status rollup that a failed error check makes check_failed and a later passing verdict makes healthy",
+      "source": {
+        "path": "docs/formats/local-preview-native.md",
+        "heading": "Acceptance cases",
+        "label": "R32-G04-4 Read model"
+      },
+      "task_ids": [
+        "R32-M5-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_assets.py \"$wheel\" --postgres && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace::tests::engine::assets catalog::engine_lineage && \"$CATALOG_BROWSER_PYTHON\" -B web/app/tests/workspace_sqlite_test.py \"$INSTALLED_FLOW\"",
+        "covers": "The installed journey exports the workspace read model (export-workspace on SQLite, export-workspace-postgres through a SELECT-only login) after each run: each asset's materializations relation is newest first with the same keyed versions as lineage and metadata.bytes the stored sizes, latest_materialization is its head, check results carry the declared check, severity, verdict and outcome (labelled not_run is unavailable), sales:totals is check_failed by balanced after the first run and both assets are healthy after the second; sales:dim has no materialization. The flow-cli case an_engine_asset_task_projects_its_materializations_and_verdicts covers the same and the asset_status rollup. The SQLite browser chain opens the engine asset page: status Check failed, the latest version's size without a digest, and the Checks tab's Passed, Failed and Not run rows.",
+        "limitations": "The read model stays rustflow.read/2 format 2.3: the existing materialization and check_result relations carry the engine rows with no new field.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython, Docker with the cached postgres:16.4 image for the --postgres journey; for the unit cases, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
       "acceptance_id": "R32-PC05-1",
       "family": "PROJECT",
       "source_case_id": "PC05-1",

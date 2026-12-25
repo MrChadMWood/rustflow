@@ -12,9 +12,12 @@
 //! lineage. A linked run's bound task is a success with no attempt or
 //! receipt of its own; `flow catalog upstream` names the run it is bound
 //! from. CONTROL edges stay predecessors only. Declared asset roles
-//! (structural columns) are read from each run's stored plan document. The
-//! v2 store has no materialized assets, partitions, checks, recovery holds or
-//! triggers yet: those collections are empty.
+//! (structural columns) are read from each run's stored plan document.
+//! Recorded asset materializations (`materialization`, format 212) are the
+//! materialized outputs, with the keyed version ID of their value and its
+//! size, and recorded check results (`check_result`) the checks, with
+//! their declared names and severities. The v2 store has no recovery holds
+//! or triggers in this source yet: those collections are empty.
 //!
 //! [`sqlite`] and [`postgres`] let the workspace exports read an engine
 //! deployment beside old-route sources: `export-workspace` takes each file in
@@ -23,10 +26,10 @@
 use flow_model::native_lifecycle::AttemptReport;
 use flow_model::native_task::{Deployment, OutcomeStatus};
 use flow_store::native_task::{
-    CatalogWorkspaceAttempt, CatalogWorkspaceBinding, CatalogWorkspaceEdge,
-    CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle, CatalogWorkspaceReceipt,
-    CatalogWorkspaceSource, CatalogWorkspaceStructure, CatalogWorkspaceWorker,
-    WorkspaceAttemptState, WorkspaceInvocationState,
+    CatalogWorkspaceAttempt, CatalogWorkspaceBinding, CatalogWorkspaceCheck, CatalogWorkspaceEdge,
+    CatalogWorkspaceInvocation, CatalogWorkspaceLifecycle, CatalogWorkspacePartition,
+    CatalogWorkspaceReceipt, CatalogWorkspaceSource, CatalogWorkspaceStructure,
+    CatalogWorkspaceWorker, WorkspaceAttemptState, WorkspaceInvocationState, WorkspaceOutputKind,
 };
 use flow_store_api::read::{self, Scope, Sessions, Snapshot};
 use flow_store_api::{AttemptState, EdgeKind, Intent, InvocationState, StoreError};
@@ -274,6 +277,7 @@ pub(crate) fn source(
         });
     }
     edges.sort();
+    let (partitions, checks) = asset_records(snapshot)?;
     let source = CatalogWorkspaceSource {
         deployment: Deployment {
             namespace: snapshot.deployment.namespace.clone(),
@@ -297,8 +301,8 @@ pub(crate) fn source(
         invocations,
         attempts,
         receipts,
-        partitions: Vec::new(),
-        checks: Vec::new(),
+        partitions,
+        checks,
         edges,
         data_bindings: "ordinary_inputs",
         holds: Vec::new(),
@@ -317,6 +321,74 @@ pub(crate) fn source(
         return Err(UNAVAILABLE);
     }
     Ok(source)
+}
+
+/// The recorded materializations and check results of the snapshot.
+fn asset_records(
+    snapshot: &Snapshot,
+) -> Result<(Vec<CatalogWorkspacePartition>, Vec<CatalogWorkspaceCheck>), flow_model::Error> {
+    use flow_model::result_bundle::CheckSeverity as Declared;
+    use flow_store_api::{CheckSeverity, CheckVerdict};
+    let namespace = snapshot.deployment.namespace.as_str();
+    let producer = |run: &str, task: &str| {
+        snapshot
+            .acceptance(run, task)
+            .map(|a| a.invocation.clone())
+            .ok_or(UNAVAILABLE)
+    };
+    let mut partitions = Vec::with_capacity(snapshot.materializations.len());
+    for m in &snapshot.materializations {
+        partitions.push(CatalogWorkspacePartition {
+            asset: Some(m.asset.clone()),
+            partition: m.partition.clone(),
+            kind: WorkspaceOutputKind::Materialized,
+            materialization: flow_engine::assets::materialization_id(
+                namespace,
+                &m.commit,
+                &m.asset,
+                m.partition.as_deref(),
+            ),
+            commit: m.commit.clone(),
+            binding: m.asset.clone(),
+            coordinate: m.slot.clone(),
+            producer: producer(&m.run, &m.task)?,
+            // Keyed, never the content digest.
+            version: Some(snapshot.versions.id(&m.digest)),
+            bytes: Some(u64::try_from(m.size).map_err(|_| UNAVAILABLE)?),
+            calendar_contract: None,
+        });
+    }
+    let mut checks = Vec::with_capacity(snapshot.check_results.len());
+    for c in &snapshot.check_results {
+        checks.push(CatalogWorkspaceCheck {
+            commit: c.commit.clone(),
+            evaluator: producer(&c.run, &c.task)?,
+            contract: flow_engine::assets::check_contract(&c.task, &c.check, &c.asset),
+            materialization: flow_engine::assets::materialization_id(
+                namespace,
+                &c.commit,
+                &c.asset,
+                c.partition.as_deref(),
+            ),
+            verdict: match c.verdict {
+                CheckVerdict::Pass => "pass",
+                CheckVerdict::Fail => "fail",
+                CheckVerdict::Error => "error",
+                CheckVerdict::NotRun => "not_run",
+            },
+            name: Some(c.check.clone()),
+            severity: Some(match c.severity {
+                CheckSeverity::Error => Declared::Error,
+                CheckSeverity::Warn => Declared::Warn,
+            }),
+        });
+    }
+    if partitions.len() > flow_store::native_task::MAX_WORKSPACE_OUTPUTS
+        || checks.len() > flow_store::native_task::MAX_WORKSPACE_OUTPUTS
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok((partitions, checks))
 }
 
 /// Declared asset roles, bindings, descriptions, owners and tags of every

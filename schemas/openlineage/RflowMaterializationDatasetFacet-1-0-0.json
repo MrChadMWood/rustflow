@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_materialization:1-0-0",
+  "$defs": {
+    "RflowMaterializationDatasetFacet": {
+      "description": "The RustFlow asset materialization an output dataset is: the value an accepted success stored in the slot its plan declares for the asset, recorded with the acceptance, and the verdicts of the checks the plan declares over it. A verdict never decides the task's outcome. Only evaluated verdicts (pass, fail) are also the dataset's dataQualityAssertions.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: the deployment accepted this materialization and these verdicts in one transaction.",
+              "type": "string",
+              "const": "accepted"
+            },
+            "asset": {
+              "description": "The asset key, the same as the dataset name.",
+              "type": "string"
+            },
+            "partition": {
+              "description": "The partition key; absent for the whole asset.",
+              "type": "string"
+            },
+            "materialization": {
+              "description": "The materialization's published identity (materialization:sha256:...), as the read model names it.",
+              "type": "string"
+            },
+            "commit": {
+              "description": "The accepted commit that recorded it.",
+              "type": "string"
+            },
+            "slot": {
+              "description": "The output slot that holds the asset's value.",
+              "type": "string"
+            },
+            "checks": {
+              "description": "Every declared check over this materialization, by name.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "severity": { "type": "string", "enum": ["error", "warn"] },
+                  "verdict": {
+                    "description": "pass and fail were evaluated; error is a check the task reported it could not evaluate; not_run one it reported nothing for.",
+                    "type": "string",
+                    "enum": ["pass", "fail", "error", "not_run"]
+                  }
+                },
+                "required": ["name", "severity", "verdict"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["level", "asset", "materialization", "commit", "slot", "checks"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_materialization": {
+      "$ref": "#/$defs/RflowMaterializationDatasetFacet"
+    }
+  }
+}

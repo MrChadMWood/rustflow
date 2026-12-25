@@ -217,7 +217,11 @@ fn run_job(mut job: Job) -> Done {
         report: worker_note("the task body panicked"),
     });
     match outcome {
-        Outcome::Succeeded { outputs, report } => Done {
+        Outcome::Succeeded {
+            outputs,
+            report,
+            checks,
+        } => Done {
             attempt,
             placed: Some(place_outputs(
                 &job.artifacts,
@@ -228,6 +232,7 @@ fn run_job(mut job: Job) -> Done {
             outcome: Outcome::Succeeded {
                 outputs: Vec::new(),
                 report,
+                checks,
             },
             unavailable,
         },
@@ -1616,10 +1621,11 @@ impl<S: Store> Worker<'_, S> {
                 },
                 Vec::new(),
                 report,
+                Vec::new(),
             )
         };
         let limits = self.engine.limits().clone();
-        let (status, outputs, report) = match outcome {
+        let (status, outputs, report, checks) = match outcome {
             Outcome::Deferred {
                 delay_ms, report, ..
             } => return self.deferral(running, delay_ms, placed, report),
@@ -1651,12 +1657,16 @@ impl<S: Store> Worker<'_, S> {
                 body_started,
                 worker_note("the program reported a malformed failure class"),
             ),
-            Outcome::Succeeded { outputs, report } => {
+            Outcome::Succeeded {
+                outputs,
+                report,
+                checks,
+            } => {
                 let placed = placed.unwrap_or_else(|| {
                     place_outputs(&self.options.artifacts, &limits, &running.outputs, outputs)
                 });
                 match placed {
-                    Placed::Outputs(outputs) => (Status::Succeeded, outputs, report),
+                    Placed::Outputs(outputs) => (Status::Succeeded, outputs, report, checks),
                     // Never built for a success.
                     Placed::Checkpoint(_) => failed(
                         "output_contract",
@@ -1697,6 +1707,7 @@ impl<S: Store> Worker<'_, S> {
             // Failure text and measurements the settings do not keep never
             // leave the worker.
             report: encode_report(&running.generation.report(report), limits.report_bytes),
+            checks,
         };
         if !envelope.satisfies(&running.outputs) {
             // A required slot is missing: a failure of the body, not a
@@ -1706,6 +1717,7 @@ impl<S: Store> Worker<'_, S> {
                 body_started: BodyStarted::Yes,
             };
             envelope.outputs.clear();
+            envelope.checks.clear();
             envelope.report = encode_report(
                 &running
                     .generation
@@ -1829,6 +1841,7 @@ impl<S: Store> Worker<'_, S> {
             },
             outputs: Vec::new(),
             report: encode_report(&worker_note(why), limits.report_bytes),
+            checks: Vec::new(),
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -1859,6 +1872,7 @@ impl<S: Store> Worker<'_, S> {
                         &worker_note("an output's object was removed by the orphan sweep"),
                         self.engine.limits().report_bytes,
                     ),
+                    checks: Vec::new(),
                 };
                 result = self.engine.complete(&failure);
                 break;

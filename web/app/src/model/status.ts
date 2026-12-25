@@ -34,6 +34,8 @@ const S: Record<string, StatusInfo> = {
   unknown_effects: { label: "Unknown effects", cls: "held", icon: "unknown" },
   unknown: { label: "Unknown", cls: "queued", icon: "unknown" },
   not_evaluated: { label: "Not evaluated", cls: "queued", icon: "unknown" },
+  not_run: { label: "Not run", cls: "queued", icon: "unknown" },
+  check_error: { label: "Not evaluated (error)", cls: "queued", icon: "unknown" },
   observed: { label: "Observed", cls: "queued", icon: "info" },
   open: { label: "Open", cls: "held", icon: "lock" },
   resolved: { label: "Resolved", cls: "succeeded", icon: "ok" },

@@ -6,8 +6,9 @@ Record declared assets during a run, restore missing bytes and select declared k
 ## Record declared assets in a run
 
 To record asset outputs from tasks of a DAG, declare
-`record_assets=True` beside the task's `assets` and run with an artifact root.
-The same plan can pass Python objects between other tasks:
+`record_assets=True` beside the task's `assets`. Run without an artifact root
+to record them on the execution engine, or with one for the artifact-root
+route below. The same plan can pass Python objects between other tasks:
 
 ```python
 from flow_sdk.local import AssetResult, task
@@ -46,6 +47,31 @@ def notify():
 flow run dag.py --db dag.sqlite --artifact-root /absolute/private/cas
 flow run dag.py --postgres --artifact-root /absolute/private/cas
 ```
+
+### On the execution engine
+
+Without `--artifact-root`, a plan whose recording tasks are not
+`subsettable` runs on the execution engine, on SQLite or PostgreSQL:
+
+```sh
+flow run dag.py --db dag.sqlite
+flow run dag.py --postgres
+```
+
+Each declared key is one required output of the task, stored like any other
+value, so its value can be anything the default codec stores, not only
+bytes. Return an `AssetResult`, a dictionary with exactly the declared keys,
+or (one key) the value itself. The engine records each key's
+materialization and every declared check's verdict (`pass`, `fail`,
+`error`, or `not_run` when nothing was reported) in the transaction that
+accepts the task's success; a verdict never fails the task. The
+[workspace catalog](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog)
+shows each asset's materializations, newest first, its check results and
+its status, and `flow catalog openlineage-engine` names each materialized
+asset as an output of the task's `COMPLETE` event, with its version, size
+and the evaluated checks as data quality assertions. The current
+materialization of each asset keeps its value under value retention; an
+older one follows the value rules.
 
 Each recording task pins its own output contract at submission: every
 declared key is a declared write, and every key is required unless the task
