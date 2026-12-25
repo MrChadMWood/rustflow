@@ -475,6 +475,56 @@ fn lineage_of(db: &Path) -> crate::commands::catalog::engine_lineage::Export {
     events(&snapshot, None, Options::default()).unwrap()
 }
 
+/// R32-G06: durable emission holds every declared and run event once, the
+/// declared ones first, and names a declared event by its plan revision,
+/// not its `eventTime`: an export without the revision's first run (as
+/// after run retention removed it) gives it another time and the same
+/// identity, so it is never emitted again.
+#[test]
+fn emission_names_declared_events_by_plan_revision_not_event_time() {
+    use crate::commands::catalog::engine_lineage::{Options, Place, emission, events};
+    let dir = scratch("engine-lineage-emission");
+    let db = dir.0.join("runs.db");
+    facts_runs(&db, "workspace:scratch", &["orders-1", "orders-2"]);
+    let mut store = SqliteStore::open(&db).unwrap();
+    let snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    let full = events(&snapshot, None, Options::default()).unwrap();
+    assert!(!full.declared.is_empty() && !full.events.is_empty());
+    let (_, emitted) = emission(&snapshot, false).unwrap();
+    assert_eq!(emitted.len(), full.declared.len() + full.events.len());
+    let identities: std::collections::BTreeSet<_> = emitted.iter().map(|e| &e.0).collect();
+    assert_eq!(identities.len(), emitted.len(), "an identity repeats");
+    let declared = full.declared.len();
+    assert!(
+        emitted[..declared]
+            .iter()
+            .all(|e| e.1 != "run" && e.2.is_none() && !e.3)
+    );
+    assert!(
+        emitted[declared..]
+            .iter()
+            .all(|e| e.1 == "run" && e.2.is_some())
+    );
+    let declared_ids = |export: &crate::commands::catalog::engine_lineage::Export| {
+        export
+            .entries
+            .iter()
+            .filter(|e| matches!(e.at, Place::Declared(_)))
+            .map(|e| e.identity.clone())
+            .collect::<Vec<_>>()
+    };
+    let later = events(&snapshot, Some("orders-2"), Options::default()).unwrap();
+    assert_ne!(
+        later.declared[0]["eventTime"], full.declared[0]["eventTime"],
+        "the declared eventTime follows the first exported run"
+    );
+    assert_eq!(declared_ids(&later), declared_ids(&full));
+}
+
 /// R32-G02-1 and R32-G02-3: two runs of one workflow are one job set
 /// (`DAG`, `DAG.TASK`) and one value dataset set (`DAG/TASK/SLOT`), with two
 /// run IDs per job; every event carries the standard and RustFlow facets

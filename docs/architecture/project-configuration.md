@@ -211,8 +211,8 @@ Emission is durable through store format 211. Under the lock
 `lineage_batch` (index `lineage_batch_open`), or reserves the next events
 in event order (at most 1,024): each becomes a `lineage_event` row keyed by
 its identity, a SHA-256 over the event's family and dedupe key (`runId`,
-`eventType`, `eventTime` for a run event; namespace, name and `eventTime`
-for a job or dataset event). The batch is named by the digest of its
+`eventType`, `eventTime` for a run event; namespace, name and
+`planRevision` for a declared job or dataset event). The batch is named by the digest of its
 incarnation and members. The emitter writes the segment, then the manifest
 (each a synced temporary file hard-linked into place, never replacing a
 file; an existing file must hold the same bytes) to every destination, and
@@ -224,9 +224,10 @@ stops the command there (exit 86), for tests. A run's terminal event (the
 DAG's `COMPLETE`, `FAIL` or `ABORT`) is offered after every other event of
 the run and marks its row `last`; once it is reserved nothing more of that
 run is offered, so the reservation reads only the identities of unfinished
-runs and static events. A static job or dataset event, when the exporter
-yields one, is reserved once per identity: once per plan revision when its
-`eventTime` is the revision's.
+runs and declared events. A declared JobEvent or DatasetEvent
+(`engine_lineage::declared::events`) is reserved once per plan revision:
+its `eventTime` (the revision's first exported run) is left out of the
+identity, so removing that run never offers it again.
 `lineage_batch` is never deleted; `lineage_event` rows go with their run
 (`Deletion::OfExpiringRun`). Delivery is at least once: a consumer
 deduplicates by the dedupe key, and a snapshot taken just before a run is

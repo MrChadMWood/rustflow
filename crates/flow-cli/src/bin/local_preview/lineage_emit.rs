@@ -15,9 +15,9 @@
 //! A stop between the write and the acknowledgement leaves the batch open:
 //! the next emission resumes it and renders the same members from a fresh
 //! snapshot to the same bytes, which it finds already in place. Delivery is
-//! at least once; a consumer deduplicates by `(runId, eventType,
-//! eventTime)`, and a static job or dataset event by its job's or
-//! dataset's name and `eventTime`.
+//! at least once; a consumer deduplicates a run event by `(runId,
+//! eventType, eventTime)`, and a declared job or dataset event (emitted once
+//! per plan revision) by its namespace, name and `planRevision`.
 
 use super::{Exporters, deployment_snapshot};
 use flow_model::Error;
@@ -204,7 +204,6 @@ fn render(batch: &LineageBatch, emission: &Emission) -> Result<Option<Rendered>,
     let manifest = json!({
         "schema": SCHEMA,
         "batch": batch.batch_id,
-        "deployment": batch.incarnation,
         "namespace": emission.0,
         "reserved_at_ms": batch.reserved_at_ms,
         "segment": {
@@ -214,7 +213,10 @@ fn render(batch: &LineageBatch, emission: &Emission) -> Result<Option<Rendered>,
             "events": events,
         },
         "skipped": skipped,
-        "dedupe": ["runId", "eventType", "eventTime"],
+        "dedupe": {
+            "run": ["runId", "eventType", "eventTime"],
+            "declared": ["namespace", "name", "planRevision"],
+        },
     });
     let mut manifest = serde_json::to_vec(&manifest).map_err(|_| FAILED)?;
     manifest.push(b'\n');

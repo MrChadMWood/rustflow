@@ -323,8 +323,9 @@ and then the manifest (never replacing a file), and only then acknowledges
 the batch. A worker stopped in between leaves the batch reserved; the next
 emission writes the same segment and manifest byte for byte and
 acknowledges it. Delivery is therefore at least once: deduplicate by
-`(runId, eventType, eventTime)` for run events, and by job or dataset name
-with `eventTime` for job and dataset events. An event larger than 256 KiB is
+`(runId, eventType, eventTime)` for run events, and by namespace, name and
+`planRevision` for the declared job and dataset events, which are emitted
+once per plan revision. An event larger than 256 KiB is
 listed under `skipped` in the manifest instead. While run events are
 emitted, run retention keeps a finished run until its last event is
 acknowledged (reason `unemitted_lineage`).

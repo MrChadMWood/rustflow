@@ -19,7 +19,9 @@ project with one two-task flow (``etl.orders``) is planned and applied with
    whose profile lists it acknowledges batches into an owner-private
    directory it creates: each a segment of one event per line and a manifest
    naming the segment's digest, size and event count, and together exactly
-   the events ``flow catalog openlineage-engine`` exports, each once;
+   the declared and run events ``flow catalog openlineage-engine`` exports,
+   each once (a declared event once per plan revision, never again for a
+   later run of it);
 3. a default worker that exits after its tasks emits their events first;
    a later idle worker finds nothing to emit and writes nothing;
 4. (R32-G06-1) ``flow lineage emit`` stopped between writing a batch and
@@ -218,7 +220,9 @@ def segments(directory):
                 and document["segment"]["path"] == f"segments/{name}.ndjson"
                 and document["segment"]["sha256"] == "sha256:" + hashlib.sha256(data).hexdigest()
                 and document["segment"]["size"] == len(data)
-                and document["dedupe"] == ["runId", "eventType", "eventTime"]
+                and document["dedupe"] == {"run": ["runId", "eventType", "eventTime"],
+                                           "declared": ["namespace", "name", "planRevision"]}
+                and "deployment" not in document
                 and name.endswith(document["batch"].removeprefix("sha256:")),
                 f"manifest {name}: {document}")
         lines = data.decode().splitlines()
@@ -229,13 +233,28 @@ def segments(directory):
 
 
 def emitted(directory):
-    """Every emitted event, checked to occur once by its dedupe key."""
+    """Every emitted event, checked to occur once by its dedupe key: a run
+    event by (runId, eventType, eventTime), a declared one by its namespace,
+    name and plan revision."""
     events = [event for _, _, batch in segments(directory) for event in batch]
     keys = [(e["run"]["runId"], e["eventType"], e["eventTime"]) if "run" in e
-            else (json.dumps(e.get("job") or e.get("dataset"), sort_keys=True), e["eventTime"])
-            for e in events]
+            else declared_key(e) for e in events]
     require(len(keys) == len(set(keys)), "an event was emitted twice")
     return events
+
+
+def declared_key(event):
+    family = "job" if "job" in event else "dataset"
+    facets = event[family].get("facets", {})
+    revision = next(facets[f]["planRevision"] for f in ("rflow_task", "rflow_structure", "rflow_asset")
+                    if f in facets)
+    return family, event[family]["namespace"], event[family]["name"], revision
+
+
+def everything(export):
+    """The declared and run events of an OpenLineage export."""
+    require(export["declared"] and export["events"], f"declared and run events: {export}")
+    return export["declared"] + export["events"]
 
 
 def canonical(events):
@@ -280,7 +299,7 @@ def destination(case):
             f"batches: {step['items']} {[d['batch'] for _, d, _ in written]}")
     export = case.exported()
     events = emitted(case.destination)
-    require(canonical(events) == canonical(export["events"]),
+    require(canonical(events) == canonical(everything(export)),
             "the segments differ from the deployment's OpenLineage export")
     require(all(d["namespace"] == export["namespace"] for _, d, _ in written), "namespace")
     job = case.job()
@@ -296,7 +315,7 @@ def exits_after_tasks(case):
             and not any(step["refused"] for step in published) and published[-1]["items"],
             f"the worker did not emit its run: {exited}")
     events = emitted(case.destination)
-    require(canonical(events) == canonical(case.exported()["events"]),
+    require(canonical(events) == canonical(everything(case.exported())),
             f"{run_id} is not fully emitted")
     before = files(case.destination)
     idle = case.worker()
@@ -329,7 +348,7 @@ def crash(case):
     again = case.emit()
     require(again["batches"] == [] and again["open_batch"] is None
             and files(case.destination) == after, f"emitted after the replay: {again}")
-    require(canonical(emitted(case.destination)) == canonical(case.exported()["events"]),
+    require(canonical(emitted(case.destination)) == canonical(everything(case.exported())),
             "the deployment's events are not each emitted once")
     # Version IDs only: no value's content digest and not the version key.
     written = b"".join(files(case.destination).values()).decode()

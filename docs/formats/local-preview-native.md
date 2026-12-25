@@ -593,10 +593,19 @@ reservation.
   JSON object and a newline each. A run's terminal event follows every
   other event of its run.
 - `manifests/NAME.json`: `{schema:"rustflow.lineage-segment/1", batch,
-  deployment, namespace, reserved_at_ms, segment:{path, sha256, size,
-  events}, skipped:[...], dedupe:["runId","eventType","eventTime"]}` and a
-  newline; `skipped` lists the batch's events over the event limit, as the
-  export does. The store records the manifest's SHA-256 and size.
+  namespace, reserved_at_ms, segment:{path, sha256, size, events},
+  skipped:[...], dedupe:{run:["runId","eventType","eventTime"],
+  declared:["namespace","name","planRevision"]}}` and a newline; `skipped`
+  lists the batch's events over the event limit, as the export does. The
+  store records the manifest's SHA-256 and size. No file names the
+  deployment's incarnation.
+
+The export's `declared` events are emitted too, each once per plan
+revision: the store reserves a declared JobEvent or DatasetEvent by its
+namespace, name and `planRevision`, not its `eventTime`, so a later export
+of the same revision (whose first run retention may since have removed)
+emits nothing again, and a new revision emits its own. They precede the run
+events of the batch that first holds them.
 
 The segment is placed before the manifest, so a manifest never names a
 missing segment, and neither file is ever replaced. `--events` limits new
@@ -604,7 +613,10 @@ batches to the listed families (`run`, `job`, `dataset`); `--to` may repeat,
 and every destination receives every batch before it is acknowledged. A
 stopped emission replays its open batch to the same bytes; a destination
 that holds other bytes under that name fails with
-`LINEAGE_SEGMENT_DIVERGED`. Facets are those of the export above.
+`LINEAGE_SEGMENT_DIVERGED`. A declared event's `eventTime` is that of its
+revision's first exported run, so if run retention removes that run while
+a batch holding the event is still open, its replay differs; remove the open
+batch's two files (no acknowledged manifest names them) and emit again. Facets are those of the export above.
 
 #### Acceptance cases
 
