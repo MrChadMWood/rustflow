@@ -461,6 +461,206 @@ fn an_engine_run_replays_as_identical_standard_openlineage_events() {
     );
 }
 
+/// The whole-deployment lineage export of the SQLite store at `db`.
+fn lineage_of(db: &Path) -> crate::commands::catalog::engine_lineage::Export {
+    use crate::commands::catalog::engine_lineage::{Options, events};
+    let mut store = SqliteStore::open(db).unwrap();
+    let snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    events(&snapshot, None, Options::default()).unwrap()
+}
+
+/// R32-G02-1 and R32-G02-3: two runs of one workflow are one job set
+/// (`DAG`, `DAG.TASK`) and one value dataset set (`DAG/TASK/SLOT`), with two
+/// run IDs per job; every event carries the standard and RustFlow facets
+/// with their evidence levels; replay is byte-identical; nothing but names,
+/// digests and numbers leaves the deployment.
+#[test]
+fn two_runs_of_one_workflow_are_one_job_and_dataset_set_with_a_run_id_each() {
+    use crate::commands::catalog::engine_lineage::{PRODUCER, RFLOW_ATTEMPT, RFLOW_TASK};
+    let dir = scratch("engine-lineage-identity");
+    let db = dir.0.join("orders.db");
+    facts_runs(&db, "workspace:facts", &["orders-1", "orders-2"]);
+    let export = lineage_of(&db);
+    assert!(export.skipped.is_empty());
+    let events = &export.events;
+    let bytes = serde_json::to_vec(events).unwrap();
+    assert_eq!(serde_json::to_vec(&lineage_of(&db).events).unwrap(), bytes);
+
+    let dag = "pipelines.orders";
+    let jobs: BTreeSet<&str> = events
+        .iter()
+        .map(|e| e["job"]["name"].as_str().unwrap())
+        .collect();
+    let expected: BTreeSet<String> = ["", ".extract", ".clean", ".report"]
+        .iter()
+        .map(|task| format!("{dag}{task}"))
+        .collect();
+    assert_eq!(
+        jobs,
+        expected.iter().map(String::as_str).collect::<BTreeSet<_>>()
+    );
+    for job in &jobs {
+        let ids: BTreeSet<&str> = events
+            .iter()
+            .filter(|e| e["job"]["name"] == *job && e["eventType"] == "START")
+            .map(|e| e["run"]["runId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2, "{job}: one run ID per run");
+    }
+    let mut datasets = BTreeSet::new();
+    for e in events {
+        for side in ["inputs", "outputs"] {
+            for d in e[side].as_array().into_iter().flatten() {
+                assert_eq!(d["namespace"], export.namespace.values());
+                datasets.insert(d["name"].as_str().unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        datasets,
+        ["extract", "clean", "report"]
+            .iter()
+            .map(|task| format!("{dag}/{task}/return"))
+            .collect::<BTreeSet<_>>()
+    );
+
+    // The facets, each with its producer, schema and evidence level.
+    let id = &export.namespace.id;
+    assert_eq!(id.len(), 32);
+    for e in events {
+        assert_eq!(e["producer"], PRODUCER);
+        assert!(PRODUCER.starts_with("urn:rustflow:flow-engine:") && PRODUCER.len() > 25);
+        assert_eq!(e["job"]["namespace"], format!("rflow://{id}"));
+        let job_type = &e["job"]["facets"]["jobType"];
+        assert_eq!(
+            (&job_type["processingType"], &job_type["integration"]),
+            (&json!("BATCH"), &json!("RFLOW"))
+        );
+        let name = e["job"]["name"].as_str().unwrap();
+        if name == dag {
+            assert_eq!(job_type["jobType"], "DAG");
+            assert!(e["run"].get("facets").is_none());
+            continue;
+        }
+        assert_eq!(job_type["jobType"], "TASK");
+        let task = name.strip_prefix("pipelines.orders.").unwrap();
+        let declared = &e["job"]["facets"]["rflow_task"];
+        assert_eq!(declared["_schemaURL"], RFLOW_TASK);
+        assert_eq!(
+            (&declared["level"], &declared["dag"], &declared["dagSource"]),
+            (&json!("declared"), &json!(dag), &json!("module"))
+        );
+        assert_eq!(declared["task"], task);
+        assert_eq!(declared["code"]["file"], "pipelines/orders.py");
+        let facets = &e["run"]["facets"];
+        let parent = &facets["parent"];
+        assert_eq!(
+            parent["job"],
+            json!({"namespace":format!("rflow://{id}"),"name":dag})
+        );
+        assert_eq!(parent["root"]["job"], parent["job"]);
+        assert_eq!(parent["root"]["run"], parent["run"]);
+        let attempt = &facets["rflow_attempt"];
+        assert_eq!(attempt["_schemaURL"], RFLOW_ATTEMPT);
+        assert_eq!(
+            (&attempt["level"], &attempt["epoch"]),
+            (&json!("observed"), &json!(1))
+        );
+        assert_eq!(
+            attempt.get("inputs"),
+            (task != "extract")
+                .then(|| json!({"level":"supplied"}))
+                .as_ref()
+        );
+        if e["eventType"] == "COMPLETE" {
+            let commit = &attempt["outputs"]["commit"];
+            assert_eq!(attempt["outputs"]["level"], "accepted");
+            assert!(commit.as_str().unwrap().ends_with(&format!("-{task}")));
+            let [output] = e["outputs"].as_array().unwrap().as_slice() else {
+                panic!("one output: {e}");
+            };
+            let version = &output["facets"]["version"];
+            assert!(version["datasetVersion"].as_str().unwrap().len() > 32);
+        } else {
+            assert_eq!(
+                (&e["eventType"], attempt.get("outputs")),
+                (&json!("START"), None)
+            );
+        }
+    }
+    // An input names the version its producer's accepted value has.
+    let version = |kind: &str, side: &str, task: &str, run: usize| {
+        let named: Vec<_> = events
+            .iter()
+            .filter(|e| e["eventType"] == kind && e["job"]["name"] == format!("{dag}.{task}"))
+            .collect();
+        named[run][side][0]["facets"]["version"]["datasetVersion"].clone()
+    };
+    assert_eq!(
+        version("COMPLETE", "outputs", "clean", 0),
+        version("START", "inputs", "report", 0)
+    );
+
+    let text = String::from_utf8(bytes).unwrap();
+    for leak in [
+        String::from_utf8(secret()).unwrap(),
+        "g01-secret".into(),
+        "facts-host".into(),
+        dir.0.display().to_string(),
+        "fetch_rows_from_the_orders_api".into(),
+    ] {
+        assert!(!text.contains(&leak), "{leak} leaked");
+    }
+}
+
+/// R32-G02-4: two scratch deployments that share a namespace word have
+/// different namespaces; activating a deployment again (as a restore does)
+/// keeps its namespace, run IDs and events.
+#[test]
+fn the_namespace_differs_between_deployments_and_survives_a_new_activation() {
+    let dir = scratch("engine-lineage-namespace");
+    let (a, b) = (dir.0.join("a.db"), dir.0.join("b.db"));
+    facts_runs(&a, "workspace:scratch", &["orders-1"]);
+    facts_runs(&b, "workspace:scratch", &["orders-1"]);
+    let (first, other) = (lineage_of(&a), lineage_of(&b));
+    assert_ne!(first.namespace, other.namespace);
+    assert_ne!(
+        first.events[0]["run"]["runId"],
+        other.events[0]["run"]["runId"]
+    );
+    {
+        let store = SqliteStore::open(&a).unwrap();
+        let connection = store.connection();
+        connection
+            .execute_batch(
+                "INSERT INTO deployment_incarnation (incarnation, activated_at_ms)
+                     SELECT 'reactivated', max(activated_at_ms) + 1 FROM deployment_incarnation;
+                 UPDATE deployment SET incarnation = 'reactivated' WHERE singleton = 1;",
+            )
+            .unwrap();
+    }
+    let again = lineage_of(&a);
+    assert_eq!(again.namespace, first.namespace);
+    assert_eq!(
+        serde_json::to_vec(&again.events).unwrap(),
+        serde_json::to_vec(&first.events).unwrap()
+    );
+    let mut store = SqliteStore::open(&a).unwrap();
+    let snapshot = read::session(&mut store, Intent::Read, |s| {
+        read::snapshot(s, Scope::Deployment, engine_source::MAX_ROWS)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(snapshot.deployment.incarnation, "reactivated");
+    assert_ne!(snapshot.origin, "reactivated");
+    let text = serde_json::to_string(&first.events).unwrap();
+    assert!(!text.contains(&snapshot.origin) && !text.contains("workspace:scratch"));
+}
+
 /// The plan of `facts_run`: three tasks of one bundled module, each with its
 /// `def` line and docstring at a known place.
 const FACTS_MODULE: &str = "\
@@ -508,7 +708,7 @@ fn complete(
     engine
         .complete(&Envelope {
             fence: admission.fence.clone(),
-            commit: format!("{}-1", id.task),
+            commit: format!("{}-{}", id.run, id.task),
             status: Status::Succeeded,
             outputs,
             report: b"{}".to_vec(),
@@ -520,8 +720,14 @@ fn complete(
 /// `pipelines.orders`: extract (Arrow) -> clean (retried, JSON text) ->
 /// report (a declared `json` codec), all accepted.
 fn facts_run(db: &Path) {
+    facts_runs(db, "workspace:facts", &["orders-1"]);
+}
+
+/// [`facts_run`]'s plan, run once per name in `runs` on a store of
+/// deployment namespace `namespace`.
+fn facts_runs(db: &Path, namespace: &str, runs: &[&str]) {
     use flow_runtime::exec::python::{CodeRef, DEFAULT_CODEC, codec_contract};
-    let mut engine = Engine::open(SqliteStore::initialize(db, "workspace:facts").unwrap()).unwrap();
+    let mut engine = Engine::open(SqliteStore::initialize(db, namespace).unwrap()).unwrap();
     let default = codec_contract(DEFAULT_CODEC);
     let json_codec = r#"{"id":"json","version":1}"#;
     let declared = codec_contract(json_codec);
@@ -543,45 +749,47 @@ fn facts_run(db: &Path) {
     let mut plan = PlanSpec::new(tasks);
     plan.code = Some(CodeRef::single_file("pipelines.orders", FACTS_MODULE).to_code());
     plan.codecs.insert(declared.clone(), json_codec.into());
-    let run = engine
-        .submit(
-            &plan,
-            &RunRequest {
-                run: Some("orders-1".into()),
-                parameters: identity::blob_digest(b"p"),
-                deadline_at_ms: None,
-                max_running: None,
-            },
-        )
-        .unwrap();
     let worker = engine
         .register_worker("facts-worker", "facts-host")
         .unwrap();
-    let at = |task: &str| InvocationId {
-        run: run.run.clone(),
-        revision: run.revision.clone(),
-        task: task.into(),
-    };
-    let mut arrow = b"\0rustflow:arrow/1\0".to_vec();
-    arrow.extend(secret());
-    complete(
-        &mut engine,
-        &worker,
-        &at("extract"),
-        vec![Output::inline("return", &default, arrow)],
-    );
-    complete(
-        &mut engine,
-        &worker,
-        &at("clean"),
-        vec![Output::inline("return", &default, secret())],
-    );
-    complete(
-        &mut engine,
-        &worker,
-        &at("report"),
-        vec![Output::inline("return", &declared, secret())],
-    );
+    for name in runs {
+        let run = engine
+            .submit(
+                &plan,
+                &RunRequest {
+                    run: Some((*name).into()),
+                    parameters: identity::blob_digest(b"p"),
+                    deadline_at_ms: None,
+                    max_running: None,
+                },
+            )
+            .unwrap();
+        let at = |task: &str| InvocationId {
+            run: run.run.clone(),
+            revision: run.revision.clone(),
+            task: task.into(),
+        };
+        let mut arrow = b"\0rustflow:arrow/1\0".to_vec();
+        arrow.extend(secret());
+        complete(
+            &mut engine,
+            &worker,
+            &at("extract"),
+            vec![Output::inline("return", &default, arrow)],
+        );
+        complete(
+            &mut engine,
+            &worker,
+            &at("clean"),
+            vec![Output::inline("return", &default, secret())],
+        );
+        complete(
+            &mut engine,
+            &worker,
+            &at("report"),
+            vec![Output::inline("return", &declared, secret())],
+        );
+    }
 }
 
 /// R32-G01: a three-task export states each task's file and line,

@@ -30,8 +30,9 @@ use std::path::{Path, PathBuf};
 /// Deployment snapshots with their backend (`sqlite` or `postgres`).
 pub(crate) type Sources = [(Snapshot, &'static str)];
 
-/// Exported OpenLineage events and the events skipped as too large.
-pub(crate) type Lineage = (Vec<Value>, Vec<Value>);
+/// The deployment's OpenLineage job namespace, the exported events and the
+/// events skipped as too large.
+pub(crate) type Lineage = (String, Vec<Value>, Vec<Value>);
 
 /// The presentation side, which lives with the catalog commands of the
 /// installed binary that links this reader.
@@ -45,7 +46,7 @@ pub(crate) struct Exporters {
     /// destination. Reads only.
     pub pending: fn(&Path, &Sources, &[OsString]) -> Result<bool, Error>,
     /// OpenLineage run events of one run, or of every run, with or without
-    /// redacted failure messages: `(events, skipped)`.
+    /// redacted failure messages: `(namespace, events, skipped)`.
     pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
@@ -245,11 +246,11 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
             if args.run.is_some() && snapshot.runs.is_empty() {
                 return Err(NOT_FOUND);
             }
-            let (events, skipped) =
+            let (namespace, events, skipped) =
                 (exporters.lineage)(&snapshot, args.run.as_deref(), args.failure_messages)?;
             Ok(json!({"schema":"rustflow.openlineage-export/1",
-                "deployment":snapshot.deployment.incarnation,"events":events,
-                "skipped":skipped}))
+                "deployment":snapshot.deployment.incarnation,"namespace":namespace,
+                "events":events,"skipped":skipped}))
         }
         (Some("inspect"), []) => {
             let run = args.run.as_deref().ok_or(USAGE)?;

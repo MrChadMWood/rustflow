@@ -294,6 +294,12 @@ pub enum Scope<'a> {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub deployment: DeploymentRow,
+    /// The deployment's first incarnation (`deployment_incarnation`, the
+    /// earliest activation, ties by incarnation). Unlike
+    /// `deployment.incarnation` it does not change when the deployment, or
+    /// a copy restored from it, is activated again, so it identifies the
+    /// deployment across activations.
+    pub origin: String,
     /// Store clock when the snapshot was read.
     pub read_at_ms: i64,
     pub workers: Vec<WorkerRow>,
@@ -370,6 +376,15 @@ pub fn snapshot(
     let deployment = deployment(session)?;
     let read_at_ms = session.now_ms()?;
     let dialect = session.dialect();
+    let origin_statement = select(
+        &dialect,
+        "deployment_incarnation",
+        "ORDER BY \"activated_at_ms\", \"incarnation\" LIMIT 1",
+    );
+    let origin = match session.query(&origin_statement, &[])?.pop() {
+        Some(row) => Cells::new(row).text()?,
+        None => return Err(corrupt("deployment without an incarnation")),
+    };
     let limit = i64::try_from(max_rows.saturating_add(1)).unwrap_or(i64::MAX);
     let (filter, run) = match scope {
         Scope::Deployment => ("", None),
@@ -555,6 +570,7 @@ pub fn snapshot(
     }
     Ok(Some(Snapshot {
         deployment,
+        origin,
         read_at_ms,
         workers,
         runs,

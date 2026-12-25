@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_task:1-0-0",
+  "$defs": {
+    "RflowTaskJobFacet": {
+      "description": "What the run's plan revision declares for one RustFlow task: names, a bundle-relative code location, the retry policy and the declared DATA inputs and output slots. Never source text, a local path or a parameter value.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: every field is what the plan declares.",
+              "type": "string",
+              "const": "declared"
+            },
+            "dag": {
+              "description": "The DAG name: the job is DAG.TASK and its parent is DAG.",
+              "type": "string"
+            },
+            "dagSource": {
+              "description": "Where the DAG name comes from: the registered flow, the plan's code module, or the run ID when neither is recorded.",
+              "type": "string",
+              "enum": ["flow", "module", "run"]
+            },
+            "task": { "type": "string" },
+            "planRevision": {
+              "description": "The plan revision the run was submitted with.",
+              "type": "string"
+            },
+            "code": {
+              "description": "Where the task's function is. file is relative to the source bundle; file and line are absent when the function is not a top-level definition of its module's own file or the module is installed.",
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string" },
+                "module": { "type": "string" },
+                "function": { "type": "string" },
+                "file": { "type": "string" },
+                "line": { "type": "integer", "minimum": 1 },
+                "bundle": { "description": "The source bundle digest.", "type": "string" }
+              },
+              "required": ["kind", "module", "function"],
+              "additionalProperties": false
+            },
+            "retryPolicy": {
+              "description": "The declared retry policy as the plan stores it; absent when none is declared.",
+              "type": "object"
+            },
+            "inputs": {
+              "description": "Declared DATA inputs in plan order.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "parameter": { "type": "string" },
+                  "task": { "description": "The producing task.", "type": "string" },
+                  "slot": { "description": "The producer's output slot.", "type": "string" },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["parameter", "task", "optional"],
+                "additionalProperties": false
+              }
+            },
+            "outputs": {
+              "description": "Declared output slots.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "slot": { "type": "string" },
+                  "required": { "type": "boolean" },
+                  "codec": { "description": "The codec's id/version.", "type": "string" }
+                },
+                "required": ["slot", "required"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["level", "dag", "dagSource", "task", "planRevision"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_task": {
+      "$ref": "#/$defs/RflowTaskJobFacet"
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_attempt:1-0-0",
+  "$defs": {
+    "Level": {
+      "description": "Evidence level of a claim: declared (the plan states it), supplied (the engine handed it to the attempt; not proof that the task read it), accepted (the engine accepted it as the attempt's outcome) or observed (the deployment recorded it).",
+      "type": "string",
+      "enum": ["declared", "supplied", "accepted", "observed"]
+    },
+    "RflowAttemptRunFacet": {
+      "description": "One RustFlow task attempt as the deployment recorded it. The run's inputs are the values supplied to it; on its accepted terminal event the outputs are the accepted values of one commit.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "The attempt itself, its state and epoch are observed.",
+              "const": "observed",
+              "$ref": "#/$defs/Level"
+            },
+            "attempt": {
+              "description": "The native attempt ID.",
+              "type": "string"
+            },
+            "epoch": {
+              "description": "The dispatch number of the attempt within its invocation, from 1.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "state": {
+              "description": "The attempt state when the snapshot was read.",
+              "type": "string",
+              "enum": ["running", "succeeded", "failed", "expired", "held"]
+            },
+            "inputs": {
+              "description": "Present when the event lists inputs: each is a value supplied to the attempt.",
+              "type": "object",
+              "properties": {
+                "level": { "const": "supplied", "$ref": "#/$defs/Level" }
+              },
+              "required": ["level"],
+              "additionalProperties": false
+            },
+            "outputs": {
+              "description": "Present on the accepted attempt's terminal event: its outputs are the values of the accepted commit.",
+              "type": "object",
+              "properties": {
+                "level": { "const": "accepted", "$ref": "#/$defs/Level" },
+                "commit": { "description": "The accepted commit ID.", "type": "string" }
+              },
+              "required": ["level", "commit"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["level", "attempt", "epoch", "state"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_attempt": {
+      "$ref": "#/$defs/RflowAttemptRunFacet"
+    }
+  }
+}

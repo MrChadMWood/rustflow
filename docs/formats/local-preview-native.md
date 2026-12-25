@@ -389,7 +389,7 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | --- | --- |
 | `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
 | `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
-| `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}` |
+| `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}` |
 | `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
@@ -406,11 +406,10 @@ publishes until nothing is pending.
 `openlineage` writes standard OpenLineage 2-0-2 run events: per attempt a
 `START` and, once its dispatch ended, `COMPLETE`, `FAIL` or `ABORT` (expired
 or held); the RustFlow run
-is their `parent` with its own `START` and a terminal event once every
-invocation is terminal. Run IDs are derived from the deployment incarnation
-and native IDs, so the same store state replays byte-identical events.
-Named DATA inputs and accepted output slots are the datasets
-(`rustflow-output:INCARNATION`, `RUN/TASK/SLOT`). A `FAIL` event's
+is their `parent` and `root` with its own `START` and a terminal event once
+every invocation is terminal. The reply's `deployment` is the current
+incarnation, which stays inside the reply; `namespace` is the job namespace
+of every event. A `FAIL` event's
 `errorMessage` carries only the failure class (`ValueError`) unless
 `--failure-messages` is given; then it carries the stored redacted failure
 text, cut to 1,024 bytes with a ` [truncated]` marker. A failure message can
@@ -419,12 +418,88 @@ keeps it inside the deployment; `flow inspect` still shows the message.
 `export-workspace` treats each attempt's `error.message` the same way.
 
 Each event passes the standard OpenLineage parser before it is written,
-bounded by the export's own limit, `MAX_EVENT_BYTES` (64 KiB, in
-`crates/flow-cli/src/commands/catalog/engine_lineage.rs`): 64 DATA inputs and
-64 outputs with 128-byte names and a full failure message stay under a quarter
-of it. An event over the limit is not written; it is listed in `skipped` with
-its run, task, attempt, type, time and size, and the rest of the export
-succeeds.
+bounded by the export's own limit, `MAX_EVENT_BYTES` (256 KiB, in
+`crates/flow-cli/src/commands/catalog/engine_lineage.rs`): an attempt with
+64 DATA inputs and 64 outputs under 128-byte names, each with its version and
+declared in `rflow_task`, and a full failure message stays under three
+quarters of it. An event over the limit is not written; it is listed in
+`skipped` with its run, task, attempt, type, time and size, and the rest of
+the export succeeds.
+
+### OpenLineage identities and facets
+
+The events are a pure function of one reader snapshot and of the plan and
+value facts the catalog also reads (`plan_facts::facts`); there is no second
+reader of the store.
+
+| Entity | OpenLineage identity |
+| --- | --- |
+| DAG (a run's job) | job `DAG` in namespace `rflow://ID` |
+| Task | job `DAG.TASK`, whose `parent` and `root` are the RustFlow run of job `DAG` |
+| RustFlow run | run ID derived from `ID` and the run ID |
+| Attempt | run ID derived from `ID` and the attempt ID |
+| Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's digest is its `version` |
+
+`DAG` is the registered flow the run was submitted as (`flow deploy submit
+--flow`), else the module of its plan's code (`fan_in` for `flow run
+fan_in.py`), else, for a plan without code, the run ID; `rflow_task.dagSource`
+says which (`flow`, `module`, `run`). Every run of one workflow therefore
+reports to the same jobs and value datasets, and each run and attempt has
+its own run ID.
+
+**Namespace.** `ID` is 32 lowercase hexadecimal digits: the first 16 bytes
+of SHA-256 over `rustflow/openlineage-namespace/v1`, NUL, the deployment
+row's namespace, NUL and the deployment's first incarnation (the earliest
+row of `deployment_incarnation`). Every local scratch deployment has the
+same namespace word, but each new deployment has its own random first
+incarnation, so two deployments never share a namespace and unrelated
+workspaces never merge their datasets. Activating a deployment again, or a
+copy restored from it, records a new incarnation but keeps the first one, so
+its namespace, run IDs and events stay the same. The hash reveals neither
+input. Nothing new is stored: the deployment row and its incarnations
+already exist.
+
+**Facets.** Every event's `producer` and every facet's `_producer` is
+`urn:rustflow:flow-engine:VERSION`, the product version. Standard facets use
+the official schemas of the 2-0-2 specification, and the RustFlow facets use
+the versioned schemas in `schemas/openlineage/`. Each RustFlow facet states
+the evidence level of what it carries: `declared` (the plan states it),
+`supplied` (the engine handed the value to the attempt; that is not proof the
+task read it), `accepted` (the engine accepted it as the attempt's outcome)
+or `observed` (the deployment recorded it).
+
+| Facet | Where | Schema | Content | Level |
+| --- | --- | --- | --- | --- |
+| `jobType` | every job | `JobTypeJobFacet` 2-0-3 | `processingType: BATCH`, `integration: RFLOW`, `jobType: DAG` or `TASK` | standard |
+| `parent` | every attempt run | `ParentRunFacet` 1-1-0 | the RustFlow run and its job `DAG`, and the same as `root` | standard |
+| `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
+| `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's content digest | standard |
+| `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
+| `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
+
+An event carries names, digests, numbers and times only: no host or worker
+name, local path, parameter value, value byte, source text or (by default)
+failure text. Replaying the same store with the same product version gives
+byte-identical events; a consumer deduplicates a replay by `(runId,
+eventType, eventTime)`. This export does not emit JobEvents or DatasetEvents
+for the declared graph, assets and checks, value schemas or row counts, or
+column lineage.
+
+#### Acceptance cases
+
+- R32-G02-1 One job and dataset set: two runs of one workflow give one job
+  set (`DAG`, `DAG.TASK`) and one value dataset set (`DAG/TASK/SLOT`), with
+  two run IDs per job, `jobType` on every job, `parent` with `root` on every
+  attempt and the RustFlow facets' evidence levels.
+- R32-G02-2 Every event validates: every event and each of its run, job and
+  dataset facets validates against the pinned official OpenLineage 2-0-2
+  schemas and the RustFlow facet schemas, with a versioned producer.
+- R32-G02-3 Byte-identical replay: exporting the same store again gives the
+  same bytes, also after the deployment is activated again.
+- R32-G02-4 Separate namespaces: two scratch deployments give different
+  namespaces and run IDs for the same job names, and no event names the
+  deployment's incarnation, a host, a local path, a value or the failure
+  text.
 
 ## Limits
 
