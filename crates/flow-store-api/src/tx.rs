@@ -400,6 +400,24 @@ pub enum Mutation {
         incarnation: String,
         at_ms: i64,
     },
+    /// Raises `last_seen_at_ms` to `at_ms`. No effect when the worker is
+    /// absent or was already seen at or after `at_ms`.
+    TouchWorker {
+        incarnation: String,
+        at_ms: i64,
+    },
+    /// Deletes one worker registration. Expects the row; the schema's guard
+    /// refuses (as [`StoreError::Conflict`]) a worker that an attempt names
+    /// or that owns a domain.
+    DeleteWorker {
+        incarnation: String,
+    },
+    /// Replaces every mutable column of a maintenance job, expecting its
+    /// stored epoch.
+    UpdateMaintenanceJob {
+        expect_epoch: i64,
+        row: MaintenanceJobRow,
+    },
     UpdateInvocation {
         id: InvocationId,
         expect_state: InvocationState,
@@ -590,6 +608,21 @@ pub trait Tx {
     /// Up to `limit` worker incarnations with key greater than `after`,
     /// ascending by key. Locks nothing; for listing.
     fn load_workers(&mut self, after: Option<&str>, limit: u32) -> StoreResult<Vec<WorkerRow>>;
+
+    /// Up to `limit` worker incarnations with key greater than `after`,
+    /// ascending by key, that no attempt names and that own no domain: the
+    /// registrations the schema would let `DeleteWorker` remove. Locks
+    /// nothing; the caller holds the deployment lock exclusively.
+    fn load_unreferenced_workers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>>;
+
+    /// Every maintenance job, ordered by `(kind, scope)`. Under
+    /// `Intent::Write` each row is locked exclusively, after the
+    /// deployment lock and before any other lock of the transaction.
+    fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>>;
 
     /// The document of a capability revision. Rows are immutable; takes no lock.
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>>;

@@ -223,6 +223,18 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_workers(after, limit)
     }
 
+    fn load_unreferenced_workers(
+        &mut self,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        self.inner.load_unreferenced_workers(after, limit)
+    }
+
+    fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>> {
+        self.inner.load_maintenance()
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)
     }

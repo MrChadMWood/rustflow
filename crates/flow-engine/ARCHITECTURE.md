@@ -50,6 +50,7 @@ with `Rejection::Inactive`.
 | `lookup`, `outputs`, `expired`, `explain`, `events`, `now_ms` | | Read-only. |
 | `plan_document(revision)`, `run_summary(run)` | stored plan bytes; run row and invocations per state | Read-only, no locks. What a worker needs to load a revision's code and to know a run is settled. |
 | `rerun(plan, request, rerun)`, `preview_rerun(plan, rerun)`, `run_link(run)`, `binding(run, task)` | `(Submitted, RerunDecision)`; the decision without writing; the stored link and decision; one bound invocation | A linked run: see "Linked runs". |
+| `claim_maintenance(worker, kinds, lease)`, `renew_maintenance(fence, lease)`, `complete_maintenance(fence)`, `maintenance()` | `Option<MaintenanceClaim>`; new lease end; `MaintenanceStep`; `MaintenanceStatus` | Engine maintenance: see "Maintenance jobs". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
@@ -296,6 +297,41 @@ admissions, reservations, retry budgets and deadlines carry over unchanged. Both
 need the handle's pinned incarnation (`Stale` otherwise) and an inactive deployment
 (`RESTORE_ACTIVE`). On `CommitUnknown`, reopen: an active, different incarnation means the
 activation committed.
+
+## Maintenance jobs
+
+The engine's own housekeeping is a set of claimable jobs, one `maintenance_job` row per
+duty and scope, seeded when the deployment is initialized. It is not a scheduler: a
+serving worker (`flow_runtime::exec::ExecOptions::maintenance`, on by default in
+`flow worker`) claims one due job when it is idle and before it exits idle, performs one
+bounded step and completes it. Nothing runs while no worker runs.
+
+- **Claim.** `claim_maintenance(worker, kinds, lease)` picks, among `kinds`, the most
+  overdue job (`due_at_ms` first, then kind and scope) that is due on the database clock
+  and either `idle` or `leased` with an ended lease, raises its epoch and leases it to the
+  worker. An empty `kinds`, an unknown or draining worker, or a worker of another
+  deployment incarnation claims nothing. The lease and the epoch fence are those of task
+  attempts: `MaintenanceFence { deployment, kind, scope, worker_incarnation, epoch }`.
+- **Renew and complete** require the live lease of that exact fence: the job leased, the
+  same epoch and owner, the lease not ended; anything else is `Rejection::Stale` and
+  writes nothing. So a worker that stopped past its lease and continues later finds its
+  completion refused once another worker claimed the job under a higher epoch, and also
+  if nobody did.
+- **Steps roll forward only.** A completion applies one step of at most
+  `MaintenanceSettings::batch` items in the same transaction as the job update, returns
+  the job to `idle` and records the cursor, the last success, the items of the step and
+  their running total. A step that left work keeps the job due at once (`more`);
+  otherwise it is next due one interval later. A failed or abandoned step changes
+  nothing and the job is claimed again once its lease ends.
+- **`workers.reap`** deletes `worker` rows that are drained, or unseen
+  (`last_seen_at_ms`) for `MaintenanceSettings::worker_idle_ms` (a compiled default of
+  one day), and that no attempt names and own no domain. The claimer never reaps itself.
+  Its interval is a quarter of the idle age, at most an hour. `last_seen_at_ms` is set at
+  registration and raised by claims and renewals at most once per eighth of the idle age,
+  so an idle poll is not a write. The schema's `worker_no_delete` guard refuses the delete
+  of a referenced registration on every backend; the step runs under the exclusive
+  deployment lock, which orders it against claims and domain assignments. A live worker
+  whose registration was reaped (it was drained) sees the missing row as a drain.
 
 ## Rules worth knowing before changing anything
 

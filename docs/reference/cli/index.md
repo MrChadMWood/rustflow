@@ -53,6 +53,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 | [`flow tasks`](deploy.md) | explain which workers may run a task of a shared run |
 | [`flow policy`](deploy.md) | publish or show a shared deployment's worker policy |
 | [`flow domains`](deploy.md) | list, assign or release placement-domain owners |
+| [`flow maintenance`](deploy.md) | show a shared deployment's maintenance jobs |
 | [`flow provision-postgres`](provision-postgres.md) | prepare one empty dedicated Unix-socket PostgreSQL deployment for its first JSON run |
 
 ## Recover

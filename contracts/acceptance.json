@@ -2471,6 +2471,28 @@
       }
     },
     {
+      "acceptance_id": "R32-MJ01",
+      "family": "WORKER",
+      "source_case_id": null,
+      "title": "Maintenance jobs and worker registration reaping",
+      "expected_result": "Engine maintenance is a claimable job in the deployment store: an idle or exiting worker claims at most one due job under a database-clock lease and epoch fence, exactly one of two concurrent workers holds it, a late completion from an earlier epoch is refused and changes nothing, and a worker started with --no-maintenance claims none. The first job, workers.reap, deletes worker registrations that are drained or unseen for the idle age and that no attempt names and that own no domain, in bounded batches; every other table and every referenced registration refuses deletion in the schema itself. flow maintenance status --json reports the lease, last success, items removed and next due time, on SQLite and PostgreSQL",
+      "source": {
+        "path": "docs/architecture/initial-release.md",
+        "heading": "Project configuration, data lifecycle and worker roles (24 December 2026)",
+        "label": "RustFlow's own housekeeping"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/maintenance_jobs.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/maintenance_jobs.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey, on a SQLite profile and a socket-only PostgreSQL 16.4 profile: twenty idle worker starts and a database clock past the test-only --reap-idle-ms age, after which one further worker leaves only the attempt holder and itself in workers list; the attempt holder survives and direct deletes of it or of an attempt are refused; two workers started together with one claim and the other seeing it leased; a claim held past its lease completed by the next worker under a higher epoch and the held worker's late completion refused; maintenance status fields; --no-maintenance. The flow-engine conformance cases run the same claim, fence, reap, batch, last-seen and delete-guard scenarios on the memory, SQLite and PostgreSQL stores, and each backend tries a delete on every non-empty table.",
+        "limitations": "The held claim of the journey stands for a killed worker: the worker is paused by the test-only --maintenance-hold-file ordering hook and resumed, so its late completion is observed; a killed process could not complete at all. workers.reap is the only maintenance kind; its idle age is the compiled default of one day until project settings supply workers.idle, and maintenance runs in flow worker only, not in local flow run.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
       "acceptance_id": "R32-P01",
       "family": "PROTOCOL",
       "source_case_id": null,

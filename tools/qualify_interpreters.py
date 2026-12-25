@@ -150,7 +150,8 @@ LATEST_JOURNEYS = {
     "independent hosts and shared deployments": (
         "postgres-independent-hosts", "postgres-automation-independent-hosts",
         "shared_deployment_workers", "shared_deployment_eligibility", "shared_deployment_isolated_nodes",
-        "shared_deployment_control", "shared_deployment_modes",
+        "shared_deployment_control", "shared_deployment_modes", "maintenance_jobs",
+        "postgres-maintenance_jobs",
     ),
     "native S3 observation route": ("s3-observation-route",),
     "lineage and catalog exports": ("engine_lineage_export",),

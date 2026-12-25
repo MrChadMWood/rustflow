@@ -5,13 +5,13 @@
 
 use super::program::{Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class};
 use super::{
-    ExecError, ExecOptions, Exit, RunState, RunStatus, STALL_GRACE, StallHook, WorkerReport,
-    worker_note,
+    ExecError, ExecOptions, Exit, MaintenanceOutcome, RunState, RunStatus, STALL_GRACE, StallHook,
+    WorkerReport, worker_note,
 };
 use flow_artifacts::{ArtifactError, Stores, input_report, place};
 use flow_engine::{
-    Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits, Output,
-    PlanSpec, Selector, SlotContract, Status, Value,
+    Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits,
+    MaintenanceClaim, Output, PlanSpec, Selector, SlotContract, Status, Value,
 };
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::AttemptReport;
@@ -22,6 +22,7 @@ use flow_model::native_task::{
 use flow_store_api::{CheckpointRow, EdgeKind, OutputRow, Representation, Store, StoreError};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -330,6 +331,25 @@ fn guard(watch: Arc<Mutex<Watch>>, lease: Duration, hook: StallHook, quit: mpsc:
     }
 }
 
+/// The maintenance ordering hook: announce `claim`, then wait for `hold`.
+fn held(hold: &Path, claim: &MaintenanceClaim) -> Result<(), ExecError> {
+    let mut announce = hold.as_os_str().to_owned();
+    announce.push(".claimed");
+    let document = serde_json::json!({
+        "kind": claim.fence.kind.as_str(),
+        "scope": claim.fence.scope,
+        "epoch": claim.fence.epoch,
+        "worker": claim.fence.worker_incarnation,
+        "lease_until_ms": claim.lease_until_ms,
+    });
+    std::fs::write(&announce, document.to_string())
+        .map_err(|_| ExecError::Options("the maintenance hold could not be announced"))?;
+    while !hold.exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 /// A store that is momentarily busy is not a failure of the command.
 fn busy<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
     match result {
@@ -406,6 +426,11 @@ pub(super) fn run<S: Store>(
     if !options.queues.iter().all(|queue| valid_key(queue)) {
         return Err(ExecError::Options("queues must be valid keys"));
     }
+    if let Some(maintenance) = &options.maintenance
+        && engine.set_maintenance(maintenance.settings).is_err()
+    {
+        return Err(ExecError::Options("maintenance settings are out of range"));
+    }
     // The stores this worker can read are part of what it registers: guard
     // 8 dispatches an external input only to a worker that named its store.
     let capability = options
@@ -420,7 +445,8 @@ pub(super) fn run<S: Store>(
         return Err(ExecError::Options("capability must be a bounded document"));
     }
     // A registration whose commit is unknown is simply repeated: an unused
-    // worker row is harmless and incarnations are never reused anyway.
+    // worker row is harmless (`workers.reap` removes it) and incarnations
+    // are never reused anyway.
     let incarnation = match &options.incarnation {
         Some(incarnation) if valid_key(incarnation) => incarnation.clone(),
         Some(_) => return Err(ExecError::Options("incarnation must be a valid key")),
@@ -535,10 +561,11 @@ impl<S: Store> Worker<'_, S> {
                     .is_some_and(|drain| drain.load(Ordering::SeqCst));
                 if !self.draining && last_drain_check.is_none_or(|at| at.elapsed() >= DRAIN_CHECK) {
                     last_drain_check = Some(Instant::now());
+                    // A registration that is gone was drained and reaped.
                     let row = busy(self.engine.worker(&self.report.incarnation))?;
-                    self.draining = row
-                        .flatten()
-                        .is_some_and(|row| row.drain_requested_at_ms.is_some());
+                    self.draining = row.is_some_and(|row| {
+                        row.is_none_or(|row| row.drain_requested_at_ms.is_some())
+                    });
                 }
             }
             let mut progressed = false;
@@ -640,6 +667,8 @@ impl<S: Store> Worker<'_, S> {
             {
                 last_reconcile = Instant::now();
                 self.reconcile(1)?;
+                // A step that leaves work keeps the worker looking at once.
+                progressed |= self.maintain()?;
             }
 
             if progressed {
@@ -655,6 +684,10 @@ impl<S: Store> Worker<'_, S> {
                         .idle_exit
                         .is_some_and(|limit| since.elapsed() >= limit)
                 {
+                    // About to exit: take one due job first.
+                    if self.maintain()? {
+                        continue;
+                    }
                     return Ok((Exit::Idle, None));
                 }
             } else {
@@ -680,6 +713,58 @@ impl<S: Store> Worker<'_, S> {
                 idle_wait = MIN_IDLE;
             }
         }
+    }
+
+    /// Claim one due maintenance job and complete its step. Returns whether
+    /// the job is due again at once, its step having left work.
+    fn maintain(&mut self) -> Result<bool, ExecError> {
+        let Some(maintenance) = &self.options.maintenance else {
+            return Ok(false);
+        };
+        if self.draining || maintenance.kinds.is_empty() {
+            return Ok(false);
+        }
+        self.report.maintenance_checks += 1;
+        let claimed = self.engine.claim_maintenance(
+            &self.report.incarnation,
+            &maintenance.kinds,
+            self.options.lease_ms,
+        );
+        let claim = match claimed {
+            Ok(Some(claim)) => claim,
+            Ok(None) => return Ok(false),
+            // A claim that did take effect runs out its lease.
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(hold) = &maintenance.hold {
+            held(hold, &claim)?;
+        }
+        let (more, outcome) = match self.engine.complete_maintenance(&claim.fence) {
+            Ok(step) => (
+                step.more,
+                MaintenanceOutcome {
+                    kind: step.kind,
+                    epoch: step.epoch,
+                    items: step.items,
+                    refused: false,
+                },
+            ),
+            Err(Error::Rejected(Rejection::Stale)) => (
+                false,
+                MaintenanceOutcome {
+                    kind: claim.fence.kind,
+                    epoch: claim.fence.epoch,
+                    items: Vec::new(),
+                    refused: true,
+                },
+            ),
+            // Undecided: the lease runs out and the step is taken again.
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        self.report.maintenance.push(outcome);
+        Ok(more)
     }
 
     /// Tell the stall guard that a step begins, and which lease it holds.

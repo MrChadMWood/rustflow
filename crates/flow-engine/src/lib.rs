@@ -12,6 +12,7 @@ pub mod decide;
 pub mod eligibility;
 pub mod envelope;
 pub mod link;
+pub mod maintenance;
 pub mod plan;
 pub mod protect;
 mod restore;
@@ -26,6 +27,9 @@ pub use decide::{
 };
 pub use envelope::{BodyStarted, Deferral, Deferred, Envelope, Output, Status, Value};
 pub use link::{Rerun, RerunDecision};
+pub use maintenance::{
+    MaintenanceClaim, MaintenanceFence, MaintenanceSettings, MaintenanceStatus, MaintenanceStep,
+};
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
 };
@@ -188,6 +192,7 @@ pub struct Engine<S> {
     deployment: Deployment,
     limits: Limits,
     artifacts: Option<ArtifactCheck>,
+    maintenance: MaintenanceSettings,
 }
 
 /// Verifies an external value where it lives: `true` only when the store
@@ -247,6 +252,7 @@ impl<S: Store> Engine<S> {
             },
             limits,
             artifacts: None,
+            maintenance: MaintenanceSettings::default(),
         })
     }
 
@@ -323,6 +329,7 @@ impl<S: Store> Engine<S> {
                 registered_at_ms: now_ms,
                 capability_revision: revision,
                 drain_requested_at_ms: None,
+                last_seen_at_ms: now_ms,
             }),
         ])?;
         committed(tx)?;
@@ -627,6 +634,7 @@ impl<S: Store> Engine<S> {
                 && selector.only.as_ref().is_none_or(InvocationId::is_valid)
                 && selector.queues.iter().all(|queue| valid_key(queue)),
         )?;
+        let settings = self.maintenance;
         let mut tx = self.store.begin(Intent::Write)?;
         let mut selector = ClaimSelector {
             worker_incarnation: worker.to_owned(),
@@ -637,11 +645,21 @@ impl<S: Store> Engine<S> {
         let mut wrote = false;
         let (mut examined, mut skipped) = (0, 0);
         let mut placement: Option<PlacementContext> = None;
+        // `last_seen_at_ms`, decided from the first context's locked worker
+        // row, or read on its own when there is no candidate at all.
+        let mut seen: Option<Option<Mutation>> = None;
         while examined < self.limits.claim_scan && skipped <= self.limits.eligibility_scan {
             let Some(mut ctx) = tx.load_claim_context(&selector)? else {
                 break;
             };
             Self::active(&self.deployment, &ctx.deployment)?;
+            if seen.is_none() {
+                seen = Some(maintenance::seen(
+                    &settings,
+                    ctx.worker.as_ref(),
+                    ctx.now_ms,
+                ));
+            }
             Self::load_inputs(&mut tx, &mut ctx)?;
             Self::load_scopes(&mut tx, &mut ctx)?;
             // The accepted placement rows are read once, under the
@@ -669,7 +687,8 @@ impl<S: Store> Engine<S> {
                     continue;
                 }
                 ClaimDecision::Refuse(_) => return Err(Rejection::Stale.into()),
-                ClaimDecision::Admit(admission, mutations) => {
+                ClaimDecision::Admit(admission, mut mutations) => {
+                    mutations.extend(seen.flatten());
                     tx.apply(mutations)?;
                     committed(tx)?;
                     return Ok(Some(*admission));
@@ -691,6 +710,18 @@ impl<S: Store> Engine<S> {
                 run: ctx.invocation.id.run,
                 task: ctx.invocation.id.task,
             });
+        }
+        let seen = match seen {
+            Some(seen) => seen,
+            None => {
+                let (_, now_ms) = tx.load_deployment()?;
+                let worker = tx.load_worker(worker)?;
+                maintenance::seen(&settings, worker.as_ref(), now_ms)
+            }
+        };
+        if let Some(touch) = seen {
+            tx.apply(vec![touch])?;
+            wrote = true;
         }
         if wrote {
             committed(tx)?;
@@ -746,11 +777,17 @@ impl<S: Store> Engine<S> {
     /// Extend the lease of the current fence. Returns the new lease end.
     pub fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64> {
         require(envelope::valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
+        let settings = self.maintenance;
         let mut tx = self.store.begin(Intent::Write)?;
         let ctx = tx.load_completion_context(fence, None, 0)?;
         Self::active(&self.deployment, &ctx.deployment)?;
-        let (lease_until_ms, mutations) =
+        let (lease_until_ms, mut mutations) =
             decide::decide_renew(&ctx, &self.deployment, fence, lease_ms)?;
+        // A renewal is a sighting of the fence's worker. The row is read
+        // without a lock; the write is the worker's own.
+        if let Some(worker) = tx.load_worker(&fence.worker_incarnation)? {
+            mutations.extend(maintenance::seen(&settings, Some(&worker), ctx.now_ms));
+        }
         tx.apply(mutations)?;
         committed(tx)?;
         Ok(lease_until_ms)

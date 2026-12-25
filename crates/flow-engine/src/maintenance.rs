@@ -1,0 +1,367 @@
+//! Engine maintenance: the deployment's own housekeeping as claimable jobs.
+//!
+//! A maintenance job is not a task. It has no plan, revision, body or
+//! value, it cannot be cancelled with a run, and no submitted plan can name
+//! one. What it shares with a task attempt is the authority: one store, the
+//! database clock, worker incarnations, a lease and a monotonic epoch per
+//! job, and the refusal of every command whose fence is not the current
+//! one. One `maintenance_job` row per duty is updated in place, so running
+//! a duty adds no history of its own.
+//!
+//! ```text
+//! claim_maintenance ──► (renew_maintenance)* ──► complete_maintenance
+//!  epoch + 1, lease       fence, lease             fence, one bounded step
+//! ```
+//!
+//! A step is bounded by [`MaintenanceSettings::batch`] and rolls forward
+//! only: it continues from the job's cursor, and a step that leaves work
+//! makes the job due again at once. A lease that ends needs no recovery:
+//! the next claim takes a higher epoch and continues from the cursor, and
+//! the late completion of the earlier epoch is refused as `Stale`.
+//!
+//! `workers.reap` deletes worker registrations that are drained or unseen
+//! for [`MaintenanceSettings::worker_idle_ms`] and that no attempt names
+//! and no domain owns. The schema's delete guard on `worker` refuses any
+//! other delete, in the database, on every backend.
+
+use crate::*;
+
+/// Default age after which an unseen, unreferenced registration is reaped.
+pub const DEFAULT_WORKER_IDLE_MS: i64 = 24 * 60 * 60 * 1000;
+/// Default bound on the rows one maintenance step examines.
+pub const DEFAULT_MAINTENANCE_BATCH: u32 = 256;
+/// Longest interval between two completed `workers.reap` steps.
+pub const MAX_REAP_INTERVAL_MS: i64 = 60 * 60 * 1000;
+
+/// What maintenance does and how much at a time. Compiled defaults until
+/// deployment settings supply them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaintenanceSettings {
+    /// A registration unseen this long, and unreferenced, is reaped.
+    pub worker_idle_ms: i64,
+    /// Rows one step examines.
+    pub batch: u32,
+}
+
+impl Default for MaintenanceSettings {
+    fn default() -> Self {
+        Self {
+            worker_idle_ms: DEFAULT_WORKER_IDLE_MS,
+            batch: DEFAULT_MAINTENANCE_BATCH,
+        }
+    }
+}
+
+impl MaintenanceSettings {
+    /// `last_seen_at_ms` is written at most once per this interval, so an
+    /// idle poll is not a write. An eighth of the idle age keeps every live
+    /// worker well inside it.
+    pub fn seen_resolution_ms(&self) -> i64 {
+        (self.worker_idle_ms / 8).max(1)
+    }
+
+    /// How long after a finished step a job is due again.
+    pub fn interval_ms(&self, kind: MaintenanceKind) -> i64 {
+        match kind {
+            MaintenanceKind::WorkersReap => {
+                (self.worker_idle_ms / 4).clamp(1, MAX_REAP_INTERVAL_MS)
+            }
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.worker_idle_ms > 0 && (1..=MAX_DISCOVERY_PAGE).contains(&self.batch)
+    }
+}
+
+/// The fence of one claim of one maintenance job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceFence {
+    pub deployment: Deployment,
+    pub kind: MaintenanceKind,
+    pub scope: String,
+    pub worker_incarnation: String,
+    pub epoch: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceClaim {
+    pub fence: MaintenanceFence,
+    pub lease_until_ms: i64,
+    /// Where this step continues.
+    pub cursor: Option<String>,
+    /// How long the job had been due when it was claimed.
+    pub overdue_ms: i64,
+}
+
+/// What one completed step did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceStep {
+    pub kind: MaintenanceKind,
+    pub epoch: i64,
+    /// Items removed or produced, in key order.
+    pub items: Vec<String>,
+    /// Work remains after the cursor: the job is due again at once.
+    pub more: bool,
+    pub due_at_ms: i64,
+}
+
+/// Every maintenance job and the backend clock they were read at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceStatus {
+    pub now_ms: i64,
+    pub jobs: Vec<MaintenanceJobRow>,
+}
+
+impl MaintenanceStatus {
+    /// Due now and not leased by anyone.
+    pub fn claimable(&self, job: &MaintenanceJobRow) -> bool {
+        claimable(job, self.now_ms)
+    }
+}
+
+fn claimable(job: &MaintenanceJobRow, now_ms: i64) -> bool {
+    job.due_at_ms <= now_ms
+        && (job.state == MaintenanceState::Idle || job.lease_until_ms.is_none_or(|at| at <= now_ms))
+}
+
+/// The write that records `worker` as seen at `now_ms`, when its stored
+/// time is at least one resolution old: an idle poll is not a write.
+pub(crate) fn seen(
+    settings: &MaintenanceSettings,
+    worker: Option<&WorkerRow>,
+    now_ms: i64,
+) -> Option<Mutation> {
+    let resolution = settings.seen_resolution_ms();
+    worker
+        .filter(|row| now_ms - row.last_seen_at_ms >= resolution)
+        .map(|row| Mutation::TouchWorker {
+            incarnation: row.incarnation.clone(),
+            at_ms: now_ms,
+        })
+}
+
+/// The most overdue claimable job among `kinds`.
+pub fn pick<'a>(
+    jobs: &'a [MaintenanceJobRow],
+    kinds: &[MaintenanceKind],
+    now_ms: i64,
+) -> Option<&'a MaintenanceJobRow> {
+    jobs.iter()
+        .filter(|job| kinds.contains(&job.kind) && claimable(job, now_ms))
+        .min_by(|a, b| (a.due_at_ms, a.kind, &a.scope).cmp(&(b.due_at_ms, b.kind, &b.scope)))
+}
+
+/// The job a fence names, while that fence holds its lease.
+fn live<'a>(
+    jobs: &'a [MaintenanceJobRow],
+    fence: &MaintenanceFence,
+    now_ms: i64,
+) -> std::result::Result<&'a MaintenanceJobRow, Rejection> {
+    jobs.iter()
+        .find(|job| job.kind == fence.kind && job.scope == fence.scope)
+        .filter(|job| {
+            job.state == MaintenanceState::Leased
+                && job.epoch == fence.epoch
+                && job.owner.as_deref() == Some(fence.worker_incarnation.as_str())
+                && job.lease_until_ms.is_some_and(|at| at > now_ms)
+        })
+        .ok_or(Rejection::Stale)
+}
+
+/// The `workers.reap` decision over one page of unreferenced workers.
+/// Returns the incarnations to delete and the cursor after the page.
+pub fn reapable(
+    page: &[WorkerRow],
+    reaper: &str,
+    settings: &MaintenanceSettings,
+    now_ms: i64,
+) -> (Vec<String>, Option<String>) {
+    let removed = page
+        .iter()
+        .filter(|worker| worker.incarnation != reaper)
+        .filter(|worker| {
+            worker.drain_requested_at_ms.is_some()
+                || now_ms - worker.last_seen_at_ms >= settings.worker_idle_ms
+        })
+        .map(|worker| worker.incarnation.clone())
+        .collect();
+    let more = page.len() >= settings.batch as usize;
+    let cursor = more
+        .then(|| page.last().map(|worker| worker.incarnation.clone()))
+        .flatten();
+    (removed, cursor)
+}
+
+impl<S: Store> Engine<S> {
+    /// The settings maintenance and `last_seen_at_ms` use.
+    pub fn maintenance_settings(&self) -> &MaintenanceSettings {
+        &self.maintenance
+    }
+
+    /// Replace the maintenance settings of this handle.
+    pub fn set_maintenance(&mut self, settings: MaintenanceSettings) -> Result<()> {
+        require(settings.valid())?;
+        self.maintenance = settings;
+        Ok(())
+    }
+
+    /// Every maintenance job, from one read. Takes no lock.
+    pub fn maintenance(&mut self) -> Result<MaintenanceStatus> {
+        let mut tx = self.store.begin(Intent::Read)?;
+        let (_, now_ms) = tx.load_deployment()?;
+        Ok(MaintenanceStatus {
+            now_ms,
+            jobs: tx.load_maintenance()?,
+        })
+    }
+
+    /// Lease the most overdue due job of `kinds` to `worker`, or nothing.
+    /// A worker that is not registered or is draining claims nothing, as
+    /// guard 1 refuses it a task. The claim raises the job's epoch and
+    /// commits before any work.
+    pub fn claim_maintenance(
+        &mut self,
+        worker: &str,
+        kinds: &[MaintenanceKind],
+        lease_ms: u32,
+    ) -> Result<Option<MaintenanceClaim>> {
+        require(valid_key(worker) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
+        if kinds.is_empty() {
+            return Ok(None);
+        }
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let registered = tx.load_worker(worker)?;
+        if registered.is_none_or(|worker| {
+            worker.drain_requested_at_ms.is_some()
+                || worker.deployment_incarnation != row.incarnation
+        }) {
+            return Ok(None);
+        }
+        let jobs = tx.load_maintenance()?;
+        let Some(job) = pick(&jobs, kinds, now_ms) else {
+            return Ok(None);
+        };
+        let lease_until_ms = now_ms + i64::from(lease_ms);
+        let claimed = MaintenanceJobRow {
+            state: MaintenanceState::Leased,
+            epoch: job.epoch + 1,
+            owner: Some(worker.to_owned()),
+            lease_until_ms: Some(lease_until_ms),
+            changed_at_ms: now_ms,
+            ..job.clone()
+        };
+        let claim = MaintenanceClaim {
+            fence: MaintenanceFence {
+                deployment: self.deployment.clone(),
+                kind: job.kind,
+                scope: job.scope.clone(),
+                worker_incarnation: worker.to_owned(),
+                epoch: claimed.epoch,
+            },
+            lease_until_ms,
+            cursor: job.cursor.clone(),
+            overdue_ms: now_ms - job.due_at_ms,
+        };
+        tx.apply(vec![Mutation::UpdateMaintenanceJob {
+            expect_epoch: job.epoch,
+            row: claimed,
+        }])?;
+        committed(tx)?;
+        Ok(Some(claim))
+    }
+
+    /// Extend the lease of the current maintenance fence. Returns its end.
+    pub fn renew_maintenance(&mut self, fence: &MaintenanceFence, lease_ms: u32) -> Result<i64> {
+        require(self.valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let jobs = tx.load_maintenance()?;
+        let job = live(&jobs, fence, now_ms)?;
+        let lease_until_ms = job
+            .lease_until_ms
+            .unwrap_or(now_ms)
+            .max(now_ms + i64::from(lease_ms));
+        tx.apply(vec![Mutation::UpdateMaintenanceJob {
+            expect_epoch: job.epoch,
+            row: MaintenanceJobRow {
+                lease_until_ms: Some(lease_until_ms),
+                changed_at_ms: now_ms,
+                ..job.clone()
+            },
+        }])?;
+        committed(tx)?;
+        Ok(lease_until_ms)
+    }
+
+    /// Perform one bounded step of the fenced job and release its lease, in
+    /// one transaction, or refuse a fence that no longer holds the lease
+    /// (`Stale`) with nothing written. On [`Error::CommitUnknown`] the step
+    /// may or may not have taken effect; every step is safe to repeat under
+    /// a later claim.
+    pub fn complete_maintenance(&mut self, fence: &MaintenanceFence) -> Result<MaintenanceStep> {
+        require(self.valid_fence(fence))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        // Exclusive: a domain assignment or a claim cannot name a worker
+        // between this step's read and its deletes.
+        let (row, now_ms) = tx.lock_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let jobs = tx.load_maintenance()?;
+        let job = live(&jobs, fence, now_ms)?.clone();
+        let settings = self.maintenance;
+        let (items, cursor) = match job.kind {
+            MaintenanceKind::WorkersReap => {
+                let page = tx.load_unreferenced_workers(job.cursor.as_deref(), settings.batch)?;
+                reapable(&page, &fence.worker_incarnation, &settings, now_ms)
+            }
+        };
+        let more = cursor.is_some();
+        let due_at_ms = if more {
+            now_ms
+        } else {
+            now_ms + settings.interval_ms(job.kind)
+        };
+        let count = items.len() as i64;
+        let mut mutations: Vec<Mutation> = items
+            .iter()
+            .map(|incarnation| Mutation::DeleteWorker {
+                incarnation: incarnation.clone(),
+            })
+            .collect();
+        mutations.push(Mutation::UpdateMaintenanceJob {
+            expect_epoch: job.epoch,
+            row: MaintenanceJobRow {
+                state: MaintenanceState::Idle,
+                owner: None,
+                lease_until_ms: None,
+                due_at_ms,
+                cursor,
+                last_success_at_ms: Some(now_ms),
+                last_items: count,
+                total_items: job.total_items + count,
+                last_error: None,
+                changed_at_ms: now_ms,
+                ..job.clone()
+            },
+        });
+        tx.apply(mutations)?;
+        committed(tx)?;
+        Ok(MaintenanceStep {
+            kind: job.kind,
+            epoch: job.epoch,
+            items,
+            more,
+            due_at_ms,
+        })
+    }
+
+    fn valid_fence(&self, fence: &MaintenanceFence) -> bool {
+        fence.epoch > 0
+            && valid_key(&fence.worker_incarnation)
+            && fence.scope == MAINTENANCE_SCOPE
+            && fence.deployment == self.deployment
+    }
+}

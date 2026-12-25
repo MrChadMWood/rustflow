@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (205). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (207). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -76,6 +76,22 @@ runs at READ COMMITTED and takes row locks, always in this order, never upgradin
 | 6 | dependants: `waiting` direct successors, ascending by task | exclusive |
 | 7 | `propagation` row | exclusive |
 | 8 | scope anchors: one per `(kind, name)` of the keys given to `load_scopes`, ascending | exclusive, held to the end of the transaction |
+
+A maintenance command takes its own short order: the `deployment` row (exclusive in
+`complete_maintenance`, through `lock_deployment`; share in a claim or renewal), then every
+`maintenance_job` row (`load_maintenance` under `Intent::Write`, `FOR UPDATE`, in
+`(kind, scope)` order), then the `worker` rows its step deletes. It never locks an
+invocation or attempt. The exclusive deployment lock orders a `workers.reap` step against
+every claim (which holds the deployment share lock while it reads the worker and inserts
+the attempt that would protect it) and every domain assignment (which also locks the
+deployment exclusively), so the guard below never meets a reference that a concurrent
+transaction is about to commit.
+
+A claim or renewal may also update its own `worker` row (`TouchWorker`, at most once per
+resolution of the idle age): on PostgreSQL that is the one place a share lock (3) becomes
+exclusive. Only one transaction of a worker incarnation is open at a time (the worker's
+coordinator thread issues every command), so the upgrade cannot wait on another holder of
+the same row's share lock except a read-only inspection, which never upgrades.
 
 Rules that make this order safe:
 
@@ -132,6 +148,13 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `waiting` ones among them, and sets `next` to the last examined successor only when
   more remain.
 - `load_expiring` returns running attempts by lease end whether or not they have expired.
+- `load_maintenance` returns every `maintenance_job` row in `(kind, scope)` order, locked
+  `FOR UPDATE` under `Intent::Write`. `load_unreferenced_workers(after, limit)` pages the
+  `worker` rows that no `attempt` names and that own no `domain`, in incarnation order
+  after the cursor, without locks; the engine decides which of them are drained or idle.
+  `TouchWorker` raises `last_seen_at_ms` and changes nothing when the row is missing or
+  already newer. `DeleteWorker` expects its row; a referenced one is refused by the guard
+  as `Conflict`.
 - `load_plan(revision)` returns the stored plan document and `load_run_summary(run)` the
   run row with the number of invocations per state (ascending by state, positive counts
   only). Both take no locks and may be called with either intent.
@@ -170,8 +193,12 @@ one; every other command: one or two).
 immutable-column annotation, deletability and the indexes. `render_sqlite()` and
 `render_postgres(schema_name)` are the only DDL. A backend adds no table, column or
 constraint of its own; change the description and both renderings follow. Generated
-guards reject updates of immutable columns and deletes from every table except
-`propagation`.
+guards reject updates of immutable columns. Deletion is per table (`schema::Deletion`):
+`propagation` is `Always` deletable; `worker` is `Unreferenced`, so its guard
+(`worker_no_delete`, a `BEFORE DELETE` trigger on both dialects) refuses a row while an
+`attempt.worker_incarnation` or a `domain.owner` names it; every other table refuses every
+delete. The PostgreSQL guard is a row trigger: it runs after the row is locked and its
+queries read a fresh READ COMMITTED snapshot.
 
 | Table | Key | Notes |
 | --- | --- | --- |
@@ -185,7 +212,8 @@ guards reject updates of immutable columns and deletes from every table except
 | `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes |
 | `checkpoint` | `(run, task, epoch)`; unique `commit_id` | the checkpoint a deferred attempt committed: codec contract, size, digest, `representation` as for `output`, delay, wake time and commit time. Immutable, never deleted |
 | `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt: state `open` or `cleared`, fault, the reporting run, task and epoch, report count and times |
-| `worker` | `incarnation` | append-only registrations |
+| `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims and renewals). Deleted only by `workers.reap`, and only while unreferenced |
+| `maintenance_job` | `(kind, scope)` | one row per engine maintenance duty (`workers.reap` on scope `deployment`), seeded at init: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |
 | `scope_generation` | `(kind, name)` | the last generation handed out for that name |
@@ -199,7 +227,7 @@ The invocation row also carries its declared `writes` (canonical JSON, `[]` when
 
 Indexes that carry the hot paths: `invocation_claimable (not_before_ms, run, task) WHERE
 state IN ('ready','retry_wait','deferred')`, `invocation_waiting`, `invocation_running`,
-`attempt_lease`, `edge_successor`. Write queries so the planner can use them (the SQLite
+`attempt_lease`, `attempt_worker` (the worker delete guard), `edge_successor`. Write queries so the planner can use them (the SQLite
 test asserts this with `EXPLAIN QUERY PLAN`).
 
 Text columns render as `text COLLATE "C"` on PostgreSQL, so claim order, lock order and

@@ -392,6 +392,7 @@ impl<S: Store> Engine<S> {
                     registered_at_ms: 0,
                     capability_revision: String::new(),
                     drain_requested_at_ms: None,
+                    last_seen_at_ms: 0,
                 };
                 let mut placement = ctx.placement.clone();
                 placement.capability = Some("{}".to_owned());
