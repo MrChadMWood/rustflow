@@ -107,6 +107,38 @@ recorded and warned about (`ROUTE_QUEUES_NOT_ENFORCED`), not enforced; a
 hand-published policy is shown as an `update` of the project's policy
 rather than adopted (PC-12).
 
+## PC-08 catalog generations (the job pending)
+
+`flow catalog export-workspace`, `export-workspace-postgres` and
+`export-engine` name a generation by its content: `native-` and the first 32
+hex digits of SHA-256 over the read schema, the read-model format version,
+the exporter version, the selected cut digest and the effective options
+(`--failure-messages` and the window). The publication time is not part of
+it. When the head already serves that generation the command writes
+nothing and answers `unchanged: true`; otherwise it stages
+`generations/<id>/`, moves the head and then prunes. A registered worker
+that ran no exported attempt is not evidence, so a worker that only
+registers does not change the cut, and the catalog lists only the workers
+of exported attempts.
+
+`--runs-per-flow N` (default 200) and `--days N` (default 30, `0` for no age
+rule) bound the export: a run is exported when it is one of its flow's
+newest `N` or was created at most `days` before the newest recorded instant
+of the selected sources. The root states the window; a run outside it is
+indexed with `coverage: "outside_window"` and no relations. `--keep-generations
+N` keeps the served generation and up to `N - 1` predecessors named by its
+`previous_generation` chain; pruning runs only after the head move and a
+directory sync, and also removes partial generation directories. A
+generation directory left by a stopped export is restaged under the same
+name. `RUSTFLOW_CATALOG_CRASH=before-root-move` (or `before-prune`) stops
+the command at that point (exit 86), for tests.
+
+Not yet: the `catalog.export` maintenance job, which reads the applied
+`destinations`, `generate.catalog.window` and
+`retention.catalog.keep-generations`, waits for its maintenance kind in
+store format 209 (PC-05). The settings are stored by `flow project apply`
+and the export commands take them as options.
+
 ## Acceptance cases
 
 | Case | Expected result |
@@ -135,3 +167,9 @@ rather than adopted (PC-12).
 | PC03-8 revision of a running run | Start a run, stop it unfinished, edit the flow, apply: the unfinished run completes on its original revision and a new run uses the new one |
 | PC03-9 submit by name | `deploy submit --flow NAME` works from an empty directory |
 | PC03-10 no secrets | The plan file contains no password and no environment value |
+| PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
+| PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
+| PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |
+| PC08-4 stopped publication | An export stopped between staging and the root move leaves the previous root valid; the next export restages |
+| PC08-5 no destination | Without a declared catalog destination, no `catalog.export` job is due or claimed (pending the job) |
+| PC08-6 catalog role | A worker without the `catalog` role (tasks only) never claims a `catalog.export` job (pending the job) |

@@ -36,9 +36,11 @@ pub(crate) type Lineage = (Vec<Value>, Vec<Value>);
 /// The presentation side, which lives with the catalog commands of the
 /// installed binary that links this reader.
 pub(crate) struct Exporters {
-    /// Publish one rustflow.read/2 generation from `(snapshot, backend)`s,
-    /// with or without redacted failure messages.
-    pub publish: fn(&Path, &Sources, bool) -> Result<Value, Error>,
+    /// Publish one rustflow.read/2 generation from `(snapshot, backend)`s
+    /// under the export options given (`--failure-messages`,
+    /// `--runs-per-flow N`, `--days N`, `--keep-generations N`), which the
+    /// publisher parses.
+    pub publish: fn(&Path, &Sources, &[OsString]) -> Result<Value, Error>,
     /// OpenLineage run events of one run, or of every run, with or without
     /// redacted failure messages: `(events, skipped)`.
     pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
@@ -122,6 +124,8 @@ struct Args {
     run: Option<String>,
     limit: Option<u32>,
     failure_messages: bool,
+    /// Catalog export options, passed to the publisher as given.
+    export: Vec<OsString>,
     sources: Vec<Source>,
 }
 
@@ -148,6 +152,10 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
             }
             Some("--run") if out.run.is_none() => out.run = Some(text(rest.next())?),
             Some("--failure-messages") if !out.failure_messages => out.failure_messages = true,
+            Some(flag @ ("--runs-per-flow" | "--days" | "--keep-generations")) => {
+                out.export.push(flag.into());
+                out.export.push(rest.next().ok_or(USAGE)?.clone());
+            }
             Some("--limit") if out.limit.is_none() => {
                 out.limit = Some(
                     text(rest.next())?
@@ -189,8 +197,13 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
                     opened.backend(),
                 ));
             }
-            (exporters.publish)(Path::new(destination), &snapshots, args.failure_messages)
+            let mut options = args.export.clone();
+            if args.failure_messages {
+                options.push("--failure-messages".into());
+            }
+            (exporters.publish)(Path::new(destination), &snapshots, &options)
         }
+        _ if !args.export.is_empty() && verb != "export-workspace" => Err(USAGE),
         (Some("history"), [archive]) => {
             if args.run.is_some() || args.failure_messages {
                 return Err(USAGE);
@@ -245,6 +258,7 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
     if args.run.is_some()
         || args.limit.is_some()
         || args.failure_messages
+        || !args.export.is_empty()
         || !args.operands.is_empty()
     {
         return Err(USAGE);

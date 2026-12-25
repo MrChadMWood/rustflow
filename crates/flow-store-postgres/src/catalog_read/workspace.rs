@@ -212,6 +212,7 @@ fn read_workspace_at(
         trigger_runs,
         plan_budgets,
         structures: Vec::new(),
+        run_flows: BTreeMap::new(),
     };
     validate(source.validate())?;
     for n in bundled {

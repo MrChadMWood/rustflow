@@ -83,7 +83,7 @@ string.
 - `[]`, an empty page or a zero total: known to be none.
 - A collection or relation that is not present: not exported.
 - `root.coverage` holds per-domain codes (`complete`,
-  `complete_within_window`, `not_evaluated`, `not_claimed`, `not_proven`,
+  `complete_within_window`, `outside_window`, `not_evaluated`, `not_claimed`, `not_proven`,
   ...). A domain that is not complete is shown as not evaluated, never as
   none.
 
@@ -186,14 +186,42 @@ root lists `id_index_ranges` bodies whose rows are the leaf ranges, so a
 
 ### Window and publication
 
-Runs, invocations and attempts cover the window on the root (14 days before
-the cut); a run whose creation is not recorded is always included. Assets,
+Runs, invocations and attempts cover the window on the root. A run is in
+the window when it is one of its flow's newest `runs_per_flow` runs (by
+creation, then run ID; a run's flow is its registered flow name, else its
+first plan revision) or was created at or after `from`, `days` before the
+anchor `to`. The anchor (`anchor: "newest_recorded"`) is the newest instant
+the selected sources record (an invocation's submission, an attempt's
+ready, claim or end, a receipt's acceptance), so the window is a function of
+the evidence, not of the export's clock; `days: 0` means only the count
+rule. A run whose creation is not recorded is always included. The window
+states `runs` (every run of the sources) and `runs_in_window`. A run outside
+the window is still in the runs ID index (`outside_window: "indexed"`): its
+resource has `coverage: "outside_window"`, its status and counts and no
+relations, so a reader never reports it as missing. Assets,
 materializations, holds, checks and automations are always complete.
+
+The generation ID is derived from the content: `native-` and the first 32
+hex digits of SHA-256 over the read schema, `format.version`, the exporter
+version, the cut digest and the export options (failure messages and the
+window). `captured_at` and `published_at` are not part of it, so exporting
+an unchanged store again names the served generation and writes nothing.
+Registered workers that ran no exported attempt or receipt are not read:
+the `workers` collection holds the workers of exported attempts, and a
+worker that only registered changes neither the cut nor the generation.
+
 `published_at` and `previous_generation` describe the publication. Packs are
 streamed into the staged generation as they fill, then read back,
 decompressed and verified and the filesystem synced before the head is
-switched; a refused or interrupted export removes its unreferenced
-generation and keeps the previous head.
+switched; a refused export removes its unreferenced generation and keeps
+the previous head. A process stopped before the head moves leaves the
+previous head valid and a partial `generations/<id>/`, which the next export
+of the same content removes and restages. Older generations are removed
+only after the head has moved and the destination has been synced: an
+export with `--keep-generations N` keeps the served generation and up to
+`N - 1` predecessors along `previous_generation`, and every export removes
+generation directories that no head can serve (a leftover `root.tmp` or no
+sealed root), never the one the head names.
 
 Publishing streams: a body is serialized into the one open pack (at most
 2 MiB), and a sealed pack is compressed, written and dropped; a paged
@@ -235,7 +263,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.1`; 2.1 added the invocation relation `consumers`). Minor versions are additive: new optional fields, resource types,
+(`2.2`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`). Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

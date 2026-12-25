@@ -82,6 +82,35 @@ deployment directly and always shows the message.
 Commands and replies are in the repository's
 `docs/formats/local-preview-native.md` (engine read verbs).
 
+### Republish, window and keep generations
+
+A catalog generation is named by its content: the cut of the selected
+sources and the export options, not the time of the export. Exporting an
+unchanged store again writes nothing and answers with the served
+generation and `"unchanged": true`, so a scheduled export can run as often
+as it likes. A worker that only registered and ran nothing is not evidence:
+the catalog lists the workers of exported attempts, and `flow workers list`
+shows live registrations.
+
+The window bounds the runs exported with their tasks and attempts. A run is
+exported when it is one of its flow's newest `--runs-per-flow` runs
+(default 200) or was created at most `--days` days (default 30, `0` for the
+count rule only) before the newest instant the store records. The window is
+stated in the catalog's root; a run outside it is still found by its ID,
+with its status and the coverage "outside window", and is not reported
+missing. `--keep-generations N` keeps the served generation and its
+`N - 1` predecessors and removes older ones after the head has moved:
+
+```sh
+flow catalog export-engine "$SNAPSHOT" --db runs.sqlite --runs-per-flow 20 --days 7 --keep-generations 2
+```
+
+`export-workspace` and `export-workspace-postgres` take the same options.
+A stopped export leaves the previous head valid and
+being served; the next export restages its partial generation and removes
+generation directories that no head can serve. Without
+`--keep-generations` no complete generation is removed.
+
 ### Follow a run's receipt lineage and impact
 
 Open a run in the web app and select a task's accepted attempt in the

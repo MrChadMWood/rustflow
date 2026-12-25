@@ -284,7 +284,7 @@ fn an_engine_run_on_the_v2_store_projects_into_the_read_model() {
     // Published to a directory as the installed export does.
     let out = dir.0.join("export");
     fs::create_dir(&out).unwrap();
-    let reply = publish(&out, vec![engine_source(&db)], false).unwrap();
+    let reply = publish(&out, vec![engine_source(&db)], &ExportOptions::default()).unwrap();
     assert!(out.join("catalog-v1.json").is_file(), "{reply}");
 }
 
@@ -356,7 +356,7 @@ fn engine_workspace_fixture() {
     let dir = scratch("engine-fixture");
     let db = dir.0.join("engine.db");
     engine_run(&db);
-    publish(&output, vec![engine_source(&db)], false).unwrap();
+    publish(&output, vec![engine_source(&db)], &ExportOptions::default()).unwrap();
 }
 
 #[test]

@@ -378,6 +378,11 @@ pub struct CatalogWorkspaceSource {
     /// structure keeps its cut.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub structures: Vec<CatalogWorkspaceStructure>,
+    /// Native run ID to the registered flow it was submitted as. A run
+    /// that is absent was submitted as a plan and is grouped by its plan
+    /// revision. Absent from the evidence cut when empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_flows: BTreeMap<String, String>,
 }
 
 impl CatalogWorkspaceSource {
@@ -955,6 +960,7 @@ impl SqliteTaskStore {
             trigger_runs,
             plan_budgets: read_plan_budgets(tx)?,
             structures: Vec::new(),
+            run_flows: BTreeMap::new(),
         };
         require(source.validate())?;
         for n in bundled {

@@ -154,7 +154,7 @@ LATEST_JOURNEYS = {
         "postgres-maintenance_jobs", "worker_roles", "postgres-worker_roles",
     ),
     "native S3 observation route": ("s3-observation-route",),
-    "lineage and catalog exports": ("engine_lineage_export",),
+    "lineage and catalog exports": ("engine_lineage_export", "catalog_export_job"),
     "project file and effective configuration": ("project_show",),
     "project plan and apply": ("project_apply", "postgres-project_apply"),
 }
