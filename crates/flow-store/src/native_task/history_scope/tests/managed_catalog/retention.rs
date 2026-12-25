@@ -304,7 +304,7 @@ fn refuses_unproved_catalog_switches_and_incomplete_old_generation() {
             ],
         )
         .unwrap();
-    assert!(s.read().is_ok());
+    s.read().unwrap();
 
     let sidecar = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
     // The exact successor is visible but not completed. The sealed root and
