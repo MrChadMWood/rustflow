@@ -25,7 +25,7 @@ use flow_store_api::{
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -346,7 +346,13 @@ fn guard(watch: Arc<Mutex<Watch>>, lease: Duration, hook: StallHook, quit: mpsc:
 }
 
 /// The maintenance ordering hook: announce `claim`, then wait for `hold`.
-fn held(hold: &Path, claim: &MaintenanceClaim) -> Result<(), ExecError> {
+/// Answers false when the worker is stopped first (its parent may be gone):
+/// the claim is then left to run out its lease.
+fn held(
+    hold: &Path,
+    claim: &MaintenanceClaim,
+    stop: Option<&AtomicBool>,
+) -> Result<bool, ExecError> {
     let mut announce = hold.as_os_str().to_owned();
     announce.push(".claimed");
     let document = serde_json::json!({
@@ -359,9 +365,12 @@ fn held(hold: &Path, claim: &MaintenanceClaim) -> Result<(), ExecError> {
     std::fs::write(&announce, document.to_string())
         .map_err(|_| ExecError::Options("the maintenance hold could not be announced"))?;
     while !hold.exists() {
+        if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+            return Ok(false);
+        }
         thread::sleep(Duration::from_millis(20));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A store that is momentarily busy is not a failure of the command.
@@ -813,8 +822,9 @@ impl<S: Store> Worker<'_, S> {
         let ordinal = self.report.maintenance.len() + 1;
         if let Some(hold) = &maintenance.hold
             && ordinal >= maintenance.hold_from as usize
+            && !held(hold, &claim, self.options.stop.as_deref())?
         {
-            held(hold, &claim)?;
+            return Ok((None, false));
         }
         let completed = if claim.fence.kind.external() {
             let outcome = self.external(&claim)?;
