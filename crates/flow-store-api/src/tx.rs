@@ -183,6 +183,18 @@ pub struct PlacementContext {
     pub domains: Vec<DomainRow>,
 }
 
+/// The head of a deployment's applied project state: every registered flow
+/// and resource, and the last applied project revision without its document.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectState {
+    /// `None` before the first apply; its `document` is empty here.
+    pub head: Option<ProjectRevisionRow>,
+    /// Ordered by name.
+    pub flows: Vec<FlowRow>,
+    /// Ordered by `(kind, name)`.
+    pub resources: Vec<ResourceRow>,
+}
+
 /// Most once admissions a backend returns for one scope key, ascending by
 /// slice, so the admission of the key itself is always among them.
 pub const SCOPE_PAGE: usize = 256;
@@ -472,6 +484,20 @@ pub enum Mutation {
     InsertResolution(ResolutionRow),
     /// The link of a linked run; written with its first submission page.
     InsertRunLink(RunLinkRow),
+    /// One applied project plan. Fails on an existing generation or plan
+    /// digest.
+    InsertProjectRevision(ProjectRevisionRow),
+    /// With `expect_generation` `None` inserts the flow; otherwise replaces
+    /// every mutable column, expecting the stored `changed_generation`.
+    PutFlow {
+        expect_generation: Option<i64>,
+        row: FlowRow,
+    },
+    /// As [`Mutation::PutFlow`], for the resource `(kind, name)`.
+    PutResource {
+        expect_generation: Option<i64>,
+        row: ResourceRow,
+    },
     /// One bound invocation of a linked run.
     InsertBinding(BindingRow),
 }
@@ -655,6 +681,31 @@ pub trait Tx {
     /// The binding of one invocation of a linked run, if it is bound.
     /// Takes no lock: the row is immutable once written.
     fn load_binding(&mut self, run: &str, task: &str) -> StoreResult<Option<BindingRow>>;
+
+    /// The deployment's project state: the greatest project revision
+    /// (without its document), every flow and every resource. Takes no lock
+    /// of its own: `flow project apply` takes lock 1 exclusively, so a reader
+    /// that holds the deployment lock sees one applied state.
+    fn load_project(&mut self) -> StoreResult<ProjectState>;
+
+    /// The applied project revision with this plan digest, with its
+    /// document. Takes no lock: rows are immutable.
+    fn load_project_revision(
+        &mut self,
+        plan_digest: &str,
+    ) -> StoreResult<Option<ProjectRevisionRow>>;
+
+    /// One registered flow. Takes no lock of its own (see `load_project`).
+    fn load_flow(&mut self, name: &str) -> StoreResult<Option<FlowRow>>;
+
+    /// One resource. Takes no lock of its own (see `load_project`).
+    fn load_resource(&mut self, kind: ResourceKind, name: &str)
+    -> StoreResult<Option<ResourceRow>>;
+
+    /// How many runs of `flow` are unfinished: unsealed, or with an
+    /// invocation in a state that is not terminal. Locks nothing; a count
+    /// for a plan's warning, never an input to a decision.
+    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64>;
 
     /// Applies in order. Any failure poisons the transaction: drop it.
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()>;

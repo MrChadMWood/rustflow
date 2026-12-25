@@ -60,6 +60,9 @@ struct State {
     bindings: BTreeMap<Key2, BindingRow>,
     /// `(kind, scope)`.
     maintenance: BTreeMap<(MaintenanceKind, String), MaintenanceJobRow>,
+    project_revisions: BTreeMap<i64, ProjectRevisionRow>,
+    flows: BTreeMap<String, FlowRow>,
+    resources: BTreeMap<(ResourceKind, String), ResourceRow>,
 }
 
 /// Handles cloned from one store share its state, like connections to one database.
@@ -778,6 +781,63 @@ impl Tx for MemoryTx<'_> {
         }))
     }
 
+    fn load_project(&mut self) -> StoreResult<ProjectState> {
+        let state = &*self.state;
+        Ok(ProjectState {
+            head: state
+                .project_revisions
+                .values()
+                .next_back()
+                .map(|row| ProjectRevisionRow {
+                    document: String::new(),
+                    ..row.clone()
+                }),
+            flows: state.flows.values().cloned().collect(),
+            resources: state.resources.values().cloned().collect(),
+        })
+    }
+
+    fn load_project_revision(
+        &mut self,
+        plan_digest: &str,
+    ) -> StoreResult<Option<ProjectRevisionRow>> {
+        Ok(self
+            .state
+            .project_revisions
+            .values()
+            .find(|row| row.plan_digest == plan_digest)
+            .cloned())
+    }
+
+    fn load_flow(&mut self, name: &str) -> StoreResult<Option<FlowRow>> {
+        Ok(self.state.flows.get(name).cloned())
+    }
+
+    fn load_resource(
+        &mut self,
+        kind: ResourceKind,
+        name: &str,
+    ) -> StoreResult<Option<ResourceRow>> {
+        Ok(self.state.resources.get(&(kind, name.to_owned())).cloned())
+    }
+
+    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+        let state = &*self.state;
+        Ok(state
+            .runs
+            .values()
+            .filter(|run| run.flow.as_deref() == Some(flow))
+            .filter(|run| {
+                !run.sealed
+                    || state
+                        .invocations
+                        .range((run.run.clone(), String::new())..)
+                        .take_while(|((owner, _), _)| *owner == run.run)
+                        .any(|(_, invocation)| !invocation.state.is_terminal())
+            })
+            .count() as i64)
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return conflict("apply in a read transaction");
@@ -1127,6 +1187,46 @@ impl Tx for MemoryTx<'_> {
                         return conflict("binding exists");
                     }
                 }
+                Mutation::InsertProjectRevision(row) => {
+                    if state
+                        .project_revisions
+                        .values()
+                        .any(|stored| stored.plan_digest == row.plan_digest)
+                        || state
+                            .project_revisions
+                            .insert(row.generation, row)
+                            .is_some()
+                    {
+                        return conflict("project revision exists");
+                    }
+                }
+                Mutation::PutFlow {
+                    expect_generation,
+                    row,
+                } => match (expect_generation, state.flows.get_mut(&row.name)) {
+                    (None, None) => {
+                        state.flows.insert(row.name.clone(), row);
+                    }
+                    (Some(expected), Some(stored)) if stored.changed_generation == expected => {
+                        *stored = row;
+                    }
+                    _ => return conflict("flow changed"),
+                },
+                Mutation::PutResource {
+                    expect_generation,
+                    row,
+                } => {
+                    let position = (row.kind, row.name.clone());
+                    match (expect_generation, state.resources.get_mut(&position)) {
+                        (None, None) => {
+                            state.resources.insert(position, row);
+                        }
+                        (Some(expected), Some(stored)) if stored.changed_generation == expected => {
+                            *stored = row;
+                        }
+                        _ => return conflict("resource changed"),
+                    }
+                }
             }
         }
         Ok(())
@@ -1205,7 +1305,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 207"
+            "unsupported store format: found execution format 106, this build reads only execution format 208"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

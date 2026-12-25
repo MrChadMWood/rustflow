@@ -235,6 +235,33 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_maintenance()
     }
 
+    fn load_project(&mut self) -> StoreResult<ProjectState> {
+        self.inner.load_project()
+    }
+
+    fn load_project_revision(
+        &mut self,
+        plan_digest: &str,
+    ) -> StoreResult<Option<ProjectRevisionRow>> {
+        self.inner.load_project_revision(plan_digest)
+    }
+
+    fn load_flow(&mut self, name: &str) -> StoreResult<Option<FlowRow>> {
+        self.inner.load_flow(name)
+    }
+
+    fn load_resource(
+        &mut self,
+        kind: ResourceKind,
+        name: &str,
+    ) -> StoreResult<Option<ResourceRow>> {
+        self.inner.load_resource(kind, name)
+    }
+
+    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+        self.inner.load_unfinished_runs(flow)
+    }
+
     fn load_capability(&mut self, revision: &str) -> StoreResult<Option<String>> {
         self.inner.load_capability(revision)
     }

@@ -17,6 +17,7 @@ mod eligibility;
 pub mod faults;
 mod linked;
 mod maintenance;
+mod project;
 mod protected;
 
 use crate::*;
@@ -118,6 +119,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(linked::cases::<B>());
     cases.extend(checkpoints::cases::<B>());
     cases.extend(maintenance::cases::<B>());
+    cases.extend(project::cases::<B>());
     cases
 }
 

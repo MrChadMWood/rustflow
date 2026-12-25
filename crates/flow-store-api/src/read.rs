@@ -507,6 +507,7 @@ fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
         tasks: c.int()?,
         sealed: c.bool()?,
         cancel_requested_at_ms: c.opt_int()?,
+        flow: c.opt_text()?,
     })
 }
 

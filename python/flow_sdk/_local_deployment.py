@@ -21,6 +21,7 @@ _USAGE = """usage:
   flow deploy status (--backend NAME | --profile FILE)
   flow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
                      (--backend NAME | --profile FILE)
+  flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
   flow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   flow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   flow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
@@ -47,7 +48,9 @@ _USAGE = """usage:
 commands:
   deploy init           create the deployment; an existing one is refused
   deploy status         show the deployment, its workers and its run count
-  deploy submit         compile SOURCE and submit it as run RUN, unexecuted
+  deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
+                        with --flow, submit the flow NAME an applied project
+                        registered (`flow project apply`), reading no source
   deploy inspect        show the state of run RUN and its tasks
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
@@ -136,13 +139,29 @@ def _status(code):
 
 def _submit(argv):
     parser = _Parser(prog="flow deploy submit", add_help=False, allow_abbrev=False)
-    parser.add_argument("source")
+    parser.add_argument("source", nargs="?")
     parser.add_argument("--yaml")
+    parser.add_argument("--flow")
     parser.add_argument("--run-id", required=True)
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--backend")
     backend.add_argument("--profile")
     options = parser.parse_args(argv)
+    if (options.flow is None) == (options.source is None) or (
+        options.flow is not None and options.yaml is not None
+    ):
+        print(_USAGE, file=sys.stderr, end="")
+        return 2
+    args = ["deploy", "submit", "--run", options.run_id]
+    args += (["--backend", options.backend] if options.backend is not None
+             else ["--profile", os.path.abspath(options.profile)])
+    if options.flow is not None:
+        try:
+            return _status(local._native((args + ["--flow", options.flow], None),
+                                         capture=False).returncode)
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
     try:
         plan = local._execution_plan(
             options.source, yaml=options.yaml, eligibility=options.yaml is None, code=True,
@@ -150,9 +169,6 @@ def _submit(argv):
     except (OSError, ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)
         return 2
-    args = ["deploy", "submit", "--run", options.run_id]
-    args += (["--backend", options.backend] if options.backend is not None
-             else ["--profile", os.path.abspath(options.profile)])
     try:
         return _status(local._native((args, local._encode(plan)), capture=False).returncode)
     except local.LocalCommandError as exc:

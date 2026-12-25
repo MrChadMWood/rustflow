@@ -1,0 +1,1065 @@
+//! Project desired state: plan, apply and registered flows (`flow project
+//! plan|apply|status`, `flow deploy submit --flow`).
+//!
+//! A project's desired state is a set of flows and resources, each a list of
+//! effective [`Value`]s with their origin and source. [`Engine::plan_project`]
+//! compares it with what the deployment last applied and returns a
+//! deterministic `rflow.project-plan/1` document (`docs/formats/project-plan.md`):
+//! every flow and resource with its action, every effective value, the
+//! backend base it was computed against and a digest over all of it.
+//! [`Engine::apply_project`] writes such a document in one transaction under
+//! the deployment lock, or refuses it as edited (`PROJECT_PLAN_DIGEST`) or
+//! computed against another state (`PROJECT_PLAN_STALE`). Applying an applied
+//! plan again replays and writes nothing.
+//!
+//! ```text
+//! desired ──plan_project──► plan document ──apply_project──► project_revision
+//!            (read)          base + digest     (lock 1)        flow / resource
+//!                                                              route_policy
+//! ```
+//!
+//! A flow's name is its stable identity: runs submitted by name record it
+//! (`run.flow`), and later lineage and catalog jobs name the same flow. The
+//! `flow` row names the plan revision new runs use; a run keeps the revision
+//! it was admitted with.
+
+use crate::eligibility::PolicySpec;
+use crate::plan::{Diagnostic, PlanSpec, RunRequest};
+use crate::*;
+use flow_model::identity::blob_digest;
+use serde_json::{Map, Value as Json, json};
+use std::collections::BTreeMap;
+
+/// The plan document schema.
+pub const PLAN_SCHEMA: &str = "rflow.project-plan/1";
+/// The name of a singleton resource (`route_policy`, `generation`,
+/// `maintenance`).
+pub const SINGLETON: &str = "default";
+/// The `retention_policy` resource whose `idle` value `workers.reap` reads.
+pub const WORKER_RETENTION: &str = "workers";
+
+/// One effective value of a flow or resource.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Value {
+    /// Dotted path within the flow or resource.
+    pub path: String,
+    pub value: Json,
+    /// `explicit`, `default` or `derived`.
+    pub origin: String,
+    /// `FILE:LINE`, `builtin` or a command-line flag.
+    pub source: String,
+}
+
+/// A flow of the desired state with its lowered plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesiredFlow {
+    pub name: String,
+    pub plan: PlanSpec,
+    /// Effective values; the plan engine adds `revision`.
+    pub values: Vec<Value>,
+}
+
+/// A resource of the desired state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesiredResource {
+    pub kind: ResourceKind,
+    pub name: String,
+    pub values: Vec<Value>,
+}
+
+/// What a project declares for one target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Desired {
+    pub project: String,
+    pub target: String,
+    /// The namespace the target expects; a different backend namespace is a
+    /// warning.
+    pub namespace: String,
+    pub flows: Vec<DesiredFlow>,
+    /// The routing policy and its values; the plan engine adds `revision`.
+    pub policy: PolicySpec,
+    pub policy_values: Vec<Value>,
+    /// Every other resource. `route_policy` is refused here.
+    pub resources: Vec<DesiredResource>,
+    /// Warnings of the project loader, carried into the plan.
+    pub warnings: Vec<Json>,
+}
+
+/// A computed plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPlan {
+    /// The canonical plan document.
+    pub document: Vec<u8>,
+    pub plan_digest: String,
+    /// Actions other than `none`.
+    pub changes: usize,
+}
+
+/// The result of an apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub generation: i64,
+    pub plan_digest: String,
+    /// The plan was already applied; nothing was written.
+    pub replayed: bool,
+    /// Actions other than `none` this apply wrote.
+    pub changes: usize,
+    pub policy_generation: i64,
+}
+
+/// The deployment's applied project state, for `flow project status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectStatus {
+    pub deployment: DeploymentRow,
+    pub state: ProjectState,
+    pub policy_generation: i64,
+    pub state_digest: String,
+}
+
+fn refusal(code: &'static str, message: impl Into<String>) -> Error {
+    Error::Invalid(vec![Diagnostic {
+        code,
+        task: None,
+        message: message.into(),
+    }])
+}
+
+/// Canonical JSON: object keys sorted, no insignificant whitespace.
+pub fn canonical(value: &Json) -> String {
+    let mut out = String::new();
+    write_canonical(value, &mut out);
+    out
+}
+
+fn write_canonical(value: &Json, out: &mut String) {
+    match value {
+        Json::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Json::String(key.clone()).to_string());
+                out.push(':');
+                write_canonical(&map[key], out);
+            }
+            out.push('}');
+        }
+        Json::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard padded base64.
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let word = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for index in 0..4 {
+            if index <= chunk.len() {
+                out.push(BASE64[(word >> (18 - 6 * index) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The bytes of standard padded base64, or `None`.
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (number, chunk) in bytes.chunks(4).enumerate() {
+        let last = number + 1 == bytes.len() / 4;
+        let pad = chunk.iter().rev().take_while(|byte| **byte == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut word = 0u32;
+        for byte in &chunk[..4 - pad] {
+            let digit = BASE64.iter().position(|known| known == byte)? as u32;
+            word = word << 6 | digit;
+        }
+        word <<= 6 * pad as u32;
+        let decoded = [(word >> 16) as u8, (word >> 8) as u8, word as u8];
+        out.extend_from_slice(&decoded[..3 - pad]);
+    }
+    (base64(&out) == text).then_some(out)
+}
+
+fn value_json(value: &Value) -> Json {
+    json!({
+        "path": value.path,
+        "value": value.value,
+        "origin": value.origin,
+        "source": value.source,
+    })
+}
+
+fn parse_value(item: &Json) -> Option<Value> {
+    let object = item.as_object()?;
+    let text = |key: &str| object.get(key)?.as_str().map(str::to_owned);
+    // A changed value carries `before` and `after`; `after` is its value.
+    let value = object.get("value").or_else(|| object.get("after"))?.clone();
+    Some(Value {
+        path: text("path")?,
+        value,
+        origin: text("origin")?,
+        source: text("source")?,
+    })
+}
+
+/// The stored document of a flow or resource: its values, by path.
+fn values_document(values: &[Value]) -> String {
+    canonical(&Json::Array(values.iter().map(value_json).collect()))
+}
+
+fn stored_values(document: &str) -> Option<Vec<Value>> {
+    let parsed: Json = serde_json::from_str(document).ok()?;
+    parsed.as_array()?.iter().map(parse_value).collect()
+}
+
+/// The digest of a flow's or resource's effective values. Origins and
+/// sources are provenance, not state: moving a line changes neither.
+pub fn values_digest(values: &[Value]) -> String {
+    let pairs: Vec<Json> = values
+        .iter()
+        .map(|value| json!([value.path, value.value]))
+        .collect();
+    blob_digest(
+        format!(
+            "rflow/project-values/v1\0{}",
+            canonical(&Json::Array(pairs))
+        )
+        .as_bytes(),
+    )
+}
+
+fn sorted(mut values: Vec<Value>, what: &str) -> Result<Vec<Value>> {
+    values.sort_by(|a, b| a.path.cmp(&b.path));
+    if values.windows(2).any(|pair| pair[0].path == pair[1].path)
+        || values
+            .iter()
+            .any(|value| value.path.is_empty() || value.path.len() > 512)
+        || values
+            .iter()
+            .any(|value| !matches!(value.origin.as_str(), "explicit" | "default" | "derived"))
+    {
+        return Err(refusal(
+            "PROJECT_INVALID",
+            format!("{what} has an empty, repeated or unknown value path or origin"),
+        ));
+    }
+    Ok(values)
+}
+
+fn with_value(mut values: Vec<Value>, path: &str, value: Json, source: String) -> Vec<Value> {
+    values.retain(|existing| existing.path != path);
+    values.push(Value {
+        path: path.to_owned(),
+        value,
+        origin: "derived".to_owned(),
+        source,
+    });
+    values
+}
+
+fn revision_of(values: &[Value]) -> Option<&str> {
+    values
+        .iter()
+        .find(|value| value.path == "revision")
+        .and_then(|value| value.value.as_str())
+}
+
+/// One planned flow or resource with its stored counterpart.
+struct Planned {
+    kind: &'static str,
+    name: String,
+    values: Vec<Value>,
+    digest: String,
+    /// Stored `(digest, values, changed_generation)`; `None` creates.
+    stored: Option<(String, Vec<Value>, i64)>,
+}
+
+impl Planned {
+    fn action(&self) -> &'static str {
+        match &self.stored {
+            None => "create",
+            Some((digest, _, _)) if *digest == self.digest => "none",
+            Some(_) => "update",
+        }
+    }
+
+    fn json(&self) -> Json {
+        let action = self.action();
+        let before: BTreeMap<&str, &Json> = match &self.stored {
+            Some((_, values, _)) if action == "update" => values
+                .iter()
+                .map(|value| (value.path.as_str(), &value.value))
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let mut values: Vec<Json> = self
+            .values
+            .iter()
+            .map(|value| {
+                let mut entry = value_json(value);
+                if action == "update" {
+                    let old = before.get(value.path.as_str()).copied();
+                    if old != Some(&value.value) {
+                        let object = entry.as_object_mut().expect("object");
+                        object.remove("value");
+                        object.insert("before".into(), old.cloned().unwrap_or(Json::Null));
+                        object.insert("after".into(), value.value.clone());
+                    }
+                }
+                entry
+            })
+            .collect();
+        // Values the stored state has and the desired state no longer sets.
+        for (path, old) in &before {
+            if !self.values.iter().any(|value| value.path == *path) {
+                values.push(json!({
+                    "path": path, "before": old, "after": null,
+                    "origin": "removed", "source": "stored",
+                }));
+            }
+        }
+        values.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+        let mut entry = json!({
+            "kind": self.kind,
+            "name": self.name,
+            "action": action,
+            "after": self.digest,
+            "values": values,
+        });
+        if let Some((digest, _, _)) = &self.stored {
+            entry["before"] = json!(digest);
+        }
+        entry
+    }
+}
+
+fn state_digest(state: &ProjectState, policy: Option<&PolicyHead>) -> String {
+    let flows: Vec<Json> = state
+        .flows
+        .iter()
+        .map(|flow| {
+            json!([
+                flow.name,
+                flow.revision,
+                flow.state.as_str(),
+                flow.digest,
+                flow.managed_by
+            ])
+        })
+        .collect();
+    let resources: Vec<Json> = state
+        .resources
+        .iter()
+        .map(|row| json!([row.kind.as_str(), row.name, row.digest, row.managed_by]))
+        .collect();
+    let document = json!({
+        "flows": flows,
+        "resources": resources,
+        "policy": policy.map(|head| head.policy.revision.clone()),
+        "project": state.head.as_ref().map(|head| head.generation),
+    });
+    blob_digest(format!("rflow/project-state/v1\0{}", canonical(&document)).as_bytes())
+}
+
+/// The base a plan is computed against.
+fn base(
+    deployment: &DeploymentRow,
+    state: &ProjectState,
+    policy: Option<&PolicyHead>,
+) -> (Json, Json) {
+    (
+        json!(deployment.incarnation),
+        json!({
+            "project_generation": state.head.as_ref().map_or(0, |head| head.generation),
+            "policy_generation": policy.map_or(0, |head| head.policy.generation),
+            "state_digest": state_digest(state, policy),
+        }),
+    )
+}
+
+fn managed(project: &str) -> String {
+    format!("project:{project}")
+}
+
+fn owned_elsewhere(kind: &str, name: &str, owner: &str, project: &str) -> Error {
+    refusal(
+        "RESOURCE_OWNED_ELSEWHERE",
+        format!("{kind} {name} is managed by {owner}, not project {project}"),
+    )
+}
+
+/// The `plan_digest` of a plan document: over its canonical JSON without the
+/// `plan_digest` member.
+pub fn plan_digest(document: &Map<String, Json>) -> String {
+    let mut body = document.clone();
+    body.remove("plan_digest");
+    blob_digest(format!("rflow/project-plan/v1\0{}", canonical(&Json::Object(body))).as_bytes())
+}
+
+/// Parse an applied duration value: `forever` is `None`; otherwise
+/// milliseconds.
+pub fn duration_ms(text: &str) -> Option<Option<i64>> {
+    if text == "forever" {
+        return Some(None);
+    }
+    let unit = match text.chars().last()? {
+        's' => 1_000,
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        'w' => 7 * 86_400_000,
+        'y' => 365 * 86_400_000,
+        _ => return None,
+    };
+    let count: i64 = text[..text.len() - 1].parse().ok().filter(|n| *n > 0)?;
+    Some(Some(count.checked_mul(unit)?))
+}
+
+impl<S: Store> Engine<S> {
+    /// The deployment's applied project state from one read.
+    pub fn project_status(&mut self) -> Result<ProjectStatus> {
+        let mut tx = self.store.begin(Intent::Read)?;
+        let (deployment, _) = tx.load_deployment()?;
+        let state = tx.load_project()?;
+        let policy = tx.load_policy()?;
+        Ok(ProjectStatus {
+            state_digest: state_digest(&state, policy.as_ref()),
+            policy_generation: policy.map_or(0, |head| head.policy.generation),
+            deployment,
+            state,
+        })
+    }
+
+    /// The plan of `desired` against what this deployment applied, from one
+    /// read. Writes nothing.
+    pub fn plan_project(&mut self, desired: &Desired) -> Result<ProjectPlan> {
+        require(
+            valid_key(&desired.project)
+                && valid_key(&desired.target)
+                && valid_key(&desired.namespace),
+        )?;
+        let owner = managed(&desired.project);
+        let mut tx = self.store.begin(Intent::Read)?;
+        let (deployment, _) = tx.load_deployment()?;
+        Self::active(&self.deployment, &deployment)?;
+        let state = tx.load_project()?;
+        let policy_head = tx.load_policy()?;
+        let mut planned = Vec::new();
+        let mut documents = Map::new();
+        let mut warnings = desired.warnings.clone();
+        if deployment.namespace != desired.namespace {
+            warnings.push(json!({
+                "code": "NAMESPACE_DIFFERS",
+                "expected": desired.namespace,
+                "backend": deployment.namespace,
+            }));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for flow in &desired.flows {
+            require(valid_key(&flow.name) && names.insert(flow.name.clone()))?;
+            let diagnostics = plan::validate(&flow.plan, &probe_request(), &self.limits);
+            if !diagnostics.is_empty() {
+                return Err(Error::Invalid(diagnostics));
+            }
+            let revision = flow.plan.revision();
+            let source = flow
+                .values
+                .iter()
+                .find(|value| value.path == "file")
+                .and_then(|value| value.value.as_str())
+                .unwrap_or("builtin")
+                .to_owned();
+            let values = sorted(
+                with_value(flow.values.clone(), "revision", json!(revision), source),
+                &flow.name,
+            )?;
+            let stored = state.flows.iter().find(|row| row.name == flow.name);
+            if let Some(row) = stored
+                && row.managed_by != owner
+                && row.managed_by != MANAGED_DIRECT
+            {
+                return Err(owned_elsewhere(
+                    "flow",
+                    &flow.name,
+                    &row.managed_by,
+                    &desired.project,
+                ));
+            }
+            let stored = stored
+                .map(|row| {
+                    let values = stored_values(&row.document).ok_or_else(|| {
+                        StoreError::Corrupt(format!("document of flow {}", row.name))
+                    })?;
+                    Ok::<_, Error>((row.digest.clone(), values, row.changed_generation))
+                })
+                .transpose()?;
+            if stored
+                .as_ref()
+                .and_then(|(_, values, _)| revision_of(values))
+                != Some(&revision)
+            {
+                documents.insert(revision.clone(), json!(base64(&flow.plan.document())));
+            }
+            planned.push(Planned {
+                kind: "flow",
+                name: flow.name.clone(),
+                digest: values_digest(&values),
+                values,
+                stored,
+            });
+        }
+        for row in &state.flows {
+            if row.managed_by == owner && !names.contains(&row.name) {
+                warnings.push(json!({
+                    "code": "FLOW_MISSING",
+                    "flow": row.name,
+                    "unfinished_runs": tx.load_unfinished_runs(&row.name)?,
+                }));
+            }
+        }
+        // The routing policy: its revision is a derived value, and its stored
+        // counterpart is the current policy generation however it was
+        // published.
+        let diagnostics = desired.policy.validate();
+        if !diagnostics.is_empty() {
+            return Err(Error::Invalid(diagnostics));
+        }
+        let policy_revision = desired.policy.revision();
+        let mut resources: Vec<(ResourceKind, String, Vec<Value>)> = desired
+            .resources
+            .iter()
+            .map(|resource| {
+                (
+                    resource.kind,
+                    resource.name.clone(),
+                    resource.values.clone(),
+                )
+            })
+            .collect();
+        require(
+            desired
+                .resources
+                .iter()
+                .all(|resource| resource.kind != ResourceKind::RoutePolicy),
+        )?;
+        resources.push((
+            ResourceKind::RoutePolicy,
+            SINGLETON.to_owned(),
+            with_value(
+                desired.policy_values.clone(),
+                "revision",
+                json!(policy_revision),
+                "builtin".to_owned(),
+            ),
+        ));
+        resources.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        if resources
+            .windows(2)
+            .any(|pair| (pair[0].0, &pair[0].1) == (pair[1].0, &pair[1].1))
+            || resources.iter().any(|(_, name, _)| !valid_key(name))
+        {
+            return Err(refusal(
+                "PROJECT_INVALID",
+                "a resource is repeated or misnamed",
+            ));
+        }
+        for (kind, name, values) in resources {
+            let values = sorted(values, &format!("{} {name}", kind.as_str()))?;
+            let row = state
+                .resources
+                .iter()
+                .find(|row| row.kind == kind && row.name == name);
+            if let Some(row) = row
+                && row.managed_by != owner
+                && row.managed_by != MANAGED_DIRECT
+            {
+                return Err(owned_elsewhere(
+                    kind.as_str(),
+                    &name,
+                    &row.managed_by,
+                    &desired.project,
+                ));
+            }
+            let mut stored = row
+                .map(|row| {
+                    let values = stored_values(&row.document).ok_or_else(|| {
+                        StoreError::Corrupt(format!("document of resource {}", row.name))
+                    })?;
+                    Ok::<_, Error>((row.digest.clone(), values, row.changed_generation))
+                })
+                .transpose()?;
+            if kind == ResourceKind::RoutePolicy {
+                let current = policy_head
+                    .as_ref()
+                    .map(|head| head.policy.revision.clone());
+                if let Some(current) = &current {
+                    // A direct `flow policy publish` shows as a difference
+                    // of the derived revision.
+                    let (generation, values) = match stored.take() {
+                        Some((_, values, generation)) => (generation, values),
+                        None => (0, Vec::new()),
+                    };
+                    let values = with_value(values, "revision", json!(current), "stored".into());
+                    let values = sorted(values, "stored route policy")?;
+                    stored = Some((values_digest(&values), values, generation));
+                }
+                if current.as_deref() != Some(&policy_revision) {
+                    documents.insert(
+                        policy_revision.clone(),
+                        json!(base64(desired.policy.canonical().as_bytes())),
+                    );
+                }
+            }
+            planned.push(Planned {
+                kind: kind.as_str(),
+                name,
+                digest: values_digest(&values),
+                values,
+                stored,
+            });
+        }
+        for row in &state.resources {
+            if row.managed_by == owner
+                && !planned
+                    .iter()
+                    .any(|entry| entry.kind == row.kind.as_str() && entry.name == row.name)
+            {
+                warnings.push(json!({
+                    "code": "RESOURCE_MISSING",
+                    "kind": row.kind.as_str(),
+                    "name": row.name,
+                }));
+            }
+        }
+        let desired_digest = blob_digest(
+            format!(
+                "rflow/project-desired/v1\0{}",
+                canonical(&json!({
+                    "project": desired.project,
+                    "entries": planned
+                        .iter()
+                        .map(|entry| json!([entry.kind, entry.name, entry.digest]))
+                        .collect::<Vec<_>>(),
+                }))
+            )
+            .as_bytes(),
+        );
+        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref());
+        let changes = planned
+            .iter()
+            .filter(|entry| entry.action() != "none")
+            .count();
+        let mut document = Map::new();
+        document.insert("schema".into(), json!(PLAN_SCHEMA));
+        document.insert("project".into(), json!(desired.project));
+        document.insert(
+            "target".into(),
+            json!({
+                "name": desired.target,
+                "namespace": deployment.namespace,
+                "incarnation": incarnation,
+            }),
+        );
+        document.insert("base".into(), base);
+        document.insert("desired_digest".into(), json!(desired_digest));
+        document.insert("changes".into(), json!(changes));
+        document.insert(
+            "actions".into(),
+            Json::Array(planned.iter().map(Planned::json).collect()),
+        );
+        document.insert("warnings".into(), Json::Array(warnings));
+        document.insert("documents".into(), Json::Object(documents));
+        let digest = plan_digest(&document);
+        document.insert("plan_digest".into(), json!(digest));
+        let mut bytes = canonical(&Json::Object(document)).into_bytes();
+        bytes.push(b'\n');
+        Ok(ProjectPlan {
+            document: bytes,
+            plan_digest: digest,
+            changes,
+        })
+    }
+
+    /// Apply a plan document in one transaction under the deployment lock.
+    /// `PROJECT_PLAN_DIGEST` if the document is not the one planned,
+    /// `PROJECT_PLAN_STALE` if the deployment moved since; an applied plan
+    /// replays. `actor` and `source_ref` are recorded as given.
+    pub fn apply_project(
+        &mut self,
+        document: &[u8],
+        actor: Option<&str>,
+        source_ref: Option<&str>,
+    ) -> Result<Applied> {
+        let parsed = Checked::parse(document)?;
+        let owner = managed(&parsed.project);
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (deployment, now_ms) = tx.lock_deployment()?;
+        Self::active(&self.deployment, &deployment)?;
+        if let Some(row) = tx.load_project_revision(&parsed.plan_digest)? {
+            let policy = tx.load_policy()?;
+            return Ok(Applied {
+                generation: row.generation,
+                plan_digest: parsed.plan_digest,
+                replayed: true,
+                changes: 0,
+                policy_generation: policy.map_or(0, |head| head.policy.generation),
+            });
+        }
+        let state = tx.load_project()?;
+        let policy_head = tx.load_policy()?;
+        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref());
+        if incarnation != parsed.incarnation || base != parsed.base {
+            return Err(refusal(
+                "PROJECT_PLAN_STALE",
+                "the deployment changed since this plan was computed; plan again",
+            ));
+        }
+        let generation = state.head.as_ref().map_or(0, |head| head.generation) + 1;
+        let mut policy_generation = policy_head
+            .as_ref()
+            .map_or(0, |head| head.policy.generation);
+        let mut mutations = Vec::new();
+        let mut changes = 0;
+        for action in &parsed.actions {
+            if action.action == "none" {
+                continue;
+            }
+            changes += 1;
+            let digest = values_digest(&action.values);
+            let document = values_document(&action.values);
+            if action.kind == "flow" {
+                let stored = state.flows.iter().find(|row| row.name == action.name);
+                let revision = revision_of(&action.values)
+                    .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "a flow has no revision"))?
+                    .to_owned();
+                if let Some(body) = parsed.documents.get(&revision) {
+                    mutations.push(Mutation::InsertPlan {
+                        revision: revision.clone(),
+                        document: body.clone(),
+                    });
+                } else if tx.load_plan(&revision)?.is_none() {
+                    return Err(refusal(
+                        "PROJECT_PLAN_DIGEST",
+                        format!(
+                            "flow {} names a plan the document does not carry",
+                            action.name
+                        ),
+                    ));
+                }
+                mutations.push(Mutation::PutFlow {
+                    expect_generation: stored.map(|row| row.changed_generation),
+                    row: FlowRow {
+                        name: action.name.clone(),
+                        revision,
+                        state: FlowState::Active,
+                        managed_by: owner.clone(),
+                        digest,
+                        document,
+                        changed_generation: generation,
+                    },
+                });
+                continue;
+            }
+            let kind = ResourceKind::parse(&action.kind)
+                .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "unknown resource kind"))?;
+            if kind == ResourceKind::RoutePolicy {
+                let revision = revision_of(&action.values)
+                    .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "the policy has no revision"))?;
+                if policy_head
+                    .as_ref()
+                    .map(|head| head.policy.revision.as_str())
+                    != Some(revision)
+                {
+                    let body = parsed.documents.get(revision).ok_or_else(|| {
+                        refusal("PROJECT_PLAN_DIGEST", "the plan does not carry its policy")
+                    })?;
+                    let spec = PolicySpec::parse(body).map_err(|error| {
+                        refusal("PROJECT_PLAN_DIGEST", format!("policy document: {error}"))
+                    })?;
+                    let diagnostics = spec.validate();
+                    if !diagnostics.is_empty() {
+                        return Err(Error::Invalid(diagnostics));
+                    }
+                    policy_generation += 1;
+                    let (policy, groups) = spec.rows(policy_generation, now_ms);
+                    mutations.push(Mutation::InsertPolicy(policy));
+                    mutations.extend(groups.into_iter().map(Mutation::InsertTaskGroup));
+                }
+            }
+            let stored = state
+                .resources
+                .iter()
+                .find(|row| row.kind == kind && row.name == action.name);
+            mutations.push(Mutation::PutResource {
+                expect_generation: stored.map(|row| row.changed_generation),
+                row: ResourceRow {
+                    kind,
+                    name: action.name.clone(),
+                    digest,
+                    document,
+                    managed_by: owner.clone(),
+                    changed_generation: generation,
+                },
+            });
+        }
+        mutations.push(Mutation::InsertProjectRevision(ProjectRevisionRow {
+            generation,
+            project: parsed.project.clone(),
+            plan_digest: parsed.plan_digest.clone(),
+            desired_digest: parsed.desired_digest.clone(),
+            document: parsed.record,
+            actor: actor.map(str::to_owned),
+            source_ref: source_ref.map(str::to_owned),
+            applied_at_ms: now_ms,
+        }));
+        tx.apply(mutations)?;
+        committed(tx)?;
+        Ok(Applied {
+            generation,
+            plan_digest: parsed.plan_digest,
+            replayed: false,
+            changes,
+            policy_generation,
+        })
+    }
+
+    /// Admit a run of the registered flow `flow`: of the revision its `flow`
+    /// row names now, or, for a run that exists, of the revision it was
+    /// admitted with (a replay or a continued submission). The run records
+    /// the flow name.
+    pub fn submit_flow(&mut self, flow: &str, request: &RunRequest) -> Result<Submitted> {
+        require(valid_key(flow))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let existing = match &request.run {
+            Some(run) if valid_key(run) => tx.load_submit_context(run)?.run,
+            _ => None,
+        };
+        let revision = match existing {
+            Some(row) if row.flow.as_deref() == Some(flow) => row.revision,
+            Some(_) => return Err(Rejection::Conflict.into()),
+            None => match tx.load_flow(flow)? {
+                Some(row) if row.state == FlowState::Active => row.revision,
+                _ => {
+                    return Err(refusal(
+                        "FLOW_NOT_REGISTERED",
+                        format!("no applied project registers flow {flow}"),
+                    ));
+                }
+            },
+        };
+        let document = tx
+            .load_plan(&revision)?
+            .ok_or_else(|| StoreError::Corrupt(format!("plan {revision} of flow {flow}")))?;
+        drop(tx);
+        let plan = PlanSpec::parse(&document)
+            .filter(|plan| plan.revision() == revision)
+            .ok_or_else(|| StoreError::Corrupt(format!("plan {revision} of flow {flow}")))?;
+        self.submit_linked(&plan, request, None, Some(flow))
+            .map(|(submitted, _)| submitted)
+    }
+
+    /// These maintenance settings with `worker_idle_ms` from the applied
+    /// `retention.workers.idle` value, when a project applied one.
+    /// `forever` never reaps a registration for being unseen.
+    pub fn applied_maintenance(&mut self) -> Result<MaintenanceSettings> {
+        let mut settings = self.maintenance;
+        let row = self
+            .store
+            .begin(Intent::Read)?
+            .load_resource(ResourceKind::RetentionPolicy, WORKER_RETENTION)?;
+        let idle = row
+            .and_then(|row| stored_values(&row.document))
+            .and_then(|values| values.into_iter().find(|value| value.path == "idle"))
+            .and_then(|value| value.value.as_str().and_then(duration_ms));
+        if let Some(idle) = idle {
+            settings.worker_idle_ms = idle.unwrap_or(i64::MAX);
+        }
+        Ok(settings)
+    }
+}
+
+fn probe_request() -> RunRequest {
+    RunRequest {
+        run: None,
+        parameters: blob_digest(b"project-plan"),
+        deadline_at_ms: None,
+        max_running: None,
+    }
+}
+
+struct CheckedAction {
+    kind: String,
+    name: String,
+    action: String,
+    values: Vec<Value>,
+}
+
+/// A plan document whose digest holds.
+struct Checked {
+    project: String,
+    incarnation: Json,
+    base: Json,
+    desired_digest: String,
+    plan_digest: String,
+    actions: Vec<CheckedAction>,
+    documents: BTreeMap<String, Vec<u8>>,
+    /// The document without its bodies, as `project_revision.document`.
+    record: String,
+}
+
+impl Checked {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let edited = || {
+            refusal(
+                "PROJECT_PLAN_DIGEST",
+                "the plan file is not the one planned",
+            )
+        };
+        let parsed: Json = serde_json::from_slice(bytes).map_err(|_| edited())?;
+        let object = parsed.as_object().ok_or_else(edited)?;
+        if object.get("schema") != Some(&json!(PLAN_SCHEMA)) {
+            return Err(refusal(
+                "PROJECT_PLAN_DIGEST",
+                "not an rflow.project-plan/1 document",
+            ));
+        }
+        let digest = object
+            .get("plan_digest")
+            .and_then(Json::as_str)
+            .ok_or_else(edited)?;
+        if plan_digest(object) != digest {
+            return Err(edited());
+        }
+        let text = |key: &str| {
+            object
+                .get(key)
+                .and_then(Json::as_str)
+                .map(str::to_owned)
+                .ok_or_else(edited)
+        };
+        let project = text("project")?;
+        require(valid_key(&project))?;
+        let mut documents = BTreeMap::new();
+        for (key, body) in object
+            .get("documents")
+            .and_then(Json::as_object)
+            .ok_or_else(edited)?
+        {
+            let bytes = body.as_str().and_then(unbase64).ok_or_else(edited)?;
+            let matches = PlanSpec::parse(&bytes).is_some_and(|plan| plan.revision() == *key)
+                || PolicySpec::parse(&bytes).is_ok_and(|policy| policy.revision() == *key);
+            if !matches {
+                return Err(edited());
+            }
+            documents.insert(key.clone(), bytes);
+        }
+        let mut actions = Vec::new();
+        for entry in object
+            .get("actions")
+            .and_then(Json::as_array)
+            .ok_or_else(edited)?
+        {
+            let field = |key: &str| entry.get(key).and_then(Json::as_str).map(str::to_owned);
+            let values = entry
+                .get("values")
+                .and_then(Json::as_array)
+                .ok_or_else(edited)?
+                .iter()
+                .filter(|value| value.get("origin").and_then(Json::as_str) != Some("removed"))
+                .map(parse_value)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(edited)?;
+            let action = CheckedAction {
+                kind: field("kind").ok_or_else(edited)?,
+                name: field("name").ok_or_else(edited)?,
+                action: field("action").ok_or_else(edited)?,
+                values,
+            };
+            if !matches!(action.action.as_str(), "create" | "update" | "none")
+                || field("after").as_deref() != Some(&values_digest(&action.values))
+            {
+                return Err(edited());
+            }
+            actions.push(action);
+        }
+        let mut record = object.clone();
+        record.remove("documents");
+        Ok(Self {
+            project,
+            incarnation: object
+                .get("target")
+                .and_then(|target| target.get("incarnation"))
+                .cloned()
+                .ok_or_else(edited)?,
+            base: object.get("base").cloned().ok_or_else(edited)?,
+            desired_digest: text("desired_digest")?,
+            plan_digest: digest.to_owned(),
+            actions,
+            documents,
+            record: canonical(&Json::Object(record)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_round_trips() {
+        for length in 0..40 {
+            let bytes: Vec<u8> = (0..length).map(|n| (n * 37 + 11) as u8).collect();
+            let text = base64(&bytes);
+            assert_eq!(unbase64(&text), Some(bytes));
+        }
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(unbase64("Zm8"), None);
+        assert_eq!(unbase64("Zm9="), None);
+    }
+
+    #[test]
+    fn canonical_sorts_keys() {
+        let value: Json =
+            serde_json::from_str(r#"{"b":1,"a":{"d":[1,{"z":0,"y":"é"}],"c":null}}"#).unwrap();
+        assert_eq!(
+            canonical(&value),
+            r#"{"a":{"c":null,"d":[1,{"y":"é","z":0}]},"b":1}"#
+        );
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration_ms("forever"), Some(None));
+        assert_eq!(duration_ms("1d"), Some(Some(86_400_000)));
+        assert_eq!(duration_ms("90s"), Some(Some(90_000)));
+        assert_eq!(duration_ms("0d"), None);
+        assert_eq!(duration_ms("d"), None);
+    }
+}

@@ -13,22 +13,32 @@ is :data:`SETTINGS`; ``docs/formats/project-file.md`` is tested against it.
 Settings are stored and shown only: later work enforces them.
 
 Secrets are references (``{env: NAME}``, ``{file: PATH}``). A URL holding a
-password and a literal ``password`` value are refused, and no environment
-variable or secret file is read.
+password and a literal ``password`` value are refused, and ``show`` and
+``flows`` read no environment variable or secret file.
+
+`flow project plan|apply|status` compare the project with a target's
+deployment and apply it (``docs/formats/project-plan.md``). Only they open a
+backend: the target's backend becomes a temporary owner-private profile,
+and a ``{env: NAME}`` password is written only to a temporary 0600 file
+beside it. The plan document never holds a target's backend, a password or
+an environment value.
 """
 
 import argparse
 import ast
+import contextlib
 import fnmatch
 import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from . import local
 
 SCHEMA = "rflow.project/1"
+PLAN_SCHEMA = "rflow.project-plan/1"
 FLOWS_SCHEMA = "rflow.project-flows/1"
 PROJECT_FILE = "rflow_project.yml"
 _YAML_LIMIT = 256 * 1024
@@ -1103,9 +1113,9 @@ def _flows_document(document):
 
 
 def add_parser(commands):
-    """Add ``flow project show|flows`` to the ``flow`` argparse tree."""
+    """Add ``flow project show|flows|plan|apply|status`` to the ``flow`` argparse tree."""
     project = commands.add_parser(
-        "project", help="show a project's flows and effective configuration, offline",
+        "project", help="show, plan and apply a project's flows and configuration",
         allow_abbrev=False,
     )
     operations = project.add_subparsers(dest="operation", required=True, metavar="COMMAND")
@@ -1117,7 +1127,33 @@ def add_parser(commands):
     flows = operations.add_parser(
         "flows", help="list the flows discovered under the flow paths", allow_abbrev=False,
     )
-    for parser in (show, flows):
+    plan = operations.add_parser(
+        "plan", help="compare the project with a target's deployment and write the plan file",
+        allow_abbrev=False,
+    )
+    plan.add_argument("--target", metavar="T", help="the target to plan for instead of default-target")
+    plan.add_argument("--out", metavar="FILE", required=True, help="where to write the plan document")
+    plan.add_argument(
+        "--detailed-exitcode", action="store_true",
+        help="exit 0 without changes, 2 with changes and 1 on an error",
+    )
+    apply = operations.add_parser(
+        "apply", help="apply a plan file to its target's deployment in one transaction",
+        allow_abbrev=False,
+    )
+    apply.add_argument("plan_file", metavar="FILE", help="a plan file written by flow project plan")
+    apply.add_argument("--target", metavar="T", help="the target (default: the one the plan names)")
+    apply.add_argument("--actor", metavar="NAME", help="who applies, recorded with the revision")
+    apply.add_argument("--source-ref", metavar="REF", help="the source revision, recorded with it")
+    status = operations.add_parser(
+        "status", help="show what a target's deployment last applied", allow_abbrev=False,
+    )
+    status.add_argument("--target", metavar="T", help="the target instead of default-target")
+    for parser in (apply, status):
+        backend = parser.add_mutually_exclusive_group()
+        backend.add_argument("--backend", metavar="NAME", help="a named backend profile instead of a target")
+        backend.add_argument("--profile", metavar="FILE", help="a backend profile file instead of a target")
+    for parser in (show, flows, plan, apply, status):
         parser.add_argument(
             "--project", metavar="DIR",
             help=f"project directory (default: the nearest directory with {PROJECT_FILE})",
@@ -1126,8 +1162,268 @@ def add_parser(commands):
     return project
 
 
+# --- plan and apply ----------------------------------------------------------
+
+
+def _flatten(tree, prefix=""):
+    """``(path, leaf)`` of every leaf under ``tree``, by path."""
+    if _is_leaf(tree):
+        yield prefix or "value", tree
+        return
+    for key in sorted(tree):
+        value = tree[key]
+        path = _join(prefix, key)
+        if _is_leaf(value):
+            yield path, value
+        elif type(value) is dict:
+            yield from _flatten(value, path)
+
+
+def _entry(path, leaf):
+    return {"path": path, "value": leaf["value"], "origin": leaf["origin"], "source": leaf["source"]}
+
+
+def _sdk_plan(root, flow):
+    """The SDK plan frame of a flow, as ``flow deploy submit`` compiles it."""
+    try:
+        if flow["kind"] == "yaml":
+            plan = local._execution_plan(
+                str(root / flow["implementation"]), yaml=str(root / flow["file"]), code=True,
+            )
+        else:
+            plan = local._execution_plan(str(root / flow["file"]), eligibility=True, code=True)
+        return local._encode(plan).decode("utf-8")
+    except (OSError, ValueError, local.LocalCommandError) as exc:
+        raise ProjectError(f"{flow['file']}: {exc}") from None
+
+
+def _policy(workers, warnings):
+    """The routing policy the project's ``workers`` groups and routes declare."""
+    groups = {
+        name: {"tasks": sorted({task.rpartition(".")[2] for task in group["tasks"]["value"]})}
+        for name, group in sorted(workers["groups"].items())
+    }
+    routes = {}
+    for name, route in sorted(workers["routes"]["groups"].items()):
+        if route["pools"]["value"]:
+            routes[name] = {"pools": sorted(route["pools"]["value"])}
+        if route["queues"]["value"]:
+            warnings.append({"code": "ROUTE_QUEUES_NOT_ENFORCED", "group": name,
+                             "source": route["queues"]["source"]})
+    values = [_entry(path, leaf) for path, leaf in _flatten(workers["groups"], "groups")]
+    values += [_entry(path, leaf) for path, leaf in _flatten(workers["routes"], "routes")]
+    return {"version": 1, "groups": groups, "group_routes": routes}, values
+
+
+def _target(document, target):
+    name = target if target is not None else document["target"]["value"]
+    if name is None:
+        raise ProjectError("the project has no default-target; pass --target T")
+    targets = document["settings"]["targets"]
+    if name not in targets:
+        raise ProjectError(f"--target {name} names no target in the project")
+    return name, targets[name]
+
+
+def _desired(document, root, target):
+    """The desired-state frame of ``flow-local project plan``."""
+    settings = document["settings"]
+    name, entry = _target(document, target)
+    warnings = list(document["warnings"])
+    flows = []
+    for flow in document["flows"]:
+        values = [
+            {"path": "kind", "value": flow["kind"], "origin": "derived", "source": flow["file"]},
+            {"path": "file", "value": flow["file"], "origin": "derived", "source": flow["file"]},
+        ]
+        if "implementation" in flow:
+            values.append({"path": "implementation", "value": flow["implementation"],
+                           "origin": "derived", "source": flow["file"]})
+        for task, fields in sorted(flow["tasks"].items()):
+            values += [_entry(f"tasks.{task}.{field}", leaf)
+                       for field, leaf in sorted(fields.items()) if field != "source"]
+        values += [_entry(path, leaf)
+                   for path, leaf in _flatten(settings["flows"]["settings"][flow["name"]])]
+        values += [_entry(path, leaf) for path, leaf in _flatten(flow.get("generate", {}), "generate")]
+        flows.append({"name": flow["name"], "sdk": _sdk_plan(root, flow), "values": values})
+    resources = [
+        {"kind": "retention_policy", "name": data_class,
+         "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]}
+        for data_class, subtree in sorted(settings["retention"].items())
+    ]
+    resources.append({"kind": "generation", "name": "default",
+                      "values": [_entry(path, leaf) for path, leaf in _flatten(settings["generate"])]})
+    resources.append({"kind": "maintenance", "name": "default",
+                      "values": [_entry(path, leaf) for path, leaf in _flatten(settings["maintenance"])]})
+    for profile, subtree in sorted(settings["workers"]["profiles"].items()):
+        resources.append({"kind": "worker_profile", "name": profile,
+                          "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]})
+    policy, policy_values = _policy(settings["workers"], warnings)
+    return {
+        "version": 1,
+        "project": document["project"],
+        "target": name,
+        "namespace": entry["namespace"]["value"],
+        "flows": flows,
+        "policy": policy,
+        "policy_values": policy_values,
+        "resources": resources,
+        "warnings": warnings,
+    }
+
+
+def _private(path, data):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(data)
+
+
+@contextlib.contextmanager
+def _backend_args(options, root=None, document=None, target=None):
+    """The ``--backend|--profile`` arguments of the selected backend: given
+    directly, or a target's backend as a temporary owner-private profile."""
+    if getattr(options, "backend", None) is not None:
+        yield ["--backend", options.backend]
+        return
+    if getattr(options, "profile", None) is not None:
+        yield ["--profile", os.path.abspath(options.profile)]
+        return
+    name, entry = _target(document, target)
+    backend = entry["backend"]["value"]
+    if "profile" in backend:
+        yield ["--backend", backend["profile"]]
+        return
+    profile = {"version": 1, "namespace": entry["namespace"]["value"]}
+    with tempfile.TemporaryDirectory(prefix="rflow-target-") as directory:
+        if "sqlite" in backend:
+            profile.update(backend="sqlite", path=str((root / backend["sqlite"]).absolute()))
+        else:
+            postgres = backend["postgres"]
+            if "schema" not in postgres:
+                raise ProjectError(f"targets.{name}.backend.postgres needs schema to open a deployment")
+            profile.update(backend="postgres", url=postgres["url"], schema=postgres["schema"])
+            password = postgres.get("password")
+            if password is not None and "file" in password:
+                profile["password_file"] = str((root / password["file"]).absolute())
+            elif password is not None:
+                value = os.environ.get(password["env"])
+                if not value:
+                    raise ProjectError(
+                        f"targets.{name}.backend.postgres.password: {password['env']} is not set"
+                    )
+                profile["password_file"] = os.path.join(directory, "password")
+                _private(profile["password_file"], value.encode("utf-8"))
+        path = os.path.join(directory, "profile.json")
+        _private(path, json.dumps(profile).encode("utf-8"))
+        yield ["--profile", path]
+
+
+def _call(args, frame=None):
+    """Run the bundled engine; its stdout, or a ProjectError with its refusal."""
+    try:
+        done = local._native((args, frame), capture=True, diagnostic=True)
+    except local.LocalCommandError as exc:
+        raise ProjectError(str(exc)) from None
+    if done.returncode != 0:
+        message = done.stderr.decode("utf-8", "replace").strip()
+        message = message.removeprefix("flow-local: ") or "the local engine failed"
+        raise ProjectError(message)
+    return done.stdout
+
+
+def _plan_command(options):
+    root = find_root(options.project if options.project is not None else os.getcwd())
+    document = load(root, target=options.target)
+    frame = local._encode(_desired(document, root, options.target))
+    with _backend_args(options, root, document, options.target) as backend:
+        plan = _call(["project", "plan", *backend], frame)
+    parsed = json.loads(plan)
+    out = Path(options.out)
+    temporary = out.with_name(f".{out.name}.tmp")
+    temporary.write_bytes(plan)
+    os.replace(temporary, out)
+    report = {
+        "schema": parsed["schema"], "out": str(out), "plan_digest": parsed["plan_digest"],
+        "changes": parsed["changes"], "warnings": parsed["warnings"],
+    }
+    if options.json:
+        print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+    else:
+        for action in parsed["actions"]:
+            if action["action"] == "none":
+                continue
+            print(f"{action['action']} {action['kind']} {action['name']}")
+            for value in action["values"]:
+                if "before" in value:
+                    print(f"  {value['path']}: {json.dumps(value['before'], sort_keys=True)}"
+                          f" -> {json.dumps(value['after'], sort_keys=True)}"
+                          f"  ({value['origin']}, {value['source']})")
+        for warning in parsed["warnings"]:
+            print("warning: " + json.dumps(warning, sort_keys=True))
+        print(f"{parsed['changes']} changes; plan written to {out}")
+    return 2 if options.detailed_exitcode and parsed["changes"] else 0
+
+
+def _apply_command(options):
+    try:
+        plan = Path(options.plan_file).read_bytes()
+    except OSError as exc:
+        raise ProjectError(f"cannot read the plan file: {exc.strerror}") from None
+    root = document = None
+    target = options.target
+    if options.backend is None and options.profile is None:
+        try:
+            named = json.loads(plan)["target"]["name"]
+        except (ValueError, KeyError, TypeError):
+            named = None
+        target = target if target is not None else named
+        root = find_root(options.project if options.project is not None else os.getcwd())
+        document = load(root, target=target)
+    args = ["project", "apply"]
+    if options.actor is not None:
+        args += ["--actor", options.actor]
+    if options.source_ref is not None:
+        args += ["--source-ref", options.source_ref]
+    with _backend_args(options, root, document, target) as backend:
+        report = json.loads(_call([*args, *backend], plan))
+    if options.json:
+        print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+    elif report["replayed"]:
+        print(f"already applied as generation {report['generation']}; nothing written")
+    else:
+        print(f"applied generation {report['generation']} ({report['changes']} changes)")
+    return 0
+
+
+def _status_command(options):
+    root = document = None
+    if options.backend is None and options.profile is None:
+        root = find_root(options.project if options.project is not None else os.getcwd())
+        document = load(root, target=options.target)
+    with _backend_args(options, root, document, options.target) as backend:
+        report = json.loads(_call(["project", "status", *backend]))
+    if options.json:
+        print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+        return 0
+    print(f"project {report['project'] or '(none applied)'}: generation {report['generation']}"
+          f", policy generation {report['policy_generation']}")
+    for flow in report["flows"]:
+        print(f"  flow {flow['name']} {flow['revision']} ({flow['state']}, {flow['managed_by']})")
+    for resource in report["resources"]:
+        print(f"  {resource['kind']} {resource['name']} ({resource['managed_by']})")
+    return 0
+
+
 def run(options):
-    """Run a parsed ``flow project`` command; refusals exit 2."""
+    """Run a parsed ``flow project`` command; refusals exit 2 (1 for a plan
+    with ``--detailed-exitcode``)."""
+    commands = {"plan": _plan_command, "apply": _apply_command, "status": _status_command}
+    if options.operation in commands:
+        try:
+            return commands[options.operation](options)
+        except (ProjectError, local.LocalCommandError) as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 1 if getattr(options, "detailed_exitcode", False) else 2
     try:
         document = load(options.project, target=getattr(options, "target", None))
     except (ProjectError, local.LocalCommandError) as exc:
@@ -1146,4 +1442,3 @@ def run(options):
     else:
         print(_human(document))
     return 0
-

@@ -326,12 +326,17 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         },
         request: RunRequest {
             run: run.map(str::to_owned),
-            parameters: digest("rustflow/run-parameters/v1", &json!({})),
+            parameters: empty_parameters(),
             deadline_at_ms: None,
             max_running: None,
         },
         code,
     })
+}
+
+/// The run parameters of a run submitted without any.
+pub fn empty_parameters() -> String {
+    digest("rustflow/run-parameters/v1", &json!({}))
 }
 
 /// The text of a bundle's module file; an installed module has none here.

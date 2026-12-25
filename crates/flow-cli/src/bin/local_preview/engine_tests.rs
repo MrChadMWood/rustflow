@@ -951,6 +951,7 @@ fn concurrent_plain_starts_choose_one_key() {
         tasks: 0,
         sealed: true,
         cancel_requested_at_ms: None,
+        flow: None,
     };
     assert_eq!(
         plain_run_key(

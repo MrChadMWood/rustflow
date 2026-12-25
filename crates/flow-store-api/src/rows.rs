@@ -216,6 +216,32 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// Whether a registered flow accepts new runs. Only `Active` exists
+    /// before pruning; a `Retired` flow keeps its revision for the runs that
+    /// still use it.
+    FlowState {
+        Active => "active",
+        Retired => "retired",
+    }
+}
+
+vocabulary! {
+    /// A kind of desired-state resource a project applies, other than a
+    /// flow (which has its own table). The engine stores a resource's
+    /// document and digest; later work interprets the settings kinds.
+    ResourceKind {
+        Generation => "generation",
+        Maintenance => "maintenance",
+        RetentionPolicy => "retention_policy",
+        RoutePolicy => "route_policy",
+        WorkerProfile => "worker_profile",
+    }
+}
+
+/// `managed_by` of a resource no project applied.
+pub const MANAGED_DIRECT: &str = "direct";
+
 /// The one scope of a deployment-wide maintenance job.
 pub const MAINTENANCE_SCOPE: &str = "deployment";
 
@@ -296,6 +322,10 @@ pub struct RunRow {
     /// Claimable only once every page of the submission has committed.
     pub sealed: bool,
     pub cancel_requested_at_ms: Option<i64>,
+    /// The registered flow this run was submitted as (`flow deploy submit
+    /// --flow`), or `None` for a run of a plan submitted directly. The
+    /// stable flow identity: the name a project derives for the flow.
+    pub flow: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -750,4 +780,49 @@ impl MaintenanceJobRow {
             changed_at_ms: now_ms,
         }
     }
+}
+
+/// One applied project plan: append-only; the greatest generation is the
+/// deployment's current project state. `document` is the applied plan
+/// without its document bodies (which are stored as plan revisions and
+/// policy generations).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRevisionRow {
+    pub generation: i64,
+    pub project: String,
+    pub plan_digest: String,
+    pub desired_digest: String,
+    pub document: String,
+    pub actor: Option<String>,
+    pub source_ref: Option<String>,
+    pub applied_at_ms: i64,
+}
+
+/// A registered flow: the plan revision new runs of it use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowRow {
+    pub name: String,
+    pub revision: String,
+    pub state: FlowState,
+    /// `project:<name>` or [`MANAGED_DIRECT`].
+    pub managed_by: String,
+    /// Digest of the flow's effective values (`flow_engine::project`).
+    pub digest: String,
+    /// The effective values with their origins, canonical JSON.
+    pub document: String,
+    /// The project generation that last changed this row.
+    pub changed_generation: i64,
+}
+
+/// One desired-state resource of kind [`ResourceKind`] and name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceRow {
+    pub kind: ResourceKind,
+    pub name: String,
+    pub digest: String,
+    /// The effective values with their origins, canonical JSON. Opaque to
+    /// the store; forward compatible readers ignore what they do not know.
+    pub document: String,
+    pub managed_by: String,
+    pub changed_generation: i64,
 }

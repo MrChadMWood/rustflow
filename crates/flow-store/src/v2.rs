@@ -355,7 +355,7 @@ const ATTEMPT: &str = "id, run, task, epoch, worker_incarnation, deployment_inca
     placement";
 const RUN: &str =
     "run, revision, parameters, created_at_ms, deadline_at_ms, max_running, tasks, sealed,
-    cancel_requested_at_ms";
+    cancel_requested_at_ms, flow";
 
 /// Claim discovery: the first claimable invocation of a sealed run after the
 /// cursor `(?1, ?2, ?3)` in the queues of JSON array `?4` (`[]` is every queue).
@@ -512,6 +512,50 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunRow> {
         tasks: row.get(6)?,
         sealed: row.get(7)?,
         cancel_requested_at_ms: row.get(8)?,
+        flow: row.get(9)?,
+    })
+}
+
+const PROJECT_REVISION: &str = "generation, project, plan_digest, desired_digest, document, actor,
+    source_ref, applied_at_ms";
+
+fn project_revision_row(row: &Row<'_>) -> rusqlite::Result<ProjectRevisionRow> {
+    Ok(ProjectRevisionRow {
+        generation: row.get(0)?,
+        project: row.get(1)?,
+        plan_digest: row.get(2)?,
+        desired_digest: row.get(3)?,
+        document: row.get(4)?,
+        actor: row.get(5)?,
+        source_ref: row.get(6)?,
+        applied_at_ms: row.get(7)?,
+    })
+}
+
+const FLOW: &str = "name, revision, state, managed_by, digest, document, changed_generation";
+
+fn flow_row(row: &Row<'_>) -> rusqlite::Result<FlowRow> {
+    Ok(FlowRow {
+        name: row.get(0)?,
+        revision: row.get(1)?,
+        state: word(row, 2, FlowState::parse)?,
+        managed_by: row.get(3)?,
+        digest: row.get(4)?,
+        document: row.get(5)?,
+        changed_generation: row.get(6)?,
+    })
+}
+
+const RESOURCE: &str = "kind, name, digest, document, managed_by, changed_generation";
+
+fn resource_row(row: &Row<'_>) -> rusqlite::Result<ResourceRow> {
+    Ok(ResourceRow {
+        kind: word(row, 0, ResourceKind::parse)?,
+        name: row.get(1)?,
+        digest: row.get(2)?,
+        document: row.get(3)?,
+        managed_by: row.get(4)?,
+        changed_generation: row.get(5)?,
     })
 }
 
@@ -1473,6 +1517,93 @@ impl Tx for SqliteTx<'_> {
         Ok(Some(RunSummary { run: row, states }))
     }
 
+    fn load_project(&mut self) -> StoreResult<ProjectState> {
+        let head = self
+            .tx
+            .prepare(&format!(
+                "SELECT {PROJECT_REVISION} FROM project_revision ORDER BY generation DESC LIMIT 1"
+            ))
+            .and_then(|mut query| query.query_row([], project_revision_row).optional())
+            .map_err(db)?
+            .map(|row| ProjectRevisionRow {
+                document: String::new(),
+                ..row
+            });
+        let flows = self
+            .tx
+            .prepare(&format!("SELECT {FLOW} FROM flow ORDER BY name"))
+            .and_then(|mut query| query.query_map([], flow_row).and_then(Iterator::collect))
+            .map_err(db)?;
+        let resources = self
+            .tx
+            .prepare(&format!(
+                "SELECT {RESOURCE} FROM resource ORDER BY kind, name"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map([], resource_row)
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        Ok(ProjectState {
+            head,
+            flows,
+            resources,
+        })
+    }
+
+    fn load_project_revision(
+        &mut self,
+        plan_digest: &str,
+    ) -> StoreResult<Option<ProjectRevisionRow>> {
+        self.tx
+            .prepare(&format!(
+                "SELECT {PROJECT_REVISION} FROM project_revision WHERE plan_digest = ?1"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_row([plan_digest], project_revision_row)
+                    .optional()
+            })
+            .map_err(db)
+    }
+
+    fn load_flow(&mut self, name: &str) -> StoreResult<Option<FlowRow>> {
+        self.tx
+            .prepare(&format!("SELECT {FLOW} FROM flow WHERE name = ?1"))
+            .and_then(|mut query| query.query_row([name], flow_row).optional())
+            .map_err(db)
+    }
+
+    fn load_resource(
+        &mut self,
+        kind: ResourceKind,
+        name: &str,
+    ) -> StoreResult<Option<ResourceRow>> {
+        self.tx
+            .prepare(&format!(
+                "SELECT {RESOURCE} FROM resource WHERE kind = ?1 AND name = ?2"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_row(params![kind.as_str(), name], resource_row)
+                    .optional()
+            })
+            .map_err(db)
+    }
+
+    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+        self.tx
+            .query_row(
+                "SELECT count(*) FROM run r WHERE r.flow = ?1 AND (NOT r.sealed OR EXISTS (
+                     SELECT 1 FROM invocation i WHERE i.run = r.run AND i.state NOT IN
+                     ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))",
+                [flow],
+                |r| r.get(0),
+            )
+            .map_err(db)
+    }
+
     fn apply(&mut self, mutations: Vec<Mutation>) -> StoreResult<()> {
         if self.intent != Intent::Write {
             return Err(StoreError::Conflict("apply in a read transaction".into()));
@@ -1541,7 +1672,7 @@ impl SqliteTx<'_> {
             }
             Mutation::InsertRun(row) => self.one(
                 "run",
-                &format!("INSERT INTO run ({RUN}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+                &format!("INSERT INTO run ({RUN}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
                 params![
                     row.run,
                     row.revision,
@@ -1551,7 +1682,8 @@ impl SqliteTx<'_> {
                     row.max_running,
                     row.tasks,
                     row.sealed,
-                    row.cancel_requested_at_ms
+                    row.cancel_requested_at_ms,
+                    row.flow
                 ],
             ),
             Mutation::SealRun { run } => self.one(
@@ -1999,6 +2131,91 @@ impl SqliteTx<'_> {
                     row.scopes,
                     row.digest,
                     row.at_ms
+                ],
+            ),
+            Mutation::InsertProjectRevision(row) => self.one(
+                "project revision",
+                &format!(
+                    "INSERT INTO project_revision ({PROJECT_REVISION})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+                ),
+                params![
+                    row.generation,
+                    row.project,
+                    row.plan_digest,
+                    row.desired_digest,
+                    row.document,
+                    row.actor,
+                    row.source_ref,
+                    row.applied_at_ms
+                ],
+            ),
+            Mutation::PutFlow {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "flow",
+                &format!("INSERT INTO flow ({FLOW}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
+                params![
+                    row.name,
+                    row.revision,
+                    row.state.as_str(),
+                    row.managed_by,
+                    row.digest,
+                    row.document,
+                    row.changed_generation
+                ],
+            ),
+            Mutation::PutFlow {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "flow changed",
+                "UPDATE flow SET revision = ?3, state = ?4, managed_by = ?5, digest = ?6,
+                    document = ?7, changed_generation = ?8
+                 WHERE name = ?1 AND changed_generation = ?2",
+                params![
+                    row.name,
+                    expected,
+                    row.revision,
+                    row.state.as_str(),
+                    row.managed_by,
+                    row.digest,
+                    row.document,
+                    row.changed_generation
+                ],
+            ),
+            Mutation::PutResource {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "resource",
+                &format!("INSERT INTO resource ({RESOURCE}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"),
+                params![
+                    row.kind.as_str(),
+                    row.name,
+                    row.digest,
+                    row.document,
+                    row.managed_by,
+                    row.changed_generation
+                ],
+            ),
+            Mutation::PutResource {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "resource changed",
+                "UPDATE resource SET digest = ?4, document = ?5, managed_by = ?6,
+                    changed_generation = ?7
+                 WHERE kind = ?1 AND name = ?2 AND changed_generation = ?3",
+                params![
+                    row.kind.as_str(),
+                    row.name,
+                    expected,
+                    row.digest,
+                    row.document,
+                    row.managed_by,
+                    row.changed_generation
                 ],
             ),
             Mutation::InsertRunLink(row) => self.one(

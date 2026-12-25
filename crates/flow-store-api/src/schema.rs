@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 207;
+pub const FORMAT: i64 = 208;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -184,9 +184,11 @@ pub const TABLES: &[Table] = &[
             col("tasks", Int),
             col("sealed", Bool).mutable(),
             col("cancel_requested_at_ms", Int).null().mutable(),
+            col("flow", Text).null(),
         ],
         primary_key: &["run"],
-        indexes: &[],
+        // A registered flow's unfinished runs (`flow project plan`).
+        indexes: &[index("run_flow", &["flow", "run"]).where_present("flow")],
         checks: &["tasks >= 0"],
         deletable: Deletion::Never,
     },
@@ -624,8 +626,6 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Never,
     },
-    // An invocation of a linked run bound to an accepted outcome of another
-    // run instead of running. Immutable.
     // One row per maintenance duty, from deployment init; updated in place.
     Table {
         name: "maintenance_job",
@@ -655,6 +655,8 @@ pub const TABLES: &[Table] = &[
         ],
         deletable: Deletion::Never,
     },
+    // An invocation of a linked run bound to an accepted outcome of another
+    // run instead of running. Immutable.
     Table {
         name: "binding",
         columns: &[
@@ -666,6 +668,61 @@ pub const TABLES: &[Table] = &[
         primary_key: &["run", "task"],
         indexes: &[],
         checks: &[],
+        deletable: Deletion::Never,
+    },
+    // Applied project plans (`flow project apply`); the greatest generation
+    // is current. Immutable and append-only, like `route_policy`.
+    Table {
+        name: "project_revision",
+        columns: &[
+            col("generation", Int),
+            col("project", Text),
+            col("plan_digest", Text),
+            col("desired_digest", Text),
+            col("document", Text),
+            col("actor", Text).null(),
+            col("source_ref", Text).null(),
+            col("applied_at_ms", Int),
+        ],
+        primary_key: &["generation"],
+        // Replay of an applied plan file.
+        indexes: &[index("project_revision_plan", &["plan_digest"]).unique()],
+        checks: &["generation > 0"],
+        deletable: Deletion::Never,
+    },
+    // Registered flows: the plan revision new runs of a flow use. Runs keep
+    // the revision they were admitted with.
+    Table {
+        name: "flow",
+        columns: &[
+            col("name", Text),
+            col("revision", Text).mutable(),
+            col("state", Text).mutable().one_of(FlowState::NAMES),
+            col("managed_by", Text).mutable(),
+            col("digest", Text).mutable(),
+            col("document", Text).mutable(),
+            col("changed_generation", Int).mutable(),
+        ],
+        primary_key: &["name"],
+        indexes: &[],
+        checks: &["changed_generation > 0"],
+        deletable: Deletion::Never,
+    },
+    // Every other desired-state resource, by natural key, with the owner
+    // that applied it. The routing policy also keeps its own generations.
+    Table {
+        name: "resource",
+        columns: &[
+            col("kind", Text).one_of(ResourceKind::NAMES),
+            col("name", Text),
+            col("digest", Text).mutable(),
+            col("document", Text).mutable(),
+            col("managed_by", Text).mutable(),
+            col("changed_generation", Int).mutable(),
+        ],
+        primary_key: &["kind", "name"],
+        indexes: &[],
+        checks: &["changed_generation > 0"],
         deletable: Deletion::Never,
     },
 ];

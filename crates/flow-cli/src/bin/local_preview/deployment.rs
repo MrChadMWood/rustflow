@@ -31,7 +31,7 @@ use super::engine;
 use super::wire::Plan;
 use super::{Error, Result, write_response};
 use flow_engine::{Engine, MaintenanceSettings};
-use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, valid_key};
+use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
 use flow_runtime::exec::{ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit};
 use flow_store_api::{MaintenanceJobRow, MaintenanceState, Store, StoreError, WorkerRow};
 use flow_store_postgres::transport::Endpoint;
@@ -39,7 +39,7 @@ use flow_store_postgres::v2::PostgresStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -303,6 +303,7 @@ macro_rules! with_profile {
 
 // After `with_profile!`, which it uses.
 mod eligibility;
+mod project;
 
 /// Work on a deployment's engine, whichever backend its profile names.
 pub(crate) trait EngineJob {
@@ -358,7 +359,16 @@ pub(crate) fn profile_args(args: Vec<OsString>) -> Result<(Option<Profile>, Vec<
 pub fn owns(args: &[OsString]) -> bool {
     matches!(
         args.first().and_then(|arg| arg.to_str()),
-        Some("deploy" | "worker" | "workers" | "tasks" | "policy" | "domains" | "maintenance")
+        Some(
+            "deploy"
+                | "worker"
+                | "workers"
+                | "tasks"
+                | "policy"
+                | "domains"
+                | "maintenance"
+                | "project"
+        )
     )
 }
 
@@ -367,6 +377,11 @@ struct Options {
     profile: Option<PathBuf>,
     backend: Option<String>,
     run: Option<String>,
+    /// `deploy submit --flow`: a registered flow instead of a plan on stdin.
+    flow: Option<String>,
+    /// `project apply --actor | --source-ref`: recorded with the revision.
+    actor: Option<String>,
+    source_ref: Option<String>,
     python: Option<PathBuf>,
     slots: Option<usize>,
     queues: Vec<String>,
@@ -461,6 +476,17 @@ fn parse(
             }
             "--backend" => options.backend = Some(key(value)?),
             "--run" => options.run = Some(key(value)?),
+            "--flow" => options.flow = Some(key(value)?),
+            "--actor" | "--source-ref" => {
+                if value.len() > 256 || value.chars().any(char::is_control) {
+                    return Err(Error::Usage);
+                }
+                if flag == "--actor" {
+                    options.actor = Some(value);
+                } else {
+                    options.source_ref = Some(value);
+                }
+            }
             "--python" => {
                 let path = PathBuf::from(value);
                 if !path.is_absolute() {
@@ -577,9 +603,12 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 Some("init") => init(parse(args, &PROFILE_FLAGS, false)?.profile()?),
                 Some("status") => status(parse(args, &PROFILE_FLAGS, false)?.profile()?),
                 Some("submit") => {
-                    let mut options = parse(args, &with_flags(&["--run"]), false)?;
+                    let mut options = parse(args, &with_flags(&["--run", "--flow"]), false)?;
                     let run = options.run.take().ok_or(Error::Usage)?;
-                    submit(options.profile()?, &run, std::io::stdin().lock())
+                    match options.flow.take() {
+                        Some(flow) => submit_flow(options.profile()?, &flow, &run),
+                        None => submit(options.profile()?, &run, std::io::stdin().lock()),
+                    }
                 }
                 Some("inspect") => {
                     let mut options = parse(args, &with_flags(&["--run"]), false)?;
@@ -650,6 +679,34 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                             .collect::<Vec<_>>(),
                     }))?;
                     Ok(0)
+                }
+                _ => Err(Error::Usage),
+            }
+        }
+        Some("project") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("plan") => {
+                    let mut options = parse(args, &with_flags(&["--json"]), false)?;
+                    project_plan(options.profile()?, std::io::stdin().lock())
+                }
+                Some("apply") => {
+                    let mut options = parse(
+                        args,
+                        &with_flags(&["--json", "--actor", "--source-ref"]),
+                        false,
+                    )?;
+                    let (actor, source_ref) = (options.actor.take(), options.source_ref.take());
+                    project_apply(
+                        options.profile()?,
+                        actor,
+                        source_ref,
+                        std::io::stdin().lock(),
+                    )
+                }
+                Some("status") => {
+                    let mut options = parse(args, &with_flags(&["--json"]), false)?;
+                    project_status(options.profile()?)
                 }
                 _ => Err(Error::Usage),
             }
@@ -837,8 +894,118 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
         .take(super::wire::MAX_RUN_BYTES as u64 + 1)
         .read_to_end(&mut raw)
         .map_err(|_| Error::Contract)?;
-    let (raw, declared) = eligibility::split_declarations(raw)?;
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
+    let lowered = lower_submission(raw, postgres, Some(run))?;
+    let report = with_profile!(profile, |engine| {
+        let submitted = engine
+            .submit(&lowered.plan, &lowered.request)
+            .map_err(engine_error)?;
+        engine::report_with(engine, &submitted.run)
+    })?;
+    write_response(&report.json)?;
+    Ok(0)
+}
+
+/// `flow deploy submit --flow NAME`: a run of the registered flow's current
+/// revision, with nothing read from this node.
+fn submit_flow(profile: Profile, flow: &str, run: &str) -> Result<u8> {
+    let request = flow_engine::RunRequest {
+        run: Some(run.to_owned()),
+        parameters: engine::empty_parameters(),
+        deadline_at_ms: None,
+        max_running: None,
+    };
+    let report = with_profile!(profile, |engine| {
+        let submitted = engine.submit_flow(flow, &request).map_err(project_error)?;
+        engine::report_with(engine, &submitted.run)
+    })?;
+    write_response(&report.json)?;
+    Ok(0)
+}
+
+/// An engine refusal with its stable code, for the project commands.
+fn project_error(error: flow_engine::Error) -> Error {
+    match error {
+        flow_engine::Error::Invalid(found) if !found.is_empty() => {
+            refused(found[0].code, &found[0].message)
+        }
+        flow_engine::Error::Rejected(Rejection::Conflict) => {
+            refused("DEPLOY_RUN_CONFLICT", "the run id names another submission")
+        }
+        other => engine_error(other),
+    }
+}
+
+/// The largest desired-state frame `flow project plan` reads.
+const MAX_DESIRED_BYTES: u64 = 1 << 30;
+
+/// `flow project plan`: the desired state on stdin (from `flow project
+/// plan` in Python), the canonical plan document on stdout.
+fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
+    let mut raw = Vec::new();
+    stdin
+        .take(MAX_DESIRED_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| Error::Contract)?;
+    if raw.len() as u64 > MAX_DESIRED_BYTES {
+        return Err(refused(
+            "PROJECT_INVALID",
+            "the project is too large to plan",
+        ));
+    }
+    let postgres = matches!(profile.backend, Backend::Postgres { .. });
+    let desired = project::desired(&raw, |sdk| {
+        lower_submission(sdk.to_vec(), postgres, None).map(|lowered| lowered.plan)
+    })?;
+    let plan = with_profile!(profile, |engine| engine
+        .plan_project(&desired)
+        .map_err(project_error))?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(&plan.document)
+        .and_then(|()| out.flush())
+        .map_err(|_| Error::Contract)?;
+    Ok(0)
+}
+
+/// `flow project apply`: the plan document on stdin.
+fn project_apply(
+    profile: Profile,
+    actor: Option<String>,
+    source_ref: Option<String>,
+    stdin: impl Read,
+) -> Result<u8> {
+    let mut raw = Vec::new();
+    stdin
+        .take(MAX_DESIRED_BYTES * 2 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| Error::Contract)?;
+    let applied = with_profile!(profile, |engine| engine
+        .apply_project(&raw, actor.as_deref(), source_ref.as_deref())
+        .map_err(project_error))?;
+    write_response(&json!({
+        "version": 1,
+        "deployment": profile.describe(),
+        "generation": applied.generation,
+        "plan_digest": applied.plan_digest,
+        "replayed": applied.replayed,
+        "changes": applied.changes,
+        "policy_generation": applied.policy_generation,
+    }))?;
+    Ok(0)
+}
+
+/// `flow project status`: what the deployment last applied.
+fn project_status(profile: Profile) -> Result<u8> {
+    let status = with_profile!(profile, |engine| engine
+        .project_status()
+        .map_err(project_error))?;
+    write_response(&project::status_json(&status, profile.describe()))?;
+    Ok(0)
+}
+
+/// Lower one SDK plan frame as `flow deploy submit` admits it.
+fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<engine::Lowered> {
+    let (raw, declared) = eligibility::split_declarations(raw)?;
     let mut facets = Vec::new();
     let routed = Plan::read_ordinary_routed(&raw[..], postgres, |plan| {
         facets = engine::legacy_facets(plan, postgres)
@@ -863,7 +1030,7 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
         ));
     }
     let (plan, _) = routed?;
-    let mut lowered = engine::lower(&plan, Some(run))?;
+    let mut lowered = engine::lower(&plan, run)?;
     lowered.plan.placement = declared;
     for task in &mut lowered.plan.tasks {
         let authored = plan.tasks.iter().find(|t| t.name == task.task);
@@ -871,14 +1038,7 @@ fn submit(profile: Profile, run: &str, stdin: impl Read) -> Result<u8> {
             task.loss_policy = LossPolicy::RetrySafe;
         }
     }
-    let report = with_profile!(profile, |engine| {
-        let submitted = engine
-            .submit(&lowered.plan, &lowered.request)
-            .map_err(engine_error)?;
-        engine::report_with(engine, &submitted.run)
-    })?;
-    write_response(&report.json)?;
-    Ok(0)
+    Ok(lowered)
 }
 
 /// What this node measures about itself; stored with its registration.
@@ -1012,7 +1172,16 @@ fn worker(mut options: Options) -> Result<u8> {
     };
     let programs = PythonPrograms::new(python);
     let replace = options.replace.take();
+    let follow_applied = options.reap_idle_ms.is_none();
     let result = with_profile!(profile, |engine| {
+        let mut base = base;
+        // The applied `retention.workers.idle`, read once at start.
+        if follow_applied && let Some(maintenance) = &mut base.maintenance {
+            maintenance.settings.worker_idle_ms = engine
+                .applied_maintenance()
+                .map_err(engine_error)?
+                .worker_idle_ms;
+        }
         serve_profile(engine, &programs, base, replace.as_deref(), &profile)
     })?;
     let (exit, report) = result;

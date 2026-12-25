@@ -14,6 +14,7 @@ pub mod envelope;
 pub mod link;
 pub mod maintenance;
 pub mod plan;
+pub mod project;
 pub mod protect;
 mod restore;
 pub mod retry;
@@ -378,7 +379,7 @@ impl<S: Store> Engine<S> {
     /// claimable only once its last page has committed, and a repeated call
     /// continues an interrupted submission.
     pub fn submit(&mut self, plan: &PlanSpec, request: &RunRequest) -> Result<Submitted> {
-        self.submit_linked(plan, request, None)
+        self.submit_linked(plan, request, None, None)
             .map(|(submitted, _)| submitted)
     }
 
@@ -395,7 +396,7 @@ impl<S: Store> Engine<S> {
         rerun: &Rerun,
     ) -> Result<(Submitted, RerunDecision)> {
         require(request.run.as_ref().is_some_and(|run| *run != rerun.parent))?;
-        self.submit_linked(plan, request, Some(rerun))
+        self.submit_linked(plan, request, Some(rerun), None)
             .map(|(submitted, decision)| (submitted, decision.expect("linked runs decide")))
     }
 
@@ -441,6 +442,7 @@ impl<S: Store> Engine<S> {
         plan: &PlanSpec,
         request: &RunRequest,
         rerun: Option<&Rerun>,
+        flow: Option<&str>,
     ) -> Result<(Submitted, Option<RerunDecision>)> {
         let diagnostics = plan::validate(plan, request, &self.limits);
         if !diagnostics.is_empty() {
@@ -469,6 +471,7 @@ impl<S: Store> Engine<S> {
                         || row.deadline_at_ms != run_deadline
                         || row.max_running != request.max_running.map(i64::from)
                         || row.cancel_requested_at_ms.is_some()
+                        || row.flow.as_deref() != flow
                     {
                         return Err(Rejection::Conflict.into());
                     }
@@ -517,6 +520,7 @@ impl<S: Store> Engine<S> {
                         tasks: plan.tasks.len() as i64,
                         sealed: false,
                         cancel_requested_at_ms: None,
+                        flow: flow.map(str::to_owned),
                     }));
                     if let (Some(rerun), Some(linked)) = (rerun, &linked) {
                         mutations.push(Mutation::InsertRunLink(RunLinkRow {

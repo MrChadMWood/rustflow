@@ -95,15 +95,15 @@ queries! {
     // Only submissions insert invocations and each holds the key lock, so the
     // count in the same statement is current.
     SUBMIT_RUN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms,
-        r.deadline_at_ms, r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms,
+        r.deadline_at_ms, r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow,
         (SELECT count(*) FROM @invocation c WHERE c.run = r.run)
         FROM @run r WHERE r.run = $1 /*lock*/ FOR UPDATE";
     RUN_EXCLUSIVE = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
         FROM @run r WHERE r.run = $1 /*lock*/ FOR UPDATE";
     INVOCATION_COUNT = "SELECT count(*) FROM @invocation WHERE run = $1";
     RUN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
         FROM @run r WHERE r.run = $1 /*lock*/ FOR SHARE";
     // Lock 2 of a claim: exclusive only when the run has a budget, because
     // the budget counts rows of that run. `max_running` is immutable.
@@ -111,7 +111,7 @@ queries! {
             FOR SHARE),
         x AS (SELECT * FROM @run WHERE run = $1 AND max_running IS NOT NULL FOR UPDATE)
         SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-            r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+            r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
         FROM (SELECT * FROM s UNION ALL SELECT * FROM x) r";
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
@@ -253,13 +253,13 @@ queries! {
         FROM @attempt a JOIN @invocation i ON i.run = a.run AND i.task = a.task
         WHERE a.state = 'running' ORDER BY a.lease_until_ms, a.run, a.task LIMIT $1";
     RUNS = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms, max_running,
-        tasks, sealed, cancel_requested_at_ms FROM @run ORDER BY run LIMIT $1";
+        tasks, sealed, cancel_requested_at_ms, flow FROM @run ORDER BY run LIMIT $1";
     RUNS_AFTER = "SELECT run, revision, parameters, created_at_ms, deadline_at_ms, max_running,
-        tasks, sealed, cancel_requested_at_ms FROM @run WHERE run > $2 ORDER BY run LIMIT $1";
+        tasks, sealed, cancel_requested_at_ms, flow FROM @run WHERE run > $2 ORDER BY run LIMIT $1";
     EVENTS = "SELECT run, task, epoch, kind, commit_id, at_ms FROM @event_outbox
         ORDER BY seq LIMIT $1";
     RUN_PLAIN = "SELECT r.run, r.revision, r.parameters, r.created_at_ms, r.deadline_at_ms,
-        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms
+        r.max_running, r.tasks, r.sealed, r.cancel_requested_at_ms, r.flow
         FROM @run r WHERE r.run = $1";
     RUN_STATES = "SELECT state, count(*) FROM @invocation WHERE run = $1 GROUP BY state";
     SET_DEPLOYMENT = "UPDATE @deployment SET incarnation = $2, active = $3
@@ -270,8 +270,8 @@ queries! {
         ON CONFLICT (revision) DO NOTHING";
     PLAN_DOCUMENT = "SELECT document FROM @plan WHERE revision = $1";
     INSERT_RUN = "INSERT INTO @run (run, revision, parameters, created_at_ms, deadline_at_ms,
-        max_running, tasks, sealed, cancel_requested_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+        max_running, tasks, sealed, cancel_requested_at_ms, flow)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
     SEAL_RUN = "UPDATE @run SET sealed = true WHERE run = $1 AND NOT sealed";
     REQUEST_RUN_CANCEL = "UPDATE @run SET cancel_requested_at_ms = $2
         WHERE run = $1 AND cancel_requested_at_ms IS NULL";
@@ -420,6 +420,34 @@ queries! {
     BINDING = "SELECT run, task, source_run, commit_id FROM @binding WHERE run = $1 AND task = $2";
     INSERT_BINDING = "INSERT INTO @binding (run, task, source_run, commit_id)
         VALUES ($1, $2, $3, $4)";
+    PROJECT_HEAD = "SELECT generation, project, plan_digest, desired_digest, '', actor,
+        source_ref, applied_at_ms FROM @project_revision ORDER BY generation DESC LIMIT 1";
+    PROJECT_REVISION = "SELECT generation, project, plan_digest, desired_digest, document,
+        actor, source_ref, applied_at_ms FROM @project_revision WHERE plan_digest = $1";
+    INSERT_PROJECT_REVISION = "INSERT INTO @project_revision (generation, project,
+        plan_digest, desired_digest, document, actor, source_ref, applied_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    FLOWS = "SELECT name, revision, state, managed_by, digest, document, changed_generation
+        FROM @flow ORDER BY name";
+    FLOW = "SELECT name, revision, state, managed_by, digest, document, changed_generation
+        FROM @flow WHERE name = $1";
+    INSERT_FLOW = "INSERT INTO @flow (name, revision, state, managed_by, digest, document,
+        changed_generation) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+    UPDATE_FLOW = "UPDATE @flow SET revision = $3, state = $4, managed_by = $5, digest = $6,
+        document = $7, changed_generation = $8
+        WHERE name = $1 AND changed_generation = $2";
+    RESOURCES = "SELECT kind, name, digest, document, managed_by, changed_generation
+        FROM @resource ORDER BY kind, name";
+    RESOURCE = "SELECT kind, name, digest, document, managed_by, changed_generation
+        FROM @resource WHERE kind = $1 AND name = $2";
+    INSERT_RESOURCE = "INSERT INTO @resource (kind, name, digest, document, managed_by,
+        changed_generation) VALUES ($1, $2, $3, $4, $5, $6)";
+    UPDATE_RESOURCE = "UPDATE @resource SET digest = $4, document = $5, managed_by = $6,
+        changed_generation = $7
+        WHERE kind = $1 AND name = $2 AND changed_generation = $3";
+    UNFINISHED_RUNS = "SELECT count(*) FROM @run r WHERE r.flow = $1 AND (NOT r.sealed
+        OR EXISTS (SELECT 1 FROM @invocation i WHERE i.run = r.run AND i.state NOT IN
+        ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))";
 }
 
 const LOCK_MARK: &str = "/*lock*/";
@@ -971,6 +999,45 @@ fn run_row(row: &Row) -> StoreResult<RunRow> {
         tasks: get(row, 6)?,
         sealed: get(row, 7)?,
         cancel_requested_at_ms: get(row, 8)?,
+        flow: get(row, 9)?,
+    })
+}
+
+fn project_revision_row(row: &Row) -> StoreResult<ProjectRevisionRow> {
+    Ok(ProjectRevisionRow {
+        generation: get(row, 0)?,
+        project: get(row, 1)?,
+        plan_digest: get(row, 2)?,
+        desired_digest: get(row, 3)?,
+        document: get(row, 4)?,
+        actor: get(row, 5)?,
+        source_ref: get(row, 6)?,
+        applied_at_ms: get(row, 7)?,
+    })
+}
+
+fn flow_row(row: &Row) -> StoreResult<FlowRow> {
+    let state: String = get(row, 2)?;
+    Ok(FlowRow {
+        name: get(row, 0)?,
+        revision: get(row, 1)?,
+        state: FlowState::parse(&state).ok_or_else(|| corrupt("flow state"))?,
+        managed_by: get(row, 3)?,
+        digest: get(row, 4)?,
+        document: get(row, 5)?,
+        changed_generation: get(row, 6)?,
+    })
+}
+
+fn resource_row(row: &Row) -> StoreResult<ResourceRow> {
+    let kind: String = get(row, 0)?;
+    Ok(ResourceRow {
+        kind: ResourceKind::parse(&kind).ok_or_else(|| corrupt("resource kind"))?,
+        name: get(row, 1)?,
+        digest: get(row, 2)?,
+        document: get(row, 3)?,
+        managed_by: get(row, 4)?,
+        changed_generation: get(row, 5)?,
     })
 }
 
@@ -1176,7 +1243,7 @@ impl Tx for PostgresTx<'_> {
             self.query(Q::SUBMIT_KEY, &[&key])?;
         }
         let (run_row, submitted) = match self.query_opt(Q::SUBMIT_RUN, &[&run])? {
-            Some(row) => (Some(run_row(&row)?), get(&row, 9)?),
+            Some(row) => (Some(run_row(&row)?), get(&row, 10)?),
             None => {
                 let row = self.query_opt(Q::INVOCATION_COUNT, &[&run])?;
                 (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -1758,6 +1825,60 @@ impl Tx for PostgresTx<'_> {
             .collect()
     }
 
+    fn load_project(&mut self) -> StoreResult<ProjectState> {
+        let head = self
+            .query_opt(Q::PROJECT_HEAD, &[])?
+            .map(|row| project_revision_row(&row))
+            .transpose()?;
+        let flows = self
+            .query(Q::FLOWS, &[])?
+            .iter()
+            .map(flow_row)
+            .collect::<StoreResult<_>>()?;
+        let resources = self
+            .query(Q::RESOURCES, &[])?
+            .iter()
+            .map(resource_row)
+            .collect::<StoreResult<_>>()?;
+        Ok(ProjectState {
+            head,
+            flows,
+            resources,
+        })
+    }
+
+    fn load_project_revision(
+        &mut self,
+        plan_digest: &str,
+    ) -> StoreResult<Option<ProjectRevisionRow>> {
+        self.query_opt(Q::PROJECT_REVISION, &[&plan_digest])?
+            .map(|row| project_revision_row(&row))
+            .transpose()
+    }
+
+    fn load_flow(&mut self, name: &str) -> StoreResult<Option<FlowRow>> {
+        self.query_opt(Q::FLOW, &[&name])?
+            .map(|row| flow_row(&row))
+            .transpose()
+    }
+
+    fn load_resource(
+        &mut self,
+        kind: ResourceKind,
+        name: &str,
+    ) -> StoreResult<Option<ResourceRow>> {
+        self.query_opt(Q::RESOURCE, &[&kind.as_str(), &name])?
+            .map(|row| resource_row(&row))
+            .transpose()
+    }
+
+    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+        let row = self
+            .query_opt(Q::UNFINISHED_RUNS, &[&flow])?
+            .ok_or_else(|| corrupt("count"))?;
+        get(&row, 0)
+    }
+
     fn load_maintenance(&mut self) -> StoreResult<Vec<MaintenanceJobRow>> {
         self.deployment()?;
         self.query(Q::MAINTENANCE, &[])?
@@ -2095,6 +2216,7 @@ impl PostgresTx<'_> {
                     &row.tasks,
                     &row.sealed,
                     &row.cancel_requested_at_ms,
+                    &row.flow,
                 ],
             ),
             Mutation::SealRun { run } => self.one("run missing or sealed", Q::SEAL_RUN, &[&run]),
@@ -2448,6 +2570,84 @@ impl PostgresTx<'_> {
                 "binding",
                 Q::INSERT_BINDING,
                 &[&row.run, &row.task, &row.source_run, &row.commit],
+            ),
+            Mutation::InsertProjectRevision(row) => self.one(
+                "project revision",
+                Q::INSERT_PROJECT_REVISION,
+                &[
+                    &row.generation,
+                    &row.project,
+                    &row.plan_digest,
+                    &row.desired_digest,
+                    &row.document,
+                    &row.actor,
+                    &row.source_ref,
+                    &row.applied_at_ms,
+                ],
+            ),
+            Mutation::PutFlow {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "flow",
+                Q::INSERT_FLOW,
+                &[
+                    &row.name,
+                    &row.revision,
+                    &row.state.as_str(),
+                    &row.managed_by,
+                    &row.digest,
+                    &row.document,
+                    &row.changed_generation,
+                ],
+            ),
+            Mutation::PutFlow {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "flow changed",
+                Q::UPDATE_FLOW,
+                &[
+                    &row.name,
+                    &expected,
+                    &row.revision,
+                    &row.state.as_str(),
+                    &row.managed_by,
+                    &row.digest,
+                    &row.document,
+                    &row.changed_generation,
+                ],
+            ),
+            Mutation::PutResource {
+                expect_generation: None,
+                row,
+            } => self.one(
+                "resource",
+                Q::INSERT_RESOURCE,
+                &[
+                    &row.kind.as_str(),
+                    &row.name,
+                    &row.digest,
+                    &row.document,
+                    &row.managed_by,
+                    &row.changed_generation,
+                ],
+            ),
+            Mutation::PutResource {
+                expect_generation: Some(expected),
+                row,
+            } => self.one(
+                "resource changed",
+                Q::UPDATE_RESOURCE,
+                &[
+                    &row.kind.as_str(),
+                    &row.name,
+                    &expected,
+                    &row.digest,
+                    &row.document,
+                    &row.managed_by,
+                    &row.changed_generation,
+                ],
             ),
         }
     }
