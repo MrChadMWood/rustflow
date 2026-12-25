@@ -515,6 +515,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - run retention: removal, tombstones and the schema's delete guards are native engine and store behaviour, driven through the installed `flow`. `run_retention`, `postgres-run_retention`.
 - value retention and orphan sweep: value expiry, restore and the sweep's store listing and deletes are native engine, store and artifact-store behaviour, driven through the installed `flow`. `value_expiry`, `postgres-value_expiry`.
 - owner and runtime logins: the group roles, their grants and the permission refusals are PostgreSQL and native engine behaviour, driven through the installed `flow`. `postgres-deployment_roles`.
+- generation settings: the claim's settings and the stored report are native engine and worker behaviour, driven through the installed `flow`. `generation_settings`, `postgres-generation_settings`.
 
 Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
 and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in

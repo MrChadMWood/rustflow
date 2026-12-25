@@ -728,6 +728,11 @@ _JOURNEY_GROUPS = (
             # stopped emission replayed to identical segments.
             journey("lineage_emit_job"),
             postgres("lineage_emit_job"),
+            # Generation settings on SQLite and socket-only PostgreSQL:
+            # class-only failure text in no database file or export, the
+            # resource switch, and flow overrides that only reduce.
+            journey("generation_settings"),
+            postgres("generation_settings"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

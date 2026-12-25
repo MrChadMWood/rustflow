@@ -102,8 +102,10 @@ use it. The routing policy keeps its own generations: an apply that changes
 it publishes a new generation, exactly as `flow policy publish` does. Workers
 read the applied `retention.workers.idle` and `maintenance.strict` when they
 start, and `flow worker --profile-name NAME` starts from the applied worker
-profile `NAME` (flags may only narrow it); the other settings are stored and
-shown.
+profile `NAME` (flags may only narrow it). Workers read the applied
+`generate.failure-text.store` and `generate.attempt-report.resources`, with
+the overrides of the run's flow, when they claim a task. The other settings
+are stored and shown.
 
 A flow or resource that another project applied is refused with
 `RESOURCE_OWNED_ELSEWHERE`.
@@ -116,6 +118,7 @@ A flow or resource that another project applied is refused with
 | `RESOURCE_MISSING` | A resource this project applied is no longer in it; nothing is done to it. |
 | `NAMESPACE_DIFFERS` | The deployment's namespace is not the target's. |
 | `ROUTE_QUEUES_NOT_ENFORCED` | A route names queues; they are recorded but not enforced yet. |
+| `GENERATION_NOT_APPLIED` | An explicit `generate` setting or override (`setting`, `source`) is recorded but not applied yet. |
 
 ## Apply
 

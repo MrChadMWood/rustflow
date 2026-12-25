@@ -1321,11 +1321,13 @@ pub fn domain_owner<'a>(
     }
 }
 
-/// The canonical `attempt.placement` record of an admission.
+/// The canonical `attempt.placement` record of an admission, with the
+/// generation settings the attempt runs under (`generate`).
 pub fn admission_record(
     worker: &WorkerRow,
     placement: &PlacementContext,
     domain: Option<&DomainRow>,
+    generation: &crate::generation::GenerationSettings,
 ) -> String {
     json!({
         "capability": worker.capability_revision,
@@ -1334,6 +1336,7 @@ pub fn admission_record(
             "revision": head.policy.revision,
         })),
         "domain": domain.map(|row| json!({"name": row.name, "generation": row.generation})),
+        "generate": generation.record(),
     })
     .to_string()
 }

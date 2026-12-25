@@ -236,6 +236,62 @@ removed can offer its events once more. The segment and manifest layout is
 in [docs/formats/local-preview-native.md](../formats/local-preview-native.md)
 (durable OpenLineage emission).
 
+## PC-09 generation settings enforced
+
+A claim reads, in its own transaction, the applied `generation` resource
+and the `generate.*` overrides stored with the run's registered flow
+(`flow_engine::generation`), and the task attempt runs under the result:
+
+- `generate.failure-text.store`: `message` (the default) keeps the
+  redacted, bounded failure text `Class: message` in the attempt's report;
+  `class` keeps the exception class alone (`ValueError`) and no part of the
+  message. The failure class RustFlow classifies retries by
+  (`failure_class`) is stored either way.
+- `generate.attempt-report.resources`: true (the default) keeps the
+  worker-measured body start and finish, CPU time and peak memory; false
+  keeps none of them.
+- `generate.overrides`: a flow whose name matches a pattern takes the
+  pattern's values. An override only reduces: the effective value is the
+  more restrictive of the deployment's and the flow's, so a flow cannot keep
+  messages or measurements the deployment does not, even with a stored value
+  that would widen (the project loader already refuses one, "may only
+  reduce"). A run submitted without a registered flow takes the
+  deployment's values.
+
+The admission carries the settings, so the worker drops what they do not
+keep before it builds the outcome: the message never leaves the worker.
+The completion and deferral transactions apply the settings recorded at the
+claim again to whatever report they store, so a worker that ignored them
+stores no more; a report that does not parse as an attempt report is not
+stored under a reducing setting. Under the defaults the report is stored as
+sent. The attempt's `placement` record keeps the settings with where they
+came from, as its `generate` member: `generation` (the project generation
+that last changed the `generation` resource, 0 when none is applied),
+`flow_generation` (the generation of the flow row whose overrides were read,
+`null` for a run without one), `failure_text` and `resources`. `flow inspect
+--run-id R --attempts` shows it for every attempt, and a later apply never
+changes the record of an attempt that already ran. No store format change:
+the record is part of the existing canonical `attempt.placement` document.
+
+Exports read what is stored: with `store: class` a catalog or lineage
+export carries the class alone even with `--failure-messages`
+(`failure-text.export: message`). `flow project show` lists every
+`generate` setting with its origin and source, and a flow's entry lists the
+overrides that apply to it; the plan shows each as a value of the
+`generation` resource or of the flow, with `before` and `after` when it
+changes.
+
+Not yet applied, and accepted rather than refused: settings whose subject
+this build does not generate are stored and shown, and an explicit one
+carries the warning `GENERATION_NOT_APPLIED` (with the setting and its
+source) in `project show` and the plan. These are `observed-schema`
+(observed schemas come with G-05), `catalog.contracts` (generated contracts,
+G-09), `source-in-exports` (no export carries task source) and
+`lineage.include-maintenance` (maintenance is never emitted as lineage), and
+every override other than `failure-text.store` and
+`attempt-report.resources`: the lineage, catalog and history jobs and
+`failure-text.export` apply the deployment's values to every flow.
+
 ## PC-05 run retention
 
 The applied `retention_policy` resource `runs` decides which finished runs
@@ -456,7 +512,10 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC06-6 store again | A completion naming a condemned object is told to store it again, then succeeds with the object present |
 | PC06-7 plan revision | A plan revision used only by removed runs is removed under `retention.plans`; one a retained run uses stays |
 | PC06-8 defaults | `flow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |
-| AZ01-1 conformance as runtime | The engine conformance suite (96 cases) passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
+| PC09-1 class only | With `failure-text.store: class`, a failing task's stored report has the class and none of the message: the message's marker is in no database file (SQLite) and nowhere in the PostgreSQL data directory, nor in a catalog or lineage export with `--failure-messages` |
+| PC09-2 overrides reduce | An override applies to matching flows only, and cannot enable what the deployment disables: with `attempt-report.resources: false` no flow keeps a measurement, an `hr.*` override keeps only the class for `hr.payroll`, and an override that would widen is refused |
+| PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `flow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and an explicit setting this build does not apply carries `GENERATION_NOT_APPLIED` |
+| AZ01-1 conformance as runtime | The engine conformance suite (98 cases) passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
 | AZ01-2 runtime limits | As a runtime member, `TRUNCATE`, disabling or dropping a trigger, and creating or dropping a table are refused by PostgreSQL; deleting an attempt is refused by its trigger |
 | AZ01-3 read member | As a read member, `project plan`, run inspection and a catalog export succeed; submit, a worker's registration and `project apply` get `DEPLOY_PERMISSION`, nothing written |
 | AZ01-4 scheduled job as runtime | `flow run --target T FLOW` as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member |
