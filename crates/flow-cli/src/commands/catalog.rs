@@ -423,6 +423,25 @@ pub(crate) fn publish_engine_workspace(
     workspace::publish(destination, sources, &options)
 }
 
+/// Installed entry point: whether [`publish_engine_workspace`] with these
+/// snapshots and options would change `destination`. Reads only.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn pending_engine_workspace(
+    destination: &Path,
+    snapshots: &[(flow_store_api::read::Snapshot, &'static str)],
+    options: &[OsString],
+) -> Result<bool, Error> {
+    let (options, []) = export_options(options)? else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let sources = snapshots
+        .iter()
+        .map(|(snapshot, backend)| engine_source::source(snapshot, backend))
+        .collect::<Result<Vec<_>, _>>()?;
+    workspace::pending(destination, sources, &options)
+}
+
 /// Installed entry point: one multi-run workspace catalog from owner-private
 /// native SQLite sources.
 #[cfg(target_os = "linux")]

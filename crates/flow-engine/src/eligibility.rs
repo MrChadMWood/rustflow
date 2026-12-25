@@ -628,6 +628,8 @@ pub struct WorkerProfile {
     pub roles: Roles,
     /// When it stops claiming and drains.
     pub bounds: Bounds,
+    /// The destinations it may write; `None` (undeclared) is every one.
+    pub destinations: Option<BTreeSet<String>>,
 }
 
 /// Role names a capability document may declare, besides
@@ -954,6 +956,10 @@ impl WorkerProfile {
             },
             roles: Roles::parse(object.get("roles"))?,
             bounds: Bounds::parse(object.get("bounds"))?,
+            destinations: match object.get("destinations") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(strings(Some(value))?),
+            },
         })
     }
 

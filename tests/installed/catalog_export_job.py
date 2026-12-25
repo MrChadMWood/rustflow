@@ -27,11 +27,30 @@ checks that:
    under the same name. Stopped after the head move and before pruning
    (``before-prune``), the new head is valid, and the next export prunes.
 
-PostgreSQL shares the publication path (only the source reader differs; its
-reader is exercised by ``backend_parity``), so this journey runs on SQLite.
+5. (PC08-5) without a catalog destination the ``catalog.export`` job is
+   listed, implemented, never due and never claimed: every worker of cases
+   1-4 exits without a ``catalog.export`` step;
+6. with the project's ``destinations`` naming two catalog directories
+   (``site`` and ``mirror``) applied, the job is due. (PC08-6) A tasks-only
+   worker runs its tasks and never claims it; a worker whose profile
+   declares ``destinations: [site]`` does not hold ``mirror`` and never
+   claims it either; a ``catalog``-role worker whose profile lists both
+   claims it and publishes one generation to each destination, the same
+   generation ``flow catalog export-engine`` names for the applied window
+   and retention;
+7. a default worker that runs a submitted run and exits after its tasks
+   publishes the new evidence before it exits; a later idle worker finds the
+   store unchanged and neither claims the job nor writes a destination;
+8. a worker stopped inside the step between staging and the head move
+   (``RUSTFLOW_CATALOG_CRASH=before-root-move``) leaves each previous head
+   valid; once its lease ends, the next worker publishes the leftover
+   generation under the same name, and ``maintenance status`` reports the
+   job's last success and the generations published.
 
-The ``catalog.export`` maintenance job, its destination wiring and its role
-cases wait for the maintenance kind (store format 209).
+PostgreSQL shares the publication path (only the source reader differs; its
+reader is exercised by ``backend_parity``), so this journey runs on SQLite;
+the engine conformance case covers the job's due and claim rule on SQLite,
+PostgreSQL and the memory store.
 """
 
 import argparse
@@ -39,6 +58,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from local_preview import ROOT, require
@@ -68,7 +88,24 @@ def extract():
 def {name}(rows):
     return len(rows)
 """
+DESTINATIONS = """\
+destinations:
+  site:
+    kind: catalog
+    location: ../site
+  mirror:
+    kind: catalog
+    location: ../mirror
+workers:
+  profiles:
+    site-only:
+      destinations: [site]
+    publisher:
+      roles: [catalog]
+      destinations: [site, mirror]
+"""
 CRASH = "RUSTFLOW_CATALOG_CRASH"
+JOB = "catalog.export"
 
 
 def generations(directory):
@@ -99,6 +136,7 @@ class Case:
         self.db = self.root / "deployment.db"
         self.env = dict(journey.env)
         self.runs = []
+        self.exits = []
         self.profile.write_text(json.dumps({"version": 1, "namespace": "sales",
                                             "backend": "sqlite", "path": str(self.db)}))
         self.profile.chmod(0o600)
@@ -129,10 +167,20 @@ class Case:
         require(exited["succeeded"] == 2, f"worker for {run_id}: {exited}")
         return run_id
 
-    def worker(self):
-        stdout = self.command("worker", "worker", "--profile", self.profile, "--idle-exit", "1")
+    def worker(self, *options, env=None, code=0):
+        stdout = self.command("worker", "worker", "--profile", self.profile, "--idle-exit", "1",
+                              *options, env=env, code=code)
+        if code:
+            return None
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
-        return next(e for e in events if e.get("event") == "exited")
+        exited = next(e for e in events if e.get("event") == "exited")
+        self.exits.append(exited)
+        return exited
+
+    def job(self):
+        status = json.loads(self.command("maintenance status", "maintenance", "status",
+                                         "--profile", self.profile, "--json"))
+        return next(job for job in status["jobs"] if job["kind"] == JOB)
 
     def export(self, directory, *options, verb="export-engine", env=None, code=0):
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -260,6 +308,124 @@ def crash(case):
             and generations(catalog) == [moved.generation], f"late prune: {pruned}")
 
 
+def steps(exited):
+    return [step for step in exited["maintenance"] if step["kind"] == JOB]
+
+
+def no_destination(case):
+    # 5. No catalog destination: no job, whatever the worker.
+    job = case.job()
+    require(job["implemented"] and not job["due"] and job["epoch"] == 0
+            and job["last_success_at_ms"] is None, f"{JOB} without a destination: {job}")
+    require(case.exits and not any(steps(exited) for exited in case.exits),
+            f"a worker claimed {JOB} without a destination: {case.exits}")
+
+
+def heads(case):
+    return {name: (case.root / name / "catalog-v1.json").read_bytes()
+            for name in ("site", "mirror") if (case.root / name / "catalog-v1.json").exists()}
+
+
+def destination(case):
+    # 6. Apply the destinations; only a worker holding the catalog role and
+    # both destinations claims the job.
+    project = case.project / "rflow_project.yml"
+    project.write_text(project.read_text() + DESTINATIONS)
+    plan = case.root / "plan-destinations.json"
+    case.command("project plan", "project", "plan", "--out", plan, "--json", cwd=case.project)
+    applied = json.loads(case.command("project apply", "project", "apply", plan, "--json",
+                                      cwd=case.project))
+    require(applied["generation"] == 2, f"project apply: {applied}")
+    require(case.job()["due"], f"{JOB} is not due with a destination: {case.job()}")
+    run_id = f"orders-{len(case.runs) + 1}"
+    case.runs.append(run_id)
+    case.command(f"submit {run_id}", "deploy", "submit", "--flow", "etl.orders", "--run-id",
+                 run_id, "--profile", case.profile)
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 2 and not steps(tasks), f"tasks-only worker: {tasks}")
+    require(heads(case) == {}, "a tasks-only worker wrote a destination")
+    partial = case.worker("--profile-name", "site-only")
+    require(not steps(partial) and heads(case) == {},
+            f"a worker without the mirror destination claimed {JOB}: {partial}")
+    published = case.worker("--profile-name", "publisher")
+    [step] = steps(published)
+    require(published["claimed"] == 0 and not step["refused"] and len(step["items"]) == 1,
+            f"catalog worker: {published}")
+    [generation] = step["items"]
+    for name in ("site", "mirror"):
+        export = served(case.root / name)
+        require(export.generation == generation and export.data["window"]["runs_per_flow"] == 200
+                and export.data["window"]["days"] == 30, f"{name}: {export.generation} {generation}")
+    same = case.export(case.root / "same", "--runs-per-flow", "200", "--days", "30",
+                       "--keep-generations", "2")
+    require(same["generation"] == generation,
+            f"export-engine names another generation: {same} {generation}")
+    require(((case.root / "site").stat().st_mode & 0o777) == 0o700,
+            "the job created the destination non-private")
+    return generation
+
+
+def exits_after_tasks(case, previous):
+    # 7. A worker that exits after its tasks publishes them; an unchanged
+    # store is no work.
+    case.run()
+    exited = case.exits[-1]
+    # An idle moment between the two tasks may publish once more; the last
+    # step, taken after the tasks, holds the run.
+    published = steps(exited)
+    require(published and not any(step["refused"] for step in published)
+            and published[-1]["items"], f"the worker did not publish its run: {exited}")
+    generation = published[-1]["items"][-1]
+    require(generation != previous, f"no new generation: {exited}")
+    for name in ("site", "mirror"):
+        export = served(case.root / name)
+        require(export.generation == generation, f"{name} after the run: {export.generation}")
+        require(len(generations(case.root / name)) == 2 and generation in generations(case.root / name),
+                f"{name} keeps two generations: {generations(case.root / name)}")
+        require(case.runs[-1] in {run["id"] for run in export.collection("runs")},
+                f"{name} does not show {case.runs[-1]}")
+    before = heads(case)
+    idle = case.worker()
+    require(idle["claimed"] == 0 and not steps(idle), f"idle worker over an unchanged store: {idle}")
+    require(heads(case) == before, "an unchanged store changed a destination")
+    return generation
+
+
+def interrupted(case, previous):
+    # 8. Stopped inside the step: the heads stay valid, the next claim
+    # restages the same generation. Destinations publish in name order, so
+    # the stop is in `mirror`, before `site` is touched.
+    before = heads(case)
+    kept = {name: generations(case.root / name) for name in ("site", "mirror")}
+    run_id = f"orders-{len(case.runs) + 1}"
+    case.runs.append(run_id)
+    case.command(f"submit {run_id}", "deploy", "submit", "--flow", "etl.orders", "--run-id",
+                 run_id, "--profile", case.profile)
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 2 and not steps(tasks), f"tasks-only worker: {tasks}")
+    case.worker("--role", "catalog", "--lease-ms", "2000",
+                env={**case.env, CRASH: "before-root-move"}, code=86)
+    require(heads(case) == before, "a head moved before the stop")
+    for name in ("site", "mirror"):
+        require(served(case.root / name).generation == previous, f"{name} head is not valid")
+    require(generations(case.root / "site") == kept["site"], "site was written before mirror")
+    leftover = [g for g in generations(case.root / "mirror") if g not in kept["mirror"]]
+    require(len(leftover) == 1, f"mirror after the stop: {generations(case.root / 'mirror')}")
+    deadline = time.monotonic() + 60
+    while (lease := case.job()["lease"]) is not None and not lease["expired"]:
+        require(time.monotonic() < deadline, f"the stopped step's lease did not end: {lease}")
+        time.sleep(0.2)
+    resumed = case.worker("--role", "catalog")
+    [step] = steps(resumed)
+    require(not step["refused"] and step["items"] == leftover, f"restaged: {resumed} {leftover}")
+    for name in ("site", "mirror"):
+        require(served(case.root / name).generation == leftover[0], f"{name} after the restage")
+    job = case.job()
+    require(job["state"] == "idle" and job["last_success_at_ms"] is not None
+            and job["last_items_removed"] == 1 and job["last_error"] is None
+            and job["cursor"] == leftover[0], f"status after the restage: {job}")
+
+
 def run(journey):
     case = Case(journey)
     case.setup()
@@ -267,6 +433,10 @@ def run(journey):
     keep_two(case)
     window(case)
     crash(case)
+    no_destination(case)
+    generation = destination(case)
+    generation = exits_after_tasks(case, generation)
+    interrupted(case, generation)
 
 
 def main():

@@ -220,7 +220,17 @@ impl MaintenanceKind {
     /// The engine has a step for this kind. A kind without one is seeded
     /// like every other but is never due and never claimed.
     pub const fn implemented(self) -> bool {
-        matches!(self, Self::RetentionRuns | Self::WorkersReap)
+        matches!(
+            self,
+            Self::CatalogExport | Self::RetentionRuns | Self::WorkersReap
+        )
+    }
+
+    /// The step's work is done by the worker outside the store (it writes
+    /// files elsewhere) and is reported back under the job's fence; the
+    /// engine decides only whether it is due and who may claim it.
+    pub const fn external(self) -> bool {
+        matches!(self, Self::CatalogExport)
     }
 }
 

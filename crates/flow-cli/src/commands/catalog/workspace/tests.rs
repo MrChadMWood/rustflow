@@ -1540,3 +1540,57 @@ fn keep_generations_prunes_after_the_head_moves_and_restages_leftovers() {
         .is_err()
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pending_names_exactly_the_publications_that_would_change_the_destination() {
+    let scratch = scratch("flow-catalog-pending");
+    let output = scratch.0.join("output");
+    let keep = ExportOptions {
+        keep_generations: Some(1),
+        ..ExportOptions::default()
+    };
+    let generation_of = |n: usize| {
+        let items = (0..n)
+            .map(|r| work(&format!("run-{r}"), "task", Some(true)))
+            .collect();
+        vec![source("aaaa", items)]
+    };
+    let listing = || {
+        let mut names: Vec<String> = fs::read_dir(&output)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    // A missing destination is pending, and probing creates nothing.
+    assert!(pending(&output, generation_of(1), &keep).unwrap());
+    assert!(!output.exists());
+    fs::create_dir(&output).unwrap();
+    assert!(pending(&output, generation_of(1), &keep).unwrap());
+    publish(&output, generation_of(1), &keep).unwrap();
+    let before = listing();
+    // Served: not pending, and the probe writes nothing.
+    assert!(!pending(&output, generation_of(1), &keep).unwrap());
+    assert_eq!(listing(), before);
+    // New evidence, or other options, would publish.
+    assert!(pending(&output, generation_of(2), &keep).unwrap());
+    let messages = ExportOptions {
+        failure_messages: true,
+        ..keep
+    };
+    assert!(pending(&output, generation_of(1), &messages).unwrap());
+    // A predecessor that pruning would remove is pending too.
+    publish(&output, generation_of(2), &ExportOptions::default()).unwrap();
+    assert!(!pending(&output, generation_of(2), &ExportOptions::default()).unwrap());
+    assert!(pending(&output, generation_of(2), &keep).unwrap());
+    publish(&output, generation_of(2), &keep).unwrap();
+    assert!(!pending(&output, generation_of(2), &keep).unwrap());
+    // Inconsistent options refuse, as publication does.
+    let zero = ExportOptions {
+        keep_generations: Some(0),
+        ..ExportOptions::default()
+    };
+    assert!(pending(&output, generation_of(2), &zero).is_err());
+}

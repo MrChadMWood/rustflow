@@ -33,8 +33,12 @@ use super::{Error, Result, write_response};
 use flow_engine::eligibility::{Bounds, MAX_BOUND, Roles, WorkerProfile};
 use flow_engine::{Engine, MAX_EXPLANATION_BYTES, MaintenanceSettings, MaintenanceStatus};
 use flow_model::native_task::{LossPolicy, MAX_DISCOVERY_PAGE, Rejection, valid_key};
-use flow_runtime::exec::{ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit};
-use flow_store_api::{MaintenanceJobRow, MaintenanceState, Store, StoreError, WorkerRow};
+use flow_runtime::exec::{
+    CatalogHook, ExecOptions, Exit, Maintenance, python::PythonPrograms, serve_with_exit,
+};
+use flow_store_api::{
+    MaintenanceJobRow, MaintenanceKind, MaintenanceState, Store, StoreError, WorkerRow,
+};
 use flow_store_postgres::transport::Endpoint;
 use flow_store_postgres::v2::PostgresStore;
 use serde::Deserialize;
@@ -74,6 +78,7 @@ struct ProfileFile {
     namespace: Option<String>,
 }
 
+#[derive(Clone)]
 enum Backend {
     Sqlite(PathBuf),
     Postgres {
@@ -435,6 +440,8 @@ struct Options {
     /// `retention.runs` passes.
     maintenance_hold_from: Option<u32>,
     retention_interval_ms: Option<i64>,
+    /// Test option: the `catalog.export` interval.
+    catalog_interval_ms: Option<i64>,
     /// `retention pin --reason`.
     reason: Option<String>,
     /// `flow worker --role R`, `--max-wall`, `--max-items`: narrow the
@@ -615,6 +622,14 @@ fn parse(
                         .ok_or(Error::Usage)?,
                 );
             }
+            "--catalog-interval-ms" => {
+                options.catalog_interval_ms = Some(
+                    i64::try_from(number(value)?)
+                        .ok()
+                        .filter(|ms| *ms >= 1)
+                        .ok_or(Error::Usage)?,
+                );
+            }
             "--reason" => {
                 if value.len() > MAX_EXPLANATION_BYTES || value.chars().any(char::is_control) {
                     return Err(Error::Usage);
@@ -773,6 +788,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--maintenance-hold-file",
                 "--maintenance-hold-step",
                 "--retention-interval-ms",
+                "--catalog-interval-ms",
                 "--role",
                 "--max-wall",
                 "--max-items",
@@ -1276,6 +1292,7 @@ fn measure(
     options: &Options,
     roles: &Roles,
     bounds: &Bounds,
+    destinations: Option<&std::collections::BTreeSet<String>>,
 ) -> String {
     let queues = &options.queues;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
@@ -1336,6 +1353,11 @@ fn measure(
     if let Some(bounds) = bounds.json() {
         document["bounds"] = bounds;
     }
+    // Present only when the profile declares them: the default is every
+    // destination.
+    if let Some(destinations) = destinations {
+        document["destinations"] = json!(destinations);
+    }
     document.to_string()
 }
 
@@ -1369,7 +1391,11 @@ const PROFILE_DOCUMENT_LIMIT: u64 = 64 * 1024;
 /// (the `--profile-document` test option, else the default profile: every
 /// role, unbounded). Flags may only narrow the profile; a flag that would
 /// widen it is refused before anything is written.
-fn worker_profile(options: &Options) -> Result<(Roles, Bounds)> {
+/// The roles and bounds of the worker, and the destinations its profile
+/// declares (`None`: undeclared, every destination).
+type Profiled = (Roles, Bounds, Option<std::collections::BTreeSet<String>>);
+
+fn worker_profile(options: &Options) -> Result<Profiled> {
     let base = match &options.profile_document {
         None if options.named_profile.is_some() => {
             let document = options.named_profile.as_ref().map(Value::to_string);
@@ -1416,7 +1442,7 @@ fn worker_profile(options: &Options) -> Result<(Roles, Bounds)> {
             max_items: options.max_items,
         })
         .map_err(widened)?;
-    Ok((roles, bounds))
+    Ok((roles, bounds, base.destinations))
 }
 
 /// Apply a named profile's placement to the flags: an absent flag takes the
@@ -1588,8 +1614,15 @@ fn worker(mut options: Options) -> Result<u8> {
     let slots = options.slots.unwrap_or(1);
     let host = hostname();
     let logical_id = options.logical_id.take().unwrap_or_else(|| host.clone());
-    let (roles, bounds) = worker_profile(&options)?;
-    let capability = measure(&python, slots, &options, &roles, &bounds);
+    let (roles, bounds, destinations) = worker_profile(&options)?;
+    let capability = measure(
+        &python,
+        slots,
+        &options,
+        &roles,
+        &bounds,
+        destinations.as_ref(),
+    );
     let settings = MaintenanceSettings {
         worker_idle_ms: options.reap_idle_ms.unwrap_or(applied.worker_idle_ms),
         strict: options.maintenance_strict || applied.strict,
@@ -1597,6 +1630,9 @@ fn worker(mut options: Options) -> Result<u8> {
         retention_interval_ms: options
             .retention_interval_ms
             .unwrap_or(applied.retention_interval_ms),
+        catalog_interval_ms: options
+            .catalog_interval_ms
+            .unwrap_or(applied.catalog_interval_ms),
     };
     // `--once` does what is available now: a short idle exit by default.
     let idle_exit = options.idle_exit.or(options.once.then_some(ONCE_IDLE_EXIT));
@@ -1636,6 +1672,7 @@ fn worker(mut options: Options) -> Result<u8> {
             settings,
             hold: options.maintenance_hold.take(),
             hold_from: options.maintenance_hold_from.unwrap_or(1),
+            catalog: catalog_hook(&profile),
             ..Maintenance::default()
         }),
         ..ExecOptions::default()
@@ -1694,6 +1731,128 @@ fn worker(mut options: Options) -> Result<u8> {
     Ok(if exit == Exit::Interrupted { 3 } else { 0 })
 }
 
+/// Whether `catalog.export` is work for this worker: it has a publisher,
+/// its declared destinations list every catalog destination, and the
+/// read-only probe finds a change.
+fn catalog_available(
+    profile: &std::result::Result<WorkerProfile, String>,
+    status: &MaintenanceStatus,
+    catalog: Option<&CatalogHook>,
+) -> bool {
+    let (Ok(profile), Some(export), Some(catalog)) = (profile, &status.catalog, catalog) else {
+        return false;
+    };
+    flow_engine::catalog::destination_refusal(profile, export).is_none()
+        && catalog.0.pending(export)
+}
+
+/// The `catalog.export` step of this worker, when the binary links the
+/// installed exporter.
+#[cfg(not(test))]
+fn catalog_hook(profile: &Profile) -> Option<CatalogHook> {
+    CatalogJob::hook(profile)
+}
+
+#[cfg(test)]
+fn catalog_hook(_profile: &Profile) -> Option<CatalogHook> {
+    None
+}
+
+/// The `catalog.export` step of a worker: the deployment's own store, read
+/// in one snapshot by the shared reader, published to each local-directory
+/// destination by the installed catalog exporter (as `flow catalog
+/// export-engine` does). Absent in a build without the exporter.
+#[cfg(not(test))]
+struct CatalogJob {
+    backend: Backend,
+    exporters: &'static super::engine_read::Exporters,
+}
+
+#[cfg(not(test))]
+impl CatalogJob {
+    fn hook(profile: &Profile) -> Option<CatalogHook> {
+        let exporters = super::engine_read::INSTALLED.get()?;
+        Some(CatalogHook(Arc::new(Self {
+            backend: profile.backend.clone(),
+            exporters,
+        })))
+    }
+
+    fn sources(
+        &self,
+    ) -> std::result::Result<[(flow_store_api::read::Snapshot, &'static str); 1], flow_model::Error>
+    {
+        let source = match &self.backend {
+            Backend::Sqlite(path) => {
+                let mut store = flow_store::v2::SqliteStore::open_read_only(path)
+                    .map_err(|_| flow_model::Error("ENGINE_SOURCE_FAILED"))?;
+                (
+                    super::engine_read::deployment_snapshot(&mut store, self.exporters.max_rows)?,
+                    "sqlite",
+                )
+            }
+            Backend::Postgres { endpoint, schema } => {
+                let mut store = PostgresStore::open_with(Profile::connector(endpoint), schema)
+                    .map_err(|_| flow_model::Error("ENGINE_SOURCE_FAILED"))?;
+                (
+                    super::engine_read::deployment_snapshot(&mut store, self.exporters.max_rows)?,
+                    "postgres",
+                )
+            }
+        };
+        Ok([source])
+    }
+}
+
+#[cfg(not(test))]
+fn export_options(export: &flow_engine::catalog::CatalogExport) -> Vec<OsString> {
+    export.options().into_iter().map(OsString::from).collect()
+}
+
+#[cfg(not(test))]
+impl flow_runtime::exec::CatalogPublisher for CatalogJob {
+    fn pending(&self, export: &flow_engine::catalog::CatalogExport) -> bool {
+        let Ok(sources) = self.sources() else {
+            // Let the step run and record the failure.
+            return true;
+        };
+        let options = export_options(export);
+        export.destinations.iter().any(|destination| {
+            (self.exporters.pending)(Path::new(&destination.directory), &sources, &options)
+                .unwrap_or(true)
+        })
+    }
+
+    fn publish(
+        &self,
+        export: &flow_engine::catalog::CatalogExport,
+    ) -> std::result::Result<Vec<String>, String> {
+        let sources = self.sources().map_err(|error| error.0.to_owned())?;
+        let options = export_options(export);
+        let mut published = Vec::new();
+        for destination in &export.destinations {
+            let directory = Path::new(&destination.directory);
+            // The destination itself is created owner-private; its parent
+            // must exist.
+            use std::os::unix::fs::DirBuilderExt;
+            match std::fs::DirBuilder::new().mode(0o700).create(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err("CATALOG_DESTINATION_FAILED".to_owned()),
+            }
+            let reply = (self.exporters.publish)(directory, &sources, &options)
+                .map_err(|error| error.0.to_owned())?;
+            if reply["unchanged"] == json!(false)
+                && let Some(generation) = reply["generation"].as_str()
+                && !published.iter().any(|known| known == generation)
+            {
+                published.push(generation.to_owned());
+            }
+        }
+        Ok(published)
+    }
+}
+
 /// How long `--once` waits with nothing claimable before it exits.
 const ONCE_IDLE_EXIT: Duration = Duration::from_secs(1);
 
@@ -1734,6 +1893,7 @@ fn work_available<S: Store>(
     engine: &mut Engine<S>,
     capability: &str,
     settings: Option<&MaintenanceSettings>,
+    catalog: Option<CatalogHook>,
 ) -> Result<bool> {
     let profile = WorkerProfile::parse(capability);
     if let Some(settings) = settings {
@@ -1741,6 +1901,8 @@ fn work_available<S: Store>(
         let held = status.jobs.iter().any(|job| {
             status.claimable(job)
                 && flow_engine::maintenance::refusal(&profile, settings, job.kind).is_none()
+                && (job.kind != MaintenanceKind::CatalogExport
+                    || catalog_available(&profile, &status, catalog.as_ref()))
         });
         if held {
             return Ok(true);
@@ -1780,7 +1942,11 @@ fn serve_profile<S: Store>(
         .capability
         .clone()
         .unwrap_or_else(|| flow_engine::EMPTY_CAPABILITY.to_owned());
-    if serve.once && !work_available(engine, &capability, serve.settings.as_ref())? {
+    let catalog = options
+        .maintenance
+        .as_ref()
+        .and_then(|maintenance| maintenance.catalog.clone());
+    if serve.once && !work_available(engine, &capability, serve.settings.as_ref(), catalog)? {
         return Ok(None);
     }
     if let Some(old) = replace {

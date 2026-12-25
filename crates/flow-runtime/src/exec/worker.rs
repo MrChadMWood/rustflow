@@ -19,7 +19,9 @@ use flow_model::native_task::{
     Fence, InvocationId, MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, Recovery, Rejection,
     valid_key,
 };
-use flow_store_api::{CheckpointRow, EdgeKind, OutputRow, Representation, Store, StoreError};
+use flow_store_api::{
+    CheckpointRow, EdgeKind, MaintenanceKind, OutputRow, Representation, Store, StoreError,
+};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -301,6 +303,12 @@ struct Worker<'a, S: Store> {
     report: WorkerReport,
     /// Shared with the stall guard when the caller set `on_stall`.
     watch: Option<Arc<Mutex<Watch>>>,
+    /// When this worker last probed `catalog.export` for a change.
+    catalog_probed: Option<Instant>,
+    /// When a task body of this worker last finished.
+    task_done: Option<Instant>,
+    /// Kinds whose step, taken while about to exit, left no work.
+    exit_taken: Vec<MaintenanceKind>,
 }
 
 /// What the stall guard sees of the coordinator: when it last began a step
@@ -527,6 +535,9 @@ pub(super) fn run<S: Store>(
             ..WorkerReport::default()
         },
         watch: None,
+        catalog_probed: None,
+        task_done: None,
+        exit_taken: Vec::new(),
     };
     let mut quit_guard = None;
     if let Some(hook) = options.on_stall.clone() {
@@ -705,7 +716,7 @@ impl<S: Store> Worker<'_, S> {
                 last_reconcile = Instant::now();
                 self.reconcile(1)?;
                 // A step that leaves work keeps the worker looking at once.
-                progressed |= self.maintain()?;
+                progressed |= self.maintain(false)?.1;
             }
 
             if progressed {
@@ -721,8 +732,14 @@ impl<S: Store> Worker<'_, S> {
                         .idle_exit
                         .is_some_and(|limit| since.elapsed() >= limit)
                 {
-                    // About to exit: take one due job first.
-                    if self.maintain()? {
+                    // About to exit: take each due job first, one step at a
+                    // time; a kind whose step left no work is not taken again
+                    // before the worker exits (or runs a task).
+                    let (claimed, more) = self.maintain(true)?;
+                    if let Some(kind) = claimed {
+                        if !more {
+                            self.exit_taken.push(kind);
+                        }
                         continue;
                     }
                     return Ok((Exit::Idle, None));
@@ -752,26 +769,38 @@ impl<S: Store> Worker<'_, S> {
         }
     }
 
-    /// Claim one due maintenance job and complete its step. Returns whether
-    /// the job is due again at once, its step having left work.
-    fn maintain(&mut self) -> Result<bool, ExecError> {
+    /// Claim one due maintenance job and complete its step. Returns the
+    /// kind claimed and whether it is due again at once, its step having
+    /// left work. `exiting`: the worker is about to exit idle, and offers
+    /// no kind in `exit_taken`.
+    fn maintain(&mut self, exiting: bool) -> Result<(Option<MaintenanceKind>, bool), ExecError> {
         let Some(maintenance) = &self.options.maintenance else {
-            return Ok(false);
+            return Ok((None, false));
         };
         if self.draining || maintenance.kinds.is_empty() || self.bounded() {
-            return Ok(false);
+            return Ok((None, false));
+        }
+        let mut kinds = maintenance.kinds.clone();
+        if exiting {
+            kinds.retain(|kind| !self.exit_taken.contains(kind));
+        }
+        if kinds.contains(&MaintenanceKind::CatalogExport) && !self.catalog_pending(exiting)? {
+            kinds.retain(|kind| *kind != MaintenanceKind::CatalogExport);
+        }
+        if kinds.is_empty() {
+            return Ok((None, false));
         }
         self.report.maintenance_checks += 1;
-        let claimed = self.engine.claim_maintenance(
-            &self.report.incarnation,
-            &maintenance.kinds,
-            self.options.lease_ms,
-        );
+        let claimed =
+            self.engine
+                .claim_maintenance(&self.report.incarnation, &kinds, self.options.lease_ms);
         let claim = match claimed {
             Ok(Some(claim)) => claim,
-            Ok(None) => return Ok(false),
+            Ok(None) => return Ok((None, false)),
             // A claim that did take effect runs out its lease.
-            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => return Ok(false),
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                return Ok((None, false));
+            }
             Err(error) => return Err(error.into()),
         };
         let ordinal = self.report.maintenance.len() + 1;
@@ -780,7 +809,14 @@ impl<S: Store> Worker<'_, S> {
         {
             held(hold, &claim)?;
         }
-        let (more, outcome) = match self.engine.complete_maintenance(&claim.fence) {
+        let completed = if claim.fence.kind.external() {
+            let outcome = self.external(&claim)?;
+            self.engine
+                .complete_external_maintenance(&claim.fence, outcome)
+        } else {
+            self.engine.complete_maintenance(&claim.fence)
+        };
+        let (more, outcome) = match completed {
             Ok(step) => (
                 step.more,
                 MaintenanceOutcome {
@@ -800,11 +836,103 @@ impl<S: Store> Worker<'_, S> {
                 },
             ),
             // Undecided: the lease runs out and the step is taken again.
-            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => return Ok(false),
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                return Ok((Some(claim.fence.kind), false));
+            }
             Err(error) => return Err(error.into()),
         };
         self.report.maintenance.push(outcome);
-        Ok(more)
+        Ok((Some(claim.fence.kind), more))
+    }
+
+    /// Whether to offer `catalog.export` to the claim: a publisher is
+    /// configured, the job is due with a destination applied, and the
+    /// publisher's read-only probe finds a change. A resident worker probes
+    /// at most once per `catalog_interval_ms`; one about to exit probes
+    /// again if it ran a task since its last probe.
+    fn catalog_pending(&mut self, exiting: bool) -> Result<bool, ExecError> {
+        let Some(hook) = self
+            .options
+            .maintenance
+            .as_ref()
+            .and_then(|maintenance| maintenance.catalog.clone())
+        else {
+            return Ok(false);
+        };
+        let interval = Duration::from_millis(
+            u64::try_from(self.engine.maintenance_settings().catalog_interval_ms).unwrap_or(0),
+        );
+        let fresh = self.catalog_probed.is_some_and(|probed| {
+            probed.elapsed() < interval
+                && !(exiting && self.task_done.is_some_and(|done| done >= probed))
+        });
+        if fresh {
+            return Ok(false);
+        }
+        let Some(status) = busy(self.engine.maintenance())? else {
+            return Ok(false);
+        };
+        let due = status
+            .jobs
+            .iter()
+            .any(|job| job.kind == MaintenanceKind::CatalogExport && status.claimable(job));
+        let Some(export) = status.catalog.filter(|_| due) else {
+            return Ok(false);
+        };
+        self.catalog_probed = Some(Instant::now());
+        Ok(hook.0.pending(&export))
+    }
+
+    /// Perform the external step of `claim` on a helper thread, renewing the
+    /// claim's lease meanwhile: the step's outcome, or a stable error code.
+    /// A lease that could not be kept ends the wait; the step's late report
+    /// is then refused as stale.
+    fn external(
+        &mut self,
+        claim: &MaintenanceClaim,
+    ) -> Result<std::result::Result<Vec<String>, String>, ExecError> {
+        let hook = match (&claim.catalog, &self.options.maintenance) {
+            (Some(_), Some(maintenance)) if claim.fence.kind == MaintenanceKind::CatalogExport => {
+                maintenance.catalog.clone()
+            }
+            _ => None,
+        };
+        let (Some(hook), Some(export)) = (hook, claim.catalog.clone()) else {
+            return Ok(Err("MAINTENANCE_STEP_UNAVAILABLE".to_owned()));
+        };
+        let (sender, outcome) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("flow-catalog-export".into())
+            .spawn(move || {
+                let _ = sender.send(hook.0.publish(&export));
+            });
+        if spawned.is_err() {
+            return Ok(Err("MAINTENANCE_STEP_UNAVAILABLE".to_owned()));
+        }
+        let renew = Duration::from_millis(u64::from(self.options.lease_ms) / 3).max(MIN_IDLE);
+        loop {
+            self.beat();
+            match outcome.recv_timeout(renew) {
+                Ok(result) => return Ok(result),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Ok(Err("MAINTENANCE_STEP_FAILED".to_owned()));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            match self
+                .engine
+                .renew_maintenance(&claim.fence, self.options.lease_ms)
+            {
+                Ok(_) | Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {}
+                // The lease passed on: wait for the step, whose report is stale.
+                Err(Error::Rejected(Rejection::Stale)) => {
+                    return Ok(outcome
+                        .recv()
+                        .unwrap_or_else(|_| Err("MAINTENANCE_STEP_FAILED".to_owned())));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// Tell the stall guard that a step begins, and which lease it holds.
@@ -1243,6 +1371,8 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn finished(&mut self, done: Done) -> Result<(), ExecError> {
+        self.task_done = Some(Instant::now());
+        self.exit_taken.clear();
         if done.unavailable.is_empty() {
             return self.finish(&done.attempt, done.outcome, done.placed);
         }

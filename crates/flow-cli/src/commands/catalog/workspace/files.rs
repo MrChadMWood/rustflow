@@ -569,6 +569,28 @@ pub(in super::super) struct ReadHead {
 }
 
 impl ReadHead {
+    /// The destination read without writing: what [`Self::current`] and
+    /// [`Self::removable`] would find. It waits for a publication in
+    /// progress (the destination's existing lock) and creates nothing.
+    /// `None` when nothing was ever published there.
+    pub(in super::super) fn inspect(destination: &Path) -> Result<Option<Self>, Error> {
+        match fs::symlink_metadata(destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(IO),
+            Ok(meta) if !meta.is_dir() => return Err(IO),
+            Ok(_) => {}
+        }
+        match fs::symlink_metadata(destination.join("generations")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(IO),
+            Ok(meta) if !meta.is_dir() => return Err(IO),
+            Ok(_) => {}
+        }
+        let destination = fs::canonicalize(destination).map_err(|_| IO)?;
+        let guard = UnregisteredGuard::inspect(&destination).map_err(|_| IO)?;
+        Ok(Some(Self { destination, guard }))
+    }
+
     pub(in super::super) fn open(destination: &Path) -> Result<Self, Error> {
         if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
             return Err(IO);
@@ -653,6 +675,19 @@ impl ReadHead {
     /// generation that was staged and never served. The head's generation is
     /// never removed. Returns the removed generations, in name order.
     pub(in super::super) fn prune(&self, keep: Option<u32>) -> Result<Vec<String>, Error> {
+        let removed = self.removable(keep)?;
+        for name in &removed {
+            remove_generation(&self.generations().join(name))?;
+        }
+        if !removed.is_empty() {
+            sync_dir(&self.generations())?;
+        }
+        self.guard.verify().map_err(|_| IO)?;
+        Ok(removed)
+    }
+
+    /// The generations [`Self::prune`] would remove, in name order.
+    pub(in super::super) fn removable(&self, keep: Option<u32>) -> Result<Vec<String>, Error> {
         if keep == Some(0) {
             return Err(Error("INVALID_ARGUMENTS"));
         }
@@ -700,13 +735,6 @@ impl ReadHead {
             removed.push(name);
         }
         removed.sort();
-        for name in &removed {
-            remove_generation(&self.generations().join(name))?;
-        }
-        if !removed.is_empty() {
-            sync_dir(&self.generations())?;
-        }
-        self.guard.verify().map_err(|_| IO)?;
         Ok(removed)
     }
 }

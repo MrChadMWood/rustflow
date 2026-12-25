@@ -954,8 +954,15 @@ impl<S: Store> Engine<S> {
         // Always declared (the project default is `all`): a worker started
         // from a named profile runs maintenance under `maintenance.strict`.
         let roles = get("roles");
+        // Declared only when the project lists them: an undeclared list
+        // lets the worker write every destination.
+        let destinations = values
+            .iter()
+            .find(|value| value.path == "destinations" && value.origin == "explicit")
+            .map_or(Json::Null, |value| value.value.clone());
         Ok(Some(json!({
             "allow": if empty(&allow) { Json::Null } else { allow },
+            "destinations": destinations,
             "bounds": {"max_wall_ms": wall("bounds.max-wall"), "max_items": get("bounds.max-items")},
             "capabilities": get("capabilities"),
             "exclude": selection("exclude"),

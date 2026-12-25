@@ -32,11 +32,18 @@
 //! retention policy with an explicit rule, or a run still expiring
 //! ([`crate::retention`]).
 //!
+//! `catalog.export` is a step the worker performs outside the store
+//! ([`crate::catalog`]): the claim carries the applied settings, the worker
+//! publishes and reports the result under the fence
+//! ([`Engine::complete_external_maintenance`]), and it is due only while a
+//! catalog destination is applied.
+//!
 //! `workers.reap` deletes worker registrations that are drained or unseen
 //! for [`MaintenanceSettings::worker_idle_ms`] and that no attempt names
 //! and no domain owns. The schema's delete guard on `worker` refuses any
 //! other delete, in the database, on every backend.
 
+use crate::catalog::{CatalogExport, DEFAULT_CATALOG_INTERVAL_MS};
 use crate::eligibility::WorkerProfile;
 use crate::*;
 
@@ -46,6 +53,8 @@ pub const DEFAULT_WORKER_IDLE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DEFAULT_MAINTENANCE_BATCH: u32 = 256;
 /// Longest interval between two completed `workers.reap` steps.
 pub const MAX_REAP_INTERVAL_MS: i64 = 60 * 60 * 1000;
+/// Longest failure message an external step records.
+pub const MAX_EXTERNAL_ERROR_BYTES: usize = 1024;
 /// Default interval between two `retention.runs` passes that found nothing
 /// more to do.
 pub const DEFAULT_RETENTION_INTERVAL_MS: i64 = 15 * 60 * 1000;
@@ -60,6 +69,9 @@ pub struct MaintenanceSettings {
     pub batch: u32,
     /// How long after a finished `retention.runs` pass it is due again.
     pub retention_interval_ms: i64,
+    /// `catalog.export`: the shortest time between two probes of a resident
+    /// worker, and how long after a failed step the job is due again.
+    pub catalog_interval_ms: i64,
     /// `maintenance.strict`: a worker holding its roles only by default
     /// claims no maintenance job; it must declare a role that holds it.
     pub strict: bool,
@@ -71,6 +83,7 @@ impl Default for MaintenanceSettings {
             worker_idle_ms: DEFAULT_WORKER_IDLE_MS,
             batch: DEFAULT_MAINTENANCE_BATCH,
             retention_interval_ms: DEFAULT_RETENTION_INTERVAL_MS,
+            catalog_interval_ms: DEFAULT_CATALOG_INTERVAL_MS,
             strict: false,
         }
     }
@@ -83,6 +96,9 @@ pub enum MaintenanceRefusal {
     RoleNotHeld,
     /// `maintenance.strict` is on and the worker declared no roles.
     StrictUndeclared,
+    /// Its profile declares `destinations` and does not list the job's
+    /// destination.
+    DestinationNotHeld,
     /// Its capability document is unreadable or missing.
     Capability(String),
 }
@@ -92,6 +108,7 @@ impl MaintenanceRefusal {
         match self {
             Self::RoleNotHeld => "role_not_held",
             Self::StrictUndeclared => "strict_requires_declared_role",
+            Self::DestinationNotHeld => "destination_not_held",
             Self::Capability(_) => "capability",
         }
     }
@@ -147,9 +164,9 @@ impl MaintenanceSettings {
                 (self.worker_idle_ms / 4).clamp(1, MAX_REAP_INTERVAL_MS)
             }
             MaintenanceKind::RetentionRuns => self.retention_interval_ms,
+            MaintenanceKind::CatalogExport => self.catalog_interval_ms,
             // Never due: no step yet.
             MaintenanceKind::ArtifactsSweep
-            | MaintenanceKind::CatalogExport
             | MaintenanceKind::ContractsGenerate
             | MaintenanceKind::HistoryCompact
             | MaintenanceKind::HistoryExport
@@ -161,6 +178,7 @@ impl MaintenanceSettings {
     fn valid(&self) -> bool {
         self.worker_idle_ms > 0
             && self.retention_interval_ms > 0
+            && self.catalog_interval_ms > 0
             && (1..=MAX_DISCOVERY_PAGE).contains(&self.batch)
     }
 }
@@ -183,6 +201,9 @@ pub struct MaintenanceClaim {
     pub cursor: Option<String>,
     /// How long the job had been due when it was claimed.
     pub overdue_ms: i64,
+    /// For `catalog.export`: what to publish, read in the claim
+    /// transaction.
+    pub catalog: Option<CatalogExport>,
 }
 
 /// What one completed step did.
@@ -205,6 +226,9 @@ pub struct MaintenanceStatus {
     /// Whether `retention.runs` has work: the applied policy sets a rule or
     /// a run is expiring ([`crate::retention::due`]).
     pub retention_due: bool,
+    /// The applied catalog export: `catalog.export` has work only while
+    /// it is `Some` ([`crate::catalog`]).
+    pub catalog: Option<CatalogExport>,
 }
 
 impl MaintenanceStatus {
@@ -213,6 +237,7 @@ impl MaintenanceStatus {
     pub fn due(&self, job: &MaintenanceJobRow) -> bool {
         job.kind.implemented()
             && (job.kind != MaintenanceKind::RetentionRuns || self.retention_due)
+            && (job.kind != MaintenanceKind::CatalogExport || self.catalog.is_some())
             && job.due_at_ms <= self.now_ms
     }
 
@@ -316,10 +341,12 @@ impl<S: Store> Engine<S> {
         let (_, now_ms) = tx.load_deployment()?;
         let jobs = tx.load_maintenance()?;
         let retention_due = crate::retention::due(&mut tx)?;
+        let catalog = crate::catalog::applied(&mut tx)?;
         Ok(MaintenanceStatus {
             now_ms,
             jobs,
             retention_due,
+            catalog,
         })
     }
 
@@ -363,6 +390,17 @@ impl<S: Store> Engine<S> {
         if held.contains(&MaintenanceKind::RetentionRuns) && !crate::retention::due(&mut tx)? {
             held.retain(|kind| *kind != MaintenanceKind::RetentionRuns);
         }
+        let mut catalog = None;
+        if held.contains(&MaintenanceKind::CatalogExport) {
+            catalog = crate::catalog::applied(&mut tx)?.filter(|export| {
+                profile.as_ref().is_ok_and(|profile| {
+                    crate::catalog::destination_refusal(profile, export).is_none()
+                })
+            });
+            if catalog.is_none() {
+                held.retain(|kind| *kind != MaintenanceKind::CatalogExport);
+            }
+        }
         let jobs = tx.load_maintenance()?;
         let Some(job) = pick(&jobs, &held, now_ms) else {
             return Ok(None);
@@ -387,6 +425,7 @@ impl<S: Store> Engine<S> {
             lease_until_ms,
             cursor: job.cursor.clone(),
             overdue_ms: now_ms - job.due_at_ms,
+            catalog: catalog.filter(|_| job.kind == MaintenanceKind::CatalogExport),
         };
         tx.apply(vec![Mutation::UpdateMaintenanceJob {
             expect_epoch: job.epoch,
@@ -426,7 +465,7 @@ impl<S: Store> Engine<S> {
     /// may or may not have taken effect; every step is safe to repeat under
     /// a later claim.
     pub fn complete_maintenance(&mut self, fence: &MaintenanceFence) -> Result<MaintenanceStep> {
-        require(self.valid_fence(fence))?;
+        require(self.valid_fence(fence) && !fence.kind.external())?;
         let mut tx = self.store.begin(Intent::Write)?;
         // Exclusive: a domain assignment or a claim cannot name a worker
         // between this step's read and its deletes.
@@ -453,6 +492,7 @@ impl<S: Store> Engine<S> {
                     crate::retention::step(&mut tx, &settings, job.cursor.as_deref(), now_ms)?;
                 (step.items, step.cursor, step.more, step.mutations)
             }
+            // An external step is reported by `complete_external_maintenance`;
             // `pick` never leases a kind without a step.
             _ => return Err(Rejection::Stale.into()),
         };
@@ -485,6 +525,77 @@ impl<S: Store> Engine<S> {
             epoch: job.epoch,
             items,
             more,
+            due_at_ms,
+        })
+    }
+
+    /// Report the outcome of one external step ([`MaintenanceKind::external`])
+    /// the worker performed under `fence`, and release the lease, in one
+    /// transaction; a fence that no longer holds the lease is refused
+    /// (`Stale`) with nothing written. `Ok(items)` records what the step
+    /// produced (for `catalog.export`, the generations it published, none
+    /// when the export was unchanged); `Err(message)` records the failure
+    /// as `last_error`. After a success the job is due again at once: the
+    /// worker decides, read-only, whether a next step would change anything
+    /// before it claims one. After a failure it is due again after the
+    /// kind's interval. A stopped step leaves nothing behind its fence and
+    /// is simply taken again under a later claim.
+    pub fn complete_external_maintenance(
+        &mut self,
+        fence: &MaintenanceFence,
+        outcome: std::result::Result<Vec<String>, String>,
+    ) -> Result<MaintenanceStep> {
+        require(self.valid_fence(fence) && fence.kind.external())?;
+        if let Err(message) = &outcome {
+            require(!message.is_empty() && message.len() <= MAX_EXTERNAL_ERROR_BYTES)?;
+        }
+        if let Ok(items) = &outcome {
+            require(
+                items.len() <= MAX_DISCOVERY_PAGE as usize && items.iter().all(|i| valid_key(i)),
+            )?;
+        }
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let jobs = tx.load_maintenance()?;
+        let job = live(&jobs, fence, now_ms)?.clone();
+        let due_at_ms = match outcome {
+            Ok(_) => now_ms,
+            Err(_) => now_ms + self.maintenance.interval_ms(job.kind),
+        };
+        let (items, error) = match outcome {
+            Ok(items) => (items, None),
+            Err(message) => (Vec::new(), Some(message)),
+        };
+        let count = items.len() as i64;
+        let succeeded = error.is_none();
+        let row = MaintenanceJobRow {
+            state: MaintenanceState::Idle,
+            owner: None,
+            lease_until_ms: None,
+            due_at_ms,
+            cursor: items.last().cloned().or(job.cursor.clone()),
+            last_success_at_ms: if succeeded {
+                Some(now_ms)
+            } else {
+                job.last_success_at_ms
+            },
+            last_items: count,
+            total_items: job.total_items + count,
+            last_error: error,
+            changed_at_ms: now_ms,
+            ..job.clone()
+        };
+        tx.apply(vec![Mutation::UpdateMaintenanceJob {
+            expect_epoch: job.epoch,
+            row,
+        }])?;
+        committed(tx)?;
+        Ok(MaintenanceStep {
+            kind: job.kind,
+            epoch: job.epoch,
+            items,
+            more: false,
             due_at_ms,
         })
     }

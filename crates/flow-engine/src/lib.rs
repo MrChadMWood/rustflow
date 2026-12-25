@@ -6,6 +6,7 @@
 //! resulting mutations, commit. There is no SQL and no backend name here.
 //! See `ARCHITECTURE.md` in this crate.
 
+pub mod catalog;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod decide;

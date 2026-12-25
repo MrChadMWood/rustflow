@@ -51,7 +51,9 @@ REAP_IDLE_MS = 8_000
 KINDS = ["artifacts.sweep", "catalog.export", "contracts.generate", "history.compact",
          "history.export", "lineage.emit", "retention.runs", "retention.values",
          "workers.reap"]
-STEPS = {"retention.runs", "workers.reap"}
+STEPS = {"catalog.export", "retention.runs", "workers.reap"}
+# Steps with no work here: no catalog destination is applied.
+IDLE = {"catalog.export"}
 SOURCE = """\
 from flow_sdk.local import task
 
@@ -153,10 +155,11 @@ class Case:
         status = self.flow("maintenance", "status", "--json")
         kinds = [job["kind"] for job in status["jobs"]]
         require(status["version"] == 1 and kinds == KINDS, f"status: {status}")
-        # A kind without a step is listed and never claimed.
+        # A kind without a step, or without work, is listed and never claimed.
         for other in status["jobs"]:
             require(other["implemented"] == (other["kind"] in STEPS)
-                    and (other["kind"] in STEPS or (other["epoch"] == 0 and not other["due"])),
+                    and (other["kind"] in STEPS - IDLE
+                         or (other["epoch"] == 0 and not other["due"])),
                     f"job {other}")
         job = next(job for job in status["jobs"] if job["kind"] == "workers.reap")
         require(job["scope"] == "deployment", f"job identity: {job}")
