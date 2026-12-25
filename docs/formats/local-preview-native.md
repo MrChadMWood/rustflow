@@ -390,6 +390,7 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
 | `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
 | `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
+| `lineage-emit --to DIR [--to DIR ...] [--events FAMILIES] [--limit N] [--failure-messages]` (`flow lineage emit --to DIR`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
 | `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
@@ -560,6 +561,50 @@ asset's schema, so no `schema` facet is emitted for them.
   pinned official schemas and the RustFlow facet schemas.
 - R32-G03-4 Byte-identical declared events: two exports of the same plan's
   store are byte-identical, declared events included.
+
+### Durable OpenLineage emission
+
+`flow lineage emit --to DIR (--db PATH | --postgres)` and the maintenance
+job `lineage.emit` write the same events durably (design in
+[project-configuration.md](../architecture/project-configuration.md), PC-10).
+Each acknowledged batch of at most 1,024 events (`--limit`) is two files
+under `DIR` (created mode `0700`; its parent must exist), files mode `0600`,
+named `NAME = RESERVED_MS-HEX`: the batch's reservation time as 16 decimal
+digits and its digest's 64 hexadecimal digits, so names sort by
+reservation.
+
+- `segments/NAME.ndjson`: the batch's events in event order, one compact
+  JSON object and a newline each. A run's terminal event follows every
+  other event of its run.
+- `manifests/NAME.json`: `{schema:"rustflow.lineage-segment/1", batch,
+  deployment, namespace, reserved_at_ms, segment:{path, sha256, size,
+  events}, skipped:[...], dedupe:["runId","eventType","eventTime"]}` and a
+  newline; `skipped` lists the batch's events over the event limit, as the
+  export does. The store records the manifest's SHA-256 and size.
+
+The segment is placed before the manifest, so a manifest never names a
+missing segment, and neither file is ever replaced. `--events` limits new
+batches to the listed families (`run`, `job`, `dataset`); `--to` may repeat,
+and every destination receives every batch before it is acknowledged. A
+stopped emission replays its open batch to the same bytes; a destination
+that holds other bytes under that name fails with
+`LINEAGE_SEGMENT_DIVERGED`. Facets are those of the export above.
+
+#### Acceptance cases
+
+- R32-G06-1 Crash replay: an emission stopped between writing a batch and
+  acknowledging it, on SQLite and on PostgreSQL, leaves the batch open, and
+  the next emission writes a byte-identical segment and manifest and
+  acknowledges it; nothing is emitted twice after that.
+- R32-G06-2 No destination, no job: without an applied lineage destination
+  (or with `generate.lineage.emit: false`) the `lineage.emit` job is never
+  due or claimed, and nothing is written.
+- R32-G06-3 Lineage role: a tasks-only worker never claims `lineage.emit`,
+  nor a worker whose profile's destinations omit the lineage destination; a
+  worker that exits after its tasks emits their events first.
+- R32-G06-4 Emitted before removal: while run events are emitted, run
+  retention keeps a finished run (`unemitted_lineage`) until its terminal
+  event is acknowledged, then removes it with its lineage rows.
 
 ## Limits
 

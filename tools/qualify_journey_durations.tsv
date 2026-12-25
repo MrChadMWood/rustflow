@@ -691,3 +691,5 @@ postgres-run_retention	60.000
 value_expiry	60.000
 postgres-value_expiry	60.000
 postgres-deployment_roles	60.000
+lineage_emit_job	30.000
+postgres-lineage_emit_job	30.000

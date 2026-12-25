@@ -19,6 +19,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
+| `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
@@ -359,7 +360,8 @@ bounded step and completes it. Nothing runs while no worker runs.
   policy again and marks the removable runs of one facts page `expiring`
   (`InsertTombstone`). Guards (unfinished, held or deferred task, open hold, active
   reservation, pin, retained linked rerun, unexported history with a declared
-  destination) keep a run; otherwise the explicit rules `keep-for`, `keep-last` and
+  destination, a terminal lineage event in no acknowledged batch while run events are
+  emitted) keep a run; otherwise the explicit rules `keep-for`, `keep-last` and
   `failed.keep-for` are a union, and a run no explicit rule covers is kept. Its interval
   is `MaintenanceSettings::retention_interval_ms` (15 minutes). `explain_retention`,
   `pin_run` and `unpin_run` serve `flow retention`; `run_summary` and the CLI read model

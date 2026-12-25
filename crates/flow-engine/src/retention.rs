@@ -16,8 +16,10 @@
 //!
 //! Guards come before rules and keep a run whatever the policy says: an
 //! unfinished, held or deferred task, an open hold, an active reservation,
-//! a pin, a retained linked rerun that binds the run, and, when a history
-//! destination is declared, history not yet exported.
+//! a pin, a retained linked rerun that binds the run, when a history
+//! destination is declared, history not yet exported, and, while run
+//! events are emitted to a lineage destination ([`crate::lineage`]), a
+//! run whose terminal event is not yet acknowledged.
 //!
 //! A `retention.runs` step either continues the removal of an expiring run
 //! (at most [`MaintenanceSettings::batch`] rows, in the schema's removal
@@ -49,6 +51,9 @@ pub struct RunPolicy {
     pub generation: i64,
     /// A history destination is declared: unexported history keeps a run.
     pub history_export: bool,
+    /// Run events are emitted to a lineage destination: a run whose
+    /// terminal event is not acknowledged stays.
+    pub lineage_emit: bool,
 }
 
 impl RunPolicy {
@@ -69,6 +74,7 @@ impl RunPolicy {
             "failed_keep_for_ms": duration(self.failed_keep_for_ms),
             "generation": self.generation,
             "history_export": self.history_export,
+            "lineage_emit": self.lineage_emit,
             "active": self.active(),
         })
     }
@@ -97,6 +103,7 @@ pub(crate) fn policy<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<RunPolicy> {
             .and_then(|value| value.value.as_bool())
             .unwrap_or(false);
     }
+    policy.lineage_emit = crate::lineage::applied(tx)?.is_some_and(|emit| emit.runs());
     Ok(policy)
 }
 
@@ -111,6 +118,7 @@ pub enum Reason {
     Pinned,
     LinkedRerun,
     UnexportedHistory,
+    UnemittedLineage,
     KeepFor,
     KeepLast,
     FailedKeepFor,
@@ -128,6 +136,7 @@ impl Reason {
             Self::Pinned => "pinned",
             Self::LinkedRerun => "linked_rerun",
             Self::UnexportedHistory => "unexported_history",
+            Self::UnemittedLineage => "unemitted_lineage",
             Self::KeepFor => "keep_for",
             Self::KeepLast => "keep_last",
             Self::FailedKeepFor => "failed_keep_for",
@@ -296,6 +305,10 @@ fn guards(facts: &RetentionFacts, policy: &RunPolicy) -> Vec<Reason> {
     // exported, a declared destination keeps every run with history.
     if policy.history_export && facts.unexported_events > 0 {
         found.push(Reason::UnexportedHistory);
+    }
+    // Likewise the emitter's: it records a run's terminal event last.
+    if policy.lineage_emit && !facts.lineage_emitted {
+        found.push(Reason::UnemittedLineage);
     }
     found
 }
@@ -707,6 +720,7 @@ mod tests {
             pin: None,
             linked_runs: 0,
             unexported_events: 3,
+            lineage_emitted: false,
         }
     }
 
@@ -762,6 +776,14 @@ mod tests {
         let mut none = finished;
         none.unexported_events = 0;
         assert_eq!(guards(&none, &exported), vec![]);
+        // Unemitted lineage keeps a run only while run events are emitted.
+        let emitting = RunPolicy {
+            lineage_emit: true,
+            ..RunPolicy::default()
+        };
+        assert_eq!(guards(&none, &emitting), vec![Reason::UnemittedLineage]);
+        none.lineage_emitted = true;
+        assert_eq!(guards(&none, &emitting), vec![]);
         // A deferred run is not finished either.
         assert_eq!(outcome(&facts(&[(S::Deferred, 1)])), None);
     }

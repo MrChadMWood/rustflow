@@ -1,0 +1,382 @@
+"""Durable OpenLineage emission: ``flow lineage emit`` and the ``lineage.emit`` job, from an exact installed wheel.
+
+    python3 -B tests/installed/lineage_emit_job.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. On a SQLite deployment or
+(``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
+project with one two-task flow (``etl.orders``) is planned and applied with
+``flow project plan/apply``, runs are submitted by flow name and run by
+``flow worker``. The journey checks that:
+
+1. (R32-G06-2) without a lineage destination ``flow project show`` resolves
+   ``generate.lineage.emit`` to false with the default event families, and
+   the ``lineage.emit`` job is listed, implemented, never due and never
+   claimed: a default worker runs its tasks and takes no lineage step, and
+   nothing is written;
+2. (R32-G06-3) with a lineage destination applied the job is due. A
+   tasks-only worker runs its tasks and never claims it; a worker whose
+   profile's destinations omit it never claims it; a ``lineage``-role worker
+   whose profile lists it acknowledges batches into an owner-private
+   directory it creates: each a segment of one event per line and a manifest
+   naming the segment's digest, size and event count, and together exactly
+   the events ``flow catalog openlineage-engine`` exports, each once;
+3. a default worker that exits after its tasks emits their events first;
+   a later idle worker finds nothing to emit and writes nothing;
+4. (R32-G06-1) ``flow lineage emit`` stopped between writing a batch and
+   acknowledging it (``RUSTFLOW_LINEAGE_CRASH=after-write``) leaves the
+   batch open; a second stopped emission writes the same files again, and
+   with the files removed the next emission writes byte-identical files and
+   acknowledges the batch; nothing more is emitted after that;
+5. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
+   still declared, the job is not due and a worker emits nothing.
+
+Run retention's ``unemitted_lineage`` guard is covered on every store by
+the engine conformance cases.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import nullcontext
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+# `flow lineage emit --postgres` reads the engine's own schema.
+SCHEMA = "flow_native_v2"
+DATABASE = "lineage"
+PASSWORD = "rflow-lineage-password-never-in-a-plan"
+PROJECT = """\
+version: 1
+name: sales
+default-target: dev
+targets:
+  dev:
+    backend: {backend}
+"""
+FLOW = """\
+from flow_sdk.local import task
+
+
+@task
+def extract():
+    return [1, 2, 3]
+
+
+@task(inputs={"rows": "extract"})
+def orders(rows):
+    return len(rows)
+"""
+DESTINATIONS = """\
+destinations:
+  ol:
+    kind: lineage
+    location: ../lineage
+  docs:
+    kind: contracts
+    location: ../contracts
+workers:
+  profiles:
+    elsewhere:
+      destinations: [docs]
+    emitter:
+      roles: [lineage]
+      destinations: [ol]
+"""
+OFF = """\
+generate:
+  lineage:
+    emit: false
+"""
+CRASH = "RUSTFLOW_LINEAGE_CRASH"
+JOB = "lineage.emit"
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey, self.postgres = journey, postgres
+        self.root = journey.root / "lineage-job"
+        self.project = self.root / "project"
+        self.empty = self.root / "empty"
+        (self.project / "flows" / "etl").mkdir(parents=True)
+        self.empty.mkdir()
+        self.destination = self.root / "lineage"
+        self.profile = self.root / "profile.json"
+        self.runs, self.exits, self.plans = [], [], 0
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            fields = {"backend": "postgres", "url": url, "schema": SCHEMA}
+            backend = (f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}, "
+                       "password: {env: RFLOW_PASSWORD}}}")
+            self.env = {**journey.flow_env(DATABASE), "RFLOW_PASSWORD": PASSWORD}
+            self.store = ["--postgres"]
+        else:
+            db = self.root / "deployment.db"
+            fields = {"backend": "sqlite", "path": str(db)}
+            backend = f"{{sqlite: {json.dumps(str(db))}}}"
+            self.env = dict(journey.env)
+            self.store = ["--db", str(db)]
+        self.profile.write_text(json.dumps({"version": 1, "namespace": "sales", **fields}))
+        self.profile.chmod(0o600)
+        self.base = PROJECT.format(backend=backend)
+        (self.project / "flows" / "etl" / "orders.py").write_text(FLOW)
+
+    def command(self, label, *args, cwd=None, env=None, code=0, error=None):
+        return self.journey.command(label, [self.journey.flow, *args], cwd=cwd or self.empty,
+                                    env=env or self.env, code=code, error=error, timeout=600)
+
+    def apply(self, extra=""):
+        (self.project / "rflow_project.yml").write_text(self.base + extra)
+        self.plans += 1
+        plan = self.root / f"plan-{self.plans}.json"
+        self.command("project plan", "project", "plan", "--out", plan, "--json", cwd=self.project)
+        applied = json.loads(self.command("project apply", "project", "apply", plan, "--json",
+                                          cwd=self.project))
+        require(applied["generation"] == self.plans, f"project apply: {applied}")
+
+    def show(self):
+        settings = json.loads(self.command("project show", "project", "show", "--json",
+                                           cwd=self.project))["settings"]
+        lineage = settings["generate"]["lineage"]
+        return lineage["emit"], lineage["events"]
+
+    def submit(self):
+        run_id = f"orders-{len(self.runs) + 1}"
+        self.runs.append(run_id)
+        self.command(f"submit {run_id}", "deploy", "submit", "--flow", "etl.orders", "--run-id",
+                     run_id, "--profile", self.profile)
+        return run_id
+
+    def worker(self, *options, env=None):
+        stdout = self.command("worker", "worker", "--profile", self.profile, "--idle-exit", "1",
+                              *options, env=env)
+        events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
+        exited = next(e for e in events if e.get("event") == "exited")
+        self.exits.append(exited)
+        return exited
+
+    def job(self):
+        status = json.loads(self.command("maintenance status", "maintenance", "status",
+                                         "--profile", self.profile, "--json"))
+        return next(job for job in status["jobs"] if job["kind"] == JOB)
+
+    def emit(self, env=None, code=0):
+        stdout = self.command("lineage emit", "lineage", "emit", "--to", self.destination,
+                              *self.store, env=env, code=code)
+        return json.loads(stdout) if code == 0 else None
+
+    def exported(self):
+        stdout = self.command("openlineage export", "catalog", "openlineage-engine", *self.store)
+        reply = json.loads(stdout)
+        require(reply["skipped"] == [], f"skipped events: {reply['skipped']}")
+        return reply
+
+
+def steps(exited):
+    return [step for step in exited["maintenance"] if step["kind"] == JOB]
+
+
+def files(directory):
+    """Every file under `directory`, by relative path, with its bytes."""
+    if not directory.exists():
+        return {}
+    return {str(p.relative_to(directory)): p.read_bytes()
+            for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+def segments(directory):
+    """Each manifest, checked against its segment: (name, manifest, events)."""
+    out = []
+    for manifest in sorted((directory / "manifests").glob("*.json")):
+        document = json.loads(manifest.read_bytes())
+        name = manifest.name.removesuffix(".json")
+        segment = directory / "segments" / f"{name}.ndjson"
+        data = segment.read_bytes()
+        require(document["schema"] == "rustflow.lineage-segment/1"
+                and document["segment"]["path"] == f"segments/{name}.ndjson"
+                and document["segment"]["sha256"] == "sha256:" + hashlib.sha256(data).hexdigest()
+                and document["segment"]["size"] == len(data)
+                and document["dedupe"] == ["runId", "eventType", "eventTime"]
+                and name.endswith(document["batch"].removeprefix("sha256:")),
+                f"manifest {name}: {document}")
+        lines = data.decode().splitlines()
+        require(data.endswith(b"\n") and len(lines) == document["segment"]["events"],
+                f"segment {name}: {len(lines)} lines")
+        out.append((name, document, [json.loads(line) for line in lines]))
+    return out
+
+
+def emitted(directory):
+    """Every emitted event, checked to occur once by its dedupe key."""
+    events = [event for _, _, batch in segments(directory) for event in batch]
+    keys = [(e["run"]["runId"], e["eventType"], e["eventTime"]) if "run" in e
+            else (json.dumps(e.get("job") or e.get("dataset"), sort_keys=True), e["eventTime"])
+            for e in events]
+    require(len(keys) == len(set(keys)), "an event was emitted twice")
+    return events
+
+
+def canonical(events):
+    return sorted(json.dumps(e, sort_keys=True) for e in events)
+
+
+def no_destination(case):
+    # 1. No lineage destination: off, no job, nothing written.
+    emit, events = case.show()
+    require(emit["value"] is False and emit["origin"] == "derived"
+            and events["value"] == ["run", "job", "dataset"] and events["origin"] == "default",
+            f"lineage settings without a destination: {emit} {events}")
+    case.submit()
+    exited = case.worker()
+    require(exited["succeeded"] == 2 and not steps(exited), f"default worker: {exited}")
+    job = case.job()
+    require(job["implemented"] and not job["due"] and job["epoch"] == 0
+            and job["last_success_at_ms"] is None, f"{JOB} without a destination: {job}")
+    require(not case.destination.exists(), "a worker wrote lineage without a destination")
+
+
+def destination(case):
+    # 2. A lineage destination: only a lineage worker that may write it emits.
+    case.apply(DESTINATIONS)
+    emit, _ = case.show()
+    require(emit["value"] is True and emit["origin"] == "derived", f"emit: {emit}")
+    require(case.job()["due"], f"{JOB} is not due with a destination: {case.job()}")
+    case.submit()
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 2 and not steps(tasks), f"tasks-only worker: {tasks}")
+    elsewhere = case.worker("--profile-name", "elsewhere")
+    require(not steps(elsewhere), f"a worker without the destination claimed {JOB}: {elsewhere}")
+    require(not case.destination.exists(), "a worker that may not write it wrote the destination")
+    emitter = case.worker("--profile-name", "emitter")
+    [step] = steps(emitter)
+    require(emitter["claimed"] == 0 and not step["refused"] and step["items"],
+            f"lineage worker: {emitter}")
+    require((case.destination.stat().st_mode & 0o777) == 0o700,
+            "the job created the destination non-private")
+    written = segments(case.destination)
+    require([d["batch"] for _, d, _ in written] == step["items"],
+            f"batches: {step['items']} {[d['batch'] for _, d, _ in written]}")
+    export = case.exported()
+    events = emitted(case.destination)
+    require(canonical(events) == canonical(export["events"]),
+            "the segments differ from the deployment's OpenLineage export")
+    require(all(d["namespace"] == export["namespace"] for _, d, _ in written), "namespace")
+    job = case.job()
+    require(job["cursor"] == step["items"][-1] and job["last_error"] is None, f"status: {job}")
+
+
+def exits_after_tasks(case):
+    # 3. A worker that exits after its tasks emits them first.
+    run_id = case.submit()
+    exited = case.worker()
+    published = steps(exited)
+    require(exited["succeeded"] == 2 and published
+            and not any(step["refused"] for step in published) and published[-1]["items"],
+            f"the worker did not emit its run: {exited}")
+    events = emitted(case.destination)
+    require(canonical(events) == canonical(case.exported()["events"]),
+            f"{run_id} is not fully emitted")
+    before = files(case.destination)
+    idle = case.worker()
+    require(idle["claimed"] == 0 and not steps(idle), f"idle worker with nothing to emit: {idle}")
+    require(files(case.destination) == before, "an idle worker changed the destination")
+
+
+def crash(case):
+    # 4. Stopped between write and acknowledgement: the same bytes again.
+    case.submit()
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 2, f"tasks-only worker: {tasks}")
+    before = files(case.destination)
+    stopped = {**case.env, CRASH: "after-write"}
+    case.emit(env=stopped, code=86)
+    new = {path: data for path, data in files(case.destination).items() if path not in before}
+    require(len(new) == 2 and all(path.startswith(("segments/", "manifests/")) for path in new),
+            f"files of the stopped batch: {sorted(new)}")
+    case.emit(env=stopped, code=86)
+    require(files(case.destination) == {**before, **new}, "a second stopped emission differs")
+    for path in new:
+        (case.destination / path).unlink()
+    replay = case.emit()
+    [batch] = replay["batches"]
+    require(replay["open_batch"] is None and replay["backend"]
+            == ("postgres" if case.postgres else "sqlite"), f"replay: {replay}")
+    after = files(case.destination)
+    require({path: after[path] for path in new} == new, "the replayed batch differs")
+    require(batch["manifest"] in new and batch["segment"] in new, f"replayed batch: {batch}")
+    again = case.emit()
+    require(again["batches"] == [] and again["open_batch"] is None
+            and files(case.destination) == after, f"emitted after the replay: {again}")
+    require(canonical(emitted(case.destination)) == canonical(case.exported()["events"]),
+            "the deployment's events are not each emitted once")
+
+
+def switched_off(case):
+    # 5. Emission off with the destination kept: no job, nothing written.
+    case.apply(DESTINATIONS + OFF)
+    emit, _ = case.show()
+    require(emit["value"] is False and emit["origin"] == "explicit", f"emit: {emit}")
+    before = files(case.destination)
+    case.submit()
+    exited = case.worker()
+    require(exited["succeeded"] == 2 and not steps(exited), f"worker with emission off: {exited}")
+    require(not case.job()["due"], f"{JOB} is due with emission off: {case.job()}")
+    require(files(case.destination) == before, "a worker emitted with emission off")
+
+
+def run(journey, postgres):
+    case = Case(journey, postgres)
+    case.command("deploy init", "deploy", "init", "--profile", case.profile)
+    case.apply()
+    no_destination(case)
+    destination(case)
+    exits_after_tasks(case)
+    crash(case)
+    switched_off(case)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-lineage-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                run(journey, args.postgres)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed lineage emission ({backend}): {error!r}", file=sys.stderr)
+        return 1
+    print(f"PASS installed lineage emission ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

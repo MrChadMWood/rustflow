@@ -723,6 +723,11 @@ _JOURNEY_GROUPS = (
             # deploy check, named permission refusals, and run --target as a
             # runtime member.
             postgres("deployment_roles"),
+            # Durable OpenLineage emission on SQLite and socket-only
+            # PostgreSQL: the lineage.emit job's due and claim rule, and a
+            # stopped emission replayed to identical segments.
+            journey("lineage_emit_job"),
+            postgres("lineage_emit_job"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

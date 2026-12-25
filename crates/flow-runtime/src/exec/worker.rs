@@ -309,6 +309,8 @@ struct Worker<'a, S: Store> {
     watch: Option<Arc<Mutex<Watch>>>,
     /// When this worker last probed `catalog.export` for a change.
     catalog_probed: Option<Instant>,
+    /// When this worker last probed `lineage.emit` for new events.
+    lineage_probed: Option<Instant>,
     /// When a task body of this worker last finished.
     task_done: Option<Instant>,
     /// Kinds whose step, taken while about to exit, left no work.
@@ -549,6 +551,7 @@ pub(super) fn run<S: Store>(
         },
         watch: None,
         catalog_probed: None,
+        lineage_probed: None,
         task_done: None,
         exit_taken: Vec::new(),
     };
@@ -806,6 +809,9 @@ impl<S: Store> Worker<'_, S> {
         if kinds.contains(&MaintenanceKind::CatalogExport) && !self.catalog_pending(exiting)? {
             kinds.retain(|kind| *kind != MaintenanceKind::CatalogExport);
         }
+        if kinds.contains(&MaintenanceKind::LineageEmit) && !self.lineage_pending(exiting)? {
+            kinds.retain(|kind| *kind != MaintenanceKind::LineageEmit);
+        }
         // The sweep lists and deletes in this worker's publication store.
         if self.options.artifacts.publication().is_none() {
             kinds.retain(|kind| *kind != MaintenanceKind::ArtifactsSweep);
@@ -909,6 +915,43 @@ impl<S: Store> Worker<'_, S> {
         };
         self.catalog_probed = Some(Instant::now());
         Ok(hook.0.pending(&export))
+    }
+
+    /// Whether to offer `lineage.emit` to the claim, as
+    /// [`Self::catalog_pending`] decides for `catalog.export`: an emitter is
+    /// configured, the job is due with a destination applied, and the
+    /// emitter's read-only probe finds something to emit.
+    fn lineage_pending(&mut self, exiting: bool) -> Result<bool, ExecError> {
+        let Some(hook) = self
+            .options
+            .maintenance
+            .as_ref()
+            .and_then(|maintenance| maintenance.lineage.clone())
+        else {
+            return Ok(false);
+        };
+        let interval = Duration::from_millis(
+            u64::try_from(self.engine.maintenance_settings().lineage_interval_ms).unwrap_or(0),
+        );
+        let fresh = self.lineage_probed.is_some_and(|probed| {
+            probed.elapsed() < interval
+                && !(exiting && self.task_done.is_some_and(|done| done >= probed))
+        });
+        if fresh {
+            return Ok(false);
+        }
+        let Some(status) = busy(self.engine.maintenance())? else {
+            return Ok(false);
+        };
+        let due = status
+            .jobs
+            .iter()
+            .any(|job| job.kind == MaintenanceKind::LineageEmit && status.claimable(job));
+        let Some(emit) = status.lineage.filter(|_| due) else {
+            return Ok(false);
+        };
+        self.lineage_probed = Some(Instant::now());
+        Ok(hook.0.pending(&emit))
     }
 
     /// One page of an `artifacts.sweep` pass over the publication store:
@@ -1019,21 +1062,32 @@ impl<S: Store> Worker<'_, S> {
         &mut self,
         claim: &MaintenanceClaim,
     ) -> Result<std::result::Result<Vec<String>, String>, ExecError> {
-        let hook = match (&claim.catalog, &self.options.maintenance) {
-            (Some(_), Some(maintenance)) if claim.fence.kind == MaintenanceKind::CatalogExport => {
-                maintenance.catalog.clone()
-            }
+        type Step = Box<dyn FnOnce() -> std::result::Result<Vec<String>, String> + Send>;
+        let maintenance = self.options.maintenance.as_ref();
+        let step: Option<(&str, Step)> = match claim.fence.kind {
+            MaintenanceKind::CatalogExport => maintenance
+                .and_then(|m| m.catalog.clone())
+                .zip(claim.catalog.clone())
+                .map(|(hook, export)| {
+                    let step: Step = Box::new(move || hook.0.publish(&export));
+                    ("flow-catalog-export", step)
+                }),
+            MaintenanceKind::LineageEmit => maintenance
+                .and_then(|m| m.lineage.clone())
+                .zip(claim.lineage.clone())
+                .map(|(hook, emit)| {
+                    let step: Step = Box::new(move || hook.0.emit(&emit));
+                    ("flow-lineage-emit", step)
+                }),
             _ => None,
         };
-        let (Some(hook), Some(export)) = (hook, claim.catalog.clone()) else {
+        let Some((name, step)) = step else {
             return Ok(Err("MAINTENANCE_STEP_UNAVAILABLE".to_owned()));
         };
         let (sender, outcome) = mpsc::channel();
-        let spawned = thread::Builder::new()
-            .name("flow-catalog-export".into())
-            .spawn(move || {
-                let _ = sender.send(hook.0.publish(&export));
-            });
+        let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+            let _ = sender.send(step());
+        });
         if spawned.is_err() {
             return Ok(Err("MAINTENANCE_STEP_UNAVAILABLE".to_owned()));
         }

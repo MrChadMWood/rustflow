@@ -17,6 +17,7 @@ pub use program::{
 };
 
 use flow_engine::catalog::CatalogExport;
+use flow_engine::lineage::LineageEmit;
 use flow_engine::{Engine, MaintenanceSettings};
 use flow_store_api::{InvocationState, MaintenanceKind, RunSummary, Store};
 use std::fmt;
@@ -99,6 +100,9 @@ pub struct Maintenance {
     /// The `catalog.export` step, done outside the store. Without one this
     /// worker never claims `catalog.export`.
     pub catalog: Option<CatalogHook>,
+    /// The `lineage.emit` step, done outside the store. Without one this
+    /// worker never claims `lineage.emit`.
+    pub lineage: Option<LineageHook>,
 }
 
 /// The external step of `catalog.export` ([`flow_engine::catalog`]): the
@@ -132,6 +136,37 @@ impl PartialEq for CatalogHook {
 
 impl Eq for CatalogHook {}
 
+/// The external step of `lineage.emit` ([`flow_engine::lineage`]): the
+/// worker probes it before it claims, so a deployment with nothing new to
+/// emit gives no claim and no write, and emits under the claim's fence.
+pub trait LineageEmitter: Send + Sync {
+    /// Whether emitting `emit` now would write a batch: one is open or an
+    /// event is not reserved yet. Reads only; an error is reported as
+    /// `true`, so the step records it.
+    fn pending(&self, emit: &LineageEmit) -> bool;
+    /// Emit every pending batch to every destination: the batches
+    /// acknowledged, or a stable error code.
+    fn emit(&self, emit: &LineageEmit) -> Result<Vec<String>, String>;
+}
+
+/// See [`Maintenance::lineage`].
+#[derive(Clone)]
+pub struct LineageHook(pub Arc<dyn LineageEmitter>);
+
+impl fmt::Debug for LineageHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LineageHook")
+    }
+}
+
+impl PartialEq for LineageHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LineageHook {}
+
 impl Default for Maintenance {
     fn default() -> Self {
         Self {
@@ -140,6 +175,7 @@ impl Default for Maintenance {
             hold: None,
             hold_from: 1,
             catalog: None,
+            lineage: None,
         }
     }
 }

@@ -16,6 +16,7 @@ mod catalog;
 mod checkpoints;
 mod eligibility;
 pub mod faults;
+mod lineage;
 mod linked;
 mod maintenance;
 mod project;
@@ -125,6 +126,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(project::cases::<B>());
     cases.extend(retention::cases::<B>());
     cases.extend(catalog::cases::<B>());
+    cases.extend(lineage::cases::<B>());
     cases.extend(values::cases::<B>());
     cases
 }

@@ -227,6 +227,8 @@ impl State {
             RunTable::Checkpoint => self.checkpoints.keys().filter(|(r, _, _)| of(r)).count(),
             RunTable::Binding => self.bindings.keys().filter(|(r, _)| of(r)).count(),
             RunTable::RunLink => usize::from(self.run_links.contains_key(run)),
+            // The memory store has no lineage emitter.
+            RunTable::LineageEvent => 0,
             RunTable::EventOutbox => self.events.iter().filter(|e| of(&e.run)).count(),
             RunTable::Edge => self.edges.keys().filter(|(r, _, _, _)| of(r)).count(),
             RunTable::Reservation => self.reservations.keys().filter(|(r, ..)| of(r)).count(),
@@ -294,6 +296,7 @@ impl State {
             RunTable::RunLink => {
                 self.run_links.remove(run);
             }
+            RunTable::LineageEvent => {}
             RunTable::EventOutbox => {
                 let mut left = limit;
                 let mut kept = Vec::with_capacity(self.events.len());
@@ -1079,6 +1082,8 @@ impl Tx for MemoryTx<'_> {
                     // The memory store has no history exporter: every event
                     // is unexported.
                     unexported_events: events.count() as i64,
+                    // Nor a lineage emitter: nothing is emitted.
+                    lineage_emitted: false,
                 }
             })
             .collect())
@@ -1817,7 +1822,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 210"
+            "unsupported store format: found execution format 106, this build reads only execution format 211"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());

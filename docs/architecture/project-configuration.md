@@ -172,6 +172,68 @@ a missing destination directory owner-private (its parent must exist).
   name. After a success the job stays due, gated by the probe; after a
   failure it is due again after the interval.
 
+## PC-10 lineage emission
+
+The maintenance job `lineage.emit` (role family `lineage`; the code is
+`flow_engine::lineage`, `flow_store_api::lineage` and the worker's step in
+`flow worker`) writes the deployment's OpenLineage events (the export of
+`flow catalog openlineage-engine`, every run) to every applied lineage
+destination, exactly as `flow lineage emit --to DIR (--db PATH |
+--postgres)` does. `flow project apply` stores a `lineage` destination's
+absolute `directory` as for a catalog destination (a URL location is
+refused at plan). The job reads `generate.lineage.emit`,
+`generate.lineage.events` (passed as `--events`) and
+`generate.failure-text.export` (`message` adds `--failure-messages`). It
+follows `catalog.export`:
+
+- It is due only while `generate.lineage.emit` resolves true and a lineage
+  destination is applied. Emission is off by default: `auto` resolves true
+  only when a lineage destination is declared, and the core engine never
+  needs a receiver.
+- A worker probes read-only (one snapshot, nothing written) whether any
+  event is unreserved or a batch is open, at most once per lineage interval
+  (60 seconds, `flow_engine::lineage::DEFAULT_LINEAGE_INTERVAL_MS`), and
+  again before it exits idle after running a task, so the single
+  scheduled-job command emits its runs' events before it exits.
+- Only a worker holding `lineage` (or `maintenance`, `all`,
+  `maintenance:lineage.emit`) claims it; a tasks-only worker never does. A
+  profile that declares `destinations` must list every lineage destination
+  (`destination_not_held`).
+- The step runs outside any store transaction while the worker renews its
+  lease, and reports the batches it acknowledged (items and cursor) or a
+  stable error code: `LINEAGE_DESTINATION_FAILED`,
+  `LINEAGE_SEGMENT_DIVERGED` (a destination holds other bytes under a
+  batch's name), `LINEAGE_BATCH_UNAVAILABLE` (an open batch names an event
+  the store no longer yields) or `LINEAGE_EMIT_FAILED`.
+
+Emission is durable through store format 211. Under the lock
+`rustflow/lineage-emit`, `reserve_lineage` resumes the single open
+`lineage_batch` (index `lineage_batch_open`), or reserves the next events
+in event order (at most 1,024): each becomes a `lineage_event` row keyed by
+its identity, a SHA-256 over the event's family and dedupe key (`runId`,
+`eventType`, `eventTime` for a run event; namespace, name and `eventTime`
+for a job or dataset event). The batch is named by the digest of its
+incarnation and members. The emitter writes the segment, then the manifest
+(each a synced temporary file hard-linked into place, never replacing a
+file; an existing file must hold the same bytes) to every destination, and
+then `acknowledge_lineage` records the manifest's SHA-256 and size
+(idempotent; another pin is a conflict). A stop between write and
+acknowledgement leaves the batch open: the next emission renders it again
+from a fresh snapshot to the same bytes. `RUSTFLOW_LINEAGE_CRASH=after-write`
+stops the command there (exit 86), for tests. A run's terminal event (the
+DAG's `COMPLETE`, `FAIL` or `ABORT`) is offered after every other event of
+the run and marks its row `last`; once it is reserved nothing more of that
+run is offered, so the reservation reads only the identities of unfinished
+runs and static events. A static job or dataset event, when the exporter
+yields one, is reserved once per identity: once per plan revision when its
+`eventTime` is the revision's.
+`lineage_batch` is never deleted; `lineage_event` rows go with their run
+(`Deletion::OfExpiringRun`). Delivery is at least once: a consumer
+deduplicates by the dedupe key, and a snapshot taken just before a run is
+removed can offer its events once more. The segment and manifest layout is
+in [docs/formats/local-preview-native.md](../formats/local-preview-native.md)
+(durable OpenLineage emission).
+
 ## PC-05 run retention
 
 The applied `retention_policy` resource `runs` decides which finished runs
@@ -190,8 +252,10 @@ names each: `unfinished_task`, `held_task`, `deferred_task`, `open_hold`,
 `active_reservation`, `pinned` (`flow retention pin RUN_ID [--reason
 TEXT]`, removed with `flow retention unpin RUN_ID`), `linked_rerun` (a
 retained linked rerun names the run as parent or binds one of its
-acceptances) and, when a history destination is declared,
-`unexported_history` (the history export itself is PC-07). The rules give
+acceptances), when a history destination is declared,
+`unexported_history` (the history export itself is PC-07), and, while run
+events are emitted to a lineage destination, `unemitted_lineage` (the run's
+terminal event is in no acknowledged lineage batch; PC-10). The rules give
 `keep_for`, `keep_last`, `failed_keep_for` or `no_rule`.
 
 Removal is the maintenance job `retention.runs` (role family `retention`),
@@ -212,6 +276,9 @@ parent, is refused with `RUN_EXPIRED` and writes nothing. A policy
 loosened after a claim keeps the run, because the marking step reads the
 applied policy again. Resolution and once-admission records outlive
 their runs.
+
+Store format 211 adds `lineage_batch` and `lineage_event` (PC-10) and the
+run table `lineage_event`, removed before `event_outbox`.
 
 ### Values, orphan objects and plan revisions (PC-06)
 

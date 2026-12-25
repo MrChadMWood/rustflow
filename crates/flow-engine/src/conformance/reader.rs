@@ -22,6 +22,10 @@ where
             history_reservations,
         ),
         (
+            "lineage_reservations_resume_acknowledge_once_and_release_a_run_for_retention",
+            lineage_reservations,
+        ),
+        (
             "snapshot_shows_an_expiring_run_only_as_its_tombstone",
             super::retention::snapshot_of_an_expiring_run,
         ),
@@ -364,4 +368,188 @@ where
     assert_eq!(pending(&mut store), 0);
     let none = read::session(&mut store, Intent::Write, |s| read::reserve_history(s, 10)).unwrap();
     assert!(none.is_none());
+}
+
+fn member(n: u8, run: Option<&str>, last: bool) -> flow_store_api::lineage::LineageMember {
+    flow_store_api::lineage::LineageMember {
+        event: format!("sha256:{}", format!("{n:02x}").repeat(32)),
+        run: run.map(str::to_owned),
+        last,
+    }
+}
+
+fn lineage_reservations<B: Backend>(h: &mut Harness<B>)
+where
+    B::Store: Sessions,
+{
+    use crate::retention::{Decision, Reason};
+    use flow_store_api::lineage::{self, LineagePin};
+    story(h);
+    let mut e = h.engine();
+    // Run events emitted to a lineage destination, and a policy that would
+    // remove every finished run.
+    super::lineage::apply(
+        &mut e,
+        super::lineage::with_destination(serde_json::json!(["run", "job", "dataset"])),
+        vec![crate::project::Value {
+            path: "keep-last".into(),
+            value: serde_json::json!(0),
+            origin: "explicit".into(),
+            source: "rflow.yaml:7".into(),
+        }],
+    );
+    let guarded = |e: &mut E<B>, run: &str| {
+        let mut report = e.explain_retention(Some(run), None, 1).unwrap().unwrap();
+        match report.runs.remove(0).decision {
+            Decision::Kept(reasons) => reasons.contains(&Reason::UnemittedLineage),
+            Decision::Due(_) => false,
+        }
+    };
+    assert!(guarded(&mut e, "r-one") && guarded(&mut e, "r-two"));
+
+    let mut store = h.connect();
+    let candidates = vec![
+        member(3, Some("r-one"), false),
+        member(1, Some("r-one"), false),
+        member(1, Some("r-one"), false),
+        member(2, Some("r-one"), true),
+        member(4, None, false),
+        member(5, Some("r-two"), false),
+    ];
+    let reserve = |store: &mut B::Store, candidates: &[_], limit| {
+        read::session(store, Intent::Write, |s| {
+            lineage::reserve_lineage(s, candidates, limit)
+        })
+    };
+    let pending = |store: &mut B::Store, candidates: &[_]| {
+        read::session(store, Intent::Read, |s| {
+            lineage::pending_lineage(s, candidates)
+        })
+        .unwrap()
+    };
+    // The first three distinct candidates, in their order, held in
+    // identity order.
+    let first = reserve(&mut store, &candidates, 3).unwrap().unwrap();
+    assert_eq!(
+        first.members,
+        [
+            member(1, Some("r-one"), false),
+            member(2, Some("r-one"), true),
+            member(3, Some("r-one"), false),
+        ]
+    );
+    assert!(first.manifest.is_none() && first.holds(&member(2, None, false).event));
+    // Acknowledgement lost: the open batch is resumed whatever is offered.
+    let again = reserve(&mut store, &candidates[4..], 1).unwrap().unwrap();
+    assert_eq!(again, first);
+    assert!(pending(&mut store, &[]));
+    // Not acknowledged: the run whose terminal event it holds stays.
+    assert!(guarded(&mut e, "r-one"));
+    let ack = |store: &mut B::Store, batch: &str, sha: char| {
+        let pin = LineagePin {
+            sha256: format!("sha256:{}", sha.to_string().repeat(64)),
+            size: 120,
+        };
+        read::session(store, Intent::Write, |s| {
+            lineage::acknowledge_lineage(s, batch, &pin)
+        })
+    };
+    ack(&mut store, &first.batch_id, 'a').unwrap();
+    ack(&mut store, &first.batch_id, 'a').unwrap();
+    assert!(matches!(
+        ack(&mut store, &first.batch_id, 'b'),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        ack(&mut store, &format!("sha256:{}", "f".repeat(64)), 'a'),
+        Err(StoreError::Corrupt(_))
+    ));
+    let stored = read::session(&mut store, Intent::Read, |s| {
+        lineage::lineage_batch(s, &first.batch_id)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(stored.members, first.members);
+    assert_eq!(stored.manifest.as_ref().map(|p| p.size), Some(120));
+    // Acknowledged with its terminal event: r-one is released, r-two not.
+    assert!(!guarded(&mut e, "r-one"));
+    assert!(guarded(&mut e, "r-two"));
+
+    // A new event of a finished run is not reserved; the rest are, once.
+    let mut later = candidates.clone();
+    later.push(member(6, Some("r-one"), false));
+    assert!(pending(&mut store, &later));
+    let second = reserve(&mut store, &later, 10).unwrap().unwrap();
+    assert_eq!(
+        second.members,
+        [member(4, None, false), member(5, Some("r-two"), false)]
+    );
+    ack(&mut store, &second.batch_id, 'c').unwrap();
+    assert!(!pending(&mut store, &later));
+    assert_eq!(reserve(&mut store, &later, 10).unwrap(), None);
+    let counts = read::session(&mut store, Intent::Read, lineage::lineage_counts).unwrap();
+    assert_eq!(
+        (
+            counts.acknowledged_batches,
+            counts.acknowledged_events,
+            counts.open_batch
+        ),
+        (2, 5, None)
+    );
+    // r-two's terminal event is not acknowledged: retention removes r-one
+    // with its lineage rows and keeps r-two and every batch.
+    let worker = e.register_worker("retainer", "host").unwrap();
+    h.controls.advance(
+        e.maintenance_settings()
+            .interval_ms(MaintenanceKind::RetentionRuns),
+    );
+    let mut removed = Vec::new();
+    while let Some(claim) = e
+        .claim_maintenance(&worker, &[MaintenanceKind::RetentionRuns], LEASE)
+        .unwrap()
+    {
+        let step = e.complete_maintenance(&claim.fence).unwrap();
+        removed.extend(step.items);
+        if !step.more {
+            break;
+        }
+    }
+    assert_eq!(removed, ["r-one"]);
+    assert!(guarded(&mut e, "r-two"));
+    let rows = read::session(&mut store, Intent::Read, |s| {
+        let statement = read::Statement {
+            sql: read::render(
+                &s.dialect(),
+                "SELECT (SELECT count(*) FROM @lineage_event WHERE \"run\" = 'r-one'),
+                    (SELECT count(*) FROM @lineage_event),
+                    (SELECT count(*) FROM @lineage_batch)",
+            ),
+            columns: vec![
+                flow_store_api::schema::Type::Int,
+                flow_store_api::schema::Type::Int,
+                flow_store_api::schema::Type::Int,
+            ],
+        };
+        s.query(&statement, &[])
+    })
+    .unwrap();
+    assert_eq!(
+        rows,
+        [vec![
+            read::Cell::Int(0),
+            read::Cell::Int(2),
+            read::Cell::Int(2)
+        ]]
+    );
+    // A snapshot after the removal no longer offers r-one's events; what
+    // remains is acknowledged, so nothing is reserved. (A snapshot taken
+    // before the removal could offer them again: delivery is at least
+    // once, deduplicated by the consumer.)
+    let surviving: Vec<_> = later
+        .iter()
+        .filter(|m| m.run.as_deref() != Some("r-one"))
+        .cloned()
+        .collect();
+    assert!(!pending(&mut store, &surviving));
+    assert_eq!(reserve(&mut store, &surviving, 10).unwrap(), None);
 }
