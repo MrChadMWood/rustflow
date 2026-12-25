@@ -59,7 +59,7 @@ def only():
 class Worker:
     """One ``flow worker`` process; its JSON events go to its own file."""
 
-    def __init__(self, case, name, *extra, maintenance=True, reap=True):
+    def __init__(self, case, name, *extra, maintenance=True, reap=True, wait=True):
         self.case, self.name = case, name
         directory = case.root / "workers" / name
         directory.mkdir(parents=True)
@@ -76,7 +76,13 @@ class Worker:
             stdout=self.output, stderr=subprocess.STDOUT, start_new_session=True,
         )
         case.started.append(self)
+        self.incarnation = None
+        if wait:
+            self.registered()
+
+    def registered(self):
         self.incarnation = self.event("registered")["incarnation"]
+        return self
 
     def events(self):
         self.output.flush()
@@ -246,8 +252,10 @@ def run(journey, postgres):
     # 3. Two workers together: exactly one claims, the other sees it leased.
     case.wait_due()
     holds = {name: case.root / f"hold-{name}" for name in ("left", "right")}
-    pair = [Worker(case, name, "--lease-ms", "600000",
-                   "--maintenance-hold-file", holds[name]) for name in holds]
+    pair = [Worker(case, name, "--lease-ms", "600000", "--maintenance-hold-file", holds[name],
+                   wait=False) for name in holds]
+    for worker in pair:
+        worker.registered()
     claimed = case.wait("a claim", lambda: [
         w for w in pair if Path(f"{holds[w.name]}.claimed").exists()], *pair)
     require(len(claimed) == 1, "both workers claimed the job")

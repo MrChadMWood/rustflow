@@ -677,5 +677,5 @@ tools-tests/test_dx008_candidate_envelope.py	0.000
 ordinary_scheduled_reentry	7.941
 postgres-ordinary_scheduled_reentry	9.026
 engine_lineage_export	3.893
-maintenance_jobs	60.000
-postgres-maintenance_jobs	60.000
+maintenance_jobs	30.000
+postgres-maintenance_jobs	31.000
