@@ -204,7 +204,8 @@ follows `catalog.export`:
   stable error code: `LINEAGE_DESTINATION_FAILED`,
   `LINEAGE_SEGMENT_DIVERGED` (a destination holds other bytes under a
   batch's name), `LINEAGE_BATCH_UNAVAILABLE` (an open batch names an event
-  the store no longer yields) or `LINEAGE_EMIT_FAILED`.
+  the store no longer yields), `DEPLOY_PERMISSION` (a PostgreSQL login
+  without the deployment's runtime role) or `LINEAGE_EMIT_FAILED`.
 
 Emission is durable through store format 211. Under the lock
 `rustflow/lineage-emit`, `reserve_lineage` resumes the single open

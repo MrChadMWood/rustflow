@@ -117,6 +117,8 @@ impl Options {
 fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::Format { .. } => Error("ENGINE_STORE_FORMAT"),
+        // A login without the deployment's runtime role (AZ-01).
+        StoreError::Denied(_) => Error("DEPLOY_PERMISSION"),
         _ => FAILED,
     }
 }

@@ -509,7 +509,9 @@ share an ID, across replays and activations; the IDs of two deployments do
 not match, even for equal values; and a reader outside the deployment
 cannot check bytes against an ID. Inside the deployment the content digest
 stays the identity: deduplication, artifact keys, `flow runs inspect` and
-rerun checks use it. Replaying the same store with the same product version gives
+rerun checks use it. The key protects what leaves the store, not the store:
+a login that may read the store (on PostgreSQL also the `<prefix>_read`
+group role) can read the key, as it can read the values themselves. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
 eventType, eventTime)`. This export does not emit materializations or
 checks, value schemas, row counts or column-to-column lineage.
