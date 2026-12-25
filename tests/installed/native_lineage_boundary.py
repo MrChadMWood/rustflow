@@ -213,6 +213,7 @@ def receipt_journey(flow, work):
         assert len(keyed) == 32 and all(c in "0123456789abcdef" for c in keyed), keyed
         assert keyed != receipt["outcome"]
         assert outcome_ids.setdefault(receipt["outcome"], keyed) == keyed
+        receipt["outcome_id"] = keyed
         for edge in first.related(node, "inputs"):
             assert edge["to"]["task"] == task and edge["to_commit"] == receipt["commit"]
             assert edge["from_commit"] == receipts[edge["from"]["task"]]["commit"]

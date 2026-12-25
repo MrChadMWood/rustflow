@@ -54,7 +54,7 @@ class Journey:
             f"Showing receipt {task} in generation {generation or self.generation}.")
         expect(card.get_by_role("heading", name=f"{task} receipt", exact=True)).to_be_visible()
         expect(card).to_contain_text(f"Exact task path: {' / '.join(path)}")
-        for pin in ("attempt", "commit", "outcome"):
+        for pin in ("attempt", "commit", "outcome_id"):
             expect(card).to_contain_text(self.receipts[task][pin])
         # Only the supplied DATA inputs: the control predecessor and the
         # equal-byte, differently cased twin are not lineage.
