@@ -533,6 +533,7 @@ impl Tx for MemoryTx<'_> {
             inputs: InputContext::default(),
             checkpoint: None,
             placement: PlacementContext::default(),
+            run_limit: None,
         }))
     }
 
@@ -999,6 +1000,48 @@ impl Tx for MemoryTx<'_> {
                         .any(|(_, invocation)| !invocation.state.is_terminal())
             })
             .count() as i64)
+    }
+
+    fn load_run_admission(
+        &mut self,
+        flow: &str,
+        run: Option<&RunRow>,
+        _wait: bool,
+    ) -> StoreResult<Option<RunAdmission>> {
+        let state = &*self.state;
+        let started = |name: &str| {
+            state
+                .attempt_epochs
+                .range((name.to_owned(), String::new(), i64::MIN)..)
+                .next()
+                .is_some_and(|((owner, _, _), _)| owner == name)
+        };
+        let active = |row: &RunRow| {
+            (!row.sealed && row.cancel_requested_at_ms.is_none())
+                || state
+                    .invocations
+                    .range((row.run.clone(), String::new())..)
+                    .take_while(|((owner, _), _)| *owner == row.run)
+                    .any(|(_, invocation)| !invocation.state.is_terminal())
+        };
+        let ahead = state
+            .runs
+            .values()
+            .filter(|row| row.flow.as_deref() == Some(flow))
+            .filter(|row| match run {
+                None => true,
+                Some(of) => {
+                    row.run != of.run
+                        && ((row.created_at_ms, &row.run) < (of.created_at_ms, &of.run)
+                            || started(&row.run))
+                }
+            })
+            .filter(|row| active(row))
+            .count() as i64;
+        Ok(Some(RunAdmission {
+            ahead,
+            started: run.is_some_and(|of| started(&of.run)),
+        }))
     }
 
     fn load_tombstone(&mut self, run: &str) -> StoreResult<Option<RunTombstoneRow>> {

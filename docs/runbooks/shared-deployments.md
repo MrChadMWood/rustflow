@@ -219,17 +219,65 @@ profile is the default, every role and no bound.
 current directory (or `--project DIR`) and does everything its roles allow
 within its bounds, then exits:
 
-1. with `FLOW`, submits the flow's plan unless a run of this revision is
-   unfinished (`--run-id RUN` submits that run, or replays it with nothing
-   written);
-2. runs one `flow worker --once`, which continues every unfinished run of the
+1. with `FLOW`, starts a new run of the flow under a generated run id, also
+   while other runs of it are unfinished (`--run-id RUN` submits that run,
+   or replays it with nothing written);
+2. runs one `flow worker --once`, which works on every unfinished run of the
    deployment, does due maintenance, and exits once nothing it may do is
    left, or when a bound is reached.
 
 Worker options (`--role`, `--max-wall`, `--max-items`, `--slots`, …) pass
-through. A SQLite target that does not exist yet is initialized first. Run
-again with nothing left to do, it registers no worker and writes nothing. It
-uses the same worker loop as `flow worker`; there is no second scheduler.
+through. A SQLite target that does not exist yet is initialized first.
+Without `FLOW`, run again with nothing left to do, it registers no worker and
+writes nothing. It uses the same worker loop as `flow worker`; there is no
+second scheduler.
+
+Two invocations at the same moment, on one machine or two, start two runs
+with distinct ids, and both finish. The run records the flow's name, so it
+counts toward the flow's retention (`keep-last` per flow) and its active-run
+limit.
+
+#### Flows that must not run concurrently
+
+A flow that must not overlap with itself sets a limit in its project entry,
+and the project is applied (`flow project plan` and `flow project apply`):
+
+```yaml
+flows:
+  settings:
+    orders:
+      max-active-runs: 1   # default: unlimited
+      on-limit: wait       # or skip; the default once a limit is set
+```
+
+- `wait`: the new run is created, but none of its tasks starts until fewer
+  than `max-active-runs` of the flow's earlier runs are active; runs start
+  first come, in creation order. The command waits like any worker, until
+  its idle exit (1 s for `flow run --target`, or `--idle-exit`) or
+  `--max-wall`; whichever worker is running then takes the waiting run's
+  tasks once it may start. `flow tasks explain` shows such a task with the
+  wait `RunLimit`, and the submission's reply carries `run_limit` with
+  `"waiting": true`.
+- `skip`: the new run is not started. The command prints the code
+  `RUN_LIMIT_REACHED`, writes nothing (it registers no worker either) and
+  exits **3**, which a scheduler can tell apart from a failure (exit 1 or
+  2). `flow deploy submit --flow NAME` is refused the same way.
+
+A run is **active** while its submission is unfinished, or while any of its
+tasks is waiting, ready, running, deferred, waiting to retry or held: a run
+with a held task (one an operator must resolve) or a deferred task still
+counts, and a run waiting for the limit counts toward the runs after it. A
+cancelled run stops counting once its tasks are settled. A run that has
+started is never stopped by a limit lowered later; only runs that have not
+started wait. The decision is taken in the store transaction that admits the
+run or claims its task, under the deployment lock and a per-flow admission
+anchor, the same way on SQLite and PostgreSQL, so it holds across nodes.
+Replaying an existing `--run-id` is never refused.
+
+The limit is deployment state: the target must have applied it. When the
+project file sets a limit that the target's deployment has not applied (or
+applied with other values), `flow run --target T FLOW` is refused with
+`RUN_LIMIT_NOT_APPLIED` and writes nothing.
 
 From cron, every 15 minutes, bounded below the interval:
 

@@ -29,6 +29,16 @@ pub enum Wait {
         running: i64,
         limit: i64,
     },
+    /// The run's flow has `limit` active runs ahead of it (its
+    /// `max-active-runs`): none of its tasks is admitted until fewer are.
+    RunLimit {
+        flow: String,
+        active: i64,
+        limit: i64,
+    },
+    /// Another transaction is deciding an admission of the run's flow right
+    /// now.
+    RunLimitBusy,
     /// Another transaction is deciding one of the declared scopes right now.
     ScopeBusy,
     /// A declared write scope is reserved by a running dispatch of another
@@ -247,6 +257,21 @@ fn guard_domain(ctx: &ClaimContext) -> Verdict {
 }
 
 fn guard_budget(ctx: &ClaimContext) -> Verdict {
+    // The flow's active-run limit: a run that has started keeps running; a
+    // run that has not starts once fewer than the limit are ahead of it.
+    if let Some(limit) = &ctx.run_limit {
+        match limit.admission {
+            None => return Verdict::Wait(Wait::RunLimitBusy),
+            Some(admission) if !admission.started && admission.ahead >= limit.max_active => {
+                return Verdict::Wait(Wait::RunLimit {
+                    flow: limit.flow.clone(),
+                    active: admission.ahead,
+                    limit: limit.max_active,
+                });
+            }
+            Some(_) => {}
+        }
+    }
     match ctx.run.max_running {
         Some(limit) if ctx.run_running >= limit => Verdict::Wait(Wait::RunBudget {
             running: ctx.run_running,

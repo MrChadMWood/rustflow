@@ -365,6 +365,7 @@ impl<S: Store> Engine<S> {
         };
         Self::load_inputs(&mut tx, &mut ctx)?;
         Self::load_scopes(&mut tx, &mut ctx)?;
+        crate::runs::ClaimLimits::default().fill(&mut tx, &mut ctx)?;
         ctx.placement = Self::load_placement(&mut tx, None)?;
         let page = tx.load_workers(after, limit)?;
         let next = (page.len() == limit as usize)

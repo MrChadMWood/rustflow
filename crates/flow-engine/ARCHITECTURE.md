@@ -68,9 +68,20 @@ them), call them again.
 `decide::GUARDS` is the fixed order; `claim` acts on the first answer that is not `Admit`
 and `explain` reports every answer from the same functions. Present now: 1 deployment and
 worker, 2 run and invocation state, 3 deadline, 4 dependencies, 5 hard eligibility, 6 owned
-domain, 7 budgets (the run's `max_running`), 8 input availability, 10 write scopes, 12 once
-admission. Guards 9 and 11 arrive with their facets and slot into the same table. A guard is
-`fn(&ClaimContext) -> Verdict`; what it needs must be in the context.
+domain, 7 budgets (the active-run limit of the run's flow, then the run's `max_running`), 8
+input availability, 10 write scopes, 12 once admission. Guards 9 and 11 arrive with their
+facets and slot into the same table. A guard is `fn(&ClaimContext) -> Verdict`; what it needs
+must be in the context.
+
+Guard 7 reads `ClaimContext.run_limit`, which the engine fills (`runs.rs`) for a run whose
+`run.flow` names a flow with an applied `max-active-runs`: `Tx::load_run_admission` counts
+the flow's active runs that have started or were created before the run. A run that holds
+an attempt is admitted; another waits (`Wait::RunLimit`) while that count reaches the limit.
+Under a write transaction the backend first takes the flow's admission anchor (PostgreSQL:
+an advisory transaction lock that a claim only tries, `Wait::RunLimitBusy`; SQLite: the
+single writer), so two claims of one flow are ordered. A waiting run's other tasks at the
+same `not_before_ms` are skipped by the discovery cursor, so a wide waiting run never fills
+the claim scan.
 
 Guards 5 and 6 read `ClaimContext.placement`: the worker's capability document (by the
 revision on its row), the current `route_policy` generation with its `task_group` rows, and

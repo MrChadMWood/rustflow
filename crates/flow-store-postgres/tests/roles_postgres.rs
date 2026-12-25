@@ -199,7 +199,7 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         .unwrap();
     let runtime = member(&names.runtime);
     let all = cases::<AsRuntime>();
-    assert_eq!(all.len(), 99);
+    assert_eq!(all.len(), 104);
     let mut passed = 0;
     for (name, case) in all {
         eprintln!("conformance case as runtime: {name}");

@@ -684,6 +684,8 @@ maintenance_jobs	30.000
 postgres-maintenance_jobs	31.000
 worker_roles	30.000
 postgres-worker_roles	20.000
+run_concurrency	11.000
+postgres-run_concurrency	16.000
 project_apply	40.000
 postgres-project_apply	45.000
 run_retention	60.000

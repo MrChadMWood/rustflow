@@ -146,7 +146,11 @@ PROFILE_FIELDS = (
 FLOW_FIELDS = (
     ("protect", "bool", False, "a plan that would retire the flow fails"),
     ("config", "path", "derived", "typed configuration; derived from `config/<flow>.json` when present"),
+    ("max-active-runs", "int", None, "most runs of the flow active at once; unlimited when unset"),
+    ("on-limit", "wait|skip", "wait", "a new run at max-active-runs: `wait` for an earlier run to finish, or `skip` and start nothing"),
 )
+# The largest max-active-runs a project may set.
+_MAX_ACTIVE_RUNS = 1_000_000
 # Task-level effective values, from the task declaration.
 TASK_FIELDS = (
     ("loss_policy", "hold|retry_safe", "hold", "what happens to an attempt whose worker is lost"),
@@ -977,6 +981,24 @@ def _flow_settings(document, flows, config_paths, root):
         protect = fields.get("protect", (None,))[0]
         flow["protect"] = (_explicit_value(protect, f"flows.settings.{name}.protect", "bool")
                            if protect is not None else _default(False))
+        limit = fields.get("max-active-runs", (None,))[0]
+        on_limit = fields.get("on-limit", (None,))[0]
+        if limit is not None:
+            flow["max-active-runs"] = _explicit_value(
+                limit, f"flows.settings.{name}.max-active-runs", "int")
+            if limit.value > _MAX_ACTIVE_RUNS:
+                _fail(limit, f"flows.settings.{name}.max-active-runs must be at most "
+                      f"{_MAX_ACTIVE_RUNS}")
+        else:
+            flow["max-active-runs"] = _default(None)
+        if on_limit is not None:
+            if limit is None:
+                _fail(on_limit, f"flows.settings.{name}.on-limit applies only with "
+                      "max-active-runs; set both, or neither for no limit")
+            flow["on-limit"] = _explicit_value(
+                on_limit, f"flows.settings.{name}.on-limit", "wait|skip")
+        else:
+            flow["on-limit"] = _default("wait")
         found = [directory / f"{name}.json" for directory in config_paths
                  if (root / directory / f"{name}.json").is_file()]
         config = fields.get("config", (None,))[0]
@@ -1080,7 +1102,7 @@ def load(path=None, *, target=None):
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     settings["flows"]["settings"] = {
-        name: {"protect": flow["protect"], "config": flow["config"]} for name, flow in flows.items()
+        name: {field: flow[field] for field, *_ in FLOW_FIELDS} for name, flow in flows.items()
     }
     raw_overrides = _lookup(merged, "generate.overrides")
     settings["generate"]["overrides"] = (
@@ -1094,7 +1116,9 @@ def load(path=None, *, target=None):
     else:
         selected = settings["default-target"]
     for flow in flows.values():
-        del flow["where"], flow["protect"], flow["config"]
+        del flow["where"]
+        for field, *_ in FLOW_FIELDS:
+            del flow[field]
     return {
         "schema": SCHEMA,
         "project": settings["name"]["value"],

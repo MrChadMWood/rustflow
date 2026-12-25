@@ -285,6 +285,16 @@ setting both is refused.
 | --- | --- | --- | --- |
 | `protect` | true or false | `false` | a plan that would retire the flow fails |
 | `config` | path | `derived` | typed configuration; derived from `config/<flow>.json` when present |
+| `max-active-runs` | positive integer | `null` | most runs of the flow active at once; unlimited when unset |
+| `on-limit` | `wait` or `skip` | `"wait"` | a new run at max-active-runs: `wait` for an earlier run to finish, or `skip` and start nothing |
+
+By default a flow may have any number of runs at once: each `flow run
+--target T FLOW` starts one. `max-active-runs` limits the runs of the flow
+that are active (unfinished, including held, deferred and waiting runs);
+`on-limit` applies only with it, and is refused alone. Applied with `flow
+project apply`, the limit holds across every node of the deployment; see
+"Flows that must not run concurrently" in
+[Run workers on a shared deployment](../runbooks/shared-deployments.md).
 
 `schedules` must be empty for now.
 

@@ -141,6 +141,36 @@ pub struct ClaimContext {
     /// backend returns `None`; the engine fills it from
     /// [`Tx::load_checkpoint`] for an invocation that declares a checkpoint.
     pub checkpoint: Option<CheckpointRow>,
+    /// What guard 7 reads of the active-run limit of the run's flow. A
+    /// backend returns `None`; the engine fills it from
+    /// [`Tx::load_run_admission`] for a run of a flow that has a limit.
+    pub run_limit: Option<RunLimitContext>,
+}
+
+/// The active-run limit of a run's flow and the run's place under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLimitContext {
+    pub flow: String,
+    /// The applied `max-active-runs` of the flow.
+    pub max_active: i64,
+    /// `None`: another transaction is deciding an admission of this flow
+    /// right now (the claim does not wait for it).
+    pub admission: Option<RunAdmission>,
+}
+
+/// What [`Tx::load_run_admission`] counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunAdmission {
+    /// Active runs of the flow, other than the run asked about, that have
+    /// started (hold an attempt) or come before it in creation order
+    /// (`created_at_ms`, then run key). Without a run: every active run.
+    /// A run is active while its submission is unfinished and not
+    /// cancelled, or while an invocation is in a state that is not
+    /// terminal (waiting, ready, running, deferred, waiting to retry,
+    /// held).
+    pub ahead: i64,
+    /// Whether the run asked about holds an attempt.
+    pub started: bool,
 }
 
 /// The output rows, without their values, and the unavailability records of
@@ -762,6 +792,20 @@ pub trait Tx {
     /// invocation in a state that is not terminal. Locks nothing; a count
     /// for a plan's warning, never an input to a decision.
     fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64>;
+
+    /// The admission counts of the active-run limit of `flow` (see
+    /// [`RunAdmission`]) for `run`, or for a new run when `run` is `None`.
+    /// Under `Intent::Write` it first takes the flow's admission anchor, so
+    /// two transactions deciding an admission of one flow are ordered; with
+    /// `wait` false it does not wait for that anchor and returns `None` when
+    /// another transaction holds it. A backend whose write transaction
+    /// already excludes every other writer takes no anchor.
+    fn load_run_admission(
+        &mut self,
+        flow: &str,
+        run: Option<&RunRow>,
+        wait: bool,
+    ) -> StoreResult<Option<RunAdmission>>;
 
     /// The tombstone of `run`, or `None`. Takes no lock: a tombstone is
     /// written under the exclusive deployment lock, which every writer that

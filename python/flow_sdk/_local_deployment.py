@@ -9,11 +9,13 @@ reads and validates the profile; this module only compiles plans for
 it (a second signal stops it).
 
 ``flow run --target T [FLOW]`` is the single scheduled-job command: it reads
-the project's target, submits FLOW unless a run of it is unfinished, then
-runs one ``flow worker --once`` that continues every unfinished run, does due
-maintenance its roles allow within its bounds, and exits. The maintenance
-that deletes runs on its own only where the target's ``auto-maintenance`` is
-on (derived off for SQLite); ``flow maintenance run`` runs it on demand.
+the project's target, starts a new run of FLOW (unless the flow's applied
+``max-active-runs`` with ``on-limit: skip`` refuses it: exit 3, nothing
+written), then runs one ``flow worker --once`` that works on every
+unfinished run, does due maintenance its roles allow within its bounds, and
+exits. The maintenance that deletes runs on its own only where the target's
+``auto-maintenance`` is on (derived off for SQLite); ``flow maintenance run``
+runs it on demand.
 """
 
 import argparse
@@ -86,10 +88,10 @@ commands:
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
-  run --target          the single scheduled-job command: submit FLOW (when
-                        no run of it is unfinished), then run one worker that
-                        continues every unfinished run, does due maintenance
-                        and exits once nothing it may do is left
+  run --target          the single scheduled-job command: start a new run of
+                        FLOW, then run one worker that works on every
+                        unfinished run, does due maintenance and exits once
+                        nothing it may do is left
   workers list          list worker incarnations and their drain state
   workers drain         stop one worker from claiming new tasks
   workers inspect       show one worker's capability, policy and domains;
@@ -158,12 +160,23 @@ worker options:
   widen it. Roles route work; they are not isolation.
 
 flow run --target T [FLOW] reads target T of the project at or above the
-current directory (or --project DIR). With FLOW, the flow's plan is submitted
-unless a run of this revision is unfinished; with --run-id RUN, that run is
-submitted, or replayed with nothing written. Repeated on a deployment with
-nothing left to do it writes nothing. A SQLite target that does not exist
-yet is initialized first. Schedule it as one job, for example:
+current directory (or --project DIR). With FLOW, each invocation starts a new
+run of the flow under a generated run id, also while other runs of it are
+unfinished; with --run-id RUN, that run is submitted, or replayed with
+nothing written. Without FLOW, repeated on a deployment with nothing left to
+do, it writes nothing. A SQLite target that does not exist yet is
+initialized first. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && flow run --target prod orders --max-wall 14m
+
+A flow may limit its active runs in the project file
+(flows.settings.FLOW.max-active-runs: N, applied with `flow project apply`).
+With on-limit: wait (the default) a new run is created and none of its tasks
+starts until fewer than N earlier runs of the flow are active; the command
+then waits like any worker, until its idle exit (1 s for --once, or
+--idle-exit) or --max-wall. With on-limit: skip a new run at the limit is not
+started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
+Held, deferred and waiting runs count as active. A project that sets a limit
+the target has not applied is refused with RUN_LIMIT_NOT_APPLIED.
 
 Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `flow deploy submit` sends them with the plan. A worker runs a
@@ -461,10 +474,16 @@ def _run_target(argv):
                 if code != 0:
                     return code
             if plan is not None:
-                args = ["deploy", "submit", *backend]
+                args = ["deploy", "submit", *backend, "--as-flow", options.flow]
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
+                limit = document["settings"]["flows"]["settings"][options.flow]
+                if limit["max-active-runs"]["value"] is not None:
+                    args += ["--expect-limit", f"{limit['max-active-runs']['value']}:"
+                             f"{limit['on-limit']['value']}"]
                 code = _status(local._native((args, local._encode(plan)), capture=False).returncode)
+                # Exit 3 (RUN_LIMIT_REACHED): the flow is at its limit with
+                # on-limit skip; nothing was started, and no worker runs.
                 if code != 0:
                     return code
         except local.LocalCommandError as exc:
