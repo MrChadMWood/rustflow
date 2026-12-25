@@ -26,7 +26,9 @@
 //! outputs `accepted`). Each RustFlow facet's `_schemaURL` names a
 //! versioned schema in `schemas/openlineage/`; `producer` is
 //! [`PRODUCER`], versioned with the product. No host name, local path,
-//! parameter value or value byte is emitted.
+//! parameter value or value byte is emitted. A bound asset whose
+//! declaration has a description, owners or tags is also a `DatasetEvent`
+//! named by its key in the job namespace ([`declared`]).
 //!
 //! Every event is checked by the same standard parser that ingests
 //! OpenLineage before it is returned, under [`MAX_EVENT_BYTES`]. The only
@@ -46,6 +48,8 @@ use flow_store::native_task::{CatalogWorkspaceFacts, CatalogWorkspaceTask};
 use flow_store_api::read::Snapshot;
 use flow_store_api::{AttemptState, EdgeKind, InvocationState};
 use serde_json::{Map, Value, json};
+
+mod declared;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
 /// The producer of every event and facet, versioned with the product.
@@ -507,6 +511,14 @@ pub(crate) fn events(
             }
         }
     }
+    out.extend(declared::events(
+        snapshot,
+        &namespace,
+        snapshot
+            .runs
+            .iter()
+            .filter(|r| run.is_none_or(|run| r.run == run)),
+    )?);
     out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let mut export = Export {
         namespace: ns,

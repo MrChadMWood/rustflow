@@ -5,7 +5,7 @@ import { AssetName, Card, Copy, Empty, Head, KV, NR, Partition, RefLink, Show, S
 import { cmd } from "../model/commands.ts";
 import * as data from "../model/data.ts";
 import { ago, count, dateTime, humanize, partitionLabel, shortId } from "../model/format.ts";
-import type { Asset, AssetStatusRow, AssetStructure, AssetSummary, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
+import type { Asset, AssetDeclared, AssetStatusRow, AssetStructure, AssetSummary, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
 
 // Newest records only: one relation page each, and the newest 2,000
 // partitions, so an asset page reads a bounded number of files.
@@ -144,12 +144,15 @@ function Overview({ d }: { d: Loaded }) {
             ["Key", asset.key ? <span class="mono">{asset.key}</span> : <span>no human key; binding <span class="mono" title={asset.id}>{shortId(asset.id, 24)}</span></span>],
             ["Kind", asset.kind ? humanize(asset.kind) : <NR />],
             ["Group", <V v={asset.group} />],
-            ["Owners", asset.owners ? asset.owners.join(", ") || <NR kind="none" /> : <NR />],
+            ...(asset.declared?.description ? [["Description", <span data-testid="asset-description">{asset.declared.description} <Declared d={asset.declared} /></span>] as [string, preact.ComponentChildren]] : []),
+            ["Owners", asset.declared?.owners ? <span data-testid="asset-owners">{asset.declared.owners.map((o, i) => <span key={o.name}>{i > 0 && ", "}<span class="mono">{o.name}</span>{o.type ? <span class="faint"> ({o.type})</span> : null}</span>)} <Declared d={asset.declared} /></span>
+              : asset.owners ? asset.owners.join(", ") || <NR kind="none" /> : <NR />],
             ["Partitioning", asset.partitioning ? (asset.partitioning.dimensions.length ? asset.partitioning.dimensions.map(x => `${x.name}${x.kind ? " (" + humanize(x.kind) + (x.timezone ? ", " + x.timezone : "") + ")" : ""}`).join(" × ") : "unpartitioned") : <NR />],
             ["Producer", asset.producer ? <RefLink r={asset.producer} /> : latest?.producer ? <RefLink r={{ type: "task", id: latest.producer.task, deployment: latest.producer.deployment }} /> : asset.kind === "observed_dataset" ? "external" : <NR />],
             ["Consumers", asset.consumers ? (asset.consumers.length ? asset.consumers.map((c, i) => <span key={i}>{i > 0 && ", "}<RefLink r={c} /></span>) : <NR kind="none" />) : <NR />],
-            ...(asset.structure?.length ? [["Roles", <a class="link mono" href={href.asset(asset.id, "roles")}>{roleNames(asset.structure).join(", ")}</a>] as [string, preact.ComponentChildren]] : []),
-            ["Tags", asset.tags ? (asset.tags.length ? asset.tags.map(t => <span class="tag" key={t}>{t}</span>) : <NR kind="none" />) : <NR />],
+            ...(asset.structure && roleNames(asset.structure).length ? [["Roles", <a class="link mono" href={href.asset(asset.id, "roles")}>{roleNames(asset.structure).join(", ")}</a>] as [string, preact.ComponentChildren]] : []),
+            ["Tags", asset.declared?.tags ? <span data-testid="asset-tags">{asset.declared.tags.map(t => <span class="tag" key={t.key}>{t.value === undefined ? t.key : `${t.key}: ${t.value}`}</span>)} <Declared d={asset.declared} /></span>
+              : asset.tags ? (asset.tags.length ? asset.tags.map(t => <span class="tag" key={t}>{t}</span>) : <NR kind="none" />) : <NR />],
             ["Code", asset.code?.ref ? <span class="mono">{asset.code.ref}{asset.code.revision ? " @ " + asset.code.revision : ""}</span> : <NR />],
             ["Evidence source", asset.lineage_source ? humanize(asset.lineage_source) : <NR />],
           ]} />
@@ -338,6 +341,11 @@ function Schema({ d }: { d: Loaded }) {
   );
 }
 
+
+/** Marks a field as the plan declared it: what its author wrote, never inferred. */
+function Declared({ d }: { d: AssetDeclared }) {
+  return <span class="faint" title={`Declared in plan revision ${d.revision}`}>declared</span>;
+}
 
 const roleNames = (structure: AssetStructure[]) => [...new Set(structure.flatMap(s => Object.keys(s.roles)))].sort();
 const ORIGIN: Record<string, string> = { python: "Python annotation", yaml: "YAML binding" };

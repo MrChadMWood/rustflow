@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_asset:1-0-0",
+  "$defs": {
+    "RflowAssetDatasetFacet": {
+      "description": "The RustFlow asset a dataset is, as the run's plan revision declares it. The dataset's documentation, ownership and tags facets, when present, carry what the asset's declaration states, at the same evidence level.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: every field, and the dataset's descriptive facets, are what the plan declares.",
+              "type": "string",
+              "const": "declared"
+            },
+            "asset": {
+              "description": "The asset key, the same as the dataset name.",
+              "type": "string"
+            },
+            "planRevision": {
+              "description": "The plan revision that declares the asset.",
+              "type": "string"
+            }
+          },
+          "required": ["level", "asset", "planRevision"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_asset": {
+      "$ref": "#/$defs/RflowAssetDatasetFacet"
+    }
+  }
+}

@@ -1,7 +1,9 @@
 """Structural columns: declare, check and deliver asset roles, and reuse one
 function for several tasks.
 
-Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md).
+Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md) and
+R32-G07, an asset's optional description, owners and tags
+(docs/runbooks/asset-roles.md).
 Python checks run without a native build. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build) the YAML parser, the
 native plan check and engine runs on SQLite are exercised too; task bodies
@@ -904,6 +906,197 @@ class Native(Folder):
         # `load` ran the new module; `which` ran the parent's module text.
         self.assertEqual((values["load"], values["audit"], values["which"]),
                          (3 + 1 + 90, 2, len(source)))
+
+
+_DESCRIBED = """\
+from flow_sdk.local import AssetView, asset, task
+
+orders = asset(
+    "dw:orders",
+    roles={"key": "order_id"},
+    description="One row per order.",
+    owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
+    tags=["pii", {"tier": "gold"}],
+)
+plain = asset("dw:plain", roles={"key": "id"})
+
+
+@task(bind={"orders": "dw:orders", "plain": "dw:plain"})
+def load(orders: AssetView, plain: AssetView):
+    return len(orders.roles) + len(plain.roles)
+"""
+
+_DESCRIBED_TASKS = """\
+def load(orders, plain):
+    return len(orders.roles) + len(plain.roles)
+
+
+def side():
+    return 0
+"""
+
+_DESCRIBED_ASSETS = """\
+assets:
+  "dw:orders":
+    roles: {key: order_id}
+    description: One row per order.
+    owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]
+    tags: [pii, {tier: gold}]
+  "dw:plain":
+    roles: {key: id}
+"""
+
+_DESCRIBED_YAML = (
+    "schema_version: 1\ndag_id: described\n" + _DESCRIBED_ASSETS
+    + "producers:\n  load:\n    callable: tasks.load\n    bind:\n"
+    '      orders: "dw:orders"\n      plain: "dw:plain"\n'
+    "  side:\n    callable: tasks.side\n"
+)
+
+_DECLARED = {
+    "roles": {"key": ["order_id"]},
+    "description": "One row per order.",
+    "owners": [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}],
+    "tags": [{"key": "pii"}, {"key": "tier", "value": "gold"}],
+}
+
+
+class Described(Folder):
+    """R32-G07: optional descriptive fields in the static Python plan."""
+
+    def setUp(self):
+        super().setUp()
+        self.source.write_text(_DESCRIBED, encoding="utf-8")
+
+    def test_declared_fields_enter_the_plan_and_omitted_fields_stay_absent(self):
+        assets = local.plan(self.source)["assets"]
+        self.assertEqual(assets, {"dw:orders": _DECLARED, "dw:plain": {"roles": {"key": ["id"]}}})
+        # The view a body receives is the roles alone.
+        view = asset("dw:orders", roles={"key": "order_id"}, description="x", owners=["a"], tags=["b"])
+        self.assertEqual(view, asset("dw:orders", roles={"key": "order_id"}))
+        # A described asset no task binds is not in the plan.
+        self.source.write_text(_DESCRIBED.replace('"plain": "dw:plain"', "").replace(
+            ", plain: AssetView", "").replace(" + len(plain.roles)", ""), encoding="utf-8")
+        self.assertEqual(set(local.plan(self.source)["assets"]), {"dw:orders"})
+
+    def test_invalid_shapes_are_refused_naming_asset_and_key(self):
+        for field, value, words in (
+            ("description", "", "description"), ("description", 3, "description"),
+            ("description", "a\x00b", "description"), ("description", "x" * 4097, "description"),
+            ("owners", [], "owners"), ("owners", "team:sales", "owners"), ("owners", [42], "owners entry 1"),
+            ("owners", [{"name": "a", "role": "b"}], "owners entry 1"),
+            ("owners", [{"type": "MAINTAINER"}], "owners entry 1"),
+            ("owners", ["a", {"name": "a"}], 'owners names "a" twice'),
+            ("owners", [f"o{i}" for i in range(17)], "owners"),
+            ("tags", [], "tags"), ("tags", {"pii": "yes"}, "tags"), ("tags", [{"a": "b", "c": "d"}], "tags entry 1"),
+            ("tags", ["", "x"], "tags entry 1"), ("tags", ["pii", {"pii": "yes"}], 'tags names "pii" twice'),
+            ("tags", [f"t{i}" for i in range(33)], "tags"),
+        ):
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(
+                    ValueError, rf"^INVALID_ASSET_METADATA: asset dw:x: {words}",
+                ):
+                    asset("dw:x", roles={"k": "a"}, **{field: value})
+        self.source.write_text(_DESCRIBED.replace('{"tier": "gold"}', '{"tier": 1}'), encoding="utf-8")
+        with self.assertRaisesRegex(
+            ValueError, r"^line 3: INVALID_ASSET_METADATA: asset dw:orders: tags entry 2",
+        ):
+            local.plan(self.source)
+        self.source.write_text(_DESCRIBED.replace("owners=", "owner="), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"^line 3: asset\(\.\.\.\) takes .*, not owner$"):
+            local.plan(self.source)
+
+
+class NativeDescribed(Folder):
+    """R32-G07 through the YAML parser, the engine, the catalog and lineage."""
+
+    def setUp(self):
+        super().setUp()
+        use_engine(self)
+        self.source.write_text(_DESCRIBED, encoding="utf-8")
+        self.tasks = self.write("tasks.py", _DESCRIBED_TASKS)
+        self.yaml = self.write("dag.yaml", _DESCRIBED_YAML)
+
+    def cli(self, *argv):
+        out = self.directory / "out.json"
+        with open(out, "w") as stdout, patch.object(sys, "stdout", stdout):
+            saved = os.dup(1)
+            os.dup2(stdout.fileno(), 1)
+            try:
+                code = _local_cli.main(list(argv))
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+        self.assertEqual(code, 0, out.read_text(encoding="utf-8"))
+        return out.read_text(encoding="utf-8")
+
+    def test_python_and_yaml_authoring_produce_identical_plans(self):
+        python = local.plan(self.source)
+        yaml = local.plan(self.tasks, yaml=self.yaml)
+        self.assertEqual(yaml["assets"], python["assets"])
+        self.assertEqual(yaml["assets"]["dw:orders"], _DECLARED)
+        assets_file = self.write("assets.yaml", "schema_version: 1\n" + _DESCRIBED_ASSETS)
+        self.yaml.write_text(_DESCRIBED_YAML.replace(_DESCRIBED_ASSETS, ""), encoding="utf-8")
+        self.assertEqual(local.plan(self.tasks, yaml=self.yaml, assets=assets_file)["assets"],
+                         python["assets"])
+
+    def test_invalid_yaml_shapes_are_refused_at_the_asset(self):
+        for old, new, words in (
+            ("[team:sales, ", "[42, ", "owners entry 1"),
+            ("[pii, {tier: gold}]", "[{a: b, c: d}]", "tags entry 1"),
+            ("description: One row per order.", 'description: ""', "description"),
+            ("tags: [pii, {tier: gold}]", "tags: []", "tags"),
+        ):
+            with self.subTest(new=new):
+                self.yaml.write_text(_DESCRIBED_YAML.replace(old, new), encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"^YAML line 4, column 3: INVALID_ASSET_METADATA: asset dw:orders: {words}",
+                ):
+                    local.submit(self.tasks, self.directory / "run.db", yaml=self.yaml)
+                self.assertFalse((self.directory / "run.db").exists())
+        self.yaml.write_text(_DESCRIBED_YAML.replace("owners:", "owner:"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "YAML_UNKNOWN_FIELD"):
+            local.plan(self.tasks, yaml=self.yaml)
+
+    def test_yaml_descriptive_edits_run_nothing_again(self):
+        db = self.directory / "run.db"
+        local.run(self.tasks, db, yaml=self.yaml, run_id="parent")
+        from flow_sdk import _local_engine_rerun
+
+        self.yaml.write_text(_DESCRIBED_YAML.replace("One row per order.", "Orders.").replace(
+            "[pii, {tier: gold}]", "[pii]"), encoding="utf-8")
+        report = _local_engine_rerun.rerun(self.tasks, "parent", ["side"], db=db, dry_run=True,
+                                           yaml=self.yaml)
+        actions = {row["task"]: row["action"] for row in report["decision"]["tasks"]}
+        self.assertEqual(actions["load"], "bind")
+
+    def test_a_declared_owner_reaches_catalog_and_lineage_as_declared(self):
+        db = self.directory / "run.db"
+        report = local.run(self.source, db)
+        self.assertEqual(report["tasks"]["load"]["value"], 2)
+        catalog = self.directory / "catalog"
+        catalog.mkdir(mode=0o700)
+        self.cli("catalog", "export-engine", str(catalog), "--db", str(db))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "web" / "app" / "tests"))
+        from read_model import Export
+        export = Export(catalog)
+        orders = export.get("assets", {"type": "asset", "id": "dw:orders"})
+        self.assertEqual(orders["owners"], ["team:sales", "user:jdoe"])
+        self.assertEqual(orders["declared"]["origin"], "declared")
+        self.assertEqual(orders["declared"]["owners"], _DECLARED["owners"])
+        plain = export.get("assets", {"type": "asset", "id": "dw:plain"})
+        self.assertNotIn("declared", plain)
+        self.assertEqual((plain["description"], plain["owners"], plain["tags"]), (None, None, None))
+        lineage = json.loads(self.cli("catalog", "openlineage-engine", "--db", str(db)))
+        datasets = [event["dataset"] for event in lineage["events"] if "dataset" in event]
+        self.assertEqual([dataset["name"] for dataset in datasets], ["dw:orders"])
+        facets = datasets[0]["facets"]
+        self.assertEqual(facets["ownership"]["owners"], _DECLARED["owners"])
+        self.assertEqual(facets["documentation"]["description"], "One row per order.")
+        self.assertEqual(facets["rflow_asset"]["level"], "declared")
+        self.assertEqual(datasets[0]["namespace"], lineage["namespace"])
+
 
 if __name__ == "__main__":
     unittest.main()

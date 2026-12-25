@@ -321,8 +321,9 @@ pub struct CatalogWorkspacePlanBudgets {
 }
 
 /// The declared roles of one asset in one stored plan revision, and the
-/// task parameters of that plan bound to it (structural columns). Read from
-/// the plan document; nothing is inferred from task code.
+/// task parameters of that plan bound to it (structural columns), with what
+/// the plan says the asset is and who owns it. Read from the plan document;
+/// nothing is inferred from task code.
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogWorkspaceStructure {
     pub asset: String,
@@ -330,6 +331,19 @@ pub struct CatalogWorkspaceStructure {
     /// Role to its columns, in declared order.
     pub roles: BTreeMap<String, Vec<String>>,
     pub bound: Vec<CatalogWorkspaceBinding>,
+    /// The declared description; `None` when not declared.
+    pub description: Option<String>,
+    /// Declared owners as (name, ownership type), in declared order.
+    pub owners: Vec<(String, Option<String>)>,
+    /// Declared tags as (key, value), in declared order.
+    pub tags: Vec<(String, Option<String>)>,
+}
+
+impl CatalogWorkspaceStructure {
+    /// Whether the plan declares a description, owners or tags.
+    pub fn is_described(&self) -> bool {
+        self.description.is_some() || !self.owners.is_empty() || !self.tags.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

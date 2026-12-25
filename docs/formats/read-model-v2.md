@@ -295,6 +295,51 @@ An old-route source records none of them: its tasks keep `code`,
 - R32-G01-4 No values: no value byte, parameter value, source text or local
   path appears in any exported body.
 
+### Declared asset fields
+
+Since 2.3 an asset that its plan declares with a `description`, `owners` or
+`tags` (`asset(key, description=, owners=, tags=)` or the same YAML keys) has
+them in the export. They come from the structure part of the stored plan
+revision, so they cost no new store field and are part of the source cut. When
+several revisions declare the asset, the newest one any invocation ran
+(by submission time) is used.
+
+- `description` is the declared text; `owners` lists the owner names in
+  declared order; `tags` lists each tag as `key` or `key:value`. These keep
+  the 2.3 string types the asset row always had.
+- `declared` is `{origin, deployment, revision, description?, owners?,
+  tags?}`: `origin` is `declared` (the author wrote it; nothing was observed
+  or inferred), `deployment` and `revision` name the plan revision, `owners`
+  is `[{name, type?}]` and `tags` is `[{key, value?}]`, as written.
+
+A field the declaration omits is absent from `declared`, and an asset
+declaring none of them has no `declared` object and keeps `description`,
+`owners` and `tags` null, as before. Nothing is filled with an empty string or
+list. The asset status rollup carries the same `owners`, `tags` and
+`description`. No data contract is generated from these fields.
+
+`flow catalog openlineage-engine` reads the same snapshot and, per described
+asset and plan revision, adds one OpenLineage 2-0-2 `DatasetEvent` named by the
+asset key in the deployment's job namespace `rflow://ID`, with the standard
+`documentation` (1-1-0, `contentType` `text/plain`), `ownership` (1-0-1) and
+`tags` (1-0-0, `source` `declared`; a key-only tag has the value `true`)
+facets, each present only when declared, and the RustFlow `rflow_asset` facet
+with `level` `declared`, the `asset` key and the `planRevision` (see
+[OpenLineage identities and facets](local-preview-native.md#openlineage-identities-and-facets)).
+
+#### Acceptance cases
+
+- R32-G07-1 Declared owner: an owner declared in Python appears in the
+  catalog asset and in the OpenLineage `ownership` facet, marked `declared`.
+- R32-G07-2 Omitted fields absent: an asset declared without the fields has
+  no `declared` object, null `description`, `owners` and `tags`, and no
+  dataset event; a declared field never appears empty.
+- R32-G07-3 Refused shapes: a description, owner or tag of the wrong shape is
+  refused before anything is stored, with `INVALID_ASSET_METADATA` naming the
+  asset and the key, at the Python line or YAML location.
+- R32-G07-4 One plan: Python and YAML (manifest or assets file) declaring the
+  same fields produce identical plan assets.
+
 ### Not recorded
 
 The exporter writes `null` rather than inventing: run `job` and
@@ -325,7 +370,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`). The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

@@ -132,6 +132,12 @@ export function project(sim: Sim, dir: string, opt: ProjectOptions = {}) {
       code: a.producer ? { ref: taskById.get(a.producer)!.code, revision: taskById.get(a.producer)!.revision } : null,
       links,
     };
+    // What the asset's declaration says it is and who owns it (since 2.3).
+    if (a.kind === "asset" && a.producer) data.declared = {
+      origin: "declared", deployment: dep, revision: taskById.get(a.producer)!.revision,
+      ...(a.desc ? { description: a.desc } : {}), owners: [{ name: a.owner, type: "MAINTAINER" }],
+      ...(a.tags.length ? { tags: a.tags.map(key => ({ key })) } : {}),
+    };
     if (a.structure) data.structure = [{ deployment: dep, revision: a.structure.revision, roles: a.structure.roles,
       bound: a.structure.bound.map(b => ({ task: taskRef(b.task), parameter: b.parameter, uses: b.uses, uses_origin: b.origin })) }];
     assetRows.push(data);

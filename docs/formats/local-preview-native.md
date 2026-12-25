@@ -439,6 +439,7 @@ reader of the store.
 | RustFlow run | run ID derived from `ID` and the run ID |
 | Attempt | run ID derived from `ID` and the attempt ID |
 | Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's digest is its `version` |
+| Described asset | dataset named by the asset key in namespace `rflow://ID`, one `DatasetEvent` per plan revision that declares a description, owners or tags |
 
 `DAG` is the registered flow the run was submitted as (`flow deploy submit
 --flow`), else the module of its plan's code (`fan_in` for `flow run
@@ -475,6 +476,10 @@ or `observed` (the deployment recorded it).
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
 | `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's content digest | standard |
 | `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
+| `documentation` | described asset dataset | `DocumentationDatasetFacet` 1-1-0 | the declared `description`, `contentType: text/plain` | standard (declared) |
+| `ownership` | described asset dataset | `OwnershipDatasetFacet` 1-0-1 | declared `owners` (`name`, `type` when given) | standard (declared) |
+| `tags` | described asset dataset | `TagsDatasetFacet` 1-0-0 | declared `tags` (`key`, `value`, or `true` for a key-only tag; `source: declared`) | standard (declared) |
+| `rflow_asset` | every asset `DatasetEvent` | `urn:rustflow:openlineage:facet:rflow_asset:1-0-0` (`RflowAssetDatasetFacet-1-0-0.json`) | `asset` key, `planRevision` | `declared` |
 | `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
 
 An event carries names, digests, numbers and times only: no host or worker
@@ -483,9 +488,9 @@ failure text. A value's `version` is its content digest, the one the catalog
 also shows; anyone who can guess a small value (`1`, `true`) can confirm the
 guess against it, so treat the export like the catalog. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
-eventType, eventTime)`. This export does not emit JobEvents or DatasetEvents
-for the declared graph, assets and checks, value schemas or row counts, or
-column lineage.
+eventType, eventTime)`. Beyond the described asset events above, this export
+does not emit JobEvents or DatasetEvents for the declared graph, assets and
+checks, value schemas or row counts, or column lineage.
 
 #### Acceptance cases
 

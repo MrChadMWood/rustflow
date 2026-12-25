@@ -8,6 +8,9 @@
 //!     roles:
 //!       key: customer_id
 //!       valid_from: [valid_from]
+//!     description: One row per customer version.   # optional, descriptive only
+//!     owners: [team:crm, {name: user:jdoe, type: MAINTAINER}]
+//!     tags: [pii, {tier: gold}]
 //! producers:
 //!   load:
 //!     callable: tasks.load
@@ -17,7 +20,10 @@
 //!
 //! Passive: this reads declarations only. Which asset a binding names, and
 //! whether a used role is declared, is checked when the plan is lowered,
-//! where declarations from Python, YAML and an assets file meet.
+//! where declarations from Python, YAML and an assets file meet. Every key
+//! of an asset entry is optional. `description`, `owners` and `tags` are
+//! reported as written; the SDK checks their shapes with the same function
+//! that checks `asset(...)`, so both name the asset and the key alike.
 use crate::{
     Failure, Limits,
     asset_authoring::{at_key, conflicting_keys, fail, fields, text},
@@ -68,6 +74,31 @@ fn names<'a>(node: &'a Node, code: &'static str) -> Result<Vec<&'a str>, Error> 
     }
 }
 
+/// The descriptive keys of an asset entry, reported as written.
+const METADATA: [&str; 3] = ["description", "owners", "tags"];
+
+/// A node as plain JSON: texts, lists and mappings as read, other scalars
+/// as their JSON values, so the SDK can say which entry has the wrong shape.
+fn plain(node: &Node) -> Value {
+    use crate::typed_scalar::Scalar;
+    match &node.kind {
+        Kind::Scalar(Scalar::Text(text)) => json!(text),
+        Kind::Scalar(Scalar::Bool(value)) => json!(value),
+        Kind::Scalar(Scalar::Int(digits)) => digits
+            .parse::<i64>()
+            .map_or_else(|_| json!(digits), |value| json!(value)),
+        Kind::Scalar(Scalar::Float(bits)) => json!(f64::from_bits(*bits)),
+        Kind::Scalar(Scalar::Null) => Value::Null,
+        Kind::List(items) => Value::Array(items.iter().map(plain).collect()),
+        Kind::Map(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), plain(&entry.node)))
+                .collect(),
+        ),
+    }
+}
+
 /// Merge one `assets:` mapping into another. A key declared twice is
 /// `DUPLICATE_ASSET_STRUCTURE`, naming both places, even when equal.
 pub(crate) fn merge(into: &mut BTreeMap<String, Entry>, from: Entry) -> Result<(), Error> {
@@ -84,7 +115,8 @@ pub(crate) fn merge(into: &mut BTreeMap<String, Entry>, from: Entry) -> Result<(
 }
 
 /// The declared roles of an `assets:` mapping:
-/// `{key: {"roles": {role: [column, ...]}, "line": L, "column": C}}`.
+/// `{key: {"roles": {role: [column, ...]}, "line": L, "column": C}}`, with
+/// `description`, `owners` and `tags` as written when declared.
 pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
     let Kind::Map(entries) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
@@ -97,14 +129,20 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
         if !asset_key(key) {
             return Err(at_key(entry, "INVALID_ASSET_STRUCTURE"));
         }
-        let declaration = fields(&entry.node, &["roles"], &["roles"])?;
-        let roles_node = &declaration["roles"].node;
-        let Kind::Map(roles) = &roles_node.kind else {
-            return Err(fail(roles_node, "INVALID_ASSET_STRUCTURE"));
+        let declaration = fields(
+            &entry.node,
+            &["roles", "description", "owners", "tags"],
+            &[],
+        )?;
+        let empty = BTreeMap::new();
+        let roles = match declaration.get("roles").map(|roles| &roles.node) {
+            None => &empty,
+            Some(Node {
+                kind: Kind::Map(roles),
+                ..
+            }) if roles.len() <= MAX_ROLES => roles,
+            Some(roles_node) => return Err(fail(roles_node, "INVALID_ASSET_STRUCTURE")),
         };
-        if roles.len() > MAX_ROLES {
-            return Err(fail(roles_node, "INVALID_ASSET_STRUCTURE"));
-        }
         let mut declared = Map::new();
         for (role, columns) in roles {
             if !identifier(role) {
@@ -119,14 +157,17 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
             }
             declared.insert(role.clone(), json!(listed));
         }
-        out.insert(
-            key.clone(),
-            json!({
-                "roles": declared,
-                "line": entry.key_origin.line.to_string(),
-                "column": entry.key_origin.column.to_string(),
-            }),
-        );
+        let mut reported = json!({
+            "roles": declared,
+            "line": entry.key_origin.line.to_string(),
+            "column": entry.key_origin.column.to_string(),
+        });
+        for name in METADATA {
+            if let Some(value) = declaration.get(name) {
+                reported[name] = plain(&value.node);
+            }
+        }
+        out.insert(key.clone(), reported);
     }
     Ok(out)
 }
@@ -245,6 +286,29 @@ mod tests {
             report["assets"]["dw:dim_customer"],
             json!({"roles": {"key": ["customer_id"], "valid_from": ["valid_from", "loaded_at"]},
                    "line": "3", "column": "3"})
+        );
+    }
+
+    #[test]
+    fn descriptive_fields_are_reported_as_written_and_roles_are_optional() {
+        let report = validate_assets_yaml(
+            "assets:\n  \"dw:orders\":\n    description: |\n      One row per order.\n    owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]\n    tags: [pii, {tier: gold}, 3]\n",
+        )
+        .unwrap();
+        let report: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            report["assets"]["dw:orders"],
+            json!({"roles": {}, "line": "2", "column": "3",
+                   "description": "One row per order.\n",
+                   "owners": ["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
+                   "tags": ["pii", {"tier": "gold"}, 3]})
+        );
+        // Without them, an entry reports what it did before.
+        let report = validate_assets_yaml("assets:\n  \"dw:x\":\n    roles: {key: a}\n").unwrap();
+        let report: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            report["assets"]["dw:x"],
+            json!({"roles": {"key": ["a"]}, "line": "2", "column": "3"})
         );
     }
 

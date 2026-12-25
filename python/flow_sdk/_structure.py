@@ -8,7 +8,10 @@ asset declares its roles once::
                                                     "valid_from": "valid_from"})
 
 and a task parameter bound to it receives a frozen ``AssetView`` of those
-roles: ``target.column("key")`` is ``"customer_id"``. ``Uses(...)`` in an
+roles: ``target.column("key")`` is ``"customer_id"``. The declaration may
+also say what the asset is and who owns it (``description=``, ``owners=``,
+``tags=``); those fields are descriptive only and reach the plan, the
+catalog and lineage, never the view. ``Uses(...)`` in an
 ``Annotated`` parameter type may say which roles the task uses for what; each
 named role must then be declared.
 
@@ -17,6 +20,7 @@ declarations. Nothing here imports or runs task code.
 """
 
 import ast
+import json
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Union
@@ -27,6 +31,12 @@ MAX_COLUMN_BYTES = 256
 MAX_KEY_BYTES = 128
 MAX_NAME_BYTES = 64
 USE_CLAUSES = ("filter", "group", "match", "order", "requires", "write")
+MAX_DESCRIPTION_BYTES = 4096
+MAX_OWNERS = 16
+MAX_TAGS = 32
+MAX_LABEL_BYTES = 256
+MAX_OWNER_TYPE_BYTES = 64
+METADATA_KEYS = ("description", "owners", "tags")
 
 
 def _identifier(value):
@@ -92,6 +102,102 @@ def normalize_roles(key, roles):
             )
         out[role] = columns
     return dict(sorted(out.items()))
+
+
+def _control(char, allowed=""):
+    return (ord(char) < 32 or 127 <= ord(char) < 160) and char not in allowed
+
+
+def _label(value, limit):
+    return (
+        type(value) is str and value.strip() != "" and len(value.encode()) <= limit
+        and not any(_control(char) for char in value)
+    )
+
+
+def _entries(value):
+    """The items of a list or tuple, else ``None`` (a string is not a list)."""
+    return list(value) if isinstance(value, (list, tuple)) else None
+
+
+def normalize_metadata(key, description=None, owners=None, tags=None):
+    """The declared descriptive fields of asset ``key`` in canonical form.
+
+    Returns a dict holding only the declared fields: ``description`` (text),
+    ``owners`` (``[{"name", "type"?}]``) and ``tags`` (``[{"key",
+    "value"?}]``), each in declared order. An owner is a name or ``{"name":
+    ..., "type": ...}`` (``type`` optional, as in the OpenLineage ownership
+    facet); a tag is a key or a one-entry mapping ``{key: value}``. ``None``
+    means not declared. Raises ``ValueError`` naming the asset and the key.
+    """
+    def invalid(message):
+        return ValueError(f"INVALID_ASSET_METADATA: asset {key}: {message}")
+
+    out = {}
+    if description is not None:
+        if (
+            type(description) is not str or description.strip() == ""
+            or len(description.encode()) > MAX_DESCRIPTION_BYTES
+            or any(_control(char, "\n\t") for char in description)
+        ):
+            raise invalid(
+                f"description must be nonempty text of at most {MAX_DESCRIPTION_BYTES} "
+                "bytes, without control characters other than newline and tab"
+            )
+        out["description"] = description
+    if owners is not None:
+        items = _entries(owners)
+        if not items or len(items) > MAX_OWNERS:
+            raise invalid(
+                f"owners must be a list of one to {MAX_OWNERS} owners, each a name or "
+                '{"name": ..., "type": ...}'
+            )
+        found = []
+        for at, owner in enumerate(items, 1):
+            if type(owner) is str:
+                owner = {"name": owner}
+            if (
+                not isinstance(owner, Mapping) or not {"name"} <= owner.keys() <= {"name", "type"}
+                or not _label(owner["name"], MAX_LABEL_BYTES)
+                or ("type" in owner and not _label(owner["type"], MAX_OWNER_TYPE_BYTES))
+            ):
+                raise invalid(
+                    f"owners entry {at} must be a name of 1 to {MAX_LABEL_BYTES} bytes or "
+                    f'{{"name": ..., "type": ...}} with a type of 1 to {MAX_OWNER_TYPE_BYTES} '
+                    "bytes, without control characters"
+                )
+            if any(seen["name"] == owner["name"] for seen in found):
+                raise invalid(f"owners names {json.dumps(owner['name'], ensure_ascii=False)} twice")
+            found.append({"name": owner["name"], **({"type": owner["type"]} if "type" in owner else {})})
+        out["owners"] = found
+    if tags is not None:
+        items = _entries(tags)
+        if not items or len(items) > MAX_TAGS:
+            raise invalid(
+                f"tags must be a list of one to {MAX_TAGS} tags, each a key or a "
+                "{key: value} pair"
+            )
+        found = []
+        for at, tag in enumerate(items, 1):
+            if type(tag) is str:
+                entry = {"key": tag}
+            elif isinstance(tag, Mapping) and len(tag) == 1:
+                [(name, value)] = tag.items()
+                entry = {"key": name, "value": value}
+            else:
+                entry = None
+            if entry is None or not all(
+                _label(part, MAX_LABEL_BYTES) for part in entry.values()
+            ):
+                raise invalid(
+                    f"tags entry {at} must be a key or a {{key: value}} pair of texts of 1 to "
+                    f"{MAX_LABEL_BYTES} bytes, without control characters"
+                )
+            if any(seen["key"] == entry["key"] for seen in found):
+                raise invalid(f"tags names {json.dumps(entry['key'], ensure_ascii=False)} twice")
+            found.append(entry)
+        out["tags"] = found
+    return out
 
 
 class UndeclaredRole(LookupError):
@@ -162,14 +268,30 @@ class AssetView:
         return (AssetView, (self._key, dict(self._roles)))
 
 
-def asset(key: str, *, roles: Mapping[str, Union[str, Sequence[str]]] | None = None) -> AssetView:
+def asset(
+    key: str,
+    *,
+    roles: Mapping[str, Union[str, Sequence[str]]] | None = None,
+    description: str | None = None,
+    owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
+    tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
+) -> AssetView:
     """Declare the roles of one asset and return its view.
 
     Use the result as the default of a task parameter, ``target: AssetView =
     dim_customer``, or name the key in ``@task(bind={"target": key})``. Each
     role maps to one column name or a list of them; column names are exact
     strings. The declaration counts once some task binds it.
+
+    ``description``, ``owners`` and ``tags`` are optional and descriptive
+    only: the plan records them, the catalog shows them on the asset page
+    and lineage exports them as declared. An owner is a name such as
+    ``"team:data"`` or ``{"name": "user:jdoe", "type": "MAINTAINER"}``; a
+    tag is a key such as ``"pii"`` or a pair such as ``{"tier": "gold"}``.
+    An omitted field is absent everywhere. The view a task receives holds
+    the key and roles only.
     """
+    normalize_metadata(key, description, owners, tags)
     return AssetView(key, roles)
 
 
@@ -258,16 +380,27 @@ def _call_of(node, name):
 
 
 def asset_declaration(node):
-    """``(key, roles)`` for ``asset("ns:key", roles={...})``, else ``None``."""
+    """``(key, roles, metadata)`` for ``asset("ns:key", roles={...},
+    description=..., owners=[...], tags=[...])``, else ``None``.
+    ``metadata`` holds only the declared descriptive fields
+    (``normalize_metadata``)."""
     if not _call_of(node, "asset"):
         return None
-    message = 'asset(...) takes a literal key and an optional literal roles={...}'
-    if len(node.args) != 1 or any(keyword.arg != "roles" for keyword in node.keywords):
+    message = (
+        "asset(...) takes a literal key and optional literal roles=, description=, "
+        "owners= and tags="
+    )
+    names = [keyword.arg for keyword in node.keywords]
+    unknown = sorted(str(name) for name in set(names) - {"roles", *METADATA_KEYS})
+    if unknown:
+        raise _error(node, f"{message}, not {', '.join(unknown)}")
+    if len(node.args) != 1 or len(set(names)) != len(names):
         raise _error(node, message)
     key = _literal(node.args[0], message)
-    roles = _literal(node.keywords[0].value, message) if node.keywords else None
+    given = {keyword.arg: _literal(keyword.value, message) for keyword in node.keywords}
     try:
-        return key, normalize_roles(key, roles)
+        roles = normalize_roles(key, given.pop("roles", None))
+        return key, roles, normalize_metadata(key, **given)
     except ValueError as exc:
         raise _error(node, str(exc)) from None
 

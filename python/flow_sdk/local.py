@@ -1503,15 +1503,18 @@ def _without_bind(tasks):
 def _structure_declarations(tree, assets_in):
     """Asset roles declared in the module and outside it, and ``Uses`` aliases.
 
-    Returns ``(names, roles, aliases)``: declaration name -> key, key ->
-    roles, alias name -> ``(uses, node)``. A key declared twice anywhere is
-    ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even when the two
-    declarations are equal.
+    Returns ``(names, roles, aliases, described)``: declaration name -> key,
+    key -> roles, alias name -> ``(uses, node)``, and key -> its declared
+    descriptive fields (only keys that declare some). A key declared twice
+    anywhere is ``DUPLICATE_ASSET_STRUCTURE``, naming both places, even when
+    the two declarations are equal.
     """
-    names, roles, aliases, where = {}, {}, {}, {}
-    for key, declared, place in assets_in:
+    names, roles, aliases, where, described = {}, {}, {}, {}, {}
+    for key, declared, place, metadata in assets_in:
         roles[key] = declared
         where[key] = place
+        if metadata:
+            described[key] = metadata
     for node in tree.body:
         if not (
             isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -1520,7 +1523,7 @@ def _structure_declarations(tree, assets_in):
             continue
         declaration = _structure.asset_declaration(node.value)
         if declaration is not None:
-            key, declared = declaration
+            key, declared, metadata = declaration
             if key in roles:
                 raise _declaration_error(node, (
                     f"DUPLICATE_ASSET_STRUCTURE: asset {key} is declared here and at "
@@ -1529,11 +1532,13 @@ def _structure_declarations(tree, assets_in):
             names[node.targets[0].id] = key
             roles[key] = declared
             where[key] = f"Python line {node.lineno}"
+            if metadata:
+                described[key] = metadata
             continue
         alias = _structure.alias_declaration(node.value)
         if alias is not None:
             aliases[node.targets[0].id] = alias
-    return names, roles, aliases
+    return names, roles, aliases, described
 
 
 def _structure_assignment(node, names, aliases):
@@ -1642,7 +1647,7 @@ def _plan(
     """
     tree, code = _parse_source(source)
     _check_entry_calls(tree)
-    asset_names, roles, aliases = _structure_declarations(tree, assets_in)
+    asset_names, roles, aliases, described = _structure_declarations(tree, assets_in)
     task_limit = _plan_task_limit()
     generators = {
         body.co_name for body in code.co_consts
@@ -1977,6 +1982,7 @@ def _plan(
                         "roles": {
                             role: list(columns) for role, columns in roles[binding["asset"]].items()
                         },
+                        **json.loads(json.dumps(described.get(binding["asset"], {}))),
                     }
     if any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
@@ -2365,13 +2371,20 @@ def _yaml_bind(bind, invalid):
 
 
 def _yaml_assets(assets, label, invalid):
-    """Natively parsed asset roles: a list of ``(key, roles, where)``."""
+    """Natively parsed asset roles: a list of ``(key, roles, where, metadata)``.
+
+    The parser passes ``description``, ``owners`` and ``tags`` through as it
+    read them; they are checked here, as ``asset(...)`` checks them, so a
+    refusal names the asset and the key with the asset's YAML location.
+    """
     if type(assets) is not dict or len(assets) > _ASSET_LIMIT:
         raise invalid
     found = []
     for key, entry in assets.items():
         if (
-            type(entry) is not dict or entry.keys() != {"roles", "line", "column"}
+            type(entry) is not dict
+            or not {"roles", "line", "column"} <= entry.keys()
+            <= {"roles", "line", "column", *_structure.METADATA_KEYS}
             or not all(
                 type(entry[part]) is str and re.fullmatch(r"[1-9][0-9]{0,4}", entry[part])
                 for part in ("line", "column")
@@ -2382,7 +2395,14 @@ def _yaml_assets(assets, label, invalid):
             roles = _structure.normalize_roles(key, entry["roles"])
         except (ValueError, AttributeError, TypeError):
             raise invalid from None
-        found.append((key, roles, f"{label} line {entry['line']}, column {entry['column']}"))
+        place = f"{label} line {entry['line']}, column {entry['column']}"
+        try:
+            metadata = _structure.normalize_metadata(
+                key, **{name: entry[name] for name in _structure.METADATA_KEYS if name in entry},
+            )
+        except ValueError as exc:
+            raise ValueError(f"{place}: {exc}") from None
+        found.append((key, roles, place, metadata))
     return found
 
 
@@ -2413,14 +2433,14 @@ def _structure_inputs(*sources):
     """Merge asset roles declared outside the module; one key twice is refused."""
     merged, where = [], {}
     for source in sources:
-        for key, roles, place in source:
+        for key, roles, place, metadata in source:
             if key in where:
                 raise ValueError(
                     f"DUPLICATE_ASSET_STRUCTURE: asset {key} is declared at {where[key]} and at "
                     f"{place}; declare each asset's roles once"
                 )
             where[key] = place
-            merged.append((key, roles, place))
+            merged.append((key, roles, place, metadata))
     return merged
 
 

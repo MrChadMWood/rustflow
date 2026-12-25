@@ -43,6 +43,16 @@ fragments, or in an `--assets FILE` (`assets=` in Python). A repeat is
 `DUPLICATE_ASSET_STRUCTURE` with both locations. Planning a YAML manifest reads
 the implementation file's annotations without importing it.
 
+## Descriptive fields
+
+A declaration may also carry an optional `description`, `owners` and `tags`
+(R32-G07; [Describe an asset](../runbooks/asset-roles.md#describe-an-asset)).
+They live beside the roles in the plan's `structure.assets` entry, are omitted
+from the stored document when not declared (so a plan without them keeps its
+revision) and are not task inputs: they never change a task's definition
+digest and are not delivered in the view. The catalog and lineage export them
+as declared ([read model](../formats/read-model-v2.md#declared-asset-fields)).
+
 ## Checks
 
 The SDK checks at authoring time at the author's line; the native plan
@@ -51,6 +61,7 @@ validation in `flow-engine` is the authority for plan check, submit and run.
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ASSET_STRUCTURE` | Malformed key, role or column, or a limit exceeded |
+| `INVALID_ASSET_METADATA` | Malformed `description`, `owners` or `tags`, naming the asset and key |
 | `DUPLICATE_ASSET_STRUCTURE` | One asset declared in two places |
 | `UNKNOWN_BOUND_ASSET` | A binding names an asset without declared roles |
 | `MISSING_STRUCTURAL_ROLE` | A stated use names a role the asset does not declare |
