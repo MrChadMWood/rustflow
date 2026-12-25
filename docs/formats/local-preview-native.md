@@ -479,7 +479,9 @@ or `observed` (the deployment recorded it).
 
 An event carries names, digests, numbers and times only: no host or worker
 name, local path, parameter value, value byte, source text or (by default)
-failure text. Replaying the same store with the same product version gives
+failure text. A value's `version` is its content digest, the one the catalog
+also shows; anyone who can guess a small value (`1`, `true`) can confirm the
+guess against it, so treat the export like the catalog. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
 eventType, eventTime)`. This export does not emit JobEvents or DatasetEvents
 for the declared graph, assets and checks, value schemas or row counts, or
