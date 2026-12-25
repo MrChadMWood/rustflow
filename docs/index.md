@@ -96,6 +96,7 @@ machine with SQLite, without running a separate orchestration service.
   [Python SDK](reference/python-sdk.md), [limits](reference/limits.md) and
   [diagnostics](reference/diagnostics.md)
 - [Project file](formats/project-file.md)
+- [Project plan file](formats/project-plan.md)
 - [Glossary](reference/glossary.md)
 
 ## Project

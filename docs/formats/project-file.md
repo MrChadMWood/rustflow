@@ -7,7 +7,8 @@ is the reference for that file, its configuration fragments and the document
 
 `flow project show` and `flow project flows` read the project offline. They
 open no backend, and they do not import or run any flow file. The settings
-are read and shown; nothing applies them to a backend yet.
+are read and shown here; `flow project plan` and `flow project apply` store
+them in a deployment ([plan file](project-plan.md)).
 
 ## The file
 

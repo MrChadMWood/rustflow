@@ -6,8 +6,10 @@ flows and the configuration are. `flow project show` then prints every
 setting and every task value in effect, and where each one came from: your
 file and line, or a built-in default.
 
-Both commands on this page work offline. They open no database, and they do
-not import or run your flow files.
+`flow project flows` and `flow project show` work offline. They open no
+database, and they do not import or run your flow files. `flow project plan`
+and `flow project apply` then compare the project with a deployment and
+apply it, so that workers run the flows by name.
 
 ## Lay out the directory
 
@@ -139,6 +141,75 @@ Write passwords and keys as references: `{env: NAME}` or `{file: PATH}`.
 The command refuses a password written into the file or into a URL, and it
 prints only the reference, never the value of the variable or file.
 
+## Plan and apply
+
+`flow project plan` compares the project with a target's deployment and
+writes everything it would change to a plan file. `flow project apply` makes
+exactly those changes, in one transaction:
+
+```sh
+flow deploy init --profile dev.json       # once: create the deployment
+flow project plan --target dev --out plan.json
+flow project apply plan.json
+```
+
+```text
+create flow etl.orders
+create retention_policy runs
+...
+17 changes; plan written to plan.json
+applied generation 1 (17 changes)
+```
+
+The plan lists every flow and every settings resource with its action
+(`create`, `update` or `none`) and every value with its origin and source;
+a changed value shows `before` and `after`. Planning the same project twice
+writes the same bytes. The plan holds no password and no environment value:
+a target's backend is used only to open the deployment. See the
+[plan file reference](../formats/project-plan.md).
+
+Applying the same file again writes nothing and says so (`already applied`).
+If the deployment changed after the plan was written, for example by another
+apply or by `flow policy publish`, the apply is refused with
+`PROJECT_PLAN_STALE`: plan again. A plan file edited by hand is refused with
+`PROJECT_PLAN_DIGEST`. `flow project status` shows what the deployment last
+applied.
+
+After an apply, any node with access to the deployment can submit a flow by
+its name, without the flow's source:
+
+```sh
+flow deploy submit --flow etl.orders --run-id orders-2026-12-24 --profile dev.json
+```
+
+A run keeps the revision it started with. If you change a flow and apply
+while one of its runs is unfinished, that run completes with the old code and
+the next run uses the new one. A flow you delete from the project is not
+removed from the deployment: the plan warns `FLOW_MISSING` with the number of
+its unfinished runs, and the flow still accepts submissions.
+
+Workers read the applied `retention.workers.idle` when they start, as the age
+after which an unseen worker registration is removed. Restart the workers
+after you shorten it.
+
+### In CI
+
+Plan in every pull request and apply on merge:
+
+```sh
+# pull request: fail on an error, report whether anything would change
+flow project plan --target prod --out plan.json --detailed-exitcode
+# 0: no changes, 2: changes (attach plan.json to the review), 1: error
+
+# merge: plan again and apply that plan
+flow project plan --target prod --out plan.json
+flow project apply plan.json --actor "$CI_ACTOR" --source-ref "$CI_COMMIT"
+```
+
+A plan applied after another apply landed is refused as stale, so two merges
+never overwrite each other silently. Keep the plan file as a build artifact:
+it is the exact record of what was applied.
+
 ## Fix a refusal
 
 The command exits 2 and names the file and line:
@@ -149,6 +220,10 @@ The command exits 2 and names the file and line:
 | `... is also defined at ...` | Keep the setting in one file. |
 | `flow name ... is also used by ...` | Rename one flow file, or change one `dag_id`. |
 | `... holds a password` or `must be a reference` | Use `{env: NAME}` or `{file: PATH}`. |
+| `PROJECT_PLAN_STALE` | The deployment changed after the plan: plan again and apply the new file. |
+| `PROJECT_PLAN_DIGEST` | The plan file was changed after it was written: plan again. |
+| `RESOURCE_OWNED_ELSEWHERE` | Another project applied that flow or resource; rename yours or use that project. |
+| `FLOW_NOT_REGISTERED` | No applied project has that flow: plan and apply first. |
 
 The [project file reference](../formats/project-file.md) lists every setting
 and its default.

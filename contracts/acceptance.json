@@ -4285,6 +4285,226 @@
         "limitations": "Settings are read and shown only; nothing applies them to a backend (later project plan/apply).",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython."
       }
+    },
+    {
+      "acceptance_id": "R32-PC03-1",
+      "family": "PROJECT",
+      "source_case_id": "PC03-1",
+      "title": "Plan an empty deployment",
+      "expected_result": "A plan against an empty deployment lists `create` for every flow, the policy and each settings resource, every value with its origin. Planning twice gives identical bytes",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-1 plan an empty deployment"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-2",
+      "family": "PROJECT",
+      "source_case_id": "PC03-2",
+      "title": "Apply and replay",
+      "expected_result": "Apply gives generation 1. Applying the same file again answers `replayed: true` and row counts are unchanged",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-2 apply and replay"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-3",
+      "family": "PROJECT",
+      "source_case_id": "PC03-3",
+      "title": "Detailed exit code",
+      "expected_result": "Re-plan with no edits: zero actions, exit 0 with `--detailed-exitcode`; after an edit, exit 2 and exactly the edited values show `before` and `after`",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-3 detailed exit code"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-4",
+      "family": "PROJECT",
+      "source_case_id": "PC03-4",
+      "title": "Stale plan",
+      "expected_result": "Plan A, edit, plan B, apply B, apply A: `PROJECT_PLAN_STALE`, nothing written",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-4 stale plan"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-5",
+      "family": "PROJECT",
+      "source_case_id": "PC03-5",
+      "title": "Policy publish between plan and apply",
+      "expected_result": "`flow policy publish` between plan and apply: `PROJECT_PLAN_STALE`",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-5 policy publish between"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-6",
+      "family": "PROJECT",
+      "source_case_id": "PC03-6",
+      "title": "Edited plan",
+      "expected_result": "A plan file with one value edited by hand: `PROJECT_PLAN_DIGEST`",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-6 edited plan"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-7",
+      "family": "PROJECT",
+      "source_case_id": "PC03-7",
+      "title": "Missing flow",
+      "expected_result": "Delete a flow file: plan carries `FLOW_MISSING` with its unfinished-run count and no action; after apply the flow still accepts a submission",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-7 missing flow"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-8",
+      "family": "PROJECT",
+      "source_case_id": "PC03-8",
+      "title": "Revision of an unfinished run",
+      "expected_result": "Start a run, stop it unfinished, edit the flow, apply: the unfinished run completes on its original revision and a new run uses the new one",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-8 revision of a running run"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-9",
+      "family": "PROJECT",
+      "source_case_id": "PC03-9",
+      "title": "Submit by name",
+      "expected_result": "`deploy submit --flow NAME` works from an empty directory",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-9 submit by name"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC03-10",
+      "family": "PROJECT",
+      "source_case_id": "PC03-10",
+      "title": "No secrets in a plan",
+      "expected_result": "The plan file contains no password and no environment value",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "PC-03 acceptance cases",
+        "label": "PC03-10 no secrets"
+      },
+      "task_ids": [
+        "R32-M2-02"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_apply.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "flow project plan, flow project apply, flow project status and flow deploy submit --flow on an installed wheel against a SQLite and a socket-only PostgreSQL deployment, with workers running the registered flows; the engine conformance cases for plan, apply, stale and edited plans, replay, ownership and registered-flow submission on the memory, SQLite and PostgreSQL stores.",
+        "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
     }
   ]
 }

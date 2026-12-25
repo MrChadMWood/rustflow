@@ -1,0 +1,153 @@
+# Project plan file
+
+`flow project plan --target T --out FILE` writes a plan file: everything
+`flow project apply FILE` will change in the target's deployment, and what
+it was computed against. This page is the reference for that document,
+`rflow.project-plan/1`. For a walk-through, see
+[Lay out a project](../runbooks/projects.md#plan-and-apply).
+
+## Commands
+
+```text
+flow project plan [--target T] [--project DIR] --out FILE [--json] [--detailed-exitcode]
+flow project apply FILE [--target T | --backend NAME | --profile FILE] [--project DIR]
+                        [--actor NAME] [--source-ref REF] [--json]
+flow project status [--target T | --backend NAME | --profile FILE] [--project DIR] [--json]
+flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
+```
+
+`plan` exits 0 and `apply` exits 0 on success; a refusal exits 2. With
+`--detailed-exitcode`, `plan` exits 0 when nothing would change, 2 when
+something would change and 1 on an error. `apply` uses the target the plan
+names unless you give another target or a backend profile.
+
+## The document
+
+```json
+{
+  "schema": "rflow.project-plan/1",
+  "project": "sales",
+  "target": {"name": "prod", "namespace": "sales", "incarnation": "7b6e…"},
+  "base": {"project_generation": 7, "policy_generation": 3, "state_digest": "sha256:…"},
+  "desired_digest": "sha256:…",
+  "changes": 2,
+  "actions": [
+    {"kind": "flow", "name": "etl.orders", "action": "update",
+     "before": "sha256:…", "after": "sha256:…",
+     "values": [
+       {"path": "revision", "before": "sha256:…", "after": "sha256:…",
+        "origin": "derived", "source": "flows/etl/orders.py"},
+       {"path": "tasks.load.retry", "before": null,
+        "after": {"backoff": "fixed", "delay_ms": 10, "max_retries": 2},
+        "origin": "explicit", "source": "flows/etl/orders.py:9"},
+       {"path": "tasks.load.queue", "value": "default",
+        "origin": "default", "source": "builtin"}
+     ]},
+    {"kind": "retention_policy", "name": "runs", "action": "none", "after": "sha256:…",
+     "before": "sha256:…",
+     "values": [{"path": "keep-for", "value": "90d", "origin": "explicit",
+                 "source": "rflow_project.yml:7"}]}
+  ],
+  "warnings": [{"code": "FLOW_MISSING", "flow": "weekly.report", "unfinished_runs": 0}],
+  "documents": {"sha256:…": "<base64 body>"},
+  "plan_digest": "sha256:…"
+}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `target` | The target's name, the deployment's namespace and the deployment incarnation the plan was computed against. |
+| `base` | The deployment's applied project generation, its routing policy generation and a digest of every applied flow and resource. Apply refuses a plan whose base is not current. |
+| `desired_digest` | A digest of every flow's and resource's values: equal projects have equal digests. |
+| `changes` | How many actions are not `none`. |
+| `actions` | Every flow, then every resource by kind and name, each with its action. |
+| `warnings` | What the plan does not act on, such as a flow no longer in the project. |
+| `documents` | The bodies an apply writes, by digest: the plan of each created or updated flow (with its source bundle) and a changed routing policy, standard base64. |
+| `plan_digest` | A digest over the canonical document without this member. |
+
+The document is canonical JSON: object keys sorted, no whitespace, no
+timestamps. Planning the same project against the same deployment twice
+writes the same bytes.
+
+### Actions
+
+| `action` | Meaning |
+| --- | --- |
+| `create` | The deployment has no such flow or resource. |
+| `update` | The values differ from the applied ones; `before` and `after` are the digests of the two. |
+| `none` | The values equal the applied ones. Listed so the plan is complete. |
+
+Each action lists every effective value with its `origin` (`explicit`,
+`default` or `derived`) and `source` (`FILE:LINE` relative to the project
+root, a flow file, or `builtin`), as `flow project show` prints them. In an
+`update`, a changed value carries `before` and `after` instead of `value`;
+a value the project no longer sets has `after: null` and origin `removed`.
+A digest covers the values only: moving a line changes a source, not the
+digest, and is not a change.
+
+### Resources
+
+| `kind` | `name` | Values |
+| --- | --- | --- |
+| `flow` | the flow name | `kind`, `file`, `implementation` (YAML flows), every task value (`tasks.TASK.FIELD`), `protect`, `config`, `generate.*` overrides, and the derived `revision` of its plan |
+| `route_policy` | `default` | `groups.NAME.tasks` and `routes.groups.NAME.*` from `workers`, and the derived `revision` of the routing policy |
+| `worker_profile` | the profile name | the fields of `workers.profiles.NAME` |
+| `generation` | `default` | `generate.*` |
+| `retention_policy` | the data class (`runs`, `values`, …, `workers`) | `retention.CLASS.*` |
+| `maintenance` | `default` | `maintenance.*` |
+
+A flow's name is its stable identity in the deployment: `flow deploy submit
+--flow NAME` submits it, runs record it, and later lineage and catalog jobs
+use it. The routing policy keeps its own generations: an apply that changes
+it publishes a new generation, exactly as `flow policy publish` does. Workers
+read the applied `retention.workers.idle` when they start; the other
+settings resources are stored and shown.
+
+A flow or resource that another project applied is refused with
+`RESOURCE_OWNED_ELSEWHERE`.
+
+### Warnings
+
+| `code` | Meaning |
+| --- | --- |
+| `FLOW_MISSING` | A flow this project applied is no longer in it. The plan has no action for it; `unfinished_runs` counts its runs that are not finished. The flow keeps accepting submissions. |
+| `RESOURCE_MISSING` | A resource this project applied is no longer in it; nothing is done to it. |
+| `NAMESPACE_DIFFERS` | The deployment's namespace is not the target's. |
+| `ROUTE_QUEUES_NOT_ENFORCED` | A route names queues; they are recorded but not enforced yet. |
+
+## Apply
+
+`flow project apply FILE`, in one transaction under the deployment lock:
+
+1. refuses a document whose `plan_digest`, action digests or document
+   bodies do not match with `PROJECT_PLAN_DIGEST`;
+2. answers `replayed: true` and writes nothing if this plan was applied;
+3. refuses a plan whose `target.incarnation` or `base` is not the
+   deployment's current state with `PROJECT_PLAN_STALE` and writes nothing.
+   Any other apply and any `flow policy publish` after the plan make it
+   stale;
+4. writes every flow and resource whose action is not `none`, a new routing
+   policy generation if the policy changed, and one project revision with
+   the next generation, the plan without its bodies, `--actor`,
+   `--source-ref` and the database time.
+
+```json
+{"version": 1, "generation": 8, "plan_digest": "sha256:…", "replayed": false,
+ "changes": 2, "policy_generation": 3, "deployment": {"backend": "sqlite", "path": "…"}}
+```
+
+A run keeps the plan revision it was admitted with. After an apply changes a
+flow, its unfinished runs complete on their original revision; new runs use
+the new one.
+
+## Secrets and size
+
+The plan holds no backend, password, key or environment value. A target's
+backend is used only to open the deployment: the command writes it to a
+temporary owner-private profile, and an `{env: NAME}` password to a
+temporary 0600 file beside it, and removes both when it ends. A plan does
+hold each changed flow's source bundle, which is the flow's own code.
+
+A source bundle is at most 8 MiB per flow, and base64 adds a third, so a plan
+that changes many large flows is large. Only created and updated flows carry
+their plan; a plan without changes carries no bodies.

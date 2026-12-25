@@ -56,7 +56,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (207). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (208). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -155,6 +155,16 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `TouchWorker` raises `last_seen_at_ms` and changes nothing when the row is missing or
   already newer. `DeleteWorker` expects its row; a referenced one is refused by the guard
   as `Conflict`.
+- `load_project` returns the greatest `project_revision` (with an empty `document`),
+  every `flow` by name and every `resource` by `(kind, name)`; `load_project_revision`
+  finds one by `plan_digest` with its document; `load_flow` and `load_resource` read one
+  row. They take no locks: `flow project apply` takes lock 1 exclusively, so a reader under
+  the deployment lock sees one applied state. `load_unfinished_runs(flow)` counts the
+  flow's runs that are unsealed or have an invocation in a non-terminal state, without
+  locks (a plan warning, never a decision). `InsertProjectRevision` fails on an existing
+  generation or plan digest; `PutFlow` and `PutResource` insert when
+  `expect_generation` is `None`, else replace every mutable column expecting the stored
+  `changed_generation`.
 - `load_plan(revision)` returns the stored plan document and `load_run_summary(run)` the
   run row with the number of invocations per state (ascending by state, positive counts
   only). Both take no locks and may be called with either intent.
@@ -204,7 +214,7 @@ queries read a fresh READ COMMITTED snapshot.
 | --- | --- | --- |
 | `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker; incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
-| `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent |
+| `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent, and the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`) |
 | `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag |
 | `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
@@ -213,6 +223,9 @@ queries read a fresh READ COMMITTED snapshot.
 | `checkpoint` | `(run, task, epoch)`; unique `commit_id` | the checkpoint a deferred attempt committed: codec contract, size, digest, `representation` as for `output`, delay, wake time and commit time. Immutable, never deleted |
 | `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt: state `open` or `cleared`, fault, the reporting run, task and epoch, report count and times |
 | `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims and renewals). Deleted only by `workers.reap`, and only while unreferenced |
+| `project_revision` | `generation`; unique `plan_digest` | one applied project plan: project, desired digest, the plan document without its bodies, actor, source ref, applied time. Append-only; the greatest generation is current |
+| `flow` | `name` | a registered flow: the plan revision new runs use, state `active` or `retired`, owner (`project:<name>` or `direct`), digest and document of its effective values, the project generation that changed it |
+| `resource` | `(kind, name)` | a desired-state resource of kind `route_policy`, `worker_profile`, `generation`, `retention_policy` or `maintenance`: digest and document of its values, owner, changing generation. The routing policy also keeps its own `route_policy` generations |
 | `maintenance_job` | `(kind, scope)` | one row per engine maintenance duty (`workers.reap` on scope `deployment`), seeded at init: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `propagation` | `(run, task)` | rebuildable hint: dependants of this task need evaluation |

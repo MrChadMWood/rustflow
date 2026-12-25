@@ -32,7 +32,7 @@ The `flow` command is installed with the `rustflow-local-preview` package. Each 
 
 | Command | Summary |
 | --- | --- |
-| [`flow project`](project.md) | show a project's flows and effective configuration, offline |
+| [`flow project`](project.md) | show, plan and apply a project's flows and configuration |
 
 ## Materialize assets
 

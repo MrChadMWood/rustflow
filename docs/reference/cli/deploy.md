@@ -12,6 +12,7 @@ usage:
   flow deploy status (--backend NAME | --profile FILE)
   flow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
                      (--backend NAME | --profile FILE)
+  flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
   flow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   flow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   flow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
@@ -38,7 +39,9 @@ usage:
 commands:
   deploy init           create the deployment; an existing one is refused
   deploy status         show the deployment, its workers and its run count
-  deploy submit         compile SOURCE and submit it as run RUN, unexecuted
+  deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
+                        with --flow, submit the flow NAME an applied project
+                        registered (`flow project apply`), reading no source
   deploy inspect        show the state of run RUN and its tasks
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained

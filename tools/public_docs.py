@@ -44,6 +44,7 @@ PUBLIC_PAGES = {
     "Run workers on a shared deployment": "runbooks/shared-deployments.md",
     "Lay out a project": "runbooks/projects.md",
     "Project file": "formats/project-file.md",
+    "Project plan file": "formats/project-plan.md",
     "Glossary": "reference/glossary.md",
     "Compare with other tools": "compare.md",
     "Roadmap": "roadmap.md",
@@ -94,7 +95,12 @@ NAV_SECTIONS = {
         "runbooks/shared-deployments.md",
         "runbooks/projects.md",
     ],
-    "Reference": [GENERATED, "formats/project-file.md", "reference/glossary.md"],
+    "Reference": [
+        GENERATED,
+        "formats/project-file.md",
+        "formats/project-plan.md",
+        "reference/glossary.md",
+    ],
     "Project": [
         "roadmap.md",
         "development/build-and-test.md",

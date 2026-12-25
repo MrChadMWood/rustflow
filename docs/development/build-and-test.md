@@ -511,6 +511,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - native S3 observation route: the observation route is native S3 I/O. `s3-observation-route`.
 - lineage and catalog exports: the OpenLineage and catalog exporters are native readers of the store. `engine_lineage_export`.
 - project file and effective configuration: the project file is read by the native YAML reader and its flows by the static planner, offline. `project_show`.
+- project plan and apply: each flow is lowered by the lane's SDK into the registered plan its workers import, and the plan document is computed and applied by the native engine on SQLite and PostgreSQL. `project_apply`, `postgres-project_apply`.
 
 Wheel-installed native consumers: `wheel-installed-mapped-sensor` stages the lane's Python and SDK
 and runs on both release-gate lanes. `wheel_installed_schedule_timer_restart`, `wheel_installed_timer_launches_original_daily_root_once`, `wheel_installed_missed_tick_policy_across_fall_fold`, `wheel_installed_timer_accepts_one_exact_empty_poll`, `wheel_installed_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox`, `wheel_installed_history_resumes_after_link_loss`, `wheel_installed_stock_pack_resumes_after_link_loss` drive only the installed CLI and engine and run on 3.14 in

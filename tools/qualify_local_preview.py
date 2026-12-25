@@ -696,6 +696,11 @@ _JOURNEY_GROUPS = (
             # `workers.reap` removing unused registrations.
             journey("maintenance_jobs"),
             postgres("maintenance_jobs"),
+            # Project plan and apply on a SQLite and a socket-only PostgreSQL
+            # deployment: stale, edited and replayed plans, and registered
+            # flows submitted by name.
+            journey("project_apply"),
+            postgres("project_apply"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

@@ -681,3 +681,5 @@ engine_lineage_export	3.893
 project_show	3.762
 maintenance_jobs	30.000
 postgres-maintenance_jobs	31.000
+project_apply	40.000
+postgres-project_apply	45.000

@@ -19,6 +19,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
+| `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
 | `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
@@ -51,6 +52,7 @@ with `Rejection::Inactive`.
 | `plan_document(revision)`, `run_summary(run)` | stored plan bytes; run row and invocations per state | Read-only, no locks. What a worker needs to load a revision's code and to know a run is settled. |
 | `rerun(plan, request, rerun)`, `preview_rerun(plan, rerun)`, `run_link(run)`, `binding(run, task)` | `(Submitted, RerunDecision)`; the decision without writing; the stored link and decision; one bound invocation | A linked run: see "Linked runs". |
 | `claim_maintenance(worker, kinds, lease)`, `renew_maintenance(fence, lease)`, `complete_maintenance(fence)`, `maintenance()` | `Option<MaintenanceClaim>`; new lease end; `MaintenanceStep`; `MaintenanceStatus` | Engine maintenance: see "Maintenance jobs". |
+| `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings` | Project desired state: see "Project plan and apply". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
@@ -333,6 +335,35 @@ bounded step and completes it. Nothing runs while no worker runs.
   deployment lock, which orders it against claims and domain assignments. A live worker
   whose registration was reaped (it was drained) sees the missing row as a drain.
 
+## Project plan and apply
+
+`flow_engine::project` compares a project's desired state (`Desired`: flows with their
+lowered `PlanSpec`, the routing policy and settings resources, each a list of values with
+origin and source) with what the deployment applied, and applies the result.
+
+- **Plan** (`plan_project`, one read, no writes) produces the canonical
+  `rflow.project-plan/1` document (`docs/formats/project-plan.md`): an action per flow
+  and resource (`create`, `update`, `none`), every value, `before`/`after` for changed
+  values, the base (incarnation, project generation, policy generation, state digest),
+  the bodies of changed flows and policy, and `plan_digest`. Digests cover values, not
+  provenance. The stored counterpart of the routing policy is always the current policy
+  generation, so a direct `flow policy publish` shows as a change.
+- **Apply** (`apply_project`, one transaction under the exclusive deployment lock):
+  `PROJECT_PLAN_DIGEST` for a document whose digests or bodies do not hold; a replay
+  (nothing written) when a `project_revision` carries the plan digest;
+  `PROJECT_PLAN_STALE` when the base is not current; otherwise the flow and resource rows
+  (`changed_generation` checked), a new policy generation when it changed, and the next
+  `project_revision`. Refusals are `Error::Invalid` with those codes;
+  `RESOURCE_OWNED_ELSEWHERE` when another project owns a row.
+- **Registered flows.** `submit_flow(name, request)` admits a run of the flow row's
+  current revision, recording `run.flow`; an existing run of that flow replays or
+  continues on its own revision, and a run of another flow or of a direct submission is
+  `Conflict`. Runs never move to a newer revision. The flow name is the stable flow
+  identity for later lineage and catalog jobs.
+- **Settings.** Resources are stored and shown. `applied_maintenance()` returns the
+  handle's settings with `worker_idle_ms` from the applied `retention_policy/workers`
+  `idle` value; `flow worker` reads it at start unless `--reap-idle-ms` is given.
+
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
@@ -372,6 +403,8 @@ bounded step and completes it. Nothing runs while no worker runs.
   and restore cases (`conformance/linked.rs`) need `Backend::restore_copy` and
   `Backend::lose_outputs`; the checkpoint cases (`conformance/checkpoints.rs`) also need
   `Backend::lose_checkpoints`.
+  The project cases (`conformance/project.rs`) cover plan determinism, apply and replay,
+  stale and edited plans, ownership and registered-flow revisions on every store.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
   controller on a two-task run, with the protocol invariants checked after each step.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
