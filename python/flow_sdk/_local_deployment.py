@@ -276,9 +276,10 @@ def _target_profile(target, root, temp):
         fresh = not path.exists()
     else:
         postgres = backend["postgres"]
-        if "schema" not in postgres:
-            raise ValueError("a PostgreSQL target names its deployment's schema")
-        fields = {"backend": "postgres", "url": postgres["url"], "schema": postgres["schema"]}
+        # The native profile reader refuses a PostgreSQL profile without a schema.
+        fields = {"backend": "postgres", "url": postgres["url"]}
+        if "schema" in postgres:
+            fields["schema"] = postgres["schema"]
         password = postgres.get("password")
         if password is not None and "file" in password:
             secret = Path(password["file"])
