@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "fixtures/executable.rs"]
+mod executable;
+
 use flow_model::{
     check::{CONTRACT_KIND, CheckContract, Predicate, Verdict},
     identity::blob_digest,
@@ -190,7 +193,7 @@ fn stage_check_operator(
             let bin = root.join("flow_sdk/_bin");
             fs::create_dir_all(&bin).unwrap();
             let engine = bin.join("flow-local");
-            fs::copy(env!("CARGO_BIN_EXE_flow-local"), &engine).unwrap();
+            executable::copy_executable(env!("CARGO_BIN_EXE_flow-local").as_ref(), &engine);
             (engine, bin)
         }
     };
