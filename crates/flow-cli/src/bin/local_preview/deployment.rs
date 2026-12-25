@@ -980,7 +980,7 @@ pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, now_ms: i64) -> Valu
             "expired": job.lease_until_ms.is_none_or(|until| until <= now_ms),
         })),
         "next_due_at_ms": job.due_at_ms,
-        "due": job.due_at_ms <= now_ms,
+        "due": job.kind.implemented() && job.due_at_ms <= now_ms,
         "last_success_at_ms": job.last_success_at_ms,
         "last_items_removed": job.last_items,
         "items_removed": job.total_items,

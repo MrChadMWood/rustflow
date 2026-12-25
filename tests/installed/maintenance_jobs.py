@@ -156,7 +156,7 @@ class Case:
         # A kind without a step is listed and never claimed.
         for other in status["jobs"]:
             require(other["implemented"] == (other["kind"] in STEPS)
-                    and (other["kind"] in STEPS or other["epoch"] == 0),
+                    and (other["kind"] in STEPS or (other["epoch"] == 0 and not other["due"])),
                     f"job {other}")
         job = next(job for job in status["jobs"] if job["kind"] == "workers.reap")
         require(job["scope"] == "deployment", f"job identity: {job}")
