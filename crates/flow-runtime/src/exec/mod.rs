@@ -12,8 +12,8 @@ pub mod python;
 mod worker;
 
 pub use program::{
-    Attempt, Fixed, InputValue, Outcome, Program, Programs, RETURN_SLOT, Stop, StopReason, class,
-    worker_note,
+    Attempt, Fixed, InputValue, LeaseClock, Outcome, Program, Programs, RETURN_SLOT, Stop,
+    StopReason, class, worker_note,
 };
 
 use flow_engine::{Engine, MaintenanceSettings};
@@ -76,6 +76,10 @@ pub struct ExecOptions {
     /// [`serve`] only: the maintenance duties this worker takes when it is
     /// idle and before it exits idle. `None` takes none.
     pub maintenance: Option<Maintenance>,
+    /// The clock lease renewals are scheduled on and each body's local lease
+    /// end is checked against: the monotonic clock unless a test sets
+    /// [`LeaseClock::manual`].
+    pub lease_clock: LeaseClock,
 }
 
 /// Maintenance a serving worker performs; see [`ExecOptions::maintenance`].
@@ -148,6 +152,7 @@ impl Default for ExecOptions {
             artifacts: flow_artifacts::Stores::default(),
             on_stall: None,
             maintenance: None,
+            lease_clock: LeaseClock::default(),
         }
     }
 }

@@ -11,7 +11,9 @@ use std::{
 const INBOX: &str = "sealed-json-append-inbox-v1";
 const POLICY: &[u8] = b"rustflow/sealed-json-inbox/append-once-per-materialization/v1";
 const READER: &[u8] = b"rustflow/sealed-json-inbox/verified-landing-bytes/v1";
-const LEASE_MS: u32 = 1_500;
+/// Outlives the test on a loaded host: the lease ends only when the test
+/// expires it (`expire_leases`), never because process launches were slow.
+const LEASE_MS: u32 = 600_000;
 
 struct Service(Child);
 impl Drop for Service {
@@ -274,7 +276,9 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
         let inbox = Inbox::open_reader(&lost.inbox, &lost.scope, &lost.writes).unwrap();
         assert_eq!(inbox.effect_count().unwrap(), 0);
     }
-    std::thread::sleep(Duration::from_millis(u64::from(LEASE_MS) + 500));
+    // Lose the delivering worker's leases deterministically: move their
+    // database-clock deadlines into the past instead of sleeping past them.
+    expire_leases(&db, &lost);
 
     let mut holds = Vec::new();
     for lost in &lost {
@@ -552,4 +556,18 @@ fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
         Inbox::open_reader(&authorized.inbox, &authorized.scope, &authorized.writes).unwrap();
     assert_eq!(inbox.effect_count().unwrap(), 0);
     assert!(matches!(attempts(authorized).1, Ok(None)));
+}
+
+fn expire_leases(db: &Path, lost: &[Lost]) {
+    let raw = rusqlite::Connection::open(db).unwrap();
+    for lost in lost {
+        assert_eq!(
+            raw.execute(
+                "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+                [&lost.attempt]
+            )
+            .unwrap(),
+            1
+        );
+    }
 }

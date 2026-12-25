@@ -1,7 +1,7 @@
 //! Backend-independent test controls over any [`Store`].
 //!
 //! [`Controlled`] wraps a store and, without help from the backend, lets a
-//! test move the clock every command sees, make a commit report
+//! test move or stop the clock every command sees, make a commit report
 //! [`CommitOutcome::Unknown`] with or without having taken effect, and lose
 //! propagation rows. The conformance suite in `flow-engine` uses only this
 //! wrapper and a way to open stores, so the same cases run on every backend.
@@ -21,9 +21,12 @@ pub enum CommitFault {
 }
 
 /// Shared by every handle of one test deployment.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Controls {
     clock_offset_ms: Arc<AtomicI64>,
+    /// `i64::MIN` while the clock runs; otherwise the frozen instant every
+    /// command sees, before `clock_offset_ms`.
+    frozen_at_ms: Arc<AtomicI64>,
     /// 0 none, 1 acknowledgement lost, 2 commit lost; consumed by the next write commit.
     commit_fault: Arc<AtomicU8>,
     lose_propagation: Arc<AtomicBool>,
@@ -31,7 +34,36 @@ pub struct Controls {
     expiry_scans: Arc<AtomicU64>,
 }
 
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            clock_offset_ms: Arc::default(),
+            frozen_at_ms: Arc::new(AtomicI64::new(i64::MIN)),
+            commit_fault: Arc::default(),
+            lose_propagation: Arc::default(),
+            expiry_scans: Arc::default(),
+        }
+    }
+}
+
 impl Controls {
+    /// Stop the clock: from now on every command sees `at_ms` plus later
+    /// [`Controls::advance`]s, however much real time passes. Pass a time
+    /// a command just saw, so the clock does not jump.
+    pub fn freeze_clock(&self, at_ms: i64) {
+        self.clock_offset_ms.store(0, Ordering::SeqCst);
+        self.frozen_at_ms.store(at_ms, Ordering::SeqCst);
+    }
+
+    /// The time a command sees when the backend read `now_ms`.
+    fn now(&self, now_ms: i64) -> i64 {
+        let offset = self.clock_offset_ms.load(Ordering::SeqCst);
+        match self.frozen_at_ms.load(Ordering::SeqCst) {
+            i64::MIN => now_ms + offset,
+            frozen => frozen + offset,
+        }
+    }
+
     pub fn advance(&self, ms: i64) {
         self.clock_offset_ms.fetch_add(ms, Ordering::SeqCst);
     }
@@ -84,20 +116,20 @@ pub struct ControlledTx<T> {
 }
 
 impl<T> ControlledTx<T> {
-    fn offset(&self) -> i64 {
-        self.controls.clock_offset_ms.load(Ordering::SeqCst)
+    fn now(&self, now_ms: i64) -> i64 {
+        self.controls.now(now_ms)
     }
 }
 
 impl<T: Tx> Tx for ControlledTx<T> {
     fn load_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
         let (row, now_ms) = self.inner.load_deployment()?;
-        Ok((row, now_ms + self.offset()))
+        Ok((row, self.now(now_ms)))
     }
 
     fn lock_deployment(&mut self) -> StoreResult<(DeploymentRow, i64)> {
         let (row, now_ms) = self.inner.lock_deployment()?;
-        Ok((row, now_ms + self.offset()))
+        Ok((row, self.now(now_ms)))
     }
 
     fn fresh_id(&mut self) -> StoreResult<String> {
@@ -106,7 +138,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
 
     fn load_submit_context(&mut self, run: &str) -> StoreResult<SubmitContext> {
         let mut context = self.inner.load_submit_context(run)?;
-        context.now_ms += self.offset();
+        context.now_ms = self.now(context.now_ms);
         Ok(context)
     }
 
@@ -116,7 +148,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
     ) -> StoreResult<Option<ClaimContext>> {
         let mut context = self.inner.load_claim_context(selector)?;
         if let Some(context) = &mut context {
-            context.now_ms += self.offset();
+            context.now_ms = self.now(context.now_ms);
         }
         Ok(context)
     }
@@ -128,13 +160,13 @@ impl<T: Tx> Tx for ControlledTx<T> {
         fanout: u32,
     ) -> StoreResult<CompletionContext> {
         let mut context = self.inner.load_completion_context(fence, commit, fanout)?;
-        context.now_ms += self.offset();
+        context.now_ms = self.now(context.now_ms);
         Ok(context)
     }
 
     fn load_settle_context(&mut self, id: &InvocationId) -> StoreResult<SettleContext> {
         let mut context = self.inner.load_settle_context(id)?;
-        context.now_ms += self.offset();
+        context.now_ms = self.now(context.now_ms);
         Ok(context)
     }
 
@@ -161,7 +193,7 @@ impl<T: Tx> Tx for ControlledTx<T> {
         limit: u32,
     ) -> StoreResult<RunPage> {
         let mut page = self.inner.load_run_page(run, after, limit)?;
-        page.now_ms += self.offset();
+        page.now_ms = self.now(page.now_ms);
         Ok(page)
     }
 

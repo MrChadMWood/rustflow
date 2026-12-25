@@ -255,8 +255,9 @@ struct Running {
     outputs: Vec<SlotContract>,
     checkpoint_contract: Option<String>,
     stop: Stop,
+    /// On the worker's lease clock, like `lease_until`.
     renew_at: Instant,
-    /// The lease is live at least until this instant on the local clock.
+    /// The lease is live at least until this instant on the lease clock.
     lease_until: Instant,
     lost: bool,
     /// The invocation's absolute deadline, Unix milliseconds.
@@ -530,6 +531,12 @@ pub(super) fn run<S: Store>(
     };
     let mut quit_guard = None;
     if let Some(hook) = options.on_stall.clone() {
+        // The guard compares lease ends with the monotonic clock.
+        if options.lease_clock.is_manual() {
+            return Err(ExecError::Options(
+                "a manual lease clock cannot drive the stall guard",
+            ));
+        }
         let watch = Arc::new(Mutex::new(Watch {
             beat: Instant::now(),
             held_until: None,
@@ -740,7 +747,7 @@ impl<S: Store> Worker<'_, S> {
                 .map(|running| running.renew_at)
                 .min()
             {
-                wait = wait.min(next.saturating_duration_since(Instant::now()));
+                wait = wait.min(next.saturating_duration_since(self.options.lease_clock.now()));
             }
             if self.undecided() {
                 wait = wait.min(Duration::from_millis(10));
@@ -1008,7 +1015,8 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn renew_due(&mut self) -> Result<(), ExecError> {
-        let now = Instant::now();
+        let clock = &self.options.lease_clock;
+        let now = clock.now();
         let (lease, every) = (self.lease(), self.renew_every);
         let due: Vec<String> = self
             .running
@@ -1018,7 +1026,7 @@ impl<S: Store> Worker<'_, S> {
             .collect();
         for attempt in due {
             let fence = self.running[&attempt].fence.clone();
-            let before = Instant::now();
+            let before = clock.now();
             let renewed = self.engine.renew(&fence, self.options.lease_ms);
             let running = self.running.get_mut(&attempt).expect("still running");
             match renewed {
@@ -1052,6 +1060,7 @@ impl<S: Store> Worker<'_, S> {
     /// Claim one invocation and start its body. `false` when nothing is claimable.
     fn claim(&mut self) -> Result<bool, ExecError> {
         let before = Instant::now();
+        let lease_before = self.options.lease_clock.now();
         let admission = match self.engine.claim(
             &self.report.incarnation,
             &self.selector,
@@ -1091,14 +1100,14 @@ impl<S: Store> Worker<'_, S> {
                 outputs: outputs.clone(),
                 checkpoint_contract: checkpoint_contract.clone(),
                 stop: stop.clone(),
-                renew_at: before + self.renew_every,
-                lease_until: before + self.lease(),
+                renew_at: lease_before + self.renew_every,
+                lease_until: lease_before + self.lease(),
                 lost: false,
                 deadline_at_ms,
                 capped,
             },
         );
-        stop.lease_until(before + self.lease());
+        stop.lease_until(lease_before + self.lease());
         let refusal = match (&program, &inputs) {
             (Err(why), _) => Some((class::PROGRAM_UNAVAILABLE, why.as_str())),
             (_, Err(why)) => Some((class::INPUT_UNAVAILABLE, *why)),
@@ -1161,7 +1170,11 @@ impl<S: Store> Worker<'_, S> {
         let timeout = admission
             .attempt_timeout_ms
             .map(|ms| Instant::now() + Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
-        Ok(Stop::new(deadline, timeout))
+        Ok(Stop::new(
+            deadline,
+            timeout,
+            self.options.lease_clock.clone(),
+        ))
     }
 
     fn program(&mut self, revision: &str) -> Result<Result<Arc<dyn Program>, String>, ExecError> {
