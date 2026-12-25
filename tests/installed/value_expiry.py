@@ -369,7 +369,7 @@ def rerun_and_restore(case, journey, value, generation):
 
     def rerun(*extra, code=0, error=None):
         stdout = journey.command("flow rerun", [
-            journey.flow, "rerun", source, "--parent", "r1", "--run-id", "child",
+            journey.flow, "rerun", source, "--parent", "r1",
             "--from", "consume", "--db", case.database, "--dry-run", *extra],
             cwd=case.empty, env=case.env, code=code, error=error, timeout=600)
         return json.loads(stdout) if code == 0 else None
