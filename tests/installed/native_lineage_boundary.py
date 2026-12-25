@@ -223,8 +223,12 @@ def receipt_journey(flow, work):
     sealed = {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
     call("catalog", "export-workspace", directory, db, db, error=b"CATALOG_SELECTION_UNAVAILABLE")
     assert {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()} == sealed
-    # Republishing the unchanged database seals the same cut in a successor.
-    successor = call("catalog", "export-workspace", directory, db)
+    # Republishing the unchanged database names the served generation and
+    # writes nothing; other options seal the same cut in a successor.
+    again = call("catalog", "export-workspace", directory, db)
+    assert again["unchanged"] and again["generation"] == first.generation
+    assert {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()} == sealed
+    successor = call("catalog", "export-workspace", directory, db, "--failure-messages")
     next_root = Export(directory)
     assert successor["generation"] != first.generation and successor["cut"] == published["cut"]
     assert next_root.data["previous_generation"] == first.generation
