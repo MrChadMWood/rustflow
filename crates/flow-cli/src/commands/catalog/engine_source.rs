@@ -304,6 +304,11 @@ pub(crate) fn source(
         trigger_runs: BTreeMap::new(),
         plan_budgets: Vec::new(),
         structures: structures(snapshot)?,
+        run_flows: snapshot
+            .runs
+            .iter()
+            .filter_map(|r| r.flow.clone().map(|flow| (r.run.clone(), flow)))
+            .collect(),
     };
     if !source.validate() {
         return Err(UNAVAILABLE);

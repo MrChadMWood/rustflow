@@ -563,6 +563,9 @@ _JOURNEY_GROUPS = (
                     "tutorial_examples",
                     # Engine lineage and catalog exports of ordinary runs.
                     "engine_lineage_export",
+                    # Catalog generations: content identity, window, pruning
+                    # and the order of a stopped publication.
+                    "catalog_export_job",
                     # The project file and effective configuration, offline.
                     "project_show",
                     # The guides' documented commands on their examples/ files.

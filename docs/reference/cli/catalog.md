@@ -141,16 +141,25 @@ Publish every run of up to eight execution-engine or old-route SQLite databases 
 
 ```text
 usage: flow catalog export-workspace [-h] [--failure-messages]
+                                     [--runs-per-flow N] [--days N]
+                                     [--keep-generations N]
                                      DIRECTORY DB [DB ...]
 
 positional arguments:
-  DIRECTORY           dedicated static directory
-  DB                  owner-private native SQLite database
+  DIRECTORY             dedicated static directory
+  DB                    owner-private native SQLite database
 
 options:
-  -h, --help          show this help message and exit
-  --failure-messages  also publish each failed attempt's redacted failure
-                      message (by default only its failure class)
+  -h, --help            show this help message and exit
+  --failure-messages    also publish each failed attempt's redacted failure
+                        message (by default only its failure class)
+  --runs-per-flow N     export the newest N runs of each flow whatever their
+                        age (default 200; 0 for none)
+  --days N              export every run created within N days of the newest
+                        recorded instant (default 30; 0 for none)
+  --keep-generations N  after the catalog switches, keep only the served
+                        generation and its N-1 newest predecessors (default:
+                        keep every generation)
 ```
 
 ## flow catalog export-workspace-postgres
@@ -159,16 +168,25 @@ Publish every run of up to eight PostgreSQL deployments (execution-engine or old
 
 ```text
 usage: flow catalog export-workspace-postgres [-h] [--failure-messages]
+                                              [--runs-per-flow N] [--days N]
+                                              [--keep-generations N]
                                               DIRECTORY PROFILE [PROFILE ...]
 
 positional arguments:
-  DIRECTORY           dedicated static directory
-  PROFILE             owner-private reader profile of one deployment
+  DIRECTORY             dedicated static directory
+  PROFILE               owner-private reader profile of one deployment
 
 options:
-  -h, --help          show this help message and exit
-  --failure-messages  also publish each failed attempt's redacted failure
-                      message (by default only its failure class)
+  -h, --help            show this help message and exit
+  --failure-messages    also publish each failed attempt's redacted failure
+                        message (by default only its failure class)
+  --runs-per-flow N     export the newest N runs of each flow whatever their
+                        age (default 200; 0 for none)
+  --days N              export every run created within N days of the newest
+                        recorded instant (default 30; 0 for none)
+  --keep-generations N  after the catalog switches, keep only the served
+                        generation and its N-1 newest predecessors (default:
+                        keep every generation)
 ```
 
 ## flow catalog export-engine
@@ -177,18 +195,27 @@ Publish every run of up to eight execution-engine deployments as one catalog.
 
 ```text
 usage: flow catalog export-engine [-h] (--db PATH | --postgres)
-                                  [--failure-messages]
+                                  [--failure-messages] [--runs-per-flow N]
+                                  [--days N] [--keep-generations N]
                                   DIRECTORY
 
 positional arguments:
-  DIRECTORY           dedicated static directory
+  DIRECTORY             dedicated static directory
 
 options:
-  -h, --help          show this help message and exit
-  --db PATH           execution-engine SQLite database (repeatable)
-  --postgres          the execution-engine deployment of RUSTFLOW_POSTGRES_DSN
-  --failure-messages  also publish each failed attempt's redacted failure
-                      message (by default only its failure class)
+  -h, --help            show this help message and exit
+  --db PATH             execution-engine SQLite database (repeatable)
+  --postgres            the execution-engine deployment of
+                        RUSTFLOW_POSTGRES_DSN
+  --failure-messages    also publish each failed attempt's redacted failure
+                        message (by default only its failure class)
+  --runs-per-flow N     export the newest N runs of each flow whatever their
+                        age (default 200; 0 for none)
+  --days N              export every run created within N days of the newest
+                        recorded instant (default 30; 0 for none)
+  --keep-generations N  after the catalog switches, keep only the served
+                        generation and its N-1 newest predecessors (default:
+                        keep every generation)
 ```
 
 ## flow catalog openlineage-engine

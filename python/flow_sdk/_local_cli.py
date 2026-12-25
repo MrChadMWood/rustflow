@@ -109,6 +109,37 @@ def _failure_messages(options):
     return ["--failure-messages"] if options.failure_messages else []
 
 
+def _add_catalog_export(parser):
+    _add_failure_messages(parser)
+    parser.add_argument(
+        "--runs-per-flow", type=int, metavar="N",
+        help="export the newest N runs of each flow whatever their age "
+        "(default 200; 0 for none)",
+    )
+    parser.add_argument(
+        "--days", type=int, metavar="N",
+        help="export every run created within N days of the newest recorded instant "
+        "(default 30; 0 for none)",
+    )
+    parser.add_argument(
+        "--keep-generations", type=int, metavar="N",
+        help="after the catalog switches, keep only the served generation and its "
+        "N-1 newest predecessors (default: keep every generation)",
+    )
+
+
+def _catalog_export(options):
+    args = _failure_messages(options)
+    for flag, value in (
+        ("--runs-per-flow", options.runs_per_flow),
+        ("--days", options.days),
+        ("--keep-generations", options.keep_generations),
+    ):
+        if value is not None:
+            args.extend((flag, str(value)))
+    return args
+
+
 def _add_artifact_root(parser):
     parser.add_argument(
         "--artifact-root",
@@ -371,7 +402,7 @@ def build_parser():
     )
     export_workspace.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_workspace.add_argument("dbs", metavar="DB", nargs="+", help="owner-private native SQLite database")
-    _add_failure_messages(export_workspace)
+    _add_catalog_export(export_workspace)
     export_workspace_postgres = catalog_commands.add_parser(
         "export-workspace-postgres",
         help="publish every run of up to eight PostgreSQL deployments (execution-engine or "
@@ -382,7 +413,7 @@ def build_parser():
     export_workspace_postgres.add_argument(
         "profiles", metavar="PROFILE", nargs="+", help="owner-private reader profile of one deployment"
     )
-    _add_failure_messages(export_workspace_postgres)
+    _add_catalog_export(export_workspace_postgres)
     export_engine = catalog_commands.add_parser(
         "export-engine",
         help="publish every run of up to eight execution-engine deployments as one catalog",
@@ -397,7 +428,7 @@ def build_parser():
         "--postgres", action="store_true",
         help="the execution-engine deployment of RUSTFLOW_POSTGRES_DSN",
     )
-    _add_failure_messages(export_engine)
+    _add_catalog_export(export_engine)
     openlineage_engine = catalog_commands.add_parser(
         "openlineage-engine",
         help="write execution-engine runs as replayable OpenLineage run events",
@@ -1852,7 +1883,7 @@ def main(argv=None):
             if len(options.dbs) > 8:
                 export_workspace.error("select at most eight native SQLite databases")
             request = [
-                "__catalog_export_workspace_sqlite", *_failure_messages(options),
+                "__catalog_export_workspace_sqlite", *_catalog_export(options),
                 os.path.abspath(options.directory),
                 *(os.path.abspath(db) for db in options.dbs),
             ], None
@@ -1865,7 +1896,7 @@ def main(argv=None):
             )
             request = [
                 "__engine_read", "export-workspace", os.path.abspath(options.directory), *sources,
-                *_failure_messages(options),
+                *_catalog_export(options),
             ], None
         elif options.command == "catalog" and options.operation == "openlineage-engine":
             request = [
@@ -1880,7 +1911,7 @@ def main(argv=None):
             if len(options.profiles) > 8:
                 export_workspace_postgres.error("select at most eight PostgreSQL reader profiles")
             request = [
-                "__catalog_export_workspace_postgres", *_failure_messages(options),
+                "__catalog_export_workspace_postgres", *_catalog_export(options),
                 os.path.abspath(options.directory),
                 *(os.path.abspath(profile) for profile in options.profiles),
             ], None

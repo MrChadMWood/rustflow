@@ -193,7 +193,7 @@ def receipt_journey(flow, work):
 
     published = call("catalog", "export-workspace", directory, db)
     first = Export(directory)
-    assert first.generation == published["generation"] and first.data["format"]["version"] == "2.1"
+    assert first.generation == published["generation"] and first.data["format"]["version"] == "2.2"
     [cut] = first.data["cut"]["sources"]
     assert cut["deployment"]["id"] == incarnation and cut["input_route"] == "ordinary_inputs"
     assert first.data["collections"]["assets"]["total"] == 0

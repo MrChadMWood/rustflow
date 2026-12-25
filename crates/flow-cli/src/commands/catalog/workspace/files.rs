@@ -18,6 +18,7 @@ use flow_inspect::catalog::{MAX_READ_FILE_BYTES, MAX_READ_PACK_BYTES};
 use flow_model::{Error, identity};
 use flow_store::native_task::history_scope::UnregisteredGuard;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -539,21 +540,36 @@ pub(super) fn inflate(stored: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// A read-model generation staged in the destination while it is projected.
-/// Dropped before `finish`, it removes its own unreferenced directory; the
-/// served head is never touched.
-pub(in super::super) struct ReadStage {
-    destination: PathBuf,
-    generation_dir: PathBuf,
-    pack_dir: PathBuf,
-    guard: UnregisteredGuard,
-    /// Uncompressed SHA-256 hex and size of every pack this stage wrote.
-    written: Vec<(String, u64)>,
-    switched: bool,
+/// Set to a crash point's name, the exporter exits with status 86 at that
+/// point (installed journeys prove crash ordering without kill timing):
+/// `before-root-move` after the generation is staged, verified and synced
+/// and before the head is renamed; `before-prune` after the head moved and
+/// its directory was synced, before older generations are pruned.
+pub(in super::super) const CRASH_ENV: &str = "RUSTFLOW_CATALOG_CRASH";
+
+pub(in super::super) fn crash_point(point: &str) {
+    if std::env::var_os(CRASH_ENV).is_some_and(|value| value == point) {
+        std::process::exit(86);
+    }
 }
 
-impl ReadStage {
-    pub(in super::super) fn open(destination: &Path, generation: &str) -> Result<Self, Error> {
+/// The generation directory name rule (`schemas/read/2`).
+fn generation_name(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A read-model destination held under its exclusive lock: the only writer
+/// of its head and generations until dropped.
+pub(in super::super) struct ReadHead {
+    destination: PathBuf,
+    guard: UnregisteredGuard,
+}
+
+impl ReadHead {
+    pub(in super::super) fn open(destination: &Path) -> Result<Self, Error> {
         if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
             return Err(IO);
         }
@@ -567,19 +583,166 @@ impl ReadStage {
                     && fs::symlink_metadata(&dir).map_err(|_| IO)?.is_dir() => {}
             Err(_) => return Err(IO),
         }
-        let generation_dir = dir.join(generation);
+        Ok(Self { destination, guard })
+    }
+
+    fn generations(&self) -> PathBuf {
+        self.destination.join("generations")
+    }
+
+    /// The sealed root of `generation`, if it is a complete read-model
+    /// generation of that name.
+    fn sealed(&self, generation: &str) -> Option<(Vec<u8>, Value)> {
+        let dir = self.generations().join(generation);
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let bytes = fs::read(dir.join("root.json")).ok()?;
+        if bytes.len() > MAX_READ_FILE_BYTES {
+            return None;
+        }
+        let root: Value = serde_json::from_slice(&bytes).ok()?;
+        (root["schema"] == catalog::READ_SCHEMA && root["generation"] == generation)
+            .then_some((bytes, root))
+    }
+
+    /// The generation the head serves, when the head is a read-model root
+    /// whose sealed generation is complete.
+    pub(in super::super) fn current(&self) -> Option<String> {
+        let bytes = fs::read(self.destination.join("catalog-v1.json")).ok()?;
+        if bytes.len() > MAX_READ_FILE_BYTES {
+            return None;
+        }
+        let root: Value = serde_json::from_slice(&bytes).ok()?;
+        let generation = root["generation"]
+            .as_str()
+            .filter(|_| root["schema"] == catalog::READ_SCHEMA)?;
+        let (sealed, _) = self.sealed(generation)?;
+        (sealed == bytes).then(|| generation.to_owned())
+    }
+
+    /// Stage `generation`. A directory of that name that the head does not
+    /// serve is a leftover (an export killed before its head moved, or a
+    /// generation the head has since left): it is removed and restaged.
+    pub(in super::super) fn stage(self, generation: &str) -> Result<ReadStage, Error> {
+        if !generation_name(generation) || self.current().as_deref() == Some(generation) {
+            return Err(IO);
+        }
+        let generation_dir = self.generations().join(generation);
+        if fs::symlink_metadata(&generation_dir).is_ok() {
+            remove_generation(&generation_dir)?;
+            sync_dir(&self.generations())?;
+        }
         fs::create_dir(&generation_dir).map_err(|_| IO)?;
         let pack_dir = generation_dir.join("packs");
-        let stage = Self {
-            destination,
+        let stage = ReadStage {
+            destination: self.destination.clone(),
             generation_dir,
             pack_dir,
-            guard,
+            head: Some(self),
             written: Vec::new(),
             switched: false,
         };
         fs::create_dir(&stage.pack_dir).map_err(|_| IO)?;
         Ok(stage)
+    }
+
+    /// Remove every generation the head does not need, after the head
+    /// moved: with `keep`, all but the head and its newest `keep - 1`
+    /// predecessors (followed through `previous_generation`); always, every
+    /// generation that was staged and never served. The head's generation is
+    /// never removed. Returns the removed generations, in name order.
+    pub(in super::super) fn prune(&self, keep: Option<u32>) -> Result<Vec<String>, Error> {
+        if keep == Some(0) {
+            return Err(Error("INVALID_ARGUMENTS"));
+        }
+        let Some(head) = self.current() else {
+            return Ok(Vec::new());
+        };
+        let mut kept = BTreeSet::new();
+        let mut next = Some(head.clone());
+        while let Some(generation) = next.take() {
+            if keep.is_some_and(|keep| kept.len() >= keep as usize)
+                || !generation_name(&generation)
+                || kept.contains(&generation)
+            {
+                break;
+            }
+            let Some((_, root)) = self.sealed(&generation) else {
+                break;
+            };
+            kept.insert(generation);
+            next = root["data"]["previous_generation"]
+                .as_str()
+                .map(str::to_owned);
+        }
+        let mut removed = Vec::new();
+        for entry in fs::read_dir(self.generations()).map_err(|_| IO)? {
+            let entry = entry.map_err(|_| IO)?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !generation_name(&name)
+                || kept.contains(&name)
+                || name == head
+                || !entry.file_type().map_err(|_| IO)?.is_dir()
+            {
+                continue;
+            }
+            let dir = entry.path();
+            // Without a count, only what was never served goes: a stage
+            // whose head never moved still holds `root.tmp`, and a partial
+            // stage or removal has no sealed root.
+            let unserved = dir.join("root.tmp").exists() || self.sealed(&name).is_none();
+            if keep.is_none() && !unserved {
+                continue;
+            }
+            removed.push(name);
+        }
+        removed.sort();
+        for name in &removed {
+            remove_generation(&self.generations().join(name))?;
+        }
+        if !removed.is_empty() {
+            sync_dir(&self.generations())?;
+        }
+        self.guard.verify().map_err(|_| IO)?;
+        Ok(removed)
+    }
+}
+
+/// Remove one generation directory, its sealed root first: an interrupted
+/// removal leaves a directory that is no longer a complete generation, so
+/// no head or prune ever keeps it.
+fn remove_generation(dir: &Path) -> Result<(), Error> {
+    for name in ["root.json", "root.tmp"] {
+        match fs::remove_file(dir.join(name)) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err(IO),
+        }
+    }
+    sync_dir(dir)?;
+    fs::remove_dir_all(dir).map_err(|_| IO)
+}
+
+/// A read-model generation staged in the destination while it is projected.
+/// Dropped before `finish`, it removes its own unreferenced directory; the
+/// served head is never touched.
+pub(in super::super) struct ReadStage {
+    destination: PathBuf,
+    generation_dir: PathBuf,
+    pack_dir: PathBuf,
+    head: Option<ReadHead>,
+    /// Uncompressed SHA-256 hex and size of every pack this stage wrote.
+    written: Vec<(String, u64)>,
+    switched: bool,
+}
+
+impl ReadStage {
+    #[cfg(test)]
+    pub(in super::super) fn open(destination: &Path, generation: &str) -> Result<Self, Error> {
+        ReadHead::open(destination)?.stage(generation)
     }
 
     fn put(&mut self, stored: &[u8], sha: &str, size: u64) -> Result<(), Error> {
@@ -606,7 +769,7 @@ impl ReadStage {
         mut self,
         root: &[u8],
         app: &[(&str, &[u8])],
-    ) -> Result<(), Error> {
+    ) -> Result<ReadHead, Error> {
         // Read each pack back and require the exact uncompressed bytes (size
         // and SHA-256) before the switch.
         for (sha, size) in &self.written {
@@ -656,7 +819,14 @@ impl ReadStage {
         ] {
             sync_dir(path)?;
         }
-        self.guard.verify().map_err(|_| IO)?;
+        // Still locked while a refused stage removes itself on drop.
+        self.head
+            .as_ref()
+            .ok_or(IO)?
+            .guard
+            .verify()
+            .map_err(|_| IO)?;
+        crash_point("before-root-move");
         // From here the new root may be served; never remove the generation.
         self.switched = true;
         fs::rename(
@@ -664,7 +834,8 @@ impl ReadStage {
             self.destination.join("catalog-v1.json"),
         )
         .map_err(|_| IO)?;
-        sync_dir(&self.destination).map_err(|_| PUBLICATION_UNKNOWN)
+        sync_dir(&self.destination).map_err(|_| PUBLICATION_UNKNOWN)?;
+        self.head.take().ok_or(IO)
     }
 }
 

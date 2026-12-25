@@ -3,7 +3,7 @@
   "$id": "urn:rustflow:read:2",
   "title": "rustflow.read/2 read model (static export and future read API)",
   "description": "Every body of a static export, and every body a future GET /v1/... returns, is one of the envelopes below; a static export stores bodies in gzip packs (pack_file). Readers validate the fields they know strictly and ignore unknown fields (minor versions are additive). A missing optional field and null both mean 'not known in this export'; an empty array means 'known to be none'. Enums marked with x-open accept new snake_case values in a minor version; readers render them as 'Other: <value>'. See docs/formats/read-model-v2.md.",
-  "x-format-version": "2.1",
+  "x-format-version": "2.2",
   "oneOf": [
     {"$ref": "#/$defs/root_file"},
     {"$ref": "#/$defs/resource_file"},
@@ -93,7 +93,7 @@
     "coverage_code": {
       "$ref": "#/$defs/snake",
       "x-open": true,
-      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only", "redacted"]
+      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only", "redacted", "outside_window"]
     },
     "partition_state": {
       "$ref": "#/$defs/snake",
@@ -245,10 +245,19 @@
         "published_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "previous_generation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/generation"}]},
         "window": {
-          "description": "Run/attempt window (D9 default: rolling 14 days). Assets, partition summaries and holds are always complete.",
+          "description": "Run/attempt window. A run is exported when it is one of its flow's newest runs_per_flow runs or was created at or after from (days before the anchor, the newest recorded instant of the selected sources); a run without a recorded creation is always exported. Since 2.2 the window states its rules and counts; a run outside it is indexed with coverage outside_window. Assets, partition summaries and holds are always complete.",
           "type": ["object", "null"],
           "required": ["from", "to"],
-          "properties": {"from": {"$ref": "#/$defs/instant"}, "to": {"$ref": "#/$defs/instant"}}
+          "properties": {
+            "from": {"$ref": "#/$defs/instant"},
+            "to": {"$ref": "#/$defs/instant"},
+            "anchor": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["newest_recorded"]},
+            "runs_per_flow": {"$ref": "#/$defs/count"},
+            "days": {"$ref": "#/$defs/count"},
+            "runs": {"$ref": "#/$defs/count"},
+            "runs_in_window": {"$ref": "#/$defs/count"},
+            "outside_window": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["indexed"]}
+          }
         },
         "cut": {
           "type": "object",

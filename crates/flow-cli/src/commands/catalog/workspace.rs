@@ -25,19 +25,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod derived;
 mod files;
-pub(super) use files::ReadStage;
+#[cfg(test)]
+use files::ReadStage;
 use files::{BodyId, Files, IndexRow, cursor};
+use files::{ReadHead, crash_point};
 
 pub(super) const MAX_SOURCES: usize = 8;
 /// Rows per canonical collection page and per relation page (pages are also
 /// bounded to about 192 KiB).
 const PAGE_ROWS: usize = 500;
 const RELATION_ROWS: usize = 200;
-/// Default run window (D9): runs created within this many days before the
-/// cut. Runs whose creation is not recorded are always included.
-const WINDOW_MS: i64 = 14 * 86_400_000;
+const DAY_MS: i64 = 86_400_000;
 const SELECTION: &str = "rustflow.sqlite-workspace-catalog/1";
-const FORMAT_VERSION: &str = "2.1";
+const FORMAT_VERSION: &str = "2.2";
 const INVALID: Error = Error("INVALID_CATALOG_PAGE");
 const UNAVAILABLE: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
 
@@ -236,7 +236,9 @@ struct Run<'a> {
 }
 
 impl<'a> Src<'a> {
-    fn new(s: &'a CatalogWorkspaceSource, window_from: Option<i64>) -> Result<Self, Error> {
+    /// `window`: the earliest creation the days rule keeps and the newest
+    /// runs per flow the count rule keeps; `None` keeps every run.
+    fn new(s: &'a CatalogWorkspaceSource, window: Option<(i64, u32)>) -> Result<Self, Error> {
         if !s.validate() {
             return Err(UNAVAILABLE);
         }
@@ -350,8 +352,8 @@ impl<'a> Src<'a> {
             } else {
                 None
             };
-            let in_window = match (created, window_from) {
-                (Some(created), Some(from)) => created >= from,
+            let in_window = match (created, window) {
+                (Some(created), Some((from, _))) => created >= from,
                 _ => true,
             };
             runs.push(Run {
@@ -364,6 +366,9 @@ impl<'a> Src<'a> {
                 in_window,
             });
             start = end;
+        }
+        if let Some((_, per_flow)) = window {
+            keep_newest_per_flow(s, &mut runs, per_flow as usize);
         }
         let mut inputs = BTreeMap::<usize, Vec<usize>>::new();
         let mut consumers = BTreeMap::<usize, Vec<usize>>::new();
@@ -485,6 +490,54 @@ impl<'a> Src<'a> {
     fn accepted_attempt(&self, n: usize) -> Option<&str> {
         Some(self.s.receipts[self.receipt[n]?].attempt.as_str())
     }
+}
+
+/// The count rule of the window: the newest `per_flow` runs of each flow
+/// with a recorded creation are kept, whatever their age. A run's flow is
+/// the registered flow it was submitted as, else its first plan revision.
+fn keep_newest_per_flow(s: &CatalogWorkspaceSource, runs: &mut [Run<'_>], per_flow: usize) {
+    let mut flows = BTreeMap::<&str, Vec<usize>>::new();
+    for (ri, run) in runs.iter().enumerate() {
+        if run.created.is_none() {
+            continue;
+        }
+        let flow = s.run_flows.get(run.name).map_or_else(
+            || s.invocations[run.invocations.start].id.revision.as_str(),
+            String::as_str,
+        );
+        flows.entry(flow).or_default().push(ri);
+    }
+    for members in flows.values_mut() {
+        members.sort_by(|a, b| {
+            runs[*b]
+                .created
+                .cmp(&runs[*a].created)
+                .then_with(|| runs[*a].name.cmp(runs[*b].name))
+        });
+        for ri in members.iter().take(per_flow) {
+            runs[*ri].in_window = true;
+        }
+    }
+}
+
+/// The newest instant a source records: the anchor of the days rule, so
+/// the window is a function of the evidence and not of the clock it was
+/// read at. `None` when the sources record no instant.
+fn newest_recorded(sources: &[CatalogWorkspaceSource]) -> Option<i64> {
+    sources
+        .iter()
+        .flat_map(|s| {
+            let submitted = s.invocations.iter().filter_map(|i| i.submitted_at_ms);
+            let lived = s.attempts.iter().flat_map(|a| {
+                let l = &a.lifecycle;
+                [l.ready_at_ms, l.claimed_at_ms, l.ended_at_ms]
+                    .into_iter()
+                    .flatten()
+            });
+            let accepted = s.receipts.iter().filter_map(|r| r.cutoff_accepted_at_ms);
+            submitted.chain(lived).chain(accepted)
+        })
+        .max()
 }
 
 fn attempt_status_of(
@@ -639,29 +692,171 @@ fn run_links(run: &RunAt) -> Value {
     links
 }
 
-/// Pure projection of already-read sources into packed bodies. No store or
+/// Which runs a generation exports (`generate.catalog.window`). A run is
+/// exported while either rule keeps it: it is among the newest
+/// `runs_per_flow` runs of its flow, or it was created within `days` of the
+/// newest instant the sources record. A run whose creation is not recorded
+/// is always exported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Window {
+    pub runs_per_flow: u32,
+    pub days: u32,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            runs_per_flow: 200,
+            days: 30,
+        }
+    }
+}
+
+/// Most runs per flow and days one window option may name.
+pub(crate) const MAX_WINDOW_RUNS: u32 = 1_000_000;
+pub(crate) const MAX_WINDOW_DAYS: u32 = 36_500;
+
+impl Window {
+    pub(crate) fn valid(&self) -> bool {
+        self.runs_per_flow <= MAX_WINDOW_RUNS
+            && self.days <= MAX_WINDOW_DAYS
+            && (self.runs_per_flow > 0 || self.days > 0)
+    }
+}
+
+/// What one workspace export publishes and how many generations it keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExportOptions {
+    /// Publish each failed attempt's redacted message beside its class.
+    pub failure_messages: bool,
+    pub window: Window,
+    /// After the head moves, keep this many generations (the head and its
+    /// newest predecessors); `None` keeps every complete generation.
+    pub keep_generations: Option<u32>,
+}
+
+/// The sources of one generation, in deployment order, with the evidence
+/// cut of each and of the whole selection.
+pub(super) struct Selection {
+    sources: Vec<CatalogWorkspaceSource>,
+    namespace: String,
+    /// Per source: `sha256:` digest of its serialized evidence.
+    cuts: Vec<String>,
+    /// The selection digest: namespace and every source's cut.
+    digest: String,
+}
+
+/// The digest of a source's serialized evidence. Its read time is not
+/// evidence and is not serialized.
+fn source_cut(s: &CatalogWorkspaceSource) -> Result<String, Error> {
+    let mut hasher = identity::BlobHasher::default();
+    struct Feed<'h>(&'h mut identity::BlobHasher);
+    impl std::io::Write for Feed<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .update(bytes)
+                .map_err(|_| std::io::Error::other("RESOURCE_LIMIT"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Feed(&mut hasher), s).map_err(|_| INVALID)?;
+    Ok(hasher.finish().0)
+}
+
+/// Order, check and cut the sources of one generation.
+///
+/// A worker registration that no attempt or receipt names is not exported:
+/// it is not evidence of any exported work, and registering a worker (such
+/// as the one running this export) must not change the cut. `flow workers
+/// list` shows live registrations.
+pub(super) fn select(mut sources: Vec<CatalogWorkspaceSource>) -> Result<Selection, Error> {
+    sources.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
+    for s in &mut sources {
+        let named: BTreeSet<String> = s
+            .attempts
+            .iter()
+            .map(|a| a.worker.clone())
+            .chain(s.receipts.iter().map(|r| r.worker.clone()))
+            .collect();
+        s.workers.retain(|w| named.contains(&w.incarnation));
+    }
+    let namespace = validate_sources(&sources)?;
+    let cuts = sources
+        .iter()
+        .map(source_cut)
+        .collect::<Result<Vec<_>, _>>()?;
+    let pinned = sources
+        .iter()
+        .zip(&cuts)
+        .map(|(s, cut)| json!({"deployment":s.deployment.incarnation,"read_cut":cut}))
+        .collect::<Vec<_>>();
+    let selection =
+        serde_json::to_vec(&json!({"selection":SELECTION,"namespace":namespace,"sources":pinned}))
+            .map_err(|_| INVALID)?;
+    Ok(Selection {
+        digest: identity::blob_digest(&selection),
+        sources,
+        namespace,
+        cuts,
+    })
+}
+
+impl Selection {
+    /// The generation ID: a digest of the selection's cut, the read-model
+    /// version, the exporter and every option that changes what is
+    /// published. An unchanged store exported with the same options has
+    /// the same generation; capture and publication times are not in it.
+    pub(super) fn generation(&self, options: &ExportOptions) -> Result<String, Error> {
+        let identity = serde_json::to_vec(&json!({
+            "schema":catalog::READ_SCHEMA,"format":FORMAT_VERSION,
+            "exporter":env!("CARGO_PKG_VERSION"),"cut":self.digest,
+            "failure_messages":options.failure_messages,"window":options.window}))
+        .map_err(|_| INVALID)?;
+        Ok(format!(
+            "native-{}",
+            &identity::hex(&identity::sha256_bytes(&identity))[..32]
+        ))
+    }
+}
+
+/// Pure projection of selected sources into packed bodies. No store or
 /// clock; `published_ms` and `previous` describe the publication.
 fn project_into(
     generation: &str,
-    mut sources: Vec<CatalogWorkspaceSource>,
+    selection: Selection,
     mut files: Files,
     published_ms: Option<u64>,
     previous: Option<String>,
     failure_messages: bool,
+    window: Window,
 ) -> Result<Projected, Error> {
-    sources.sort_by(|a, b| a.deployment.incarnation.cmp(&b.deployment.incarnation));
-    let namespace = validate_sources(&sources)?;
-    let cut_ms = sources
-        .iter()
-        .map(|s| s.captured_at_ms)
-        .max()
-        .ok_or(UNAVAILABLE)?;
+    let Selection {
+        sources,
+        namespace,
+        cuts: source_cuts,
+        digest,
+    } = selection;
+    if !window.valid() {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
+    // The window is anchored at the newest recorded instant, so it is a
+    // function of the evidence; with none recorded, at the Unix epoch.
+    let anchor_ms = newest_recorded(&sources).unwrap_or(0).max(0);
+    let window_from = anchor_ms - i64::from(window.days) * DAY_MS;
+    // With no days rule only the count rule keeps a run.
+    let days_from = if window.days == 0 {
+        i64::MAX
+    } else {
+        window_from
+    };
     let lifecycle = sources.iter().all(|s| s.lifecycle);
-    let window_from = i64::try_from(cut_ms).map_err(|_| INVALID)? - WINDOW_MS;
     let srcs = sources
         .iter()
         .map(|s| {
-            Src::new(s, Some(window_from)).map(|mut src| {
+            Src::new(s, Some((days_from, window.runs_per_flow))).map(|mut src| {
                 src.failure_messages = failure_messages;
                 src
             })
@@ -835,6 +1030,19 @@ fn project_into(
         add_index("runs", &rref, body);
         runs.push(at);
     }
+    // A run outside the window is indexed as such, with its status and
+    // counts and no relations, so a reader never reports it as missing.
+    for src in &srcs {
+        for (ri, run) in src.runs.iter().enumerate() {
+            if run.in_window {
+                continue;
+            }
+            let mut data = run_json(src, ri, None)?;
+            data["coverage"] = json!("outside_window");
+            let body = files.resource(&data)?;
+            add_index("runs", &run_ref(src.inc, run.name), body);
+        }
+    }
     files.boundary()?;
     let mut listed = serde_json::Map::new();
     let first = files.chain(
@@ -883,23 +1091,7 @@ fn project_into(
         let s = src.s;
         let inc = src.inc;
         // The cut identifies native evidence, not when it was read.
-        let mut hasher = identity::BlobHasher::default();
-        {
-            struct Feed<'h>(&'h mut identity::BlobHasher);
-            impl std::io::Write for Feed<'_> {
-                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                    self.0
-                        .update(bytes)
-                        .map_err(|_| std::io::Error::other("RESOURCE_LIMIT"))?;
-                    Ok(bytes.len())
-                }
-                fn flush(&mut self) -> std::io::Result<()> {
-                    Ok(())
-                }
-            }
-            serde_json::to_writer(Feed(&mut hasher), s).map_err(|_| INVALID)?;
-        }
-        let (cut, _) = hasher.finish();
+        let cut = &source_cuts[si];
         // Asset identity and labels.
         for (k, p) in s.partitions.iter().enumerate() {
             let id = p.asset.clone().unwrap_or_else(|| p.binding.clone());
@@ -1461,14 +1653,6 @@ fn project_into(
         },
         id_index,
     )?;
-    let pinned = cuts
-        .iter()
-        .map(|cut| json!({"deployment":cut["deployment"]["id"],"read_cut":cut["read_cut"]}))
-        .collect::<Vec<_>>();
-    let selection =
-        serde_json::to_vec(&json!({"selection":SELECTION,"namespace":namespace,"sources":pinned}))
-            .map_err(|_| INVALID)?;
-    let digest = identity::blob_digest(&selection);
     let captured_at = sources
         .iter()
         .map(|s| s.captured_at_ms)
@@ -1485,7 +1669,10 @@ fn project_into(
             "published_at":published_ms.map(instant).transpose()?,
             "previous_generation":previous,
             "window":{"from":instant(u64::try_from(window_from.max(0)).map_err(|_| INVALID)?)?,
-                "to":instant(cut_ms)?},
+                "to":instant(u64::try_from(anchor_ms).map_err(|_| INVALID)?)?,
+                "anchor":"newest_recorded","runs_per_flow":window.runs_per_flow,"days":window.days,
+                "runs":srcs.iter().map(|s| s.runs.len()).sum::<usize>(),
+                "runs_in_window":runs.len(),"outside_window":"indexed"},
             "cut":{"kind":"selected_native_sha256","digest":digest,"sources":cuts},
             "coverage":{"accepted_receipts":"complete","unaccepted_work":"complete",
                 "runs":"complete_within_window","attempts":"complete_within_window",
@@ -1651,20 +1838,37 @@ pub(super) fn project(
     project_with(generation, sources, false)
 }
 
-/// In-memory projection (tests), choosing whether failure messages are published.
+/// In-memory projection (tests), choosing whether failure messages are
+/// published, with a 14-day window and no count rule.
 #[cfg(test)]
 pub(super) fn project_with(
     generation: &str,
     sources: Vec<CatalogWorkspaceSource>,
     failure_messages: bool,
 ) -> Result<Projection, Error> {
+    let window = Window {
+        runs_per_flow: 0,
+        days: 14,
+    };
+    project_window(generation, sources, failure_messages, window)
+}
+
+/// In-memory projection (tests) under `window`.
+#[cfg(test)]
+pub(super) fn project_window(
+    generation: &str,
+    sources: Vec<CatalogWorkspaceSource>,
+    failure_messages: bool,
+    window: Window,
+) -> Result<Projection, Error> {
     let projected = project_into(
         generation,
-        sources,
+        select(sources)?,
         Files::memory(generation),
         None,
         None,
         failure_messages,
+        window,
     )?;
     let (files, bytes) = (projected.files.files, projected.files.bytes);
     Ok(Projection {
@@ -1717,31 +1921,24 @@ pub(super) fn export(
     destination: &Path,
     dbs: &[OsString],
     installed: bool,
-    failure_messages: bool,
+    options: &ExportOptions,
 ) -> Result<Value, Error> {
-    publish(destination, read_sources(dbs, installed)?, failure_messages)
-}
-
-/// The generation the destination currently serves, if it is a read model.
-fn previous_generation(destination: &Path) -> Option<String> {
-    let bytes = fs::read(destination.join("catalog-v1.json")).ok()?;
-    if bytes.len() > flow_inspect::catalog::MAX_READ_FILE_BYTES {
-        return None;
-    }
-    let root: Value = serde_json::from_slice(&bytes).ok()?;
-    (root["schema"] == catalog::READ_SCHEMA)
-        .then(|| root["generation"].as_str().map(str::to_owned))
-        .flatten()
+    publish(destination, read_sources(dbs, installed)?, options)
 }
 
 /// Seal already-read sources (SQLite or PostgreSQL) as one generation,
 /// streaming every file into the staged generation; the head switches only
-/// after every file is verified and synced.
+/// after every file is verified and synced, and older generations are
+/// pruned only after that.
+///
+/// The generation is named by its content ([`Selection::generation`]): when
+/// the head already serves it, nothing is staged and the reply says
+/// `unchanged`.
 #[cfg(target_os = "linux")]
 pub(super) fn publish(
     destination: &Path,
     sources: Vec<CatalogWorkspaceSource>,
-    failure_messages: bool,
+    options: &ExportOptions,
 ) -> Result<Value, Error> {
     // Refuse inconsistent selections before touching the destination.
     {
@@ -1756,29 +1953,56 @@ pub(super) fn publish(
             return Err(UNAVAILABLE);
         }
     }
-    let generation = new_generation()?;
-    let previous = previous_generation(destination);
+    if !options.window.valid() || options.keep_generations == Some(0) {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
+    let selection = select(sources)?;
+    let generation = selection.generation(options)?;
+    let head = ReadHead::open(destination)?;
+    let previous = head.current();
+    if previous.as_deref() == Some(generation.as_str()) {
+        let reply = json!({"generation":generation,"schema":catalog::READ_SCHEMA,
+            "cut":selection.digest,"sources":selection.sources.len(),"unchanged":true});
+        return finish_reply(reply, &head, options);
+    }
     let published_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok());
-    let stage = ReadStage::open(destination, &generation)?;
+    let stage = head.stage(&generation)?;
     let projected = project_into(
         &generation,
-        sources,
+        selection,
         Files::staged(&generation, stage),
         published_ms,
         previous,
-        failure_messages,
+        options.failure_messages,
+        options.window,
     )?;
     let reply = json!({"generation":generation,"schema":catalog::READ_SCHEMA,
         "cut":projected.root["data"]["cut"]["digest"],
         "sources":projected.root["data"]["cut"]["sources"].as_array().map_or(0, Vec::len),
+        "unchanged":false,
         "files":projected.files.files,"bytes":projected.files.bytes,
         "bodies":projected.files.bodies,"uncompressed_bytes":projected.files.raw_bytes});
     let stage = projected.files.into_stage()?;
     // The web app is the whole frontend of a read-model export.
-    stage.finish(&projected.root_bytes, &READ_APP)?;
+    let head = stage.finish(&projected.root_bytes, &READ_APP)?;
+    crash_point("before-prune");
+    finish_reply(reply, &head, options)
+}
+
+/// Prune after the head is in place and add what was pruned to the reply.
+#[cfg(target_os = "linux")]
+fn finish_reply(
+    mut reply: Value,
+    head: &ReadHead,
+    options: &ExportOptions,
+) -> Result<Value, Error> {
+    let pruned = head.prune(options.keep_generations)?;
+    reply["window"] = json!(options.window);
+    reply["keep_generations"] = json!(options.keep_generations);
+    reply["pruned"] = json!(pruned);
     Ok(reply)
 }
 

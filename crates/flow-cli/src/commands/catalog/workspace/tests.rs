@@ -116,6 +116,7 @@ fn source(incarnation: &str, mut items: Vec<Work>) -> CatalogWorkspaceSource {
         trigger_runs: BTreeMap::new(),
         plan_budgets: Vec::new(),
         structures: Vec::new(),
+        run_flows: BTreeMap::new(),
     };
     for (n, w) in items.into_iter().enumerate() {
         let epoch = w.attempts.len() as i64;
@@ -431,9 +432,12 @@ fn one_generation_projects_every_collection_and_hops_across_sources() {
     let projection = project("g1", sources()).unwrap();
     let root = &projection.root;
     assert_eq!(root["schema"], "rustflow.read/2");
-    assert_eq!(root["data"]["format"]["version"], "2.1");
-    assert_eq!(root["data"]["window"]["to"], "2026-12-01T00:00:00.000Z");
-    assert_eq!(root["data"]["window"]["from"], "2026-11-17T00:00:00.000Z");
+    assert_eq!(root["data"]["format"]["version"], "2.2");
+    // Anchored at the newest recorded instant (an attempt's end), not at
+    // the capture clock.
+    assert_eq!(root["data"]["window"]["to"], "2026-11-30T00:01:01.000Z");
+    assert_eq!(root["data"]["window"]["from"], "2026-11-16T00:01:01.000Z");
+    assert_eq!(root["data"]["window"]["anchor"], "newest_recorded");
     // The same stock run ID in two databases remains two runs, told apart by
     // the deployment in their refs, and keyed uniquely in the index.
     let runs: Vec<_> = collection(&projection, "runs")
@@ -762,7 +766,18 @@ fn the_run_window_keeps_recent_and_unknown_runs_and_every_asset() {
         .collect();
     runs.sort();
     assert_eq!(runs, ["recent", "unknown"]);
-    assert!(lookup_prefix(&projection, "runs", "old/").is_empty());
+    // The run outside the window is indexed as outside it, never missing,
+    // and has no relations.
+    let old_run = lookup_prefix(&projection, "runs", "old/");
+    assert_eq!(old_run.len(), 1);
+    assert_eq!(old_run[0].1["coverage"], "outside_window");
+    assert_eq!(old_run[0].1["status"], "succeeded");
+    assert!(old_run[0].1.get("links").is_none());
+    let window = &projection.root["data"]["window"];
+    assert_eq!(
+        (window["runs"].as_u64(), window["runs_in_window"].as_u64()),
+        (Some(3), Some(2))
+    );
     // Assets and their materializations are always complete.
     assert_eq!(collection(&projection, "materializations").len(), 1);
     assert_eq!(collection(&projection, "assets").len(), 1);
@@ -1139,28 +1154,45 @@ fn interrupted_publication_keeps_the_previous_head_and_republication_switches() 
         let mut sources = read_sources(&dbs, false).unwrap();
         sources[0].attempts[0].worker = "worker-unknown".into();
         let stage = ReadStage::open(&output, &generation).unwrap();
-        project_into(
-            &generation,
-            sources,
-            Files::staged(&generation, stage),
-            None,
-            None,
-            false,
-        )
+        select(sources).and_then(|selection| {
+            project_into(
+                &generation,
+                selection,
+                Files::staged(&generation, stage),
+                None,
+                None,
+                false,
+                Window::default(),
+            )
+        })
     };
     assert!(refused.is_err());
     assert_eq!(generations(), 1);
     assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
 
-    // A new export reads fresh snapshots, links its predecessor and switches.
+    // The same native evidence is the same generation: nothing is staged
+    // and the head is untouched.
+    let same = execute(&args).unwrap();
+    assert_eq!(same["generation"], first["generation"]);
+    assert_eq!(same["unchanged"], true);
+    assert_eq!(same["cut"], first["cut"]);
+    assert_eq!(fs::read(output.join("catalog-v1.json")).unwrap(), head);
+    assert_eq!(generations(), 1);
+
+    // New evidence is a new generation that links its predecessor.
+    {
+        let mut store = SqliteTaskStore::open(Path::new(&dbs[0])).unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        accept(&mut store, &worker, "later", "extract");
+    }
     let next = execute(&args).unwrap();
     assert_ne!(next["generation"], first["generation"]);
+    assert_eq!(next["unchanged"], false);
     let root: Value =
         serde_json::from_slice(&fs::read(output.join("catalog-v1.json")).unwrap()).unwrap();
     assert_eq!(root["generation"], next["generation"]);
     assert_eq!(root["data"]["previous_generation"], first["generation"]);
-    // The same native evidence yields the same selected cut.
-    assert_eq!(root["data"]["cut"]["digest"], first["cut"]);
+    assert_ne!(root["data"]["cut"]["digest"], first["cut"]);
     // Every staged pack of the served generation is listed in the reply.
     let packs = output
         .join("generations")
@@ -1207,7 +1239,7 @@ fn workspace_schema_fixture() {
         .collect();
     let mut all = sources();
     all.push(source("cccc", wide));
-    publish(&output, all, false).unwrap();
+    publish(&output, all, &ExportOptions::default()).unwrap();
 }
 
 /// Beta-scale measurement (design §10): `$SCALE_RUNS` runs of ten
@@ -1273,7 +1305,7 @@ fn workspace_scale_measurement() {
             .unwrap_or(0)
     };
     let sources_kib = status("VmRSS:");
-    let reply = publish(&output, vec![s], false).unwrap();
+    let reply = publish(&output, vec![s], &ExportOptions::default()).unwrap();
     let peak_kib = status("VmHWM:");
     eprintln!(
         "SCALE runs={runs} build_source={built:?} publish={:?} files={} bytes={} bodies={} uncompressed_bytes={} source_rss_kib={sources_kib} peak_rss_kib={peak_kib} publish_rss_above_sources_kib={}",
@@ -1307,4 +1339,204 @@ fn output_named(
         bytes: Some(n as u64),
         calendar_contract: None,
     }
+}
+
+#[test]
+fn the_count_rule_keeps_the_newest_runs_of_each_flow_whatever_their_age() {
+    let mut items = Vec::new();
+    for (run, age) in [("a1", 90), ("a2", 80), ("a3", 70), ("b1", 60), ("c1", 0)] {
+        let mut w = work(run, "task", Some(true));
+        w.submitted = Some(CUT - age * DAY);
+        items.push(w);
+    }
+    let mut s = source("aaaa", items);
+    s.run_flows = [
+        ("a1", "etl.a"),
+        ("a2", "etl.a"),
+        ("a3", "etl.a"),
+        ("b1", "etl.b"),
+    ]
+    .into_iter()
+    .map(|(run, flow)| (run.to_owned(), flow.to_owned()))
+    .collect();
+    let window = Window {
+        runs_per_flow: 2,
+        days: 7,
+    };
+    let projection = project_window("g1", vec![s], false, window).unwrap();
+    let mut runs: Vec<_> = collection(&projection, "runs")
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    runs.sort();
+    // etl.a keeps its newest two, etl.b its one, and c1 (grouped by its
+    // plan revision) is both the newest of its group and within 7 days.
+    assert_eq!(runs, ["a2", "a3", "b1", "c1"]);
+    assert_eq!(
+        lookup_prefix(&projection, "runs", "a1/")[0].1["coverage"],
+        "outside_window"
+    );
+    let root = &projection.root["data"]["window"];
+    assert_eq!(root["runs_per_flow"], 2);
+    assert_eq!(root["days"], 7);
+    // Days only: nothing older than 7 days before the newest instant.
+    let days_only = Window {
+        runs_per_flow: 0,
+        days: 7,
+    };
+    let mut s = source("aaaa", {
+        let mut w = work("old", "task", Some(true));
+        w.submitted = Some(CUT - 30 * DAY);
+        vec![w, work("new", "task", Some(true))]
+    });
+    s.run_flows.clear();
+    let projection = project_window("g1", vec![s], false, days_only).unwrap();
+    assert_eq!(collection(&projection, "runs").len(), 1);
+    assert!(
+        !Window {
+            runs_per_flow: 0,
+            days: 0
+        }
+        .valid()
+    );
+}
+
+#[test]
+fn an_unreferenced_worker_registration_is_not_evidence() {
+    let base = sources();
+    let mut with_idle = sources();
+    with_idle[0].workers.push(CatalogWorkspaceWorker {
+        incarnation: "worker-idle".into(),
+        logical_id: "idle".into(),
+        host: Some("host-b".into()),
+        slot: None,
+        slots: None,
+        registered_at_ms: Some(CUT),
+    });
+    let a = select(base).unwrap();
+    let b = select(with_idle).unwrap();
+    assert_eq!(a.digest, b.digest);
+    let options = ExportOptions::default();
+    assert_eq!(
+        a.generation(&options).unwrap(),
+        b.generation(&options).unwrap()
+    );
+    // Options that change what is published change the generation.
+    let messages = ExportOptions {
+        failure_messages: true,
+        ..options
+    };
+    assert_ne!(
+        a.generation(&options).unwrap(),
+        a.generation(&messages).unwrap()
+    );
+    let narrower = ExportOptions {
+        window: Window {
+            runs_per_flow: 1,
+            days: 1,
+        },
+        ..options
+    };
+    assert_ne!(
+        a.generation(&options).unwrap(),
+        a.generation(&narrower).unwrap()
+    );
+    // Keeping fewer generations does not change what one publishes.
+    let keep = ExportOptions {
+        keep_generations: Some(1),
+        ..options
+    };
+    assert_eq!(
+        a.generation(&options).unwrap(),
+        a.generation(&keep).unwrap()
+    );
+    let projection = project("g1", sources()).unwrap();
+    assert!(
+        collection(&projection, "workers")
+            .iter()
+            .all(|w| w["id"] != "worker-idle")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn keep_generations_prunes_after_the_head_moves_and_restages_leftovers() {
+    let scratch = scratch("flow-catalog-prune");
+    let output = scratch.0.join("output");
+    fs::create_dir(&output).unwrap();
+    let dir = |g: &str| output.join("generations").join(g);
+    let names = || {
+        let mut names: Vec<String> = fs::read_dir(output.join("generations"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let head = || -> Value {
+        serde_json::from_slice(&fs::read(output.join("catalog-v1.json")).unwrap()).unwrap()
+    };
+    let keep = ExportOptions {
+        keep_generations: Some(2),
+        ..ExportOptions::default()
+    };
+    let generation_of = |n: usize| {
+        let items = (0..n)
+            .map(|r| work(&format!("run-{r}"), "task", Some(true)))
+            .collect();
+        vec![source("aaaa", items)]
+    };
+    let mut published = Vec::new();
+    for n in 1..=4 {
+        let reply = publish(&output, generation_of(n), &keep).unwrap();
+        assert_eq!(reply["unchanged"], false);
+        published.push(reply["generation"].as_str().unwrap().to_owned());
+        let served = head();
+        assert_eq!(served["generation"], reply["generation"]);
+        // The head is never dangling.
+        assert!(
+            dir(served["generation"].as_str().unwrap())
+                .join("root.json")
+                .is_file()
+        );
+        assert!(names().len() <= 2);
+    }
+    let mut expected = vec![published[2].clone(), published[3].clone()];
+    expected.sort();
+    assert_eq!(names(), expected);
+    // Unchanged: the same generation, nothing staged or pruned.
+    let again = publish(&output, generation_of(4), &keep).unwrap();
+    assert_eq!(again["unchanged"], true);
+    assert_eq!(again["pruned"], json!([]));
+    assert_eq!(names(), expected);
+
+    // A leftover stage of the next generation (killed before the head
+    // moved: no sealed root, or one still beside `root.tmp`) is restaged.
+    let next = select(generation_of(5)).unwrap().generation(&keep).unwrap();
+    fs::create_dir_all(dir(&next).join("packs")).unwrap();
+    fs::write(dir(&next).join("packs").join("torn.json.gz"), b"torn").unwrap();
+    let reply = publish(&output, generation_of(5), &keep).unwrap();
+    assert_eq!(reply["generation"], next);
+    assert!(!dir(&next).join("packs").join("torn.json.gz").exists());
+    assert_eq!(head()["generation"], next);
+    // Without a count only generations that were never served go.
+    let unserved = "native-00000000000000000000000000000000";
+    fs::create_dir_all(dir(unserved)).unwrap();
+    fs::write(dir(unserved).join("root.json"), b"{}").unwrap();
+    fs::write(dir(unserved).join("root.tmp"), b"{}").unwrap();
+    let all = ExportOptions::default();
+    let reply = publish(&output, generation_of(5), &all).unwrap();
+    assert_eq!(reply["pruned"], json!([unserved]));
+    assert_eq!(names().len(), 2);
+    assert!(
+        publish(
+            &output,
+            generation_of(5),
+            &ExportOptions {
+                keep_generations: Some(0),
+                ..all
+            }
+        )
+        .is_err()
+    );
 }

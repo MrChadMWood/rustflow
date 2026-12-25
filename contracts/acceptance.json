@@ -4637,6 +4637,138 @@
         "limitations": "Settings resources are stored and shown; only retention.workers.idle is read (by workers.reap at worker start). Typed flow configuration is not lowered into registered plans, route queues are not enforced, and missing flows are warned about, not pruned (PC-12).",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the source steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
       }
+    },
+    {
+      "acceptance_id": "R32-PC08-1",
+      "family": "PROJECT",
+      "source_case_id": "PC08-1",
+      "title": "Unchanged store",
+      "expected_result": "Two exports of an unchanged store leave one generation: the second answers unchanged: true with the same generation",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC08-1 unchanged store"
+      },
+      "task_ids": [
+        "R32-M5-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "The installed journey through the installed flow, on a SQLite target configured with flow project plan and apply: runs submitted by flow name (deploy submit --flow) and run by flow worker; flow catalog export-engine twice over an unchanged store leaves one generation (the second reply has unchanged: true and the head bytes are unchanged), an idle worker registration does not change the generation, and export-workspace over the same file names the same generation; --keep-generations 2 over four exports of four stores leaves the served generation and its predecessor, the head naming a complete sealed generation after every export; --runs-per-flow 1 --days 0 exports the newest run of each flow, the root states window (anchor newest_recorded, rules, runs, runs_in_window) and runs coverage complete_within_window, and every run outside the window is found through the ID index with coverage outside_window; with the ordering hook RUSTFLOW_CATALOG_CRASH=before-root-move the export exits 86, the previous head is byte-identical and readable, and the next export restages the leftover generation under the same name and prunes; with before-prune the new head is valid and the next export (unchanged) prunes. The flow-cli unit cases cover the identity rule, the count and days rules, unreferenced worker registrations, leftover and unserved directories and the refusal of keep 0.",
+        "limitations": "The catalog.export maintenance job waits for its maintenance kind in store format 209 (PC-05); this case is shown through the export commands, which the job will call. The PostgreSQL source reader (export-workspace-postgres, export-engine --postgres) shares the publication path and is not repeated here; backend_parity exercises it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC08-2",
+      "family": "PROJECT",
+      "source_case_id": "PC08-2",
+      "title": "Keep generations",
+      "expected_result": "With keep-generations 2, a fourth export leaves two generations, and the root never names a removed one",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC08-2 keep generations"
+      },
+      "task_ids": [
+        "R32-M5-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "The installed journey through the installed flow, on a SQLite target configured with flow project plan and apply: runs submitted by flow name (deploy submit --flow) and run by flow worker; flow catalog export-engine twice over an unchanged store leaves one generation (the second reply has unchanged: true and the head bytes are unchanged), an idle worker registration does not change the generation, and export-workspace over the same file names the same generation; --keep-generations 2 over four exports of four stores leaves the served generation and its predecessor, the head naming a complete sealed generation after every export; --runs-per-flow 1 --days 0 exports the newest run of each flow, the root states window (anchor newest_recorded, rules, runs, runs_in_window) and runs coverage complete_within_window, and every run outside the window is found through the ID index with coverage outside_window; with the ordering hook RUSTFLOW_CATALOG_CRASH=before-root-move the export exits 86, the previous head is byte-identical and readable, and the next export restages the leftover generation under the same name and prunes; with before-prune the new head is valid and the next export (unchanged) prunes. The flow-cli unit cases cover the identity rule, the count and days rules, unreferenced worker registrations, leftover and unserved directories and the refusal of keep 0.",
+        "limitations": "The catalog.export maintenance job waits for its maintenance kind in store format 209 (PC-05); this case is shown through the export commands, which the job will call. The PostgreSQL source reader (export-workspace-postgres, export-engine --postgres) shares the publication path and is not repeated here; backend_parity exercises it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC08-3",
+      "family": "PROJECT",
+      "source_case_id": "PC08-3",
+      "title": "Window coverage",
+      "expected_result": "A windowed export states its window and coverage, and a run outside the window is indexed as outside_window, not missing",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC08-3 window coverage"
+      },
+      "task_ids": [
+        "R32-M5-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "The installed journey through the installed flow, on a SQLite target configured with flow project plan and apply: runs submitted by flow name (deploy submit --flow) and run by flow worker; flow catalog export-engine twice over an unchanged store leaves one generation (the second reply has unchanged: true and the head bytes are unchanged), an idle worker registration does not change the generation, and export-workspace over the same file names the same generation; --keep-generations 2 over four exports of four stores leaves the served generation and its predecessor, the head naming a complete sealed generation after every export; --runs-per-flow 1 --days 0 exports the newest run of each flow, the root states window (anchor newest_recorded, rules, runs, runs_in_window) and runs coverage complete_within_window, and every run outside the window is found through the ID index with coverage outside_window; with the ordering hook RUSTFLOW_CATALOG_CRASH=before-root-move the export exits 86, the previous head is byte-identical and readable, and the next export restages the leftover generation under the same name and prunes; with before-prune the new head is valid and the next export (unchanged) prunes. The flow-cli unit cases cover the identity rule, the count and days rules, unreferenced worker registrations, leftover and unserved directories and the refusal of keep 0.",
+        "limitations": "The catalog.export maintenance job waits for its maintenance kind in store format 209 (PC-05); this case is shown through the export commands, which the job will call. The PostgreSQL source reader (export-workspace-postgres, export-engine --postgres) shares the publication path and is not repeated here; backend_parity exercises it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC08-4",
+      "family": "PROJECT",
+      "source_case_id": "PC08-4",
+      "title": "Stopped publication",
+      "expected_result": "An export stopped between staging and the root move leaves the previous root valid; the next export restages",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC08-4 stopped publication"
+      },
+      "task_ids": [
+        "R32-M5-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "The installed journey through the installed flow, on a SQLite target configured with flow project plan and apply: runs submitted by flow name (deploy submit --flow) and run by flow worker; flow catalog export-engine twice over an unchanged store leaves one generation (the second reply has unchanged: true and the head bytes are unchanged), an idle worker registration does not change the generation, and export-workspace over the same file names the same generation; --keep-generations 2 over four exports of four stores leaves the served generation and its predecessor, the head naming a complete sealed generation after every export; --runs-per-flow 1 --days 0 exports the newest run of each flow, the root states window (anchor newest_recorded, rules, runs, runs_in_window) and runs coverage complete_within_window, and every run outside the window is found through the ID index with coverage outside_window; with the ordering hook RUSTFLOW_CATALOG_CRASH=before-root-move the export exits 86, the previous head is byte-identical and readable, and the next export restages the leftover generation under the same name and prunes; with before-prune the new head is valid and the next export (unchanged) prunes. The flow-cli unit cases cover the identity rule, the count and days rules, unreferenced worker registrations, leftover and unserved directories and the refusal of keep 0.",
+        "limitations": "The catalog.export maintenance job waits for its maintenance kind in store format 209 (PC-05); this case is shown through the export commands, which the job will call. The PostgreSQL source reader (export-workspace-postgres, export-engine --postgres) shares the publication path and is not repeated here; backend_parity exercises it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC08-5",
+      "family": "PROJECT",
+      "source_case_id": "PC08-5",
+      "title": "No destination, no job",
+      "expected_result": "Without a declared catalog destination, no catalog.export job is due or claimed",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC08-5 no destination"
+      },
+      "task_ids": [
+        "R32-M5-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "The installed journey through the installed flow, on a SQLite target configured with flow project plan and apply: runs submitted by flow name (deploy submit --flow) and run by flow worker; flow catalog export-engine twice over an unchanged store leaves one generation (the second reply has unchanged: true and the head bytes are unchanged), an idle worker registration does not change the generation, and export-workspace over the same file names the same generation; --keep-generations 2 over four exports of four stores leaves the served generation and its predecessor, the head naming a complete sealed generation after every export; --runs-per-flow 1 --days 0 exports the newest run of each flow, the root states window (anchor newest_recorded, rules, runs, runs_in_window) and runs coverage complete_within_window, and every run outside the window is found through the ID index with coverage outside_window; with the ordering hook RUSTFLOW_CATALOG_CRASH=before-root-move the export exits 86, the previous head is byte-identical and readable, and the next export restages the leftover generation under the same name and prunes; with before-prune the new head is valid and the next export (unchanged) prunes. The flow-cli unit cases cover the identity rule, the count and days rules, unreferenced worker registrations, leftover and unserved directories and the refusal of keep 0.",
+        "limitations": "The catalog.export maintenance job, its destination wiring (destinations and generate.catalog from project apply) and its role cases wait for the catalog.export maintenance kind in store format 209 (PC-05); until then the export commands are the only publication path and this case is not covered. The PostgreSQL source reader (export-workspace-postgres, export-engine --postgres) shares the publication path and is not repeated here; backend_parity exercises it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC08-6",
+      "family": "PROJECT",
+      "source_case_id": "PC08-6",
+      "title": "Catalog role",
+      "expected_result": "A worker without the catalog role (tasks only) never claims a catalog.export job",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC08-6 catalog role"
+      },
+      "task_ids": [
+        "R32-M5-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/catalog_export_job.py \"$wheel\" && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-cli --bin flow -- catalog::workspace",
+        "covers": "The installed journey through the installed flow, on a SQLite target configured with flow project plan and apply: runs submitted by flow name (deploy submit --flow) and run by flow worker; flow catalog export-engine twice over an unchanged store leaves one generation (the second reply has unchanged: true and the head bytes are unchanged), an idle worker registration does not change the generation, and export-workspace over the same file names the same generation; --keep-generations 2 over four exports of four stores leaves the served generation and its predecessor, the head naming a complete sealed generation after every export; --runs-per-flow 1 --days 0 exports the newest run of each flow, the root states window (anchor newest_recorded, rules, runs, runs_in_window) and runs coverage complete_within_window, and every run outside the window is found through the ID index with coverage outside_window; with the ordering hook RUSTFLOW_CATALOG_CRASH=before-root-move the export exits 86, the previous head is byte-identical and readable, and the next export restages the leftover generation under the same name and prunes; with before-prune the new head is valid and the next export (unchanged) prunes. The flow-cli unit cases cover the identity rule, the count and days rules, unreferenced worker registrations, leftover and unserved directories and the refusal of keep 0.",
+        "limitations": "The catalog.export maintenance job, its destination wiring (destinations and generate.catalog from project apply) and its role cases wait for the catalog.export maintenance kind in store format 209 (PC-05); until then the export commands are the only publication path and this case is not covered. The PostgreSQL source reader (export-workspace-postgres, export-engine --postgres) shares the publication path and is not repeated here; backend_parity exercises it.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; for the unit cases, cached locked Cargo inputs."
+      }
     }
   ]
 }

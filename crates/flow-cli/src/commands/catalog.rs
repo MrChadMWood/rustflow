@@ -163,11 +163,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if let [verb, rest @ ..] = args
         && verb == "export-workspace-sqlite"
     {
-        let (failure_messages, rest) = failure_messages(rest);
+        let (options, rest) = export_options(rest)?;
         let [destination, dbs @ ..] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));
         };
-        return workspace::export(Path::new(destination), dbs, false, failure_messages);
+        return workspace::export(Path::new(destination), dbs, false, &options);
     }
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -339,35 +339,88 @@ fn refuse_engine_source(db: &Path) -> Result<(), Error> {
 pub(crate) fn publish_workspace_postgres(
     destination: &Path,
     sources: Vec<flow_store::native_task::CatalogWorkspaceSource>,
-    failure_messages: bool,
+    options: &ExportOptions,
 ) -> Result<Value, Error> {
-    workspace::publish(destination, sources, failure_messages)
+    workspace::publish(destination, sources, options)
 }
 
-/// A leading `--failure-messages` of a workspace export: publish each
-/// failed attempt's redacted message beside its class (by default only the
-/// class is published).
-pub(crate) fn failure_messages(args: &[OsString]) -> (bool, &[OsString]) {
-    match args {
-        [flag, rest @ ..] if flag == "--failure-messages" => (true, rest),
-        _ => (false, args),
+pub(crate) use workspace::ExportOptions;
+
+/// The leading options of a workspace export, in any order, each at most
+/// once: `--failure-messages` (publish each failed attempt's redacted
+/// message beside its class; by default only the class),
+/// `--runs-per-flow N` and `--days N` (the run window; both default to the
+/// project defaults, 200 and 30) and `--keep-generations N` (prune after
+/// the head moves; by default keep every complete generation).
+pub(crate) fn export_options(args: &[OsString]) -> Result<(ExportOptions, &[OsString]), Error> {
+    const USAGE: Error = Error("INVALID_ARGUMENTS");
+    let mut options = ExportOptions::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut rest = args;
+    loop {
+        let number = |value: Option<&OsString>, max: u32| {
+            value
+                .and_then(|v| v.to_str())
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|n| *n <= max)
+                .ok_or(USAGE)
+        };
+        let Some(flag) = rest.first().and_then(|f| f.to_str()) else {
+            break;
+        };
+        let taken = match flag {
+            "--failure-messages" => {
+                options.failure_messages = true;
+                1
+            }
+            "--runs-per-flow" => {
+                options.window.runs_per_flow = number(rest.get(1), workspace::MAX_WINDOW_RUNS)?;
+                2
+            }
+            "--days" => {
+                options.window.days = number(rest.get(1), workspace::MAX_WINDOW_DAYS)?;
+                2
+            }
+            "--keep-generations" => {
+                let keep = number(rest.get(1), 1_000_000)?;
+                if keep == 0 {
+                    return Err(USAGE);
+                }
+                options.keep_generations = Some(keep);
+                2
+            }
+            _ => break,
+        };
+        if !seen.insert(flag) {
+            return Err(USAGE);
+        }
+        rest = &rest[taken..];
     }
+    if !options.window.valid() {
+        return Err(USAGE);
+    }
+    Ok((options, rest))
 }
 
 /// Installed entry point: one workspace catalog from execution-engine (v2)
-/// deployment snapshots read by the shared reader, `(snapshot, backend)`.
+/// deployment snapshots read by the shared reader, `(snapshot, backend)`,
+/// with the export options `options` (as [`export_options`] reads them).
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn publish_engine_workspace(
     destination: &Path,
     snapshots: &[(flow_store_api::read::Snapshot, &'static str)],
-    failure_messages: bool,
+    options: &[OsString],
 ) -> Result<Value, Error> {
+    let (options, []) = export_options(options)? else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
     let sources = snapshots
         .iter()
         .map(|(snapshot, backend)| engine_source::source(snapshot, backend))
         .collect::<Result<Vec<_>, _>>()?;
-    workspace::publish(destination, sources, failure_messages)
+    workspace::publish(destination, sources, &options)
 }
 
 /// Installed entry point: one multi-run workspace catalog from owner-private
@@ -375,11 +428,11 @@ pub(crate) fn publish_engine_workspace(
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn export_workspace_installed(args: &[OsString]) -> Result<Value, Error> {
-    let (failure_messages, args) = failure_messages(args);
+    let (options, args) = export_options(args)?;
     let [destination, dbs @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    workspace::export(Path::new(destination), dbs, true, failure_messages)
+    workspace::export(Path::new(destination), dbs, true, &options)
 }
 
 fn export_sqlite(
