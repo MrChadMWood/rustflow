@@ -42,7 +42,9 @@ data remain useful correctness boundaries, not a promise of upgrade support.
 ## Product scope
 
 - Tasks are the only execution unit. DAGs, task groups, sensors, schedules,
-  checks, mappings, maintenance and integration work use the same native engine.
+  checks, mappings, user-written maintenance and integration work use the same
+  native engine; RustFlow's own housekeeping runs as engine maintenance jobs
+  under the same authority.
   Assets/partitions express data identity, selection, evidence and lineage.
 - Ordinary return values, including `False` and `None`, mean execution success
   unless the author selects another completion contract. Task success,
@@ -170,7 +172,7 @@ Fixed-size events, scalar-only returns, tiny preview caps, uniform task duration
 or compulsory manual serialization/splitting must not define the benchmarkable
 product. The object requirement owns the general codec, module, dependency and
 managed payload contract. Ordinary tasks, capture, consumers, assets, checks,
-maintenance, backfills and integrations use one native lifecycle, with suitable
+user-written maintenance, backfills and integrations use one native lifecycle, with suitable
 adapters and codecs rather than another scheduler, retry store or result engine.
 
 Separate task/attempt deadlines, renewable claim leases, transport exchanges and
@@ -237,6 +239,39 @@ native owners participate where their command semantics change. Keep demonstrate
 G2/M1-03 credit unless a concrete regression appears. Extend existing exits and
 acceptance cases, preserve the live ledger and frozen verification cuts, and add
 no milestone, approval program or implementation/test-pass credit from this text.
+
+## Project configuration, data lifecycle and worker roles (24 December 2026)
+
+User decision, adopting `evidence/development/r32-project-config-research/REPORT.md`.
+
+A RustFlow project is a directory with one project file that names where flows
+and configuration live. `project plan` computes the difference between the
+project and one backend and prints every value it would set, including
+defaults, each marked explicit, defaulted or derived with its source.
+`project apply` applies exactly one saved plan in one transaction and refuses a
+plan computed against an earlier backend state. The backend is the only record
+of applied state; there is no separate state file. A flow missing from the
+project produces a warning unless pruning is requested; a pruned flow is
+retired, and its unfinished runs, holds and admission history are preserved.
+
+Users choose what RustFlow generates beyond the records execution requires.
+Nothing is written to a lineage, catalog, contract or history destination until
+that destination is declared.
+
+Retention policies remove records and bytes by age or count, per data class.
+Nothing is removed while an unfinished run, an open hold, a retained run, a
+pending consumer, a pending export or a pin still references it. Admission
+history, fencing generations and deployment incarnations are never removed by
+policy. A removed run leaves a tombstone, and its run identifier is not
+reusable. When an archive destination is declared, a record is exported before
+it is removed.
+
+RustFlow's own housekeeping (retention, history export, lineage emission,
+catalog and contract generation) is engine maintenance: claimable jobs under
+the same leases, fences, eligibility and one authority as tasks, performed by
+any worker whose role allows it, in bounded batches. It is not a second
+scheduler and needs no resident process. Maintenance a user writes remains an
+ordinary task. Workers hold every role by default.
 
 ## Development control
 

@@ -57,6 +57,8 @@ RustFlow should let a developer write ordinary tasks, describe relevant assets a
 12. Batches/partitions can require predecessor success, with explicit wait, skip or failure behavior.
 13. An asset/partition may forbid automatic repeat execution and retain a durable recovery hold until supported operator resolution.
 14. Workers can declare supported tasks and users can configure task eligibility, preferences and optional stable assignment. Placement never resets task ordering, retry or recovery decisions.
+15. Configuration and flows can be managed in a project repository and applied to a backend through a reviewed plan.
+16. Retention is declared, reference-safe and performed opportunistically by workers.
 
 “No separate networking” means nodes need only outbound access to the configured backend, artifact locations and systems their tasks use. It does not mean different computers can share an ordinary local directory without a storage service. A cluster also needs compatible task code, dependencies, credentials and access to its inputs. Standard immutable source bundles, installed projects or container references supply that requirement; backend discovery cannot manufacture a missing execution environment.
 
@@ -118,6 +120,8 @@ Sequence allocation is not transaction commit order. A simple “export everythi
 Publish a manifest or catalog generation atomically; file existence alone does not mean the file belongs to the accepted dataset. Compaction writes new immutable files, atomically replaces the manifest generation and retains old files long enough for pinned readers and outstanding export acknowledgements. Compaction must neither lose events nor expose both old and replacement rows as independent history.
 
 Parquet is a file format, not a transaction manager. RustFlow still owns manifest publication, retention and deduplication for its bounded internal datasets. Keep this mechanism narrow. If it evolves toward multi-engine concurrent row updates, branching tables or rich table lifecycle management, reassess a table format then. Those needs have not been established here.
+
+Removal from SQL follows the same order as export: decide and record the removal, export what an archive is owed, then delete. A tombstone is the small indexed run summary of §4.3.
 
 ### 4.5 Iceberg decision
 
@@ -206,6 +210,8 @@ Ownership can reduce competing claims and improve locality, with bounded batchin
 
 WORKER-PLACEMENT.md contains the full policy contract, illustrative configuration and eighteen acceptance cases.
 
+A worker's capability also lists the roles it accepts: task execution, automation evaluation and each kind of engine maintenance. Roles route work; they are not isolation.
+
 ## 6. Execution and developer experience
 
 ### 6.1 One task lifecycle
@@ -249,6 +255,10 @@ The following command shapes are proposed, not implemented commands:
     flow recovery resolve HOLD_ID --action authorize-retry
     flow lineage ingest --source s3://bucket/events/
     flow ui export --output site/
+    rflow project plan --target prod --out plan.json
+    rflow project apply plan.json
+    rflow maintenance status
+    rflow retention explain RUN_ID
 
 Routine identities, profiles and low-level receipts are automatic. Commands have readable summaries and a stable JSON output option for scripts. A backend profile can contain both the coordination connection and artifact URI, so workers use the same named configuration rather than repeat internal settings.
 
