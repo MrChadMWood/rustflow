@@ -188,9 +188,18 @@ the next run uses the new one. A flow you delete from the project is not
 removed from the deployment: the plan warns `FLOW_MISSING` with the number of
 its unfinished runs, and the flow still accepts submissions.
 
-Workers read the applied `retention.workers.idle` when they start, as the age
-after which an unseen worker registration is removed. Restart the workers
-after you shorten it.
+Workers read the applied settings when they start: `retention.workers.idle`,
+the age after which an unseen worker registration is removed, and
+`maintenance.strict`. Start a worker from one of your `workers.profiles`
+with `--profile-name`:
+
+```sh
+flow worker --profile dev.json --profile-name loader
+```
+
+The worker takes the profile's roles, bounds, pools, queues, capabilities,
+task lists and slots. Flags may narrow the profile, such as `--role tasks`,
+but not widen it. Restart workers after an apply changes these settings.
 
 ### In CI
 

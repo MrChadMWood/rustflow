@@ -83,6 +83,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             "a_deferred_body_re_enters_with_its_checkpoint_small_or_in_the_artifact_store",
             deferral,
         ),
+        (
+            "roles_route_work_and_bounds_stop_claiming_while_work_is_ready",
+            roles_and_bounds,
+        ),
     ]
 }
 
@@ -1479,4 +1483,67 @@ impl Deployment for TickingMemory {
     fn connect(&self) -> Self::Store {
         self.store.clone()
     }
+}
+
+fn roles_and_bounds<D: Deployment>(h: &Harness<D>) {
+    let mut engine = h.engine();
+    let run = submit(
+        &mut engine,
+        &plan(vec![task("a"), task("b"), task("c")]),
+        "bounded",
+    );
+    let ready = |engine: &mut E<D>| {
+        run_status(engine, &run.run)
+            .unwrap()
+            .expect("submitted")
+            .counts
+            .ready
+    };
+    let quick = program(|_, _| Outcome::value(b"1".to_vec()));
+    let served = |engine: &mut E<D>, programs: &Fixed, capability: &str, idle_ms: u64| {
+        let options = ExecOptions {
+            capability: Some(capability.to_owned()),
+            idle_exit: Some(Duration::from_millis(idle_ms)),
+            ..options(1)
+        };
+        serve_with_exit(engine, programs, &options).unwrap()
+    };
+    // A worker without the `tasks` role claims nothing while tasks are ready.
+    let (exit, report) = served(&mut engine, &quick, r#"{"roles":["maintenance"]}"#, 200);
+    assert_eq!((exit, report.claimed), (Exit::Idle, 0));
+    assert_eq!(ready(&mut engine), 3);
+    // `max_items`: one claim, then it drains and exits though two are ready.
+    let (exit, report) = served(&mut engine, &quick, r#"{"bounds":{"max_items":1}}"#, 60_000);
+    assert_eq!(
+        (exit, report.claimed, report.succeeded),
+        (Exit::Bounded, 1, 1)
+    );
+    assert_eq!(ready(&mut engine), 2);
+    // `max_wall_ms`: a body that outlasts the bound finishes (the worker
+    // drains), and nothing more is claimed although one task is ready. The
+    // bound leaves the worker two seconds to make its first claim.
+    let slow = program(|_, _| {
+        thread::sleep(Duration::from_millis(2_100));
+        Outcome::value(b"1".to_vec())
+    });
+    let (exit, report) = served(
+        &mut engine,
+        &slow,
+        r#"{"bounds":{"max_wall_ms":2000}}"#,
+        60_000,
+    );
+    assert_eq!(
+        (exit, report.claimed, report.succeeded),
+        (Exit::Bounded, 1, 1)
+    );
+    assert_eq!(ready(&mut engine), 1);
+    // An unreadable role is refused before the worker registers.
+    let options = ExecOptions {
+        capability: Some(r#"{"roles":["janitor"]}"#.to_owned()),
+        ..options(1)
+    };
+    assert!(matches!(
+        serve_with_exit(&mut engine, &quick, &options),
+        Err(ExecError::Options(_))
+    ));
 }

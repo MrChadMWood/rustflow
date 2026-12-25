@@ -285,6 +285,9 @@ pub enum Exit {
     /// A drain was requested (`drain`, or in the deployment) and every
     /// attempt this worker held has completed or was lost.
     Drained,
+    /// A bound of the worker's capability (`max_wall_ms`, `max_items`) was
+    /// reached: it claimed nothing more and every attempt it held finished.
+    Bounded,
 }
 
 /// What this worker did. Counts are of this call only.

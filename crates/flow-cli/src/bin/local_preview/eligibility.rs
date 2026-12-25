@@ -223,11 +223,16 @@ fn inspection_json(found: &WorkerInspection) -> Value {
                 "queues": profile.queues,
                 "allow": profile.allow,
                 "exclude": profile.exclude,
+                "roles": profile.roles.names(),
+                "roles_declared": profile.roles.is_declared(),
+                "bounds": profile.bounds.json(),
             }),
             Err(error) => json!({"error": error}),
         },
         "policy": policy_json(found.policy.as_ref()),
         "owns": found.owns.iter().map(domain_json).collect::<Vec<_>>(),
+        // Which maintenance jobs this worker may claim, and why not.
+        "maintenance_kinds": super::maintenance_kinds_json(&found.maintenance),
         "tasks": found.tasks.iter().map(|view| {
             let mut value = eligibility_json(&view.eligibility);
             value["task"] = json!(view.invocation.id.task);
@@ -268,11 +273,24 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
     let operation = args.next().and_then(|op| op.into_string().ok());
     match (verb, operation.as_deref()) {
         ("workers", Some("inspect")) => {
-            let mut options = parse(args, &with_flags(&["--run", "--after", "--limit"]), true)?;
+            let mut options = parse(
+                args,
+                &with_flags(&["--run", "--after", "--limit", "--maintenance-strict"]),
+                true,
+            )?;
             let incarnation = options.positional.take().ok_or(Error::Usage)?;
             let (run, after, limit) = (options.run.take(), options.after.take(), limit(&options));
+            // The applied `maintenance.strict`, or the test option.
+            let strict = options.maintenance_strict;
             let profile = options.profile()?;
             let found = with_profile!(profile, |engine| {
+                let applied = engine.applied_maintenance().map_err(engine_error)?;
+                engine
+                    .set_maintenance(flow_engine::MaintenanceSettings {
+                        strict: strict || applied.strict,
+                        ..flow_engine::MaintenanceSettings::default()
+                    })
+                    .map_err(engine_error)?;
                 let found = engine
                     .inspect_worker(&incarnation, run.as_deref(), after.as_deref(), limit)
                     .map_err(engine_error)?;

@@ -52,7 +52,7 @@ with `Rejection::Inactive`.
 | `plan_document(revision)`, `run_summary(run)` | stored plan bytes; run row and invocations per state | Read-only, no locks. What a worker needs to load a revision's code and to know a run is settled. |
 | `rerun(plan, request, rerun)`, `preview_rerun(plan, rerun)`, `run_link(run)`, `binding(run, task)` | `(Submitted, RerunDecision)`; the decision without writing; the stored link and decision; one bound invocation | A linked run: see "Linked runs". |
 | `claim_maintenance(worker, kinds, lease)`, `renew_maintenance(fence, lease)`, `complete_maintenance(fence)`, `maintenance()` | `Option<MaintenanceClaim>`; new lease end; `MaintenanceStep`; `MaintenanceStatus` | Engine maintenance: see "Maintenance jobs". |
-| `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings` | Project desired state: see "Project plan and apply". |
+| `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()`, `applied_worker_profile(name)` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings`; a capability document | Project desired state: see "Project plan and apply". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
@@ -314,6 +314,15 @@ bounded step and completes it. Nothing runs while no worker runs.
   worker. An empty `kinds`, an unknown or draining worker, or a worker of another
   deployment incarnation claims nothing. The lease and the epoch fence are those of task
   attempts: `MaintenanceFence { deployment, kind, scope, worker_incarnation, epoch }`.
+- **Role guard.** In the claim transaction `claim_maintenance` reads the worker's
+  capability, parses its `WorkerProfile` and keeps only the kinds its roles hold
+  (`maintenance::refusal`): a declared role covering the kind, its family (`retention` for
+  `workers.reap`), `maintenance` or `all`; the default roles hold every kind unless
+  `MaintenanceSettings::strict`. An unreadable capability holds none. `workers inspect`
+  reports the same verdict per kind (`MaintenanceRefusal`: `role_not_held`,
+  `strict_requires_declared_role`, `capability`). The task-side guard is
+  `Ineligibility::RoleNotHeld` in guard 5 for a worker without the `tasks` role. Roles and
+  `bounds` live in the capability document; neither is a table column.
 - **Renew and complete** require the live lease of that exact fence: the job leased, the
   same epoch and owner, the lease not ended; anything else is `Rejection::Stale` and
   writes nothing. So a worker that stopped past its lease and continues later finds its
@@ -362,7 +371,11 @@ origin and source) with what the deployment applied, and applies the result.
   identity for later lineage and catalog jobs.
 - **Settings.** Resources are stored and shown. `applied_maintenance()` returns the
   handle's settings with `worker_idle_ms` from the applied `retention_policy/workers`
-  `idle` value; `flow worker` reads it at start unless `--reap-idle-ms` is given.
+  `idle` value and `strict` from `maintenance/default` `strict`; `flow worker` reads
+  them at start (`--reap-idle-ms` overrides the idle age). `applied_worker_profile(name)`
+  renders a `worker_profile` resource as the capability document
+  `eligibility::WorkerProfile::parse` reads, plus `slots` and `idle_exit_ms`, for
+  `flow worker --profile-name`.
 
 ## Rules worth knowing before changing anything
 

@@ -17,18 +17,35 @@ setting is applied. The defaults table is `flow_sdk._project.SETTINGS`; the
 reference page renders it and `tools/tests/test_docs_project_file.py` keeps
 the two equal.
 
-## Acceptance cases
+## PC-04 worker roles, bounds and the single command
 
-| Case | Expected result |
-| --- | --- |
-| PC01-1 three flows | A fixture with two Python flows and one YAML flow lists three flows named by the rule in section 6.1 |
-| PC01-2 deterministic output | `show --json` twice gives identical bytes |
-| PC01-3 explicit default | Removing an explicit key that equals its default changes only `origin` (to `default`) and `source` (to `builtin`) |
-| PC01-4 every default | Every key in the documented defaults table appears in the output of a project file that has only `version` and `name` |
-| PC01-5 task values | Task values `loss_policy`, `queue`, `trigger_rule`, `retry` and both timeouts appear for every task, with the task's file and line when explicit |
-| PC01-6 refusals | An unknown key exits 2 with file and line. A duplicate flow name is refused. A key defined in two fragments is refused, naming both |
-| PC01-7 secrets | A URL with a password and a literal `password:` string are refused. A `{env: NAME}` reference prints the name and never the value |
-| PC01-8 no execution | A flow file whose top level would write a marker file is discovered and the marker is absent |
+A worker's `roles` (`tasks`, `automation`, the maintenance families
+`retention`, `history`, `lineage`, `catalog`, their alias `maintenance`, one
+kind as `maintenance:KIND`, and `all`) and `bounds` (`max_wall_ms`,
+`max_items`) are keys of its existing capability document, read into
+`flow_engine::eligibility::WorkerProfile`; no table changes. Absent, a worker
+holds every role and no bound. Roles route work and are not isolation: a
+worker without `tasks` is refused every task with `role_not_held` (guard 5),
+and `claim_maintenance` considers only the kinds a worker's roles hold
+(`flow_engine::maintenance::refusal`); with `maintenance.strict` a worker
+with the default roles holds no job. A worker that reaches a bound claims
+nothing more, drains and exits 0 with `exit: bounded`. `flow worker --role`,
+`--max-wall` and `--max-items` narrow the worker's profile and are refused
+with `WORKER_PROFILE_WIDENED` if they would widen it.
+
+`flow run --target T [FLOW]` is the single scheduled-job command: it reads
+target `T` of the project (`sqlite`, `postgres` or a named `profile`
+backend), initializes a missing SQLite target, submits `FLOW` unless a run of
+its revision is unfinished (`--run-id` submits or replays that run), then
+runs one `flow worker --once` of the same worker loop: it continues every
+unfinished run, does due maintenance within its roles and bounds and exits;
+with nothing to do it registers no worker and writes nothing.
+
+`flow worker --profile-name P` starts from worker profile `P` of the
+applied project (PC-03), and the applied `maintenance.strict` holds for
+every worker and for `workers inspect`; `--profile-document FILE` and
+`--maintenance-strict` remain test options. Not yet: the `automation` role
+is recorded but no automation is evaluated on workers.
 
 ## PC-03 project state, flow registry, plan and apply
 
@@ -63,9 +80,16 @@ applied is refused (`RESOURCE_OWNED_ELSEWHERE`).
 Resources: flows (with their plan and source bundle), the routing policy
 (`workers.groups` and `workers.routes.groups.*.pools`), worker profiles,
 `generation`, one `retention_policy` per data class, and `maintenance`. The
-settings resources are stored and shown; `workers.reap` reads the applied
-`retention.workers.idle` when a worker starts (the compiled default when no
-project applied one; `--reap-idle-ms` still overrides it).
+settings resources are stored and shown. A worker reads, when it starts,
+the applied `retention.workers.idle` (the `workers.reap` idle age; the
+compiled default when no project applied one, `--reap-idle-ms` overrides
+it) and `maintenance.strict`. `flow worker --profile-name P` reads the
+applied worker profile `P` (roles, bounds `max-wall`, `max-items` and
+`idle-exit`, pools, queues, capabilities, allow and exclude lists, slots):
+an absent flag takes the profile's value and a given flag may only narrow
+it (`WORKER_PROFILE_WIDENED`); an unknown name is refused
+(`WORKER_PROFILE`). `bounds.max-bytes` and `destinations` are stored, not
+yet used.
 
 A flow's name (PC-01 section 6.1) is its stable identity: `flow deploy
 submit --flow NAME --run-id R` admits a run of the registered flow's current
@@ -83,10 +107,24 @@ recorded and warned about (`ROUTE_QUEUES_NOT_ENFORCED`), not enforced; a
 hand-published policy is shown as an `update` of the project's policy
 rather than adopted (PC-12).
 
-## PC-03 acceptance cases
+## Acceptance cases
 
 | Case | Expected result |
 | --- | --- |
+| PC01-1 three flows | A fixture with two Python flows and one YAML flow lists three flows named by the rule in section 6.1 |
+| PC01-2 deterministic output | `show --json` twice gives identical bytes |
+| PC01-3 explicit default | Removing an explicit key that equals its default changes only `origin` (to `default`) and `source` (to `builtin`) |
+| PC01-4 every default | Every key in the documented defaults table appears in the output of a project file that has only `version` and `name` |
+| PC01-5 task values | Task values `loss_policy`, `queue`, `trigger_rule`, `retry` and both timeouts appear for every task, with the task's file and line when explicit |
+| PC01-6 refusals | An unknown key exits 2 with file and line. A duplicate flow name is refused. A key defined in two fragments is refused, naming both |
+| PC01-7 secrets | A URL with a password and a literal `password:` string are refused. A `{env: NAME}` reference prints the name and never the value |
+| PC01-8 no execution | A flow file whose top level would write a marker file is discovered and the marker is absent |
+| PC04-1 tasks-only worker | A worker with only the `tasks` role never claims a maintenance job, and `workers inspect` gives the reason `role_not_held` |
+| PC04-2 maintenance-only worker | A worker with only the `maintenance` role never claims a task, and `tasks explain` lists it with reason `role_not_held` |
+| PC04-3 strict maintenance | With `maintenance.strict`, a worker with the default roles claims no job |
+| PC04-4 bounded exit | `--max-wall` (and `--max-items`) makes a worker stop claiming and drain while work remains ready, exiting 0 with `exit: bounded` |
+| PC04-5 single command | `flow run --target` twice on a finished flow writes no rows the second time |
+| PC04-6 no widening | Command-line flags cannot widen a worker profile |
 | PC03-1 plan an empty deployment | A plan against an empty deployment lists `create` for every flow, the policy and each settings resource, every value with its origin. Planning twice gives identical bytes |
 | PC03-2 apply and replay | Apply gives generation 1. Applying the same file again answers `replayed: true` and row counts are unchanged |
 | PC03-3 detailed exit code | Re-plan with no edits: zero actions, exit 0 with `--detailed-exitcode`; after an edit, exit 2 and exactly the edited values show `before` and `after` |

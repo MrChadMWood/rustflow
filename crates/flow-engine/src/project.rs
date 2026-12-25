@@ -885,22 +885,80 @@ impl<S: Store> Engine<S> {
     }
 
     /// These maintenance settings with `worker_idle_ms` from the applied
-    /// `retention.workers.idle` value, when a project applied one.
-    /// `forever` never reaps a registration for being unseen.
+    /// `retention.workers.idle` and `strict` from the applied
+    /// `maintenance.strict`, when a project applied them. `forever` never
+    /// reaps a registration for being unseen.
     pub fn applied_maintenance(&mut self) -> Result<MaintenanceSettings> {
         let mut settings = self.maintenance;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let retention = tx.load_resource(ResourceKind::RetentionPolicy, WORKER_RETENTION)?;
+        let maintenance = tx.load_resource(ResourceKind::Maintenance, SINGLETON)?;
+        drop(tx);
+        let value = |row: Option<ResourceRow>, path: &str| {
+            row.and_then(|row| stored_values(&row.document))
+                .and_then(|values| values.into_iter().find(|value| value.path == path))
+                .map(|value| value.value)
+        };
+        if let Some(idle) =
+            value(retention, "idle").and_then(|idle| idle.as_str().and_then(duration_ms))
+        {
+            settings.worker_idle_ms = idle.unwrap_or(i64::MAX);
+        }
+        if let Some(strict) = value(maintenance, "strict").and_then(|strict| strict.as_bool()) {
+            settings.strict = strict;
+        }
+        Ok(settings)
+    }
+
+    /// The applied worker profile `name` as a capability document (the keys
+    /// [`crate::eligibility::WorkerProfile::parse`] reads, plus `slots` and
+    /// `idle_exit_ms`), or `None` when no project applied that profile.
+    pub fn applied_worker_profile(&mut self, name: &str) -> Result<Option<Json>> {
         let row = self
             .store
             .begin(Intent::Read)?
-            .load_resource(ResourceKind::RetentionPolicy, WORKER_RETENTION)?;
-        let idle = row
-            .and_then(|row| stored_values(&row.document))
-            .and_then(|values| values.into_iter().find(|value| value.path == "idle"))
-            .and_then(|value| value.value.as_str().and_then(duration_ms));
-        if let Some(idle) = idle {
-            settings.worker_idle_ms = idle.unwrap_or(i64::MAX);
-        }
-        Ok(settings)
+            .load_resource(ResourceKind::WorkerProfile, name)?;
+        let Some(values) = row.and_then(|row| stored_values(&row.document)) else {
+            return Ok(None);
+        };
+        let get = |path: &str| {
+            values
+                .iter()
+                .find(|value| value.path == path)
+                .map(|value| value.value.clone())
+                .unwrap_or(Json::Null)
+        };
+        let wall = |path: &str| match get(path) {
+            Json::String(text) => duration_ms(&text).flatten().map(Json::from),
+            _ => None,
+        };
+        let selection = |path: &str| match get(path) {
+            Json::Object(object) => json!({
+                "tasks": object.get("tasks").cloned().unwrap_or(json!([])),
+                "groups": object.get("groups").cloned().unwrap_or(json!([])),
+            }),
+            _ => json!({"tasks": [], "groups": []}),
+        };
+        let allow = selection("allow");
+        let empty = |value: &Json| {
+            ["tasks", "groups"]
+                .iter()
+                .all(|key| value[key].as_array().is_none_or(Vec::is_empty))
+        };
+        // Always declared (the project default is `all`): a worker started
+        // from a named profile runs maintenance under `maintenance.strict`.
+        let roles = get("roles");
+        Ok(Some(json!({
+            "allow": if empty(&allow) { Json::Null } else { allow },
+            "bounds": {"max_wall_ms": wall("bounds.max-wall"), "max_items": get("bounds.max-items")},
+            "capabilities": get("capabilities"),
+            "exclude": selection("exclude"),
+            "idle_exit_ms": wall("bounds.idle-exit"),
+            "pools": get("pools"),
+            "queues": get("queues"),
+            "roles": roles,
+            "slots": get("slots"),
+        })))
     }
 }
 

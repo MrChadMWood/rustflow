@@ -38,7 +38,7 @@ fn native_capture(store: &mut Store<'_>, intent: &str, bytes: &[u8], policy: &Va
 
 #[test]
 fn ordinary_context_versions_require_native_registration_births_and_successors() {
-    let (base, p) = fixture();
+    let (base, p) = long_fixture();
     let source = base.join("source");
     let policy = flow_model::capture_policy::record(&p).unwrap();
     let payload = object!({
@@ -219,7 +219,7 @@ fn ordinary_context_versions_require_native_registration_births_and_successors()
 
 #[test]
 fn independent_registration_rows_cannot_borrow_another_birth_or_receipt() {
-    let (base, p) = fixture();
+    let (base, p) = long_fixture();
     let source = base.join("source");
     let mut store = Store::open(&source, &p).unwrap();
     let owner = store.stamp();

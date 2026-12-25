@@ -293,6 +293,11 @@ struct Worker<'a, S: Store> {
     reconcile_after: Option<InvocationId>,
     /// Claim nothing new; return once nothing runs.
     draining: bool,
+    /// The worker's roles hold `tasks`: it claims workflow tasks.
+    claims_tasks: bool,
+    /// The capability document's bounds, measured from `started`.
+    bounds: flow_engine::eligibility::Bounds,
+    started: Instant,
     report: WorkerReport,
     /// Shared with the stall guard when the caller set `on_stall`.
     watch: Option<Arc<Mutex<Watch>>>,
@@ -426,11 +431,6 @@ pub(super) fn run<S: Store>(
     if !options.queues.iter().all(|queue| valid_key(queue)) {
         return Err(ExecError::Options("queues must be valid keys"));
     }
-    if let Some(maintenance) = &options.maintenance
-        && engine.set_maintenance(maintenance.settings).is_err()
-    {
-        return Err(ExecError::Options("maintenance settings are out of range"));
-    }
     // The stores this worker can read are part of what it registers: guard
     // 8 dispatches an external input only to a worker that named its store.
     let capability = options
@@ -443,6 +443,23 @@ pub(super) fn run<S: Store>(
     let capability = capability.as_str();
     if capability.is_empty() || capability.len() > flow_engine::MAX_CAPABILITY_BYTES {
         return Err(ExecError::Options("capability must be a bounded document"));
+    }
+    // Roles and bounds are read from the document the worker registers, so
+    // what it does is what the deployment records about it.
+    let Ok(profile) = flow_engine::eligibility::WorkerProfile::parse(capability) else {
+        return Err(ExecError::Options(
+            "capability must be a valid worker profile (roles, bounds and lists)",
+        ));
+    };
+    if let Some(maintenance) = &options.maintenance {
+        let mut settings = maintenance.settings;
+        // `max_items` also bounds the rows of one maintenance step.
+        if let Some(items) = profile.bounds.max_items {
+            settings.batch = settings.batch.min(u32::try_from(items).unwrap_or(u32::MAX));
+        }
+        if engine.set_maintenance(settings).is_err() {
+            return Err(ExecError::Options("maintenance settings are out of range"));
+        }
     }
     // A registration whose commit is unknown is simply repeated: an unused
     // worker row is harmless (`workers.reap` removes it) and incarnations
@@ -502,6 +519,9 @@ pub(super) fn run<S: Store>(
         values: HashMap::new(),
         reconcile_after: None,
         draining: false,
+        claims_tasks: profile.roles.tasks(),
+        bounds: profile.bounds,
+        started: Instant::now(),
         report: WorkerReport {
             incarnation,
             ..WorkerReport::default()
@@ -540,8 +560,17 @@ impl<S: Store> Worker<'_, S> {
         Duration::from_millis(u64::from(self.options.lease_ms))
     }
 
+    /// A bound of the capability is reached: claim nothing new.
+    fn bounded(&self) -> bool {
+        let items = self.report.claimed + self.report.maintenance.len() as u64;
+        self.bounds
+            .max_wall_ms
+            .is_some_and(|wall| self.started.elapsed() >= Duration::from_millis(wall))
+            || self.bounds.max_items.is_some_and(|limit| items >= limit)
+    }
+
     fn work(&mut self) -> Result<(Exit, Option<RunStatus>), ExecError> {
-        let started = Instant::now();
+        let started = self.started;
         let mut last_control = started;
         let mut last_status: Option<Instant> = None;
         let mut status_cost = Duration::ZERO;
@@ -606,7 +635,13 @@ impl<S: Store> Worker<'_, S> {
                 let status = self.status()?;
                 return Ok((Exit::Drained, status));
             }
+            let bounded = self.bounded();
+            if bounded && self.running.is_empty() && !self.undecided() {
+                let status = self.status()?;
+                return Ok((Exit::Bounded, status));
+            }
             let spent = self.draining
+                || bounded
                 || self
                     .options
                     .max_attempts
@@ -618,6 +653,8 @@ impl<S: Store> Worker<'_, S> {
             let mut claimed = false;
             while settled.is_none()
                 && !spent
+                && self.claims_tasks
+                && !self.bounded()
                 && self.running.len() < self.options.slots
                 && self
                     .options
@@ -721,7 +758,7 @@ impl<S: Store> Worker<'_, S> {
         let Some(maintenance) = &self.options.maintenance else {
             return Ok(false);
         };
-        if self.draining || maintenance.kinds.is_empty() {
+        if self.draining || maintenance.kinds.is_empty() || self.bounded() {
             return Ok(false);
         }
         self.report.maintenance_checks += 1;

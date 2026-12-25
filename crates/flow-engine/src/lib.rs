@@ -29,7 +29,8 @@ pub use decide::{
 pub use envelope::{BodyStarted, Deferral, Deferred, Envelope, Output, Status, Value};
 pub use link::{Rerun, RerunDecision};
 pub use maintenance::{
-    MaintenanceClaim, MaintenanceFence, MaintenanceSettings, MaintenanceStatus, MaintenanceStep,
+    MaintenanceClaim, MaintenanceFence, MaintenanceRefusal, MaintenanceSettings, MaintenanceStatus,
+    MaintenanceStep,
 };
 pub use plan::{
     Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,

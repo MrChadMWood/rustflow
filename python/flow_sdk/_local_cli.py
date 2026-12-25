@@ -743,6 +743,13 @@ def build_parser():
                 help="explicit first run in the exact deployment from provision-postgres",
             )
             run.add_argument(
+                "--target", metavar="T",
+                help="the single scheduled-job command on target T of the project: submit FLOW "
+                "(a project flow name, in place of SOURCE) unless a run of it is unfinished, "
+                "then continue every unfinished run and do due maintenance within the worker "
+                "options --role, --max-wall and --max-items, and exit (see `flow deploy --help`)",
+            )
+            run.add_argument(
                 "--new-run", action="store_true",
                 help="start a new run even when an unfinished run of this plan exists "
                 "(without it, run continues that run and starts one only when there is none)",
@@ -1328,6 +1335,12 @@ def main(argv=None):
         module = importlib.import_module(f".{owner}", __package__)
         if getattr(module, "owns", lambda _argv: True)(argv):
             return module.main(argv)
+    if argv[:1] == ["run"] and "--help" not in argv and "-h" not in argv:
+        # `flow run --target T [FLOW]`: the shared-deployment form.
+        from . import _local_deployment
+
+        if _local_deployment.owns(argv):
+            return _local_deployment.main(argv)
     if argv[:2] == ["local", "materialize"]:
         argv = argv[1:]
     parser = build_parser()

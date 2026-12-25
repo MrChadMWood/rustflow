@@ -36,6 +36,14 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "the_schema_refuses_to_delete_a_worker_an_attempt_or_domain_names",
             referenced_delete_refused,
         ),
+        (
+            "a_worker_claims_only_the_maintenance_its_roles_hold",
+            roles_guard_maintenance,
+        ),
+        (
+            "with_strict_maintenance_only_a_declared_role_claims_a_job",
+            strict_maintenance,
+        ),
     ]
 }
 
@@ -259,6 +267,7 @@ fn reap_is_bounded<B: Backend>(h: &mut Harness<B>) {
     e.set_maintenance(MaintenanceSettings {
         worker_idle_ms: IDLE,
         batch: 2,
+        ..MaintenanceSettings::default()
     })
     .unwrap();
     let idle: BTreeSet<String> = (0..5)
@@ -402,4 +411,84 @@ fn referenced_delete_refused<B: Backend>(h: &mut Harness<B>) {
     .unwrap();
     assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);
     assert_eq!(registered(&mut e), BTreeSet::from([ran, owner]));
+}
+
+/// The role guard of `kind` in a worker's inspection.
+fn inspected<S: Store>(e: &mut Engine<S>, worker: &str) -> Option<&'static str> {
+    let found = e
+        .inspect_worker(worker, None, None, 1)
+        .unwrap()
+        .expect("registered");
+    let (kind, refusal) = &found.maintenance[0];
+    assert_eq!(*kind, MaintenanceKind::WorkersReap);
+    refusal.as_ref().map(crate::MaintenanceRefusal::code)
+}
+
+fn roles_guard_maintenance<B: Backend>(h: &mut Harness<B>) {
+    let mut e = engine(h);
+    let tasks = e
+        .register_worker_with("tasks", "h", r#"{"roles":["tasks"]}"#)
+        .unwrap();
+    let automation = e
+        .register_worker_with("auto", "h", r#"{"roles":["automation","history"]}"#)
+        .unwrap();
+    // A tasks-only worker never claims the due job, and says why.
+    assert_eq!(e.claim_maintenance(&tasks, REAP, LEASE).unwrap(), None);
+    assert_eq!(e.claim_maintenance(&automation, REAP, LEASE).unwrap(), None);
+    assert_eq!(job(&mut e).epoch, 0);
+    assert_eq!(inspected(&mut e, &tasks), Some("role_not_held"));
+    assert_eq!(inspected(&mut e, &automation), Some("role_not_held"));
+    // `maintenance`, the kind's family and the kind itself each hold it.
+    for (name, roles) in [
+        ("maintenance", r#"{"roles":["maintenance"]}"#),
+        ("retention", r#"{"roles":["retention"]}"#),
+        ("one-kind", r#"{"roles":["maintenance:workers.reap"]}"#),
+        ("default", "{}"),
+    ] {
+        let worker = e.register_worker_with(name, "h", roles).unwrap();
+        assert_eq!(inspected(&mut e, &worker), None, "{name}");
+        let claim = e
+            .claim_maintenance(&worker, REAP, LEASE)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name} claims the due job"));
+        e.complete_maintenance(&claim.fence).unwrap();
+        h.controls
+            .advance(settings().interval_ms(MaintenanceKind::WorkersReap) + SLACK);
+    }
+    // A capability change is a new revision: the next claim uses it.
+    e.update_capability(&tasks, r#"{"roles":["tasks","maintenance"]}"#)
+        .unwrap();
+    assert_eq!(inspected(&mut e, &tasks), None);
+    assert!(e.claim_maintenance(&tasks, REAP, LEASE).unwrap().is_some());
+    // An unknown role makes the document unreadable: nothing is claimed.
+    let odd = e
+        .register_worker_with("odd", "h", r#"{"roles":["janitor"]}"#)
+        .unwrap();
+    assert_eq!(inspected(&mut e, &odd), Some("capability"));
+}
+
+fn strict_maintenance<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    e.set_maintenance(MaintenanceSettings {
+        strict: true,
+        ..settings()
+    })
+    .unwrap();
+    let default = e.register_worker_with("default", "h", "{}").unwrap();
+    let all = e
+        .register_worker_with("all", "h", r#"{"roles":["all"]}"#)
+        .unwrap();
+    assert_eq!(e.claim_maintenance(&default, REAP, LEASE).unwrap(), None);
+    assert_eq!(
+        inspected(&mut e, &default),
+        Some("strict_requires_declared_role")
+    );
+    assert_eq!(job(&mut e).epoch, 0);
+    // Declaring a role that holds the kind, `all` included, claims it.
+    assert_eq!(inspected(&mut e, &all), None);
+    assert!(e.claim_maintenance(&all, REAP, LEASE).unwrap().is_some());
+    // Another handle without strict sees the same rows differently: the
+    // setting is the handle's, until project settings store it.
+    let mut lax = engine(h);
+    assert_eq!(inspected(&mut lax, &default), None);
 }

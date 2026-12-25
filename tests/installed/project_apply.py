@@ -26,7 +26,12 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
    completes on its original revision after the flow is edited and applied,
    and a new run uses the new revision;
 9. ``flow deploy submit --flow NAME`` works from an empty directory;
-10. no plan file holds a password or an environment value.
+10. no plan file holds a password or an environment value;
+11. after ``maintenance.strict`` and a worker profile are applied, a worker
+    with the default roles claims no maintenance job and ``workers inspect``
+    says why; ``flow worker --profile-name`` starts from the applied
+    profile, an unknown name is refused and a flag that would widen the
+    profile is refused with ``WORKER_PROFILE_WIDENED``.
 """
 
 import argparse
@@ -132,9 +137,13 @@ class Case:
         self.write_orders("v1")
         (self.project / "flows" / "report.py").write_text(REPORT)
 
-    def write_project(self, max_delay):
-        (self.project / "rflow_project.yml").write_text(
-            PROJECT.format(backend=self.backend, max_delay=max_delay))
+    def write_project(self, max_delay, profiles=False):
+        text = PROJECT.format(backend=self.backend, max_delay=max_delay)
+        if profiles:
+            text = text.replace(f"  max-delay: {max_delay}\n",
+                                f"  max-delay: {max_delay}\n  strict: true\n")
+            text += "  profiles:\n    loader: {roles: [tasks], pools: [etl], slots: 2}\n"
+        (self.project / "rflow_project.yml").write_text(text)
 
     def write_orders(self, version):
         (self.project / "flows" / "etl" / "orders.py").write_text(
@@ -167,11 +176,13 @@ class Case:
             cwd=cwd or self.empty, env=self.env, code=code, error=error, timeout=600)
         return json.loads(stdout) if code == 0 and stdout.strip() else None
 
-    def worker(self, *extra):
+    def worker(self, *extra, code=0, error=None):
         stdout = self.journey.command(
             "worker", [self.journey.flow, "worker", "--profile", self.profile, "--idle-exit", "1",
                        *extra],
-            cwd=self.empty, env=self.env, timeout=600)
+            cwd=self.empty, env=self.env, timeout=600, code=code, error=error)
+        if code:
+            return None
         events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
         exited = [event for event in events if event.get("event") == "exited"]
         require(len(exited) == 1, f"worker events: {events}")
@@ -335,6 +346,35 @@ def run(journey, postgres):
     require(sorted(case.marks.read_text().split()) == ["v1", "v2"],
             f"bodies that ran: {case.marks.read_text()!r}")
     require(len(case.plans) >= 10, "every plan file was checked")
+
+    # 11. Applied settings and a named worker profile.
+    case.write_project("3h", profiles=True)
+    plan_h, joined = case.plan("profiles")
+    require({(kind, name) for kind, name, *_ in changed(joined)} == {("maintenance", "default")}
+            and any(action["kind"] == "worker_profile" and action["name"] == "loader"
+                    and action["action"] == "create" for action in joined["actions"]),
+            f"profile plan: {changed(joined)}")
+    case.apply(plan_h)
+    event = case.worker()
+    require(event["maintenance"] == [], f"a default worker under strict: {event}")
+    inspected = case.deploy("inspect default", "workers", "inspect", event["incarnation"])
+    require({kind["reason"]["code"] for kind in inspected["maintenance_kinds"]}
+            == {"strict_requires_declared_role"}, f"strict: {inspected['maintenance_kinds']}")
+    case.worker("--profile-name", "nobody", code=2, error="WORKER_PROFILE")
+    case.worker("--profile-name", "loader", "--role", "maintenance", code=2,
+                error="WORKER_PROFILE_WIDENED")
+    case.worker("--profile-name", "loader", "--pool", "other", code=2,
+                error="WORKER_PROFILE_WIDENED")
+    case.deploy("submit named", "deploy", "submit", "--flow", "etl.orders", "--run-id",
+                "orders-named")
+    event = case.worker("--profile-name", "loader")
+    inspected = case.deploy("inspect named", "workers", "inspect", event["incarnation"])
+    require(inspected["profile"]["roles"] == ["tasks"]
+            and inspected["capability"]["pools"] == ["etl"]
+            and inspected["capability"]["slots"] == 2,
+            f"named worker: {inspected['profile']} {inspected['capability']}")
+    report = case.deploy("inspect orders-named", "deploy", "inspect", "--run-id", "orders-named")
+    require(report["state"] == "succeeded", f"the named worker's run: {report['state']}")
 
 
 def main():

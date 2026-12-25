@@ -4287,6 +4287,138 @@
       }
     },
     {
+      "acceptance_id": "R32-PC04-1",
+      "family": "PROJECT",
+      "source_case_id": "PC04-1",
+      "title": "Tasks-only worker claims no job",
+      "expected_result": "A worker with only the tasks role never claims a maintenance job, and workers inspect gives the reason role_not_held",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-1 tasks-only worker"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-2",
+      "family": "PROJECT",
+      "source_case_id": "PC04-2",
+      "title": "Maintenance-only worker claims no task",
+      "expected_result": "A worker with only the maintenance role never claims a task, and tasks explain lists it with reason role_not_held",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-2 maintenance-only worker"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-3",
+      "family": "PROJECT",
+      "source_case_id": "PC04-3",
+      "title": "Strict maintenance",
+      "expected_result": "With maintenance.strict, a worker with the default roles claims no job",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-3 strict maintenance"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-4",
+      "family": "PROJECT",
+      "source_case_id": "PC04-4",
+      "title": "Bounded exit",
+      "expected_result": "--max-wall (and --max-items) makes a worker stop claiming and drain while work remains ready, exiting 0 with exit: bounded",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-4 bounded exit"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-5",
+      "family": "PROJECT",
+      "source_case_id": "PC04-5",
+      "title": "Single scheduled-job command",
+      "expected_result": "flow run --target twice on a finished flow writes no rows the second time",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-5 single command"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC04-6",
+      "family": "PROJECT",
+      "source_case_id": "PC04-6",
+      "title": "No widening",
+      "expected_result": "Command-line flags cannot widen a worker profile",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC04-6 no widening"
+      },
+      "task_ids": [
+        "R32-M1-04"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/worker_roles.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored",
+        "covers": "The installed journey through the installed flow, on a SQLite profile: a --maintenance-strict worker with the default roles claims no due job and workers inspect --maintenance-strict gives strict_requires_declared_role; a --role tasks worker claims no due job and workers inspect gives role_not_held; a --role maintenance worker claims the job and none of three ready tasks, and tasks explain lists it with role_not_held; --max-items 1 and --max-wall 2 (a held body outlasting the bound) exit 0 with exit bounded while tasks stay ready; a test-only --profile-document profile with roles [maintenance] and bounds refuses --role tasks, a larger --max-wall and a larger --max-items with WORKER_PROFILE_WIDENED and writes no worker, and accepts a narrower role and bound; flow run --target on a project SQLite target initializes it, runs FLOW --run-id R to completion with due maintenance, and a second run and a run without FLOW leave the full database dump unchanged. The PostgreSQL 16.4 lane repeats the role guard and run --target cases (pg_dump --data-only compared). The engine conformance cases run the task and maintenance role guards and strict maintenance on the memory, SQLite and PostgreSQL stores; the runtime exec case checks roles and both bounds in the worker loop.",
+        "limitations": "Synced profiles (flow worker --profile-name, from project apply) are not implemented; the test-only --profile-document stands in for a profile. maintenance.strict is the test option --maintenance-strict until project settings carry it. The automation role is recorded but nothing is automated on workers yet. flow run --target FLOW without --run-id keeps the flow run contract and starts a new run when none is unfinished; the no-rows repetition is shown with --run-id and without FLOW.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
       "acceptance_id": "R32-PC03-1",
       "family": "PROJECT",
       "source_case_id": "PC03-1",
@@ -4294,7 +4426,7 @@
       "expected_result": "A plan against an empty deployment lists `create` for every flow, the policy and each settings resource, every value with its origin. Planning twice gives identical bytes",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-1 plan an empty deployment"
       },
       "task_ids": [
@@ -4316,7 +4448,7 @@
       "expected_result": "Apply gives generation 1. Applying the same file again answers `replayed: true` and row counts are unchanged",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-2 apply and replay"
       },
       "task_ids": [
@@ -4338,7 +4470,7 @@
       "expected_result": "Re-plan with no edits: zero actions, exit 0 with `--detailed-exitcode`; after an edit, exit 2 and exactly the edited values show `before` and `after`",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-3 detailed exit code"
       },
       "task_ids": [
@@ -4360,7 +4492,7 @@
       "expected_result": "Plan A, edit, plan B, apply B, apply A: `PROJECT_PLAN_STALE`, nothing written",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-4 stale plan"
       },
       "task_ids": [
@@ -4382,7 +4514,7 @@
       "expected_result": "`flow policy publish` between plan and apply: `PROJECT_PLAN_STALE`",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-5 policy publish between"
       },
       "task_ids": [
@@ -4404,7 +4536,7 @@
       "expected_result": "A plan file with one value edited by hand: `PROJECT_PLAN_DIGEST`",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-6 edited plan"
       },
       "task_ids": [
@@ -4426,7 +4558,7 @@
       "expected_result": "Delete a flow file: plan carries `FLOW_MISSING` with its unfinished-run count and no action; after apply the flow still accepts a submission",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-7 missing flow"
       },
       "task_ids": [
@@ -4448,7 +4580,7 @@
       "expected_result": "Start a run, stop it unfinished, edit the flow, apply: the unfinished run completes on its original revision and a new run uses the new one",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-8 revision of a running run"
       },
       "task_ids": [
@@ -4470,7 +4602,7 @@
       "expected_result": "`deploy submit --flow NAME` works from an empty directory",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-9 submit by name"
       },
       "task_ids": [
@@ -4492,7 +4624,7 @@
       "expected_result": "The plan file contains no password and no environment value",
       "source": {
         "path": "docs/architecture/project-configuration.md",
-        "heading": "PC-03 acceptance cases",
+        "heading": "Acceptance cases",
         "label": "PC03-10 no secrets"
       },
       "task_ids": [

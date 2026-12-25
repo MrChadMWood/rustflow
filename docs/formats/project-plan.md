@@ -100,8 +100,10 @@ A flow's name is its stable identity in the deployment: `flow deploy submit
 --flow NAME` submits it, runs record it, and later lineage and catalog jobs
 use it. The routing policy keeps its own generations: an apply that changes
 it publishes a new generation, exactly as `flow policy publish` does. Workers
-read the applied `retention.workers.idle` when they start; the other
-settings resources are stored and shown.
+read the applied `retention.workers.idle` and `maintenance.strict` when they
+start, and `flow worker --profile-name NAME` starts from the applied worker
+profile `NAME` (flags may only narrow it); the other settings are stored and
+shown.
 
 A flow or resource that another project applied is refused with
 `RESOURCE_OWNED_ELSEWHERE`.

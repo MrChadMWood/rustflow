@@ -44,6 +44,8 @@ PROJECT_FILE = "rflow_project.yml"
 _YAML_LIMIT = 256 * 1024
 _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
+# Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
+_MAINTENANCE_KINDS = ("workers.reap",)
 _DESTINATION_KINDS = ("lineage", "catalog", "history", "contracts")
 _LINEAGE_EVENTS = ("run", "job", "dataset")
 _DURATION = re.compile(r"(?:forever|[1-9][0-9]{0,8}(?:s|m|h|d|w|y))")
@@ -302,6 +304,17 @@ def _names(node, path, pattern=_NAME, choices=None):
         if value in values:
             _fail(item, f"{path} lists {value} twice")
         values.append(value)
+    return values
+
+
+def _roles(node, path):
+    """Role names as the engine reads them: `_ROLES` or `maintenance:KIND`."""
+    values = _names(node, path, re.compile(r"[a-z][a-z0-9_.:-]{0,127}"))
+    for item, value in zip(node.value, values):
+        kind = value.partition("maintenance:")[2] if value.startswith("maintenance:") else None
+        if value not in _ROLES and kind not in _MAINTENANCE_KINDS:
+            _fail(item, f"{path} accepts {', '.join(_ROLES)} or maintenance:KIND "
+                        f"({', '.join(_MAINTENANCE_KINDS)})")
     return values
 
 
@@ -701,7 +714,7 @@ def _workers(document, settings, tasks, destinations):
                 leaf = (_leaf(max_items["value"], "derived", max_items["source"])
                         if default == "derived" else _default(default))
             elif field == "roles":
-                leaf = _leaf(_names(node, full, choices=_ROLES), "explicit", node.where)
+                leaf = _leaf(_roles(node, full), "explicit", node.where)
                 if not leaf["value"]:
                     _fail(node, f"{full} must name at least one role")
             elif kind == "names":

@@ -696,6 +696,10 @@ _JOURNEY_GROUPS = (
             # `workers.reap` removing unused registrations.
             journey("maintenance_jobs"),
             postgres("maintenance_jobs"),
+            # Worker roles and bounds, and `flow run --target`: SQLite, and
+            # the role guard and run --target on socket-only PostgreSQL.
+            journey("worker_roles"),
+            postgres("worker_roles"),
             # Project plan and apply on a SQLite and a socket-only PostgreSQL
             # deployment: stale, edited and replayed plans, and registered
             # flows submitted by name.
