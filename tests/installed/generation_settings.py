@@ -206,6 +206,7 @@ class Case:
     def exports(self, label):
         """The bytes of a catalog and an OpenLineage export with failure messages."""
         catalog = self.root / f"catalog-{label}"
+        catalog.mkdir(mode=0o700)
         self.command("catalog export", "catalog", "export-engine", catalog, *self.store,
                      "--failure-messages")
         lineage = self.command("openlineage export", "catalog", "openlineage-engine",
@@ -308,6 +309,7 @@ def overrides(case):
         case.write("p3", extra)
         case.command(f"widening {name}", "project", "show", cwd=case.project, code=2,
                      error="may only reduce")
+    case.write("p2", OVERRIDE)
     status = json.loads(case.command("project status", "project", "status", "--json",
                                      cwd=case.project))
     require(status["generation"] == applied, f"a refused project was applied: {status}")
