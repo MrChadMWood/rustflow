@@ -718,6 +718,11 @@ _JOURNEY_GROUPS = (
             # a shared object, the grace and a completion told to store again.
             journey("value_expiry"),
             postgres("value_expiry"),
+            # Local cleanup: a SQLite target deletes nothing on its own and
+            # `flow maintenance run` (and --dry-run) removes what the rules
+            # allow; a PostgreSQL target's workers clean up by default.
+            journey("local_cleanup"),
+            postgres("local_cleanup"),
             # Owner and runtime logins on socket-only PostgreSQL: the group
             # roles deploy init and restore activate keep, deploy grants and
             # deploy check, named permission refusals, and run --target as a

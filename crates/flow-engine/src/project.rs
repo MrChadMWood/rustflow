@@ -916,6 +916,22 @@ impl<S: Store> Engine<S> {
         Ok(settings)
     }
 
+    /// The applied `auto-maintenance` of the target the project was applied
+    /// to, or `None` when no applied project set it explicitly: the caller
+    /// then takes the backend's default (off for SQLite, on for
+    /// PostgreSQL). While it is off, no worker claims a maintenance kind
+    /// that deletes ([`flow_store_api::MaintenanceKind::deletes`]).
+    pub fn applied_automatic(&mut self) -> Result<Option<bool>> {
+        let row = self
+            .store
+            .begin(Intent::Read)?
+            .load_resource(ResourceKind::Maintenance, SINGLETON)?;
+        Ok(row
+            .and_then(|row| stored_values(&row.document))
+            .and_then(|values| values.into_iter().find(|value| value.path == "automatic"))
+            .and_then(|value| value.value.as_bool()))
+    }
+
     /// The applied worker profile `name` as a capability document (the keys
     /// [`crate::eligibility::WorkerProfile::parse`] reads, plus `slots` and
     /// `idle_exit_ms`), or `None` when no project applied that profile.

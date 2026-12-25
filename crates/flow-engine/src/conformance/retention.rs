@@ -34,6 +34,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "the_schema_refuses_every_delete_of_a_run_without_an_expiring_tombstone",
             forbidden_deletes,
         ),
+        (
+            "on_demand_maintenance_rehearses_without_writing_and_runs_before_its_interval",
+            on_demand,
+        ),
     ]
 }
 
@@ -615,4 +619,100 @@ where
                 .all(|o| commits.contains(&o.commit.as_str()))
         );
     }
+}
+
+/// `flow maintenance run`: a dry run names what the steps would remove and
+/// writes nothing; `due_now` makes a job with work due before its
+/// interval, and leaves alone one already due or with nothing to do.
+fn on_demand<B: Backend>(h: &mut Harness<B>) {
+    let mut e = engine(h, 1);
+    let worker = e.register_worker("worker", "host").unwrap();
+    let plan = plan_of(vec![task("a")]);
+    for name in ["r1", "r2", "r3"] {
+        let run = e.submit(&plan, &request(name)).unwrap();
+        finish(&mut e, &worker, &run, &[]);
+        h.controls.advance(SLACK);
+    }
+    // No rule: nothing to rehearse, nothing made due.
+    assert_eq!(
+        e.rehearse_maintenance(MaintenanceKind::RetentionRuns)
+            .unwrap(),
+        Some((Vec::new(), false))
+    );
+    assert_eq!(e.due_now(RUNS).unwrap(), Vec::new());
+    apply_policy(&mut e, vec![rule("keep-last", json!(1))]);
+    let job = |e: &mut E<B>| {
+        e.maintenance()
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|job| job.kind == MaintenanceKind::RetentionRuns)
+            .unwrap()
+    };
+    let before = job(&mut e);
+    // One row a step (batch 1): the rehearsal walks every step.
+    assert_eq!(
+        e.rehearse_maintenance(MaintenanceKind::RetentionRuns)
+            .unwrap(),
+        Some((vec!["r1".to_owned(), "r2".to_owned()], false))
+    );
+    assert_eq!(job(&mut e), before, "the dry run changed the job");
+    assert!(e.run_summary("r1").unwrap().is_some());
+    assert_eq!(e.tombstone("r1").unwrap(), None);
+    assert_eq!(
+        explain(&mut e, "r1").decision,
+        Decision::Due(vec![Reason::KeepLast])
+    );
+    // A step done outside the store is not rehearsed here.
+    assert_eq!(
+        e.rehearse_maintenance(MaintenanceKind::CatalogExport)
+            .unwrap(),
+        None
+    );
+    let mut removed = Vec::new();
+    while let Some(claim) = e.claim_maintenance(&worker, RUNS, LEASE).unwrap() {
+        let step = e.complete_maintenance(&claim.fence).unwrap();
+        removed.extend(step.items);
+        if !step.more {
+            break;
+        }
+    }
+    assert_eq!(removed, ["r1", "r2"]);
+
+    // r4 makes r3 due under the rule; the job waits for its interval.
+    let run = e.submit(&plan, &request("r4")).unwrap();
+    finish(&mut e, &worker, &run, &[]);
+    assert_eq!(e.claim_maintenance(&worker, RUNS, LEASE).unwrap(), None);
+    assert_eq!(e.due_now(RUNS).unwrap(), RUNS);
+    assert_eq!(e.due_now(RUNS).unwrap(), Vec::new(), "already due");
+    let claim = e
+        .claim_maintenance(&worker, RUNS, LEASE)
+        .unwrap()
+        .expect("due now");
+    let mut removed = Vec::new();
+    let mut fence = claim.fence;
+    loop {
+        let step = e.complete_maintenance(&fence).unwrap();
+        removed.extend(step.items);
+        if !step.more {
+            break;
+        }
+        fence = e
+            .claim_maintenance(&worker, RUNS, LEASE)
+            .unwrap()
+            .expect("more")
+            .fence;
+    }
+    assert_eq!(removed, ["r3"]);
+
+    // An idle registration past the idle age: rehearsed, then still there.
+    let idle = e.register_worker("idle", "host").unwrap();
+    h.controls
+        .advance(crate::maintenance::DEFAULT_WORKER_IDLE_MS + SLACK);
+    let (reaped, truncated) = e
+        .rehearse_maintenance(MaintenanceKind::WorkersReap)
+        .unwrap()
+        .unwrap();
+    assert!(reaped.contains(&idle) && !reaped.contains(&worker) && !truncated);
+    assert!(e.worker(&idle).unwrap().is_some(), "the dry run reaped");
 }

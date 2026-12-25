@@ -255,6 +255,17 @@ worker about to exit with `--idle-exit` first takes each due job it may claim,
 one step at a time, until each has no work left. With no worker running, nothing is done and
 nothing is lost; the job is simply overdue.
 
+The jobs that delete (`workers.reap`, `retention.runs`, `retention.values`,
+`artifacts.sweep`, and the pruning of old catalog generations) run on their
+own only where the target's `auto-maintenance` is on: derived on for a
+PostgreSQL target and off for a SQLite target, settable either way in
+`rflow_project.yml`. Where it is off, a worker with the default roles
+skips them (`workers inspect` reports the kind with `not_automatic`), a
+worker that declares its roles takes those its roles allow, and `flow
+maintenance run` runs them on demand; see "Clean up a local deployment" in
+[Keep and remove old runs, values and artifacts](retention.md).
+`catalog.export` and `lineage.emit` run as before.
+
 A job is claimed under a lease on the database clock and an epoch fence, like
 a task attempt. Exactly one worker holds a job at a time. A worker that stops
 before completing (killed, partitioned, suspended) loses the job when its lease
@@ -360,7 +371,8 @@ $ flow maintenance status --backend team --json
   "items_removed":41,"last_error":null,"cursor":null,…}]}
 ```
 
-`maintenance status` reports, per job, its `state` (`idle` or `leased`), the
+`maintenance status` reports `automatic` (its `value` and whether it is
+`derived` or `explicit`) and, per job, whether it `deletes`, its `state` (`idle` or `leased`), the
 current `lease` (`owner` incarnation, `until_ms`, whether it has `expired`),
 `next_due_at_ms` and `due` on the database clock, `last_success_at_ms`, the
 items removed by the last step and in total, and the last error. `workers

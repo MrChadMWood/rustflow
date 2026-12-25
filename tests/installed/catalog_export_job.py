@@ -92,6 +92,9 @@ default-target: dev
 targets:
   dev:
     backend: {{sqlite: {db}}}
+    # The workers' catalog.export keeps two generations (case 7): a SQLite
+    # target prunes on its own only when it says so.
+    auto-maintenance: true
 """
 FLOW = """\
 from flow_sdk.local import task

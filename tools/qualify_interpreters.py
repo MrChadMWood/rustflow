@@ -162,6 +162,7 @@ LATEST_JOURNEYS = {
     "project plan and apply": ("project_apply", "postgres-project_apply"),
     "run retention": ("run_retention", "postgres-run_retention"),
     "value retention and orphan sweep": ("value_expiry", "postgres-value_expiry"),
+    "local cleanup": ("local_cleanup", "postgres-local_cleanup"),
     "owner and runtime logins": ("postgres-deployment_roles",),
     "generation settings": ("generation_settings", "postgres-generation_settings"),
 }

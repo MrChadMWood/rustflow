@@ -514,6 +514,7 @@ Journey families on 3.14 only in the release gate (every lane in the full matrix
 - project plan and apply: each flow is lowered by the lane's SDK into the registered plan its workers import, and the plan document is computed and applied by the native engine on SQLite and PostgreSQL. `project_apply`, `postgres-project_apply`.
 - run retention: removal, tombstones and the schema's delete guards are native engine and store behaviour, driven through the installed `flow`. `run_retention`, `postgres-run_retention`.
 - value retention and orphan sweep: value expiry, restore and the sweep's store listing and deletes are native engine, store and artifact-store behaviour, driven through the installed `flow`. `value_expiry`, `postgres-value_expiry`.
+- local cleanup: which maintenance kinds a worker takes, the on-demand run and its rehearsal are native engine and CLI behaviour, driven through the installed `flow`. `local_cleanup`, `postgres-local_cleanup`.
 - owner and runtime logins: the group roles, their grants and the permission refusals are PostgreSQL and native engine behaviour, driven through the installed `flow`. `postgres-deployment_roles`.
 - generation settings: the claim's settings and the stored report are native engine and worker behaviour, driven through the installed `flow`. `generation_settings`, `postgres-generation_settings`.
 

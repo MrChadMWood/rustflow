@@ -56,6 +56,9 @@ pub const DEFAULT_WORKER_IDLE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DEFAULT_MAINTENANCE_BATCH: u32 = 256;
 /// Longest interval between two completed `workers.reap` steps.
 pub const MAX_REAP_INTERVAL_MS: i64 = 60 * 60 * 1000;
+/// Most steps one dry run of a maintenance kind rehearses
+/// ([`Engine::rehearse_maintenance`]).
+pub const MAX_REHEARSAL_STEPS: usize = 100_000;
 /// Longest failure message an external step records.
 pub const MAX_EXTERNAL_ERROR_BYTES: usize = 1024;
 /// Default interval between two `retention.runs` passes that found nothing
@@ -259,13 +262,17 @@ impl MaintenanceStatus {
     /// Due now and of a kind this build performs that has work: what a
     /// claim would consider, whoever holds the lease.
     pub fn due(&self, job: &MaintenanceJobRow) -> bool {
+        self.has_work(job) && job.due_at_ms <= self.now_ms
+    }
+
+    /// Of a kind this build performs and with work, whenever it is due.
+    pub fn has_work(&self, job: &MaintenanceJobRow) -> bool {
         job.kind.implemented()
             && (job.kind != MaintenanceKind::RetentionRuns || self.retention_due)
             && (job.kind != MaintenanceKind::RetentionValues || self.values_due)
             && (job.kind != MaintenanceKind::ArtifactsSweep || self.sweep_due)
             && (job.kind != MaintenanceKind::CatalogExport || self.catalog.is_some())
             && (job.kind != MaintenanceKind::LineageEmit || self.lineage.is_some())
-            && job.due_at_ms <= self.now_ms
     }
 
     /// Due ([`Self::due`]) and not leased by anyone.
@@ -674,6 +681,124 @@ impl<S: Store> Engine<S> {
             more: false,
             due_at_ms,
         })
+    }
+
+    /// Make the idle jobs of `kinds` that have work due now, so the next
+    /// claim takes them whatever their interval (`flow maintenance run`).
+    /// A leased job, a kind without a step, a kind with nothing to do and
+    /// a job already due are left as they are. Returns the kinds made due.
+    pub fn due_now(&mut self, kinds: &[MaintenanceKind]) -> Result<Vec<MaintenanceKind>> {
+        let status = self.maintenance()?;
+        let later: Vec<&MaintenanceJobRow> = status
+            .jobs
+            .iter()
+            .filter(|job| {
+                kinds.contains(&job.kind) && job.due_at_ms > status.now_ms && status.has_work(job)
+            })
+            .collect();
+        if later.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let jobs = tx.load_maintenance()?;
+        let mut made = Vec::new();
+        let mut mutations = Vec::new();
+        for job in jobs.iter().filter(|job| {
+            later
+                .iter()
+                .any(|seen| seen.kind == job.kind && seen.scope == job.scope)
+        }) {
+            let idle = job.state == MaintenanceState::Idle
+                || job.lease_until_ms.is_none_or(|at| at <= now_ms);
+            if !idle || job.due_at_ms <= now_ms {
+                continue;
+            }
+            mutations.push(Mutation::UpdateMaintenanceJob {
+                expect_epoch: job.epoch,
+                row: MaintenanceJobRow {
+                    due_at_ms: now_ms,
+                    changed_at_ms: now_ms,
+                    ..job.clone()
+                },
+            });
+            made.push(job.kind);
+        }
+        if mutations.is_empty() {
+            return Ok(made);
+        }
+        tx.apply(mutations)?;
+        committed(tx)?;
+        Ok(made)
+    }
+
+    /// What every step of `kind` (`workers.reap`, `retention.runs` or
+    /// `retention.values`) would remove now, from the job's cursor until
+    /// it has nothing left, without writing anything: each step is applied
+    /// in one transaction that is rolled back (`flow maintenance run
+    /// --dry-run`). Every guard of the real steps holds, the schema's
+    /// delete guards included. `None` for a kind whose step is done
+    /// outside the store. The second value is true when the rehearsal
+    /// stopped after [`MAX_REHEARSAL_STEPS`] steps with work left.
+    pub fn rehearse_maintenance(
+        &mut self,
+        kind: MaintenanceKind,
+    ) -> Result<Option<(Vec<String>, bool)>> {
+        if !kind.implemented() || kind.external() {
+            return Ok(None);
+        }
+        let settings = self.maintenance;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let (row, now_ms) = tx.lock_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let mut cursor = tx
+            .load_maintenance()?
+            .into_iter()
+            .find(|job| job.kind == kind && job.scope == MAINTENANCE_SCOPE)
+            .and_then(|job| job.cursor);
+        let mut items = Vec::new();
+        for _ in 0..MAX_REHEARSAL_STEPS {
+            let (step_items, next, more, mutations) = match kind {
+                MaintenanceKind::WorkersReap => {
+                    let page = tx.load_unreferenced_workers(cursor.as_deref(), settings.batch)?;
+                    // No worker reaps here: none is spared as the reaper.
+                    let (removed, next) = reapable(&page, "", &settings, now_ms);
+                    let mutations = removed
+                        .iter()
+                        .map(|incarnation| Mutation::DeleteWorker {
+                            incarnation: incarnation.clone(),
+                        })
+                        .collect();
+                    let more = next.is_some();
+                    (removed, next, more, mutations)
+                }
+                MaintenanceKind::RetentionRuns => {
+                    if !crate::retention::due(&mut tx)? {
+                        return Ok(Some((items, false)));
+                    }
+                    let step =
+                        crate::retention::step(&mut tx, &settings, cursor.as_deref(), now_ms)?;
+                    (step.items, step.cursor, step.more, step.mutations)
+                }
+                MaintenanceKind::RetentionValues => {
+                    if !crate::values::values_due(&mut tx)? {
+                        return Ok(Some((items, false)));
+                    }
+                    let step = crate::values::step(&mut tx, &settings, cursor.as_deref(), now_ms)?;
+                    (step.items, step.cursor, step.more, step.mutations)
+                }
+                _ => return Ok(None),
+            };
+            items.extend(step_items);
+            tx.apply(mutations)?;
+            if !more {
+                // Dropped: nothing of the rehearsal is kept.
+                return Ok(Some((items, false)));
+            }
+            cursor = next;
+        }
+        Ok(Some((items, true)))
     }
 
     pub(crate) fn valid_fence(&self, fence: &MaintenanceFence) -> bool {

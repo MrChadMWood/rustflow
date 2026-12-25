@@ -201,10 +201,22 @@ not settings that are applied to a backend.
 | `artifacts` | mapping | `null` | `{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}` |
 | `namespace` | name | `derived` | the deployment namespace; derived from `name` |
 | `auto-apply` | true or false | `derived` | apply before a local run; derived: on for SQLite, off otherwise |
+| `auto-maintenance` | true or false | `derived` | workers run the maintenance that deletes on their own; derived: off for SQLite, on for PostgreSQL |
 | `roles` | true or false | `false` | keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only |
 | `role-prefix` | lower-case identifier | `derived` | the group roles' name prefix; derived: the PostgreSQL schema |
 
 `auto-apply: true` is refused for PostgreSQL.
+
+`auto-maintenance` decides whether the deployment's workers run, on their
+own, the maintenance that deletes: `workers.reap`, `retention.runs`,
+`retention.values`, `artifacts.sweep` and the pruning of catalog generations
+beyond `retention.catalog.keep-generations`. It is off for a SQLite target
+unless set, so a local deployment removes nothing until you run `flow
+maintenance run`; it is on for a PostgreSQL target unless set to `false`.
+The `retention` rules still decide what may go. Catalog export and lineage
+emission run either way. A `{profile: NAME}` target shows `null` and takes
+the default of the backend it names. See
+[Clean up a local deployment](../runbooks/retention.md#clean-up-a-local-deployment).
 
 `roles: true` makes the commands that run as the schema owner (`flow deploy
 init`, `flow restore activate`) create and grant two group roles, and

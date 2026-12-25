@@ -11,7 +11,9 @@ it (a second signal stops it).
 ``flow run --target T [FLOW]`` is the single scheduled-job command: it reads
 the project's target, submits FLOW unless a run of it is unfinished, then
 runs one ``flow worker --once`` that continues every unfinished run, does due
-maintenance its roles allow within its bounds, and exits.
+maintenance its roles allow within its bounds, and exits. The maintenance
+that deletes runs on its own only where the target's ``auto-maintenance`` is
+on (derived off for SQLite); ``flow maintenance run`` runs it on demand.
 """
 
 import argparse
@@ -58,7 +60,10 @@ _USAGE = """usage:
   flow domains list (--backend NAME | --profile FILE)
   flow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
   flow domains release NAME (--backend NAME | --profile FILE)
-  flow maintenance status (--backend NAME | --profile FILE) [--json]
+  flow maintenance status (--backend NAME | --profile FILE | --target T) [--json]
+  flow maintenance run (--backend NAME | --profile FILE | --target T)
+                       [--job KIND]... [--dry-run] [--json]
+                       [--artifact-root DIR | --object-store CONFIG]
   flow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
                          [--after RUN_ID] [--limit N]
   flow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
@@ -97,7 +102,14 @@ commands:
   domains list          list placement domains and their owners
   maintenance status    show each maintenance job: its lease, last success,
                         items removed and when it is next due; a kind this
-                        build has no step for is listed, never claimed
+                        build has no step for is listed, never claimed;
+                        and whether maintenance that deletes is automatic
+  maintenance run       remove now what the retention rules let go: run the
+                        jobs that delete (workers.reap, retention.runs,
+                        retention.values, artifacts.sweep) and prune catalog
+                        generations (catalog.export), or only each --job
+                        KIND, and report what was removed; --dry-run reports
+                        what would be removed and writes nothing
   retention explain     why run RUN_ID is kept or due under the applied
                         retention.runs policy, or, for a removed run, its
                         tombstone; without RUN_ID, every retained run
@@ -122,8 +134,12 @@ worker options:
                         large values to; the orphan sweep (artifacts.sweep)
                         runs only on a worker with one
   --no-maintenance      claim no maintenance job (by default an idle worker
-                        takes one due job, such as removing worker
-                        registrations unseen for a day, before it exits)
+                        takes one due job before it exits; the jobs that
+                        delete, such as removing worker registrations
+                        unseen for a day, only when the deployment's
+                        maintenance is automatic (auto-maintenance: on for
+                        PostgreSQL, off for SQLite by default) or the
+                        worker declares a role that holds them)
   --role R              claim only this kind of work (default: every role):
                         tasks, automation, maintenance (retention, history,
                         lineage, catalog), maintenance:KIND, all
@@ -457,6 +473,52 @@ def _run_target(argv):
         return _worker([*backend, "--once", *worker])
 
 
+def _maintenance_run(argv):
+    """``flow maintenance run``: on a project target, the target's local
+    artifact directory is the store the orphan sweep lists, unless a store
+    is given."""
+    try:
+        argv, target_name, project = _split_target(argv)
+    except ValueError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    args = ["maintenance", "run", *_profile_args(argv), "--python", sys.executable]
+    if target_name is None:
+        try:
+            return _status(local._native((args, None), capture=False).returncode)
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+    if "--backend" in argv or "--profile" in argv:
+        print("flow: name the deployment with one of --target, --backend and --profile",
+              file=sys.stderr)
+        return 2
+    try:
+        root = _project.find_root(project if project is not None else os.getcwd())
+        document = _project.load(root, target=target_name)
+    except _project.ProjectError as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    _target_warnings(document, target_name)
+    target = document["settings"]["targets"][target_name]
+    artifacts = target["artifacts"]["value"]
+    if (artifacts is not None and "local" in artifacts
+            and "--artifact-root" not in argv and "--object-store" not in argv):
+        local_root = Path(artifacts["local"])
+        args += ["--artifact-root", str(local_root if local_root.is_absolute() else root / local_root)]
+    with tempfile.TemporaryDirectory(prefix="rflow-target-") as temp:
+        try:
+            backend, _fresh = _target_profile(target, root, temp)
+        except (OSError, ValueError) as exc:
+            print(f"flow: target {target_name}: {exc}", file=sys.stderr)
+            return 2
+        try:
+            return _status(local._native(([*args, *backend], None), capture=False).returncode)
+        except local.LocalCommandError as exc:
+            print(f"flow: {exc}", file=sys.stderr)
+            return 2
+
+
 def _publish_policy(argv):
     if not argv or argv[0].startswith("-"):
         print(_USAGE, file=sys.stderr, end="")
@@ -494,6 +556,8 @@ def main(argv):
         return _submit(argv[2:])
     if argv[:2] == ["policy", "publish"]:
         return _publish_policy(argv[2:])
+    if argv[:2] == ["maintenance", "run"]:
+        return _maintenance_run(argv[2:])
     try:
         argv, target, project = _split_target(argv)
     except ValueError as exc:

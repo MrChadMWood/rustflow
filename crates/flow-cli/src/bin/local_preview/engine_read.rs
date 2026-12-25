@@ -35,6 +35,10 @@ pub(crate) type Sources = [(Snapshot, &'static str)];
 /// and dataset) events, the run events and the events skipped as too large.
 pub(crate) type Lineage = (String, Vec<Value>, Vec<Value>, Vec<Value>);
 
+/// Remove (or with `true` only list) a catalog destination's generations
+/// beyond `keep`.
+pub(crate) type Prune = fn(&Path, Option<u32>, bool) -> Result<Vec<String>, Error>;
+
 /// The presentation side, which lives with the catalog commands of the
 /// installed binary that links this reader.
 pub(crate) struct Exporters {
@@ -46,6 +50,9 @@ pub(crate) struct Exporters {
     /// Whether `publish` with these arguments would change the
     /// destination. Reads only.
     pub pending: fn(&Path, &Sources, &[OsString]) -> Result<bool, Error>,
+    /// Remove the generations of a destination beyond `keep`, or with
+    /// `true` only list them: the generations, in name order.
+    pub prune: Prune,
     /// OpenLineage events of one run, or of every run, with or without
     /// redacted failure messages: `(namespace, declared, events, skipped)`.
     pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,

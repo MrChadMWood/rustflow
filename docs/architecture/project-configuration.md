@@ -417,6 +417,44 @@ Format 209 also gives every maintenance kind of section 6.7 its job row
 (`MaintenanceKind::implemented`) is listed by `flow maintenance status`
 and never claimed.
 
+## LC-01 local cleanup
+
+Decision (25 December 2026): a local deployment can clean up on demand, with
+a CLI command; it does not by default. The maintenance kinds that delete are
+`flow_store_api::MaintenanceKind::deletes`: `workers.reap` (registrations
+unseen for `retention.workers.idle`, default `1d`, with no attempt),
+`retention.runs` (with its `retention.plans` phase and tombstones kept),
+`retention.values` and `artifacts.sweep` (off unless
+`retention.orphans.sweep`); `catalog.export` also prunes generations beyond
+`retention.catalog.keep-generations` (default 2). `lineage.emit` deletes
+nothing; `contracts.generate`, `history.compact` and `history.export` have no
+step. Before the decision every `flow worker` and `flow run --target` worker
+on SQLite took all of them when due (`workers.reap` at once, the others only
+under a rule); plain `flow run SOURCE` never ran maintenance.
+
+The target field `auto-maintenance` (derived: `false` for SQLite, `true` for
+PostgreSQL, `null` for a `{profile: NAME}` target until it is opened) is
+shown by `flow project show`. Set explicitly, it is applied as the
+`automatic` value of the `maintenance` resource; otherwise each worker takes
+the default of the backend it opens, and `flow maintenance status` reports
+the value and origin. While it is off, a worker with the default roles takes
+only the kinds that delete nothing, and `catalog.export` publishes without
+pruning (it still removes a generation it staged and never served); `workers
+inspect` reports the others with `not_automatic`. A worker that declares its
+roles takes what they hold, as under `maintenance.strict`. No store format
+changes.
+
+`flow maintenance run (--target T | --backend NAME | --profile FILE)
+[--job KIND]... [--dry-run] [--json]` takes the selected kinds that delete
+(default all, and `catalog.export` pruning) now, due or not
+(`Engine::due_now`), through one `--once` worker with the roles
+`maintenance:KIND`, under the same rules, guards, leases and fences, and
+reports each job's removed items; the worker then drains. A sweep condemns
+on one run and deletes on a run at least `sweep_interval` later. `--dry-run`
+rehearses each step in a write transaction it rolls back
+(`Engine::rehearse_maintenance`, read-only `Engine::rehearse_sweep`, and the
+catalog's removable list) and writes nothing.
+
 ## AZ-01 owner and runtime logins (replaces PC-13)
 
 User decision of 25 December 2026: AZ-01 replaces PC-13 (owner and runtime
@@ -515,7 +553,12 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC09-1 class only | With `failure-text.store: class`, a failing task's stored report has the class and none of the message: the message's marker is in no database file (SQLite) and nowhere in the PostgreSQL data directory, nor in a catalog or lineage export with `--failure-messages` |
 | PC09-2 overrides reduce | An override applies to matching flows only, and cannot enable what the deployment disables: with `attempt-report.resources: false` no flow keeps a measurement, an `hr.*` override keeps only the class for `hr.payroll`, and an override that would widen is refused |
 | PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `flow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and an explicit setting this build does not apply carries `GENERATION_NOT_APPLIED` |
-| AZ01-1 conformance as runtime | The engine conformance suite (98 cases) passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
+| LC01-1 derived default | `flow project show` lists `targets.T.auto-maintenance` derived `false` for SQLite and `true` for PostgreSQL; `flow maintenance status` reports the same |
+| LC01-2 nothing by default | On SQLite, repeated `flow run --target`, an idle `flow worker` and `flow run tasks.py` past every rule's age and interval delete no run, registration, object or catalog generation; on PostgreSQL workers take the kinds that delete on their own |
+| LC01-3 dry run | `flow maintenance run --target T --dry-run` names what would be removed and the deployment, artifact and catalog directories are unchanged |
+| LC01-4 run on demand | `flow maintenance run --target T` removes what the rules allow and names it per job; a removed run answers from its tombstone; a `--job` that deletes nothing is refused with `MAINTENANCE_JOB` |
+| LC01-5 explicit automatic | `auto-maintenance: true` applied to a SQLite target makes its workers reap and prune on their own |
+| AZ01-1 conformance as runtime | The engine conformance suite passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
 | AZ01-2 runtime limits | As a runtime member, `TRUNCATE`, disabling or dropping a trigger, and creating or dropping a table are refused by PostgreSQL; deleting an attempt is refused by its trigger |
 | AZ01-3 read member | As a read member, `project plan`, run inspection and a catalog export succeed; submit, a worker's registration and `project apply` get `DEPLOY_PERMISSION`, nothing written |
 | AZ01-4 scheduled job as runtime | `flow run --target T FLOW` as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member |

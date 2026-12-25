@@ -658,114 +658,8 @@ impl<S: Store> Engine<S> {
         let (row, now_ms) = tx.lock_deployment()?;
         Self::active(&self.deployment, &row)?;
         let job = crate::maintenance::live_job(&mut tx, fence, now_ms)?;
-        let policy = orphan_policy(&mut tx)?;
-        let mut page = SweepPage {
-            delete: Vec::new(),
-            condemned: Vec::new(),
-            rescued: Vec::new(),
-        };
-        let mut mutations = Vec::new();
-        if policy.sweep {
-            let digests: Vec<String> = objects.iter().map(|o| o.digest.clone()).collect();
-            let referenced = tx.load_referenced(store, &digests)?;
-            for object in objects {
-                let known = tx.load_condemned_object(store, &object.digest)?;
-                if referenced.contains(&object.digest) {
-                    if let Some(row) = known {
-                        mutations.push(Mutation::DeleteCondemned {
-                            store: row.store,
-                            digest: row.digest,
-                        });
-                        page.rescued.push(object.digest.clone());
-                    }
-                    continue;
-                }
-                match known {
-                    None if now_ms - object.modified_at_ms >= policy.grace_ms => {
-                        mutations.push(Mutation::PutCondemned(CondemnedRow {
-                            store: store.to_owned(),
-                            digest: object.digest.clone(),
-                            size: object.size,
-                            state: CondemnedState::Condemned,
-                            condemned_at_ms: now_ms,
-                            changed_at_ms: now_ms,
-                        }));
-                        page.condemned.push(object.digest.clone());
-                    }
-                    // Stored again after its removal, and named by nothing:
-                    // condemned again once older than the grace, removed by
-                    // a later pass; a younger copy is an ordinary new object.
-                    Some(row) if row.state == CondemnedState::Deleted => {
-                        if now_ms - object.modified_at_ms >= policy.grace_ms {
-                            mutations.push(Mutation::PutCondemned(CondemnedRow {
-                                state: CondemnedState::Condemned,
-                                condemned_at_ms: now_ms,
-                                changed_at_ms: now_ms,
-                                ..row
-                            }));
-                            page.condemned.push(object.digest.clone());
-                        } else {
-                            mutations.push(Mutation::DeleteCondemned {
-                                store: row.store,
-                                digest: row.digest,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if next.is_none() {
-                let mut after: Option<String> = None;
-                loop {
-                    let rows =
-                        tx.load_condemned(store, after.as_deref(), self.maintenance.batch)?;
-                    let Some(last) = rows.last() else { break };
-                    after = Some(last.digest.clone());
-                    let digests: Vec<String> = rows.iter().map(|r| r.digest.clone()).collect();
-                    let referenced = tx.load_referenced(store, &digests)?;
-                    for row in &rows {
-                        if page.condemned.contains(&row.digest) {
-                            continue;
-                        }
-                        match row.state {
-                            CondemnedState::Condemned if referenced.contains(&row.digest) => {
-                                mutations.push(Mutation::DeleteCondemned {
-                                    store: row.store.clone(),
-                                    digest: row.digest.clone(),
-                                });
-                                page.rescued.push(row.digest.clone());
-                            }
-                            CondemnedState::Condemned
-                                if now_ms - row.changed_at_ms
-                                    >= self.maintenance.sweep_interval_ms =>
-                            {
-                                mutations.push(Mutation::PutCondemned(CondemnedRow {
-                                    state: CondemnedState::Deleting,
-                                    changed_at_ms: now_ms,
-                                    ..row.clone()
-                                }));
-                                page.delete.push(row.digest.clone());
-                            }
-                            CondemnedState::Deleting => page.delete.push(row.digest.clone()),
-                            CondemnedState::Deleted
-                                if now_ms - row.changed_at_ms >= policy.grace_ms =>
-                            {
-                                mutations.push(Mutation::DeleteCondemned {
-                                    store: row.store.clone(),
-                                    digest: row.digest.clone(),
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                    if page.delete.len() >= MAX_DISCOVERY_PAGE as usize
-                        || rows.len() < self.maintenance.batch as usize
-                    {
-                        break;
-                    }
-                }
-            }
-        }
+        let (page, mut mutations) =
+            sweep_decision(&mut tx, &self.maintenance, store, objects, next, now_ms)?;
         mutations.push(Mutation::UpdateMaintenanceJob {
             expect_epoch: job.epoch,
             row: MaintenanceJobRow {
@@ -776,6 +670,28 @@ impl<S: Store> Engine<S> {
         });
         tx.apply(mutations)?;
         committed(tx)?;
+        Ok(page)
+    }
+
+    /// What [`Self::sweep_page`] would decide for this page of `store`,
+    /// read in one transaction that writes nothing and needs no claim
+    /// (`flow maintenance run --dry-run`).
+    pub fn rehearse_sweep(
+        &mut self,
+        store: &str,
+        objects: &[ListedObject],
+        next: Option<&str>,
+    ) -> Result<SweepPage> {
+        require(
+            valid_key(store)
+                && objects.len() <= MAX_DISCOVERY_PAGE as usize
+                && objects.iter().all(|object| valid_digest(&object.digest))
+                && next.is_none_or(valid_digest),
+        )?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let (row, now_ms) = tx.load_deployment()?;
+        Self::active(&self.deployment, &row)?;
+        let (page, _) = sweep_decision(&mut tx, &self.maintenance, store, objects, next, now_ms)?;
         Ok(page)
     }
 
@@ -816,6 +732,126 @@ impl<S: Store> Engine<S> {
         tx.apply(mutations)?;
         committed(tx)
     }
+}
+
+/// The decision of one `artifacts.sweep` page ([`Engine::sweep_page`]):
+/// what to delete, condemn and rescue, and the sweep-row writes, read in
+/// `tx` and applied by the caller.
+fn sweep_decision<T: Tx + ?Sized>(
+    tx: &mut T,
+    settings: &MaintenanceSettings,
+    store: &str,
+    objects: &[ListedObject],
+    next: Option<&str>,
+    now_ms: i64,
+) -> StoreResult<(SweepPage, Vec<Mutation>)> {
+    let policy = orphan_policy(tx)?;
+    let mut page = SweepPage {
+        delete: Vec::new(),
+        condemned: Vec::new(),
+        rescued: Vec::new(),
+    };
+    let mut mutations = Vec::new();
+    if policy.sweep {
+        let digests: Vec<String> = objects.iter().map(|o| o.digest.clone()).collect();
+        let referenced = tx.load_referenced(store, &digests)?;
+        for object in objects {
+            let known = tx.load_condemned_object(store, &object.digest)?;
+            if referenced.contains(&object.digest) {
+                if let Some(row) = known {
+                    mutations.push(Mutation::DeleteCondemned {
+                        store: row.store,
+                        digest: row.digest,
+                    });
+                    page.rescued.push(object.digest.clone());
+                }
+                continue;
+            }
+            match known {
+                None if now_ms - object.modified_at_ms >= policy.grace_ms => {
+                    mutations.push(Mutation::PutCondemned(CondemnedRow {
+                        store: store.to_owned(),
+                        digest: object.digest.clone(),
+                        size: object.size,
+                        state: CondemnedState::Condemned,
+                        condemned_at_ms: now_ms,
+                        changed_at_ms: now_ms,
+                    }));
+                    page.condemned.push(object.digest.clone());
+                }
+                // Stored again after its removal, and named by nothing:
+                // condemned again once older than the grace, removed by
+                // a later pass; a younger copy is an ordinary new object.
+                Some(row) if row.state == CondemnedState::Deleted => {
+                    if now_ms - object.modified_at_ms >= policy.grace_ms {
+                        mutations.push(Mutation::PutCondemned(CondemnedRow {
+                            state: CondemnedState::Condemned,
+                            condemned_at_ms: now_ms,
+                            changed_at_ms: now_ms,
+                            ..row
+                        }));
+                        page.condemned.push(object.digest.clone());
+                    } else {
+                        mutations.push(Mutation::DeleteCondemned {
+                            store: row.store,
+                            digest: row.digest,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if next.is_none() {
+            let mut after: Option<String> = None;
+            loop {
+                let rows = tx.load_condemned(store, after.as_deref(), settings.batch)?;
+                let Some(last) = rows.last() else { break };
+                after = Some(last.digest.clone());
+                let digests: Vec<String> = rows.iter().map(|r| r.digest.clone()).collect();
+                let referenced = tx.load_referenced(store, &digests)?;
+                for row in &rows {
+                    if page.condemned.contains(&row.digest) {
+                        continue;
+                    }
+                    match row.state {
+                        CondemnedState::Condemned if referenced.contains(&row.digest) => {
+                            mutations.push(Mutation::DeleteCondemned {
+                                store: row.store.clone(),
+                                digest: row.digest.clone(),
+                            });
+                            page.rescued.push(row.digest.clone());
+                        }
+                        CondemnedState::Condemned
+                            if now_ms - row.changed_at_ms >= settings.sweep_interval_ms =>
+                        {
+                            mutations.push(Mutation::PutCondemned(CondemnedRow {
+                                state: CondemnedState::Deleting,
+                                changed_at_ms: now_ms,
+                                ..row.clone()
+                            }));
+                            page.delete.push(row.digest.clone());
+                        }
+                        CondemnedState::Deleting => page.delete.push(row.digest.clone()),
+                        CondemnedState::Deleted
+                            if now_ms - row.changed_at_ms >= policy.grace_ms =>
+                        {
+                            mutations.push(Mutation::DeleteCondemned {
+                                store: row.store.clone(),
+                                digest: row.digest.clone(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                if page.delete.len() >= MAX_DISCOVERY_PAGE as usize
+                    || rows.len() < settings.batch as usize
+                {
+                    break;
+                }
+            }
+        }
+    }
+    Ok((page, mutations))
 }
 
 fn valid_digest(digest: &str) -> bool {

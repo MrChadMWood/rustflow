@@ -5,7 +5,8 @@
 
 From a fresh venv with the wheel installed, through the installed ``flow``,
 on a SQLite profile or (``--postgres``) a disposable socket-only PostgreSQL
-16.4 profile:
+16.4 profile (the SQLite deployment applies ``auto-maintenance: true``, as a
+SQLite target's workers delete nothing on their own):
 
 1. after 20 idle worker starts and a database clock past the idle age (the
    test-only ``flow worker --reap-idle-ms`` option shortens it), one further
@@ -56,6 +57,15 @@ STEPS = {"artifacts.sweep", "catalog.export", "lineage.emit", "retention.runs",
 # Steps with no work here: no catalog or lineage destination, no value
 # retention rule and no orphan sweep is applied.
 IDLE = {"artifacts.sweep", "catalog.export", "lineage.emit", "retention.values"}
+AUTOMATIC = """\
+version: 1
+name: maint
+default-target: dev
+targets:
+  dev:
+    backend: {{sqlite: {db}}}
+    auto-maintenance: true
+"""
 SOURCE = """\
 from flow_sdk.local import task
 
@@ -142,9 +152,22 @@ class Case:
             fields = {"backend": "postgres", "url": url, "schema": "rf_maint",
                       "namespace": "maint"}
         else:
-            fields = {"backend": "sqlite", "path": str(self.root / "deployment.db")}
+            fields = {"backend": "sqlite", "path": str(self.root / "deployment.db"),
+                      "namespace": "maint"}
         self.profile.write_text(json.dumps({"version": 1, **fields}))
         self.profile.chmod(0o600)
+
+    def automatic(self):
+        """A SQLite target's workers delete only when it says so: apply
+        ``auto-maintenance: true`` (a PostgreSQL target does by default)."""
+        project = self.root / "project"
+        project.mkdir()
+        (project / "rflow_project.yml").write_text(AUTOMATIC.format(
+            db=json.dumps(str(self.root / "deployment.db"))))
+        plan = self.root / "plan.json"
+        for args in (("plan", "--out", plan), ("apply", plan)):
+            self.journey.command(f"project {args[0]}",
+                                 [self.journey.flow, "project", *args, "--json"], cwd=project)
 
     def flow(self, *args, code=0):
         stdout = self.journey.command(
@@ -213,6 +236,8 @@ class Case:
 def run(journey, postgres):
     case = Case(journey, postgres)
     case.flow("deploy", "init")
+    if not postgres:
+        case.automatic()
     now, job = case.status()
     # The job exists from init, due, never claimed.
     require(job["state"] == "idle" and job["epoch"] == 0 and job["lease"] is None

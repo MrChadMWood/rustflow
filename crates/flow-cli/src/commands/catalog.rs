@@ -447,6 +447,18 @@ pub(crate) fn pending_engine_workspace(
     workspace::pending(destination, sources, &options)
 }
 
+/// Installed entry point: prune the generations of `destination` beyond
+/// `keep`, or with `dry_run` list them (`flow maintenance run`).
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn prune_engine_workspace(
+    destination: &Path,
+    keep: Option<u32>,
+    dry_run: bool,
+) -> Result<Vec<String>, Error> {
+    workspace::prune(destination, keep, dry_run)
+}
+
 /// Installed entry point: one multi-run workspace catalog from owner-private
 /// native SQLite sources.
 #[cfg(target_os = "linux")]

@@ -120,6 +120,7 @@ TARGET_FIELDS = (
     ("artifacts", "local|s3", None, "`{local: PATH}` or `{s3: {bucket, prefix, region, endpoint, credentials}}`"),
     ("namespace", "name", "derived", "the deployment namespace; derived from `name`"),
     ("auto-apply", "bool", "derived", "apply before a local run; derived: on for SQLite, off otherwise"),
+    ("auto-maintenance", "bool", "derived", "workers run the maintenance that deletes on their own; derived: off for SQLite, on for PostgreSQL"),
     ("roles", "bool", False, "keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only"),
     ("role-prefix", "role prefix", "derived", "the group roles' name prefix; derived: the PostgreSQL schema"),
 )
@@ -621,6 +622,13 @@ def _targets(document, name_leaf, warnings):
                 _fail(child, f"{path}.auto-apply is always off for PostgreSQL")
         else:
             resolved["auto-apply"] = _leaf(kind == "sqlite", "derived", backend_node.where)
+        if "auto-maintenance" in fields:
+            resolved["auto-maintenance"] = _explicit_value(
+                fields["auto-maintenance"][0], f"{path}.auto-maintenance", "bool")
+        else:
+            # A {profile: NAME} target's backend is read only when it is used.
+            resolved["auto-maintenance"] = _leaf(
+                {"sqlite": False, "postgres": True}.get(kind), "derived", backend_node.where)
         _target_roles(fields, kind, backend, path, resolved, warnings)
         out[name] = resolved
     return out
@@ -1353,8 +1361,12 @@ def _desired(document, root, target):
     resources.append({"kind": "generation", "name": "default",
                       "values": [_entry(path, leaf) for path, leaf in _flatten(settings["generate"])]
                       + _destination_values(settings["destinations"], root)})
-    resources.append({"kind": "maintenance", "name": "default",
-                      "values": [_entry(path, leaf) for path, leaf in _flatten(settings["maintenance"])]})
+    maintenance = [_entry(path, leaf) for path, leaf in _flatten(settings["maintenance"])]
+    # Stored only when the target sets it: otherwise each worker takes the
+    # default of the backend it opens (off for SQLite, on for PostgreSQL).
+    if entry["auto-maintenance"]["origin"] == "explicit":
+        maintenance.append(_entry("automatic", entry["auto-maintenance"]))
+    resources.append({"kind": "maintenance", "name": "default", "values": maintenance})
     for profile, subtree in sorted(settings["workers"]["profiles"].items()):
         resources.append({"kind": "worker_profile", "name": profile,
                           "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)]})

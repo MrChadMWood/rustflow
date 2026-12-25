@@ -368,6 +368,7 @@ macro_rules! with_profile {
 // After `with_profile!`, which it uses.
 mod eligibility;
 mod grants;
+mod maintenance_run;
 mod project;
 
 /// Work on a deployment's engine, whichever backend its profile names.
@@ -515,6 +516,9 @@ struct Options {
     allow_groups: Vec<String>,
     exclude_tasks: Vec<String>,
     exclude_groups: Vec<String>,
+    /// `maintenance run --job KIND` (repeats) and `--dry-run`.
+    jobs: Vec<String>,
+    dry_run: bool,
     /// `deploy grants --apply | --role-prefix P | --json`.
     apply: bool,
     role_prefix: Option<String>,
@@ -522,7 +526,8 @@ struct Options {
 }
 
 /// Flags that may repeat.
-const REPEATED: [&str; 8] = [
+const REPEATED: [&str; 9] = [
+    "--job",
     "--queue",
     "--role",
     "--pool",
@@ -583,6 +588,10 @@ fn parse(
         }
         if flag == "--apply" {
             options.apply = true;
+            continue;
+        }
+        if flag == "--dry-run" {
+            options.dry_run = true;
             continue;
         }
         let value = args
@@ -727,6 +736,12 @@ fn parse(
                 options.profile_document = Some(path);
             }
             "--profile-name" => options.profile_name = Some(key(value)?),
+            "--job" => {
+                if options.jobs.len() == MAX_DECLARED {
+                    return Err(Error::Usage);
+                }
+                options.jobs.push(key(value)?);
+            }
             "--role" => {
                 if options.roles.len() == MAX_DECLARED {
                     return Err(Error::Usage);
@@ -899,12 +914,16 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 Some("status") => {
                     let mut options = parse(args, &with_flags(&["--json"]), false)?;
                     let profile = options.profile()?;
-                    let status = with_profile!(profile, |engine| engine
-                        .maintenance()
-                        .map_err(engine_error))?;
+                    let (status, applied) = with_profile!(profile, |engine| Ok((
+                        engine.maintenance().map_err(engine_error)?,
+                        engine.applied_automatic().map_err(engine_error)?,
+                    )))?;
+                    let (automatic, origin) = automatic(&profile, applied);
                     write_response(&json!({
                         "version": 1,
                         "deployment": profile.describe(),
+                        // Whether workers take the kinds that delete.
+                        "automatic": {"value": automatic, "origin": origin},
                         "now_ms": status.now_ms,
                         "jobs": status
                             .jobs
@@ -914,6 +933,22 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     }))?;
                     Ok(0)
                 }
+                Some("run") => maintenance_run::command(parse(
+                    args,
+                    &with_flags(&[
+                        "--python",
+                        "--job",
+                        "--dry-run",
+                        "--json",
+                        "--lease-ms",
+                        "--reap-idle-ms",
+                        "--retention-interval-ms",
+                        "--sweep-interval-ms",
+                        "--artifact-root",
+                        "--object-store",
+                    ]),
+                    false,
+                )?),
                 _ => Err(Error::Usage),
             }
         }
@@ -1083,6 +1118,8 @@ pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, status: &Maintenance
         "scope": job.scope,
         // A kind this build has no step for is listed and never claimed.
         "implemented": job.kind.implemented(),
+        // Held back while the deployment's maintenance is not automatic.
+        "deletes": job.kind.deletes(),
         "state": job.state.as_str(),
         "epoch": job.epoch,
         "lease": leased.then(|| json!({
@@ -1642,22 +1679,30 @@ fn narrow_to(options: &mut Options, named: &Value) -> Result<()> {
 }
 
 /// One maintenance kind's role guard for this worker, as reported.
+/// A kind the worker does not take because the deployment's maintenance is
+/// not automatic is reported with the code `not_automatic`.
 pub(super) fn maintenance_kinds_json(
     kinds: &[(
         flow_store_api::MaintenanceKind,
         Option<flow_engine::MaintenanceRefusal>,
     )],
+    taken: &[MaintenanceKind],
 ) -> Value {
     kinds
         .iter()
         .map(|(kind, refusal)| {
-            json!({
-                "kind": kind.as_str(),
-                "claimable": refusal.is_none(),
-                "reason": refusal.as_ref().map(|refusal| match refusal.detail() {
+            let reason = match refusal {
+                Some(refusal) => Some(match refusal.detail() {
                     Some(detail) => json!({"code": refusal.code(), "detail": detail}),
                     None => json!({"code": refusal.code()}),
                 }),
+                None if !taken.contains(kind) => Some(json!({"code": "not_automatic"})),
+                None => None,
+            };
+            json!({
+                "kind": kind.as_str(),
+                "claimable": reason.is_none(),
+                "reason": reason,
             })
         })
         .collect::<Vec<_>>()
@@ -1683,21 +1728,119 @@ fn event(value: &Value) -> Result<()> {
     write_response(value)
 }
 
+/// Whether the deployment's maintenance that deletes runs on its own: the
+/// applied `auto-maintenance` of its target, else the backend's default
+/// (off for SQLite, on for PostgreSQL). With its origin, as `flow
+/// maintenance status` reports it.
+fn automatic(profile: &Profile, applied: Option<bool>) -> (bool, &'static str) {
+    match applied {
+        Some(value) => (value, "explicit"),
+        None => (
+            matches!(profile.backend, Backend::Postgres { .. }),
+            "derived",
+        ),
+    }
+}
+
+/// The maintenance kinds a worker claims (its roles still guard each):
+/// every kind while maintenance is automatic or the worker declared its
+/// roles (`--role maintenance`, `maintenance:KIND`, a profile's `roles`),
+/// else only those that delete nothing. A worker with the default roles
+/// does not delete on a deployment whose maintenance is not automatic.
+fn automatic_kinds(automatic: bool, declared: bool) -> Vec<MaintenanceKind> {
+    let taken = automatic || declared;
+    MaintenanceKind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| taken || !kind.deletes())
+        .collect()
+}
+
+/// How a worker was started: `flow worker` (and `flow run --target`), or
+/// `flow maintenance run`, which takes exactly these kinds now.
+enum Mode {
+    Worker,
+    MaintenanceRun(Vec<MaintenanceKind>),
+}
+
 /// `flow worker`: join the profile's deployment and serve it.
-fn worker(mut options: Options) -> Result<u8> {
+fn worker(options: Options) -> Result<u8> {
+    let Served { exit, report, .. } = serve_worker(options, &Mode::Worker)?;
+    let Some(report) = report else {
+        // `--once` found nothing this worker could do and registered nothing.
+        event(&json!({
+            "event": "exited",
+            "exit": "no_work",
+            "registered": false,
+            "claimed": 0,
+            "maintenance": [],
+        }))?;
+        return Ok(0);
+    };
+    event(&json!({
+        "event": "exited",
+        "exit": match exit {
+            Some(Exit::Drained) => "drained",
+            Some(Exit::Idle) => "idle",
+            Some(Exit::Interrupted) => "interrupted",
+            Some(Exit::Deadline) => "deadline",
+            Some(Exit::Settled) => "settled",
+            Some(Exit::AttemptLimit) => "attempt_limit",
+            Some(Exit::Bounded) | None => "bounded",
+        },
+        "registered": true,
+        "incarnation": report.incarnation,
+        "claimed": report.claimed,
+        "succeeded": report.succeeded,
+        "failed": report.failed,
+        "lost": report.lost,
+        "rejected": report.rejected,
+        "abandoned": report.abandoned,
+        "recovered_ready": report.recovered_ready,
+        "recovered_held": report.recovered_held,
+        "unknown_commits": report.unknown_commits,
+        "maintenance_checks": report.maintenance_checks,
+        "maintenance": report.maintenance.iter().map(|step| json!({
+            "kind": step.kind.as_str(),
+            "epoch": step.epoch,
+            "items": step.items,
+            "refused": step.refused,
+        })).collect::<Vec<_>>(),
+    }))?;
+    Ok(if exit == Some(Exit::Interrupted) {
+        3
+    } else {
+        0
+    })
+}
+
+/// What one served worker did, and the deployment it served.
+struct Served {
+    profile: Profile,
+    exit: Option<Exit>,
+    /// `None`: `--once` found nothing to do and registered nothing.
+    report: Option<flow_runtime::exec::WorkerReport>,
+    /// The artifact store identity the sweep used, when it had one.
+    publication: Option<String>,
+}
+
+/// Register a worker on the profile's deployment and serve it until it
+/// exits.
+fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
     let python = options.python.take().ok_or(Error::Usage)?;
     let profile = options.profile()?;
     // The applied project settings and named profile, read once at start:
     // restart workers after an apply changes them. Flags still override the
     // settings and may only narrow the profile.
     let name = options.profile_name.clone();
-    let (applied, named) = with_profile!(profile, |engine| {
+    let (applied, named, applied_automatic) = with_profile!(profile, |engine| {
         let applied = engine.applied_maintenance().map_err(engine_error)?;
         let named = match &name {
             Some(name) => engine.applied_worker_profile(name).map_err(engine_error)?,
             None => None,
         };
-        Ok((applied, named))
+        let automatic = engine.applied_automatic().map_err(engine_error)?;
+        Ok((applied, named, automatic))
     })?;
     if let Some(name) = &options.profile_name {
         if options.profile_document.is_some() {
@@ -1716,6 +1859,14 @@ fn worker(mut options: Options) -> Result<u8> {
     let host = hostname();
     let logical_id = options.logical_id.take().unwrap_or_else(|| host.clone());
     let (roles, bounds, destinations) = worker_profile(&options)?;
+    let (kinds, prune) = match mode {
+        Mode::Worker => {
+            let automatic = automatic(&profile, applied_automatic).0;
+            let declared = roles.is_declared();
+            (automatic_kinds(automatic, declared), automatic || declared)
+        }
+        Mode::MaintenanceRun(kinds) => (kinds.clone(), true),
+    };
     let capability = measure(
         &python,
         slots,
@@ -1787,67 +1938,41 @@ fn worker(mut options: Options) -> Result<u8> {
         capability: Some(capability.clone()),
         artifacts,
         maintenance: (!options.no_maintenance).then(|| Maintenance {
+            kinds: kinds.clone(),
             settings,
             hold: options.maintenance_hold.take(),
             hold_from: options.maintenance_hold_from.unwrap_or(1),
-            catalog: catalog_hook(&profile),
+            catalog: catalog_hook(&profile, prune),
             lineage: lineage_hook(&profile),
-            ..Maintenance::default()
         }),
         ..ExecOptions::default()
     };
+    let publication = base
+        .artifacts
+        .publication()
+        .map(|store| store.identity().to_owned());
     let programs = PythonPrograms::new(python);
     let replace = options.replace.take();
     let serve = Serve {
         replace: replace.as_deref(),
         once: options.once,
         settings: (!options.no_maintenance).then_some(settings),
+        kinds: &kinds,
+        quiet: matches!(mode, Mode::MaintenanceRun(_)),
     };
     let result = with_profile!(profile, |engine| {
         serve_profile(engine, &programs, base, &serve, &profile)
     })?;
-    let Some((exit, report)) = result else {
-        // `--once` found nothing this worker could do and registered nothing.
-        event(&json!({
-            "event": "exited",
-            "exit": "no_work",
-            "registered": false,
-            "claimed": 0,
-            "maintenance": [],
-        }))?;
-        return Ok(0);
+    let (exit, report) = match result {
+        Some((exit, report)) => (Some(exit), Some(report)),
+        None => (None, None),
     };
-    event(&json!({
-        "event": "exited",
-        "exit": match exit {
-            Exit::Drained => "drained",
-            Exit::Idle => "idle",
-            Exit::Interrupted => "interrupted",
-            Exit::Deadline => "deadline",
-            Exit::Settled => "settled",
-            Exit::AttemptLimit => "attempt_limit",
-            Exit::Bounded => "bounded",
-        },
-        "registered": true,
-        "incarnation": report.incarnation,
-        "claimed": report.claimed,
-        "succeeded": report.succeeded,
-        "failed": report.failed,
-        "lost": report.lost,
-        "rejected": report.rejected,
-        "abandoned": report.abandoned,
-        "recovered_ready": report.recovered_ready,
-        "recovered_held": report.recovered_held,
-        "unknown_commits": report.unknown_commits,
-        "maintenance_checks": report.maintenance_checks,
-        "maintenance": report.maintenance.iter().map(|step| json!({
-            "kind": step.kind.as_str(),
-            "epoch": step.epoch,
-            "items": step.items,
-            "refused": step.refused,
-        })).collect::<Vec<_>>(),
-    }))?;
-    Ok(if exit == Exit::Interrupted { 3 } else { 0 })
+    Ok(Served {
+        profile,
+        exit,
+        report,
+        publication,
+    })
 }
 
 /// Whether `catalog.export` is work for this worker: it has a publisher,
@@ -1868,12 +1993,12 @@ fn catalog_available(
 /// The `catalog.export` step of this worker, when the binary links the
 /// installed exporter.
 #[cfg(not(test))]
-fn catalog_hook(profile: &Profile) -> Option<CatalogHook> {
-    CatalogJob::hook(profile)
+fn catalog_hook(profile: &Profile, prune: bool) -> Option<CatalogHook> {
+    CatalogJob::hook(profile, prune)
 }
 
 #[cfg(test)]
-fn catalog_hook(_profile: &Profile) -> Option<CatalogHook> {
+fn catalog_hook(_profile: &Profile, _prune: bool) -> Option<CatalogHook> {
     None
 }
 
@@ -1885,16 +2010,31 @@ fn catalog_hook(_profile: &Profile) -> Option<CatalogHook> {
 struct CatalogJob {
     backend: Backend,
     exporters: &'static super::engine_read::Exporters,
+    /// Remove generations beyond `retention.catalog.keep-generations`:
+    /// only while maintenance is automatic. Without it a step removes
+    /// only generations it staged and never served.
+    prune: bool,
 }
 
 #[cfg(not(test))]
 impl CatalogJob {
-    fn hook(profile: &Profile) -> Option<CatalogHook> {
+    fn hook(profile: &Profile, prune: bool) -> Option<CatalogHook> {
         let exporters = super::engine_read::INSTALLED.get()?;
         Some(CatalogHook(Arc::new(Self {
             backend: profile.backend.clone(),
             exporters,
+            prune,
         })))
+    }
+
+    fn options(&self, export: &flow_engine::catalog::CatalogExport) -> Vec<OsString> {
+        if self.prune {
+            return export_options(export);
+        }
+        export_options(&flow_engine::catalog::CatalogExport {
+            keep_generations: None,
+            ..export.clone()
+        })
     }
 
     fn sources(
@@ -1935,7 +2075,7 @@ impl flow_runtime::exec::CatalogPublisher for CatalogJob {
             // Let the step run and record the failure.
             return true;
         };
-        let options = export_options(export);
+        let options = self.options(export);
         export.destinations.iter().any(|destination| {
             (self.exporters.pending)(Path::new(&destination.directory), &sources, &options)
                 .unwrap_or(true)
@@ -1947,7 +2087,7 @@ impl flow_runtime::exec::CatalogPublisher for CatalogJob {
         export: &flow_engine::catalog::CatalogExport,
     ) -> std::result::Result<Vec<String>, String> {
         let sources = self.sources().map_err(|error| error.0.to_owned())?;
-        let options = export_options(export);
+        let options = self.options(export);
         let mut published = Vec::new();
         for destination in &export.destinations {
             let directory = Path::new(&destination.directory);
@@ -2094,6 +2234,10 @@ struct Serve<'a> {
     once: bool,
     /// The maintenance settings, or `None` with `--no-maintenance`.
     settings: Option<MaintenanceSettings>,
+    /// The maintenance kinds this worker claims.
+    kinds: &'a [MaintenanceKind],
+    /// `flow maintenance run`: print no `registered` event.
+    quiet: bool,
 }
 
 /// Whether a run has work a worker could move now: its submission is
@@ -2124,6 +2268,7 @@ fn work_available<S: Store>(
     engine: &mut Engine<S>,
     capability: &str,
     settings: Option<&MaintenanceSettings>,
+    kinds: &[MaintenanceKind],
     catalog: Option<CatalogHook>,
     lineage: Option<LineageHook>,
 ) -> Result<bool> {
@@ -2131,7 +2276,8 @@ fn work_available<S: Store>(
     if let Some(settings) = settings {
         let status = engine.maintenance().map_err(engine_error)?;
         let held = status.jobs.iter().any(|job| {
-            status.claimable(job)
+            kinds.contains(&job.kind)
+                && status.claimable(job)
                 && flow_engine::maintenance::refusal(&profile, settings, job.kind).is_none()
                 && (job.kind != MaintenanceKind::CatalogExport
                     || catalog_available(&profile, &status, catalog.as_ref()))
@@ -2189,6 +2335,7 @@ fn serve_profile<S: Store>(
             engine,
             &capability,
             serve.settings.as_ref(),
+            serve.kinds,
             catalog,
             lineage,
         )?
@@ -2230,7 +2377,8 @@ fn serve_profile<S: Store>(
         None => None,
     };
     let deployment = engine.deployment().clone();
-    event(&json!({
+    let quiet = serve.quiet;
+    (!quiet).then(|| event(&json!({
         "event": "registered",
         "pid": std::process::id(),
         "incarnation": incarnation,
@@ -2246,9 +2394,10 @@ fn serve_profile<S: Store>(
         "replaced": replace,
         "replaced_drain_requested_at_ms": replaced,
         "maintenance_kinds": serve.settings.as_ref().map(|settings| maintenance_kinds_json(
-            &flow_engine::maintenance::refusals(&WorkerProfile::parse(&capability), settings)
+            &flow_engine::maintenance::refusals(&WorkerProfile::parse(&capability), settings),
+            serve.kinds,
         )),
-    }))?;
+    }))).transpose()?;
     options.incarnation = Some(incarnation);
     serve_with_exit(engine, programs, &options)
         .map(Some)

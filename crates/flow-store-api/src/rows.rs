@@ -234,6 +234,19 @@ impl MaintenanceKind {
         )
     }
 
+    /// The step deletes what the deployment's retention rules let go:
+    /// worker registrations, runs and plan revisions, values, or artifact
+    /// objects. Only these are held back while a deployment's maintenance
+    /// is not automatic (the `auto-maintenance` target setting); the
+    /// others only produce (`catalog.export`, `lineage.emit`) or have no
+    /// step yet.
+    pub const fn deletes(self) -> bool {
+        matches!(
+            self,
+            Self::ArtifactsSweep | Self::RetentionRuns | Self::RetentionValues | Self::WorkersReap
+        )
+    }
+
     /// The step's work is done by the worker outside the store (it writes
     /// files elsewhere) and is reported back under the job's fence; the
     /// engine decides only whether it is due and who may claim it.
