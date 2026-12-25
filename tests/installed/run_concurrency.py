@@ -269,7 +269,7 @@ def skip(case, plan):
 
     # 4. At the limit, skip starts nothing, says so and exits 3.
     held = case.flow("deploy", "submit", "--flow", "guarded", "--run-id", "held")
-    require(held["action"] == "started", f"submit: {held}")
+    require(held["run"] == "held" and held["run_limit"]["ahead"] == 0, f"submit: {held}")
     case.flow("deploy", "submit", "--flow", "guarded", "--run-id", "second", code=3,
               error="RUN_LIMIT_REACHED")
     before = case.dump()
@@ -279,9 +279,9 @@ def skip(case, plan):
     require(reply["action"] == "skipped" and reply["code"] == "RUN_LIMIT_REACHED"
             and reply["flow"] == "guarded", f"skipped: {reply}")
     require(case.dump() == before, "a skipped run --target wrote rows")
-    # Replaying the unfinished run is never refused.
+    # Replaying the unfinished run is never refused, and writes nothing.
     replayed = case.flow("deploy", "submit", "--flow", "guarded", "--run-id", "held")
-    require(replayed["action"] == "replayed", f"replay: {replayed}")
+    require(replayed["run"] == "held" and case.dump() == before, f"replay: {replayed}")
     invocation = Invocation(case, "guarded-drain")  # no FLOW: works on `held`
     invocation.finish()
     require(case.state("held") == "succeeded", f"held: {case.state('held')}")
