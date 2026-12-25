@@ -28,13 +28,25 @@ journey checks that:
   attempt `error` carry only the failure class; with `--failure-messages` they
   carry the redacted message, cut to 1,024 bytes with ` [truncated]`;
 - `flow inspect` still shows the message;
-- the described asset is one `DatasetEvent`, named by its key in the
+- the described asset's one declared `DatasetEvent`, named by its key in the
   job namespace, whose `documentation`, `ownership` and `tags` facets
   validate against the pinned `DocumentationDatasetFacet` 1-1-0,
   `OwnershipDatasetFacet` 1-0-1 and `TagsDatasetFacet` 1-0-0 schemas and
   whose `rflow_asset` facet (`schemas/openlineage/`) has level `declared`;
   the catalog shows the same owners as declared; the undescribed asset has
-  neither (R32-G07-2).
+  no declared catalog object and its `DatasetEvent` only `rflow_asset`
+  (R32-G07-2);
+- the export's `declared` section states each plan as static JobEvents (the
+  DAG with `rflow_structure`, each task with its declared inputs and
+  outputs, both with `documentation` from the docstrings) and a DatasetEvent
+  per bound asset (`rflow_asset`), validated against the pinned
+  `JobEvent`, `DatasetEvent`, `DocumentationJobFacet` 1-1-0 and
+  `ColumnLineageDatasetFacet` 1-2-0 schemas and the RustFlow
+  `rflow_structure` and `rflow_asset` 1-0-0 schemas (R32-G03-*): a
+  workflow with `Uses(match=, order=, write=)` yields only `INDIRECT`
+  entries described as declared, the fan-in workflow (no `Uses`) yields
+  none, no `fields` entry is ever emitted and a second export is
+  byte-identical.
 
 The schema check is a small draft 2020-12 evaluator for the keywords those
 schemas use, so no validator package is installed.
@@ -68,11 +80,13 @@ PINNED = {
     "DocumentationDatasetFacet-1-1-0.json": "bad5c041d679e73b2faea43506860428f48d80710ad1354a2d2393475143285f",
     "OwnershipDatasetFacet-1-0-1.json": "9a18a508746627eff18fa84ca1694e1a9f2d556ac0052dbdb6970d8a35f75231",
     "TagsDatasetFacet-1-0-0.json": "840617fcc8f08bae8a633450dfe36d8518aa5a8fac4749b673c4bd5c2141fb33",
+    "DocumentationJobFacet-1-1-0.json": "b5823685c20c712d9ee1e3b310ad6ca426be7b46db60acd9f23248811af3c8d4",
+    "ColumnLineageDatasetFacet-1-2-0.json": "04d96b4985ca32470c7f9d73163da76678fb160bc8d80cbbc5abf312e9537466",
 }
 # The RustFlow facet schemas the export names in `_schemaURL`.
 RFLOW_SCHEMAS = ROOT / "schemas" / "openlineage"
 RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json",
-         "RflowAssetDatasetFacet-1-0-0.json")
+         "RflowStructureJobFacet-1-0-0.json", "RflowAssetDatasetFacet-1-0-0.json")
 PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
@@ -99,6 +113,26 @@ def extract_products():
               "products": "extract_products"})
 def build_sales_summary(customers, orders, products):
     return customers + orders + products
+"""
+# R32-G03: a workflow whose load states Uses(match=, order=, write=).
+CUSTOMERS = """\
+\"\"\"Customer dimension.\"\"\"
+from typing import Annotated
+from flow_sdk.local import AssetView, Uses, asset, task
+
+customers = asset("dw:dim_customer", roles={"key": "customer_id", "valid_from": "valid_from"})
+
+
+@task
+def extract():
+    \"\"\"Read the customers.\"\"\"
+    return 3
+
+
+@task(inputs={"rows": "extract"})
+def load(rows, target: Annotated[AssetView, Uses(match="key", order="valid_from",
+                                                   write=["key", "valid_from"])] = customers):
+    return rows
 """
 DESCRIPTIVE = f"""\
 from flow_sdk.local import task
@@ -252,23 +286,25 @@ class Schemas:
             yield f"{at}: {value!r} is not a {kind}"
 
 
-def lineage(env, work, *args, db="runs.sqlite"):
+def exported(env, work, *args, db="runs.sqlite"):
     raw = flow(env, work, "catalog", "openlineage-engine", "--db", db, *args)
     export = json.loads(raw)
     require(export["schema"] == "rustflow.openlineage-export/1", f"schema: {export['schema']}")
     require(export["skipped"] == [], f"skipped events: {export['skipped']}")
     require(re.fullmatch(r"rflow://[0-9a-f]{32}", export["namespace"]),
             f"namespace: {export['namespace']}")
-    return export["events"]
+    return export
+
+
+def lineage(env, work, *args, db="runs.sqlite"):
+    return exported(env, work, *args, db=db)["events"]
 
 
 def facets(event):
     """Every facet of an event, by where it is."""
-    if "dataset" in event:
-        yield from (("dataset", n, f) for n, f in event["dataset"].get("facets", {}).items())
-        return
-    yield from (("run", n, f) for n, f in event["run"].get("facets", {}).items())
-    yield from (("job", n, f) for n, f in event["job"].get("facets", {}).items())
+    yield from (("run", n, f) for n, f in event.get("run", {}).get("facets", {}).items())
+    yield from (("job", n, f) for n, f in event.get("job", {}).get("facets", {}).items())
+    yield from (("dataset", n, f) for n, f in event.get("dataset", {}).get("facets", {}).items())
     for side in ("inputs", "outputs"):
         for dataset in event.get(side, ()):
             yield from ((side, n, f) for n, f in dataset.get("facets", {}).items())
@@ -281,9 +317,49 @@ def validate(schemas, events):
         for where, name, facet in facets(event):
             errors += [f"{where} facet {name}: {e}" for e in schemas.errors(facet, facet["_schemaURL"])]
             require(facet["_producer"] == event["producer"], f"{name} producer")
-        subject = (f"dataset {event['dataset']['name']}" if "dataset" in event
-                   else f"{event['eventType']} {event['job']['name']}")
-        require(not errors, f"{subject}: {errors}")
+        name = event.get("job", event.get("dataset", {})).get("name")
+        require(not errors, f"{event.get('eventType', 'static')} {name}: {errors}")
+
+
+def column_lineage(events):
+    """Every columnLineage facet of the events' datasets, by dataset name."""
+    found = []
+    for event in events:
+        datasets = [*event.get("inputs", ()), *event.get("outputs", ())]
+        if "dataset" in event:
+            datasets.append(event["dataset"])
+        found += [(d["name"], d["facets"]["columnLineage"]) for d in datasets
+                  if "columnLineage" in d.get("facets", {})]
+    return found
+
+
+def declared_layer(export, dag, tasks, uses):
+    """R32-G03-1 to 3: the static events of one workflow's plan."""
+    declared = export["declared"]
+    require(all("run" not in e and "eventType" not in e for e in declared), "static events only")
+    jobs = [e["job"]["name"] for e in declared if "job" in e]
+    require(sorted(jobs) == sorted([dag] + [f"{dag}.{t}" for t in tasks]), f"declared jobs: {jobs}")
+    [root] = [e for e in declared if e.get("job", {}).get("name") == dag]
+    structure = root["job"]["facets"]["rflow_structure"]
+    require((structure["level"], structure["dag"]) == ("declared", dag), structure)
+    require(sorted(structure["tasks"]) == sorted(tasks), structure)
+    lineage = column_lineage(declared)
+    # R32-G03-3: a field-level claim is never made.
+    for name, facet in lineage:
+        require(facet["fields"] == {}, f"{name}: fields {facet['fields']}")
+    require("inputFields" not in json.dumps(declared), "inputFields emitted")
+    if not uses:
+        require(lineage == [], f"column lineage without Uses: {lineage}")
+        return declared
+    entries = [entry for _, facet in lineage for entry in facet["dataset"]]
+    require(entries, "declared uses yield column lineage")
+    subtypes = set()
+    for entry in entries:
+        for t in entry["transformations"]:
+            require(t["type"] == "INDIRECT" and t["description"].startswith("declared: Uses("), t)
+            subtypes.add(t["subtype"])
+    require(subtypes == uses, f"subtypes: {subtypes}")
+    return declared
 
 
 def identities(events, dag, tasks):
@@ -355,11 +431,43 @@ def journey(work, env):
     again = lineage(env, work, "--run-id", "fan-in-again")
     descriptive = lineage(env, work, "--run-id", "descriptive")
     described = lineage(env, work, "--run-id", "described")
-    deployment = lineage(env, work)
+    whole = exported(env, work)
+    deployment = whole["events"]
     require(len(deployment) == len(fan_in) + len(again) + len(descriptive) + len(described),
             "whole deployment holds every run")
-    for events in (fan_in, again, descriptive, described, deployment):
+    for events in (fan_in, again, descriptive, described, deployment, whole["declared"]):
         validate(schemas, events)
+
+    # R32-G03: the plans as static events; the fan-in workflow has no Uses.
+    fan_in_tasks = ("extract_customers", "extract_orders", "extract_products", "build_sales_summary")
+    declared = declared_layer(exported(env, work, "--run-id", "fan-in"), "fan_in", fan_in_tasks, set())
+    [summary_job] = [e for e in declared if e["job"]["name"] == "fan_in.build_sales_summary"]
+    require(len(summary_job["inputs"]) == 3 and len(summary_job["outputs"]) == 1,
+            f"declared fan-in: {summary_job}")
+    (work / "customers.py").write_text(CUSTOMERS, encoding="utf-8")
+    flow(env, work, "run", "customers.py", "--db", "customers.sqlite", "--run-id", "customers")
+    structured = exported(env, work, db="customers.sqlite")
+    validate(schemas, structured["declared"] + structured["events"])
+    declared = declared_layer(structured, "customers", ("extract", "load"), {"JOIN", "SORT"})
+    [load] = [e for e in declared if e.get("job", {}).get("name") == "customers.load"]
+    require("documentation" not in load["job"]["facets"], "load has no docstring")
+    [extract] = [e for e in declared if e.get("job", {}).get("name") == "customers.extract"]
+    require(extract["job"]["facets"]["documentation"]["description"] == "Read the customers.",
+            extract)
+    [root] = [e for e in declared if e.get("job", {}).get("name") == "customers"]
+    require(root["job"]["facets"]["documentation"]["description"] == "Customer dimension.", root)
+    [asset] = [e for e in declared if "dataset" in e]
+    require(asset["dataset"]["name"] == "dw:dim_customer"
+            and asset["dataset"]["facets"]["rflow_asset"]["roles"]
+            == {"key": ["customer_id"], "valid_from": ["valid_from"]}, asset)
+    require([d["name"] for d in load["outputs"]] == ["customers/load/return", "dw:dim_customer"],
+            f"load outputs: {load['outputs']}")
+    require("dim_customer" not in json.dumps(structured["events"]), "a binding is not a run output")
+    again_structured = flow(env, work, "catalog", "openlineage-engine", "--db", "customers.sqlite")
+    require(json.loads(again_structured) == structured
+            and again_structured == flow(env, work, "catalog", "openlineage-engine",
+                                         "--db", "customers.sqlite"),
+            "declared replay differs")
 
     # Two runs of one workflow: one job set, one dataset set, two run IDs each.
     identities(fan_in + again, "fan_in", ("extract_customers", "extract_orders",
@@ -369,23 +477,25 @@ def journey(work, env):
     require(first == flow(env, work, "catalog", "openlineage-engine", "--db", "runs.sqlite"),
             "replay differs")
 
-    # Declared descriptive fields (R32-G07-2): one DatasetEvent, for the
-    # described asset, named by its key in the job namespace.
-    for events in (fan_in, again, descriptive):
-        require(not [e for e in events if "dataset" in e], "no dataset event for undescribed runs")
+    # Declared descriptive fields (R32-G07-2): no run event is a dataset
+    # event; each bound asset is one declared DatasetEvent named by its key
+    # in the job namespace, and only the described one has the facets.
+    require(not [e for e in deployment if "dataset" in e], "no dataset event among run events")
     [namespace] = {e["job"]["namespace"] for e in deployment if "job" in e}
-    datasets = [e["dataset"] for e in deployment if "dataset" in e]
-    require([(d["namespace"], d["name"]) for d in datasets] == [(namespace, "dw:orders")],
+    datasets = {d["name"]: d for d in (e["dataset"] for e in whole["declared"] if "dataset" in e)}
+    require(sorted(datasets) == ["dw:orders", "dw:plain"]
+            and {d["namespace"] for d in datasets.values()} == {namespace},
             f"dataset events: {datasets}")
-    facets_ = datasets[0]["facets"]
+    require(set(datasets["dw:plain"]["facets"]) == {"rflow_asset"}, datasets["dw:plain"])
+    facets_ = datasets["dw:orders"]["facets"]
     require(set(facets_) == {"documentation", "ownership", "tags", "rflow_asset"}, sorted(facets_))
     require(facets_["ownership"]["owners"] == OWNERS, f"ownership: {facets_['ownership']}")
     require(facets_["documentation"]["description"] == "One row per order.", "documentation")
     require([(t["key"], t["value"], t["source"]) for t in facets_["tags"]["tags"]]
             == [("pii", "true", "declared"), ("tier", "gold", "declared")], f"tags: {facets_['tags']}")
     asset_facet = facets_["rflow_asset"]
-    require((asset_facet["level"], asset_facet["asset"]) == ("declared", "dw:orders"),
-            f"rflow_asset: {asset_facet}")
+    require((asset_facet["level"], asset_facet["asset"], asset_facet["roles"])
+            == ("declared", "dw:orders", {"key": ["order_id"]}), f"rflow_asset: {asset_facet}")
 
     # Another scratch deployment: same job names, another namespace.
     other = work / "other"

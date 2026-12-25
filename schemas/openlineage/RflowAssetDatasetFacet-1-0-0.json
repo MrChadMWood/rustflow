@@ -3,7 +3,7 @@
   "$id": "urn:rustflow:openlineage:facet:rflow_asset:1-0-0",
   "$defs": {
     "RflowAssetDatasetFacet": {
-      "description": "The RustFlow asset a dataset is, as the run's plan revision declares it. The dataset's documentation, ownership and tags facets, when present, carry what the asset's declaration states, at the same evidence level.",
+      "description": "The RustFlow asset a dataset is, as the run's plan revision declares it. The dataset's documentation, ownership and tags facets, when present, carry what the asset's declaration states, at the same evidence level. The roles are the columns the plan names, not the asset's schema; a binding is not a materialization.",
       "allOf": [
         {
           "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
@@ -23,6 +23,40 @@
             "planRevision": {
               "description": "The plan revision that declares the asset.",
               "type": "string"
+            },
+            "roles": {
+              "description": "Each declared role and its columns, in declared order.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            },
+            "bindings": {
+              "description": "Each task parameter bound to the asset.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "job": { "description": "The task job, DAG.TASK.", "type": "string" },
+                  "parameter": { "type": "string" },
+                  "uses": {
+                    "description": "Clause (filter, group, match, order, requires, write) to the roles it uses; absent when nobody said.",
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    }
+                  },
+                  "usesOrigin": {
+                    "description": "Where the uses come from: the task's code, the YAML manifest, or nobody.",
+                    "type": "string",
+                    "enum": ["python", "yaml", "none"]
+                  }
+                },
+                "required": ["job", "parameter", "usesOrigin"],
+                "additionalProperties": false
+              }
             }
           },
           "required": ["level", "asset", "planRevision"]

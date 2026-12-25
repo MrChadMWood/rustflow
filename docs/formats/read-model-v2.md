@@ -318,13 +318,15 @@ declaring none of them has no `declared` object and keeps `description`,
 list. The asset status rollup carries the same `owners`, `tags` and
 `description`. No data contract is generated from these fields.
 
-`flow catalog openlineage-engine` reads the same snapshot and, per described
-asset and plan revision, adds one OpenLineage 2-0-2 `DatasetEvent` named by the
-asset key in the deployment's job namespace `rflow://ID`, with the standard
+`flow catalog openlineage-engine` reads the same snapshot and puts these
+fields on the one declared OpenLineage 2-0-2 `DatasetEvent` of each bound
+asset and plan revision (R32-G03), named by the asset key in the deployment's
+job namespace `rflow://ID`, as the standard
 `documentation` (1-1-0, `contentType` `text/plain`), `ownership` (1-0-1) and
 `tags` (1-0-0, `source` `declared`; a key-only tag has the value `true`)
 facets, each present only when declared, and the RustFlow `rflow_asset` facet
-with `level` `declared`, the `asset` key and the `planRevision` (see
+with `level` `declared`, the `asset` key, the `planRevision`, its `roles` and
+its `bindings` (see
 [OpenLineage identities and facets](local-preview-native.md#openlineage-identities-and-facets)).
 
 #### Acceptance cases
@@ -333,7 +335,8 @@ with `level` `declared`, the `asset` key and the `planRevision` (see
   catalog asset and in the OpenLineage `ownership` facet, marked `declared`.
 - R32-G07-2 Omitted fields absent: an asset declared without the fields has
   no `declared` object, null `description`, `owners` and `tags`, and no
-  dataset event; a declared field never appears empty.
+  `documentation`, `ownership` or `tags` facet on its dataset event; a
+  declared field never appears empty.
 - R32-G07-3 Refused shapes: a description, owner or tag of the wrong shape is
   refused before anything is stored, with `INVALID_ASSET_METADATA` naming the
   asset and the key, at the Python line or YAML location.

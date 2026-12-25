@@ -1089,8 +1089,10 @@ class NativeDescribed(Folder):
         self.assertNotIn("declared", plain)
         self.assertEqual((plain["description"], plain["owners"], plain["tags"]), (None, None, None))
         lineage = json.loads(self.cli("catalog", "openlineage-engine", "--db", str(db)))
-        datasets = [event["dataset"] for event in lineage["events"] if "dataset" in event]
-        self.assertEqual([dataset["name"] for dataset in datasets], ["dw:orders"])
+        self.assertFalse([event for event in lineage["events"] if "dataset" in event])
+        datasets = [event["dataset"] for event in lineage["declared"] if "dataset" in event]
+        self.assertEqual([dataset["name"] for dataset in datasets], ["dw:orders", "dw:plain"])
+        self.assertEqual(list(datasets[1]["facets"]), ["rflow_asset"])
         facets = datasets[0]["facets"]
         self.assertEqual(facets["ownership"]["owners"], _DECLARED["owners"])
         self.assertEqual(facets["documentation"]["description"], "One row per order.")

@@ -26,9 +26,7 @@
 //! outputs `accepted`). Each RustFlow facet's `_schemaURL` names a
 //! versioned schema in `schemas/openlineage/`; `producer` is
 //! [`PRODUCER`], versioned with the product. No host name, local path,
-//! parameter value or value byte is emitted. A bound asset whose
-//! declaration has a description, owners or tags is also a `DatasetEvent`
-//! named by its key in the job namespace ([`declared`]).
+//! parameter value or value byte is emitted.
 //!
 //! Every event is checked by the same standard parser that ingests
 //! OpenLineage before it is returned, under [`MAX_EVENT_BYTES`]. The only
@@ -38,6 +36,9 @@
 //! `MAX_FAILURE_MESSAGE_BYTES` with a ` [truncated]` marker. An event that
 //! still exceeds the bound is not returned: it is listed in
 //! [`Export::skipped`] and every other event is exported.
+//!
+//! Beside the run events, [`declared::events`] states the plan itself as
+//! static JobEvents and DatasetEvents ([`Export::declared`]).
 use super::plan_facts;
 use super::workspace::instant;
 use flow_model::identity;
@@ -89,10 +90,17 @@ pub(crate) struct Options {
 pub(crate) struct Export {
     /// The namespace of every job and value dataset.
     pub namespace: Namespace,
+    /// The declared layer: a JobEvent per DAG and per task of each plan
+    /// revision the exported runs used, and a DatasetEvent per bound asset
+    /// ([`declared::events`]).
+    pub declared: Vec<Value>,
+    /// The run events.
     pub events: Vec<Value>,
     /// `{run, task, attempt, eventType, eventTime, bytes, reason}` per
-    /// skipped event, in event order; `task` and `attempt` are `null` for
-    /// a RustFlow run's own events.
+    /// skipped run event, in event order; `task` and `attempt` are `null`
+    /// for a RustFlow run's own events. A skipped declared event is
+    /// `{event: "JobEvent" | "DatasetEvent", name, eventTime, bytes,
+    /// reason}`, listed before the run events.
     pub skipped: Vec<Value>,
 }
 
@@ -123,6 +131,12 @@ impl Namespace {
     pub(crate) fn values(&self) -> String {
         format!("rflow-value://{}", self.id)
     }
+
+    /// The namespace of bound assets, named by their asset key: the job
+    /// namespace (OpenLineage identifies jobs and datasets separately).
+    pub(crate) fn assets(&self) -> String {
+        self.jobs()
+    }
 }
 
 /// A UUID-shaped run ID (version 8, RFC 9562 variant) from native IDs.
@@ -150,16 +164,24 @@ fn time(ms: i64) -> Result<String, flow_model::Error> {
     instant(u64::try_from(ms).map_err(|_| UNAVAILABLE)?).map_err(|_| UNAVAILABLE)
 }
 
-/// [`events`] as the installed reader calls it: `(namespace, events,
-/// skipped)`.
+/// `(namespace, declared, events, skipped)`.
+pub(crate) type Exported = (String, Vec<Value>, Vec<Value>, Vec<Value>);
+
+/// [`events`] as the installed reader calls it: `(namespace, declared,
+/// events, skipped)`.
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn export(
     snapshot: &Snapshot,
     run: Option<&str>,
     failure_messages: bool,
-) -> Result<(String, Vec<Value>, Vec<Value>), flow_model::Error> {
+) -> Result<Exported, flow_model::Error> {
     let export = events(snapshot, run, Options { failure_messages })?;
-    Ok((export.namespace.jobs(), export.events, export.skipped))
+    Ok((
+        export.namespace.jobs(),
+        export.declared,
+        export.events,
+        export.skipped,
+    ))
 }
 
 /// The `errorMessage` text of a failed attempt: the failure class, or with
@@ -279,7 +301,8 @@ fn value_dataset(namespace: &str, name: String, digest: Option<&str>) -> Value {
 }
 
 /// The run events of one native run (or of every run in the snapshot when
-/// `run` is `None`), ordered by event time and then by a stable key.
+/// `run` is `None`), ordered by event time and then by a stable key, and
+/// the declared events of the plan revisions those runs used.
 pub(crate) fn events(
     snapshot: &Snapshot,
     run: Option<&str>,
@@ -332,7 +355,7 @@ pub(crate) fn events(
                 dag_job.clone(),
                 none(),
             )?,
-            [json!(r.run), Value::Null, Value::Null],
+            Skip::Run([json!(r.run), Value::Null, Value::Null]),
         ));
         if r.sealed && invocations.iter().all(|i| i.state.is_terminal()) {
             let ended = snapshot
@@ -367,7 +390,7 @@ pub(crate) fn events(
                     dag_job.clone(),
                     none(),
                 )?,
-                [json!(r.run), Value::Null, Value::Null],
+                Skip::Run([json!(r.run), Value::Null, Value::Null]),
             ));
         }
         for i in &invocations {
@@ -439,7 +462,7 @@ pub(crate) fn events(
                         job.clone(),
                         (inputs.clone(), Value::Null),
                     )?,
-                    [json!(r.run), json!(task), json!(a.id)],
+                    Skip::Run([json!(r.run), json!(task), json!(a.id)]),
                 ));
                 let Some(ended) = a.ended_at_ms else {
                     continue;
@@ -506,54 +529,67 @@ pub(crate) fn events(
                         job.clone(),
                         (inputs.clone(), outputs),
                     )?,
-                    [json!(r.run), json!(task), json!(a.id)],
+                    Skip::Run([json!(r.run), json!(task), json!(a.id)]),
                 ));
             }
         }
     }
-    out.extend(declared::events(
-        snapshot,
-        &namespace,
-        snapshot
-            .runs
-            .iter()
-            .filter(|r| run.is_none_or(|run| r.run == run)),
-    )?);
     out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut statics = declared::events(snapshot, &facts, &ns, run)?;
+    statics.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let mut export = Export {
         namespace: ns,
         ..Export::default()
     };
+    for (_, _, event, at) in statics {
+        admit(&mut export, event, at, MAX_EVENT_BYTES)?;
+    }
     for (_, _, event, at) in out {
         admit(&mut export, event, at, MAX_EVENT_BYTES)?;
     }
     Ok(export)
 }
 
-/// An event before ordering: (event time, stable key, event, [run, task,
-/// attempt]).
-type Pending = (i64, String, Value, [Value; 3]);
+/// An event before ordering: (event time, stable key, event, what to say
+/// if it is skipped).
+type Pending = (i64, String, Value, Skip);
+
+/// Who an event is, should it be skipped.
+#[derive(Debug)]
+enum Skip {
+    /// A run event: [run, task, attempt].
+    Run([Value; 3]),
+    /// A declared event: its family and its job or dataset name.
+    Static(&'static str, String),
+}
 
 /// Validate one emitted event within `limit` bytes: a larger one is
-/// reported as skipped with its identity and size, never truncated.
+/// reported as skipped with its identity and size, never truncated. A
+/// declared event joins [`Export::declared`], a run event
+/// [`Export::events`].
 fn admit(
     export: &mut Export,
     event: Value,
-    at: [Value; 3],
+    at: Skip,
     limit: usize,
 ) -> Result<(), flow_model::Error> {
     let bytes = serde_json::to_vec(&event).map_err(|_| UNAVAILABLE)?;
     let mut budget = Budget::for_emitted(limit);
-    match parse_standard(&bytes, &mut budget) {
-        Ok(_) => export.events.push(event),
-        Err(flow_model::Error("RESOURCE_LIMIT")) => {
-            let [run, task, attempt] = at;
+    match (parse_standard(&bytes, &mut budget), at) {
+        (Ok(_), Skip::Run(_)) => export.events.push(event),
+        (Ok(_), Skip::Static(..)) => export.declared.push(event),
+        (Err(flow_model::Error("RESOURCE_LIMIT")), Skip::Run([run, task, attempt])) => {
             export.skipped.push(json!({
                 "run":run,"task":task,"attempt":attempt,"eventType":event["eventType"],
                 "eventTime":event["eventTime"],"bytes":bytes.len(),
                 "reason":"EVENT_TOO_LARGE"}));
         }
-        Err(error) => return Err(error),
+        (Err(flow_model::Error("RESOURCE_LIMIT")), Skip::Static(family, name)) => {
+            export.skipped.push(json!({
+                "event":family,"name":name,"eventTime":event["eventTime"],
+                "bytes":bytes.len(),"reason":"EVENT_TOO_LARGE"}));
+        }
+        (Err(error), _) => return Err(error),
     }
     Ok(())
 }
@@ -574,7 +610,7 @@ mod tests {
     #[test]
     fn an_oversized_event_is_skipped_with_a_diagnostic() {
         let mut export = Export::default();
-        let at = || [json!("etl"), json!("wide"), json!(1)];
+        let at = || Skip::Run([json!("etl"), json!("wide"), json!(1)]);
         let event = json!({"eventType":"COMPLETE","eventTime":"2026-11-29T00:00:00.000Z",
             "run":{"runId":run_id(&["inc", "wide"])},"job":{"namespace":"n","name":"etl.wide"},
             "producer":PRODUCER,"schemaURL":SCHEMA,
@@ -662,7 +698,7 @@ mod tests {
         admit(
             &mut export,
             event,
-            [json!("r"), json!("t"), json!("a")],
+            Skip::Run([json!("r"), json!("t"), json!("a")]),
             MAX_EVENT_BYTES,
         )
         .unwrap();

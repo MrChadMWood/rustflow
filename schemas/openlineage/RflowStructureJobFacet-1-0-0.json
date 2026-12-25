@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rustflow:openlineage:facet:rflow_structure:1-0-0",
+  "$defs": {
+    "RflowStructureJobFacet": {
+      "description": "What one plan revision declares for a RustFlow DAG: its tasks and the DATA and CONTROL edges between them. Never source text, a local path or a parameter value.",
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "Evidence level: every field is what the plan declares.",
+              "type": "string",
+              "const": "declared"
+            },
+            "dag": {
+              "description": "The DAG name: the job's own name, and the parent of each task job DAG.TASK.",
+              "type": "string"
+            },
+            "dagSource": {
+              "description": "Where the DAG name comes from: the registered flow, the plan's code module, or the run ID when neither is recorded.",
+              "type": "string",
+              "enum": ["flow", "module", "run"]
+            },
+            "planRevision": {
+              "description": "The plan revision.",
+              "type": "string"
+            },
+            "tasks": {
+              "description": "The plan's task names in plan order.",
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "edges": {
+              "description": "Each task's declared predecessors, in plan order.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": { "description": "The predecessor task.", "type": "string" },
+                  "to": { "description": "The dependent task.", "type": "string" },
+                  "kind": {
+                    "description": "data: the dependent receives the predecessor's value; control: it only waits for it.",
+                    "type": "string",
+                    "enum": ["data", "control"]
+                  },
+                  "parameter": { "description": "The dependent's parameter of a DATA edge.", "type": "string" },
+                  "slot": { "description": "The predecessor's output slot of a DATA edge.", "type": "string" },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["from", "to", "kind", "optional"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["level", "dag", "dagSource", "planRevision", "tasks", "edges"]
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "rflow_structure": {
+      "$ref": "#/$defs/RflowStructureJobFacet"
+    }
+  }
+}

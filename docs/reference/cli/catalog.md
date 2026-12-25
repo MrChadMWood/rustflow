@@ -24,8 +24,8 @@ positional arguments:
                         profile each) as one catalog
     export-engine       publish every run of up to eight execution-engine
                         deployments as one catalog
-    openlineage-engine  write execution-engine runs as replayable OpenLineage
-                        run events
+    openlineage-engine  write execution-engine plans and runs as replayable
+                        OpenLineage events
     check-sqlite        inspect one exact SQLite version and check
     check-postgres      inspect one exact PostgreSQL version and check
     publish-managed     publish one generation from an enrolled SQLite history
@@ -220,7 +220,7 @@ options:
 
 ## flow catalog openlineage-engine
 
-Write execution-engine runs as replayable OpenLineage run events.
+Write execution-engine plans and runs as replayable OpenLineage events.
 
 ```text
 usage: flow catalog openlineage-engine [-h] (--db PATH | --postgres)

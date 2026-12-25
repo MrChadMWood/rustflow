@@ -1,5 +1,5 @@
 //! A passive reading of Python source: where a top-level function is
-//! defined and its docstring. Nothing is imported, compiled or run, and no
+//! defined and its docstring, and the module's docstring. Nothing is imported, compiled or run, and no
 //! other text of the file is kept.
 //!
 //! The scanner follows Python's tokenization only as far as it must to find
@@ -43,6 +43,12 @@ pub(super) fn function(source: &str, name: &str) -> Option<(u32, Option<String>)
     }
     let (start, line) = found?;
     Some((line, docstring(bytes, start)))
+}
+
+/// The docstring of the module `source`: its first statement, when that is
+/// a string literal.
+pub(super) fn module(source: &str) -> Option<String> {
+    statement_string(source.as_bytes(), 0)
 }
 
 /// Byte offsets of every logical line that starts at column 0 with code.
@@ -134,8 +140,12 @@ fn docstring(bytes: &[u8], start: usize) -> Option<String> {
             _ => i += 1,
         }
     }
-    i += 1;
-    // The first statement: on the same line, or the next line with code.
+    statement_string(bytes, i + 1)
+}
+
+/// The docstring the first statement at or after `i` is: on the same line,
+/// or the next line with code.
+fn statement_string(bytes: &[u8], mut i: usize) -> Option<String> {
     loop {
         match *bytes.get(i)? {
             b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' => i += 1,
@@ -333,6 +343,19 @@ mod tests {
         assert_eq!(function(twice, "a"), Some((4, Some("Second.".into()))));
         // An unterminated string stops the scan instead of guessing.
         assert_eq!(function("x = '\ndef a():\n    pass\n", "a"), None);
+    }
+
+    #[test]
+    fn a_module_docstring_is_its_first_statement() {
+        assert_eq!(
+            module(
+                "#!/usr/bin/env python\n# a comment\n\n\"\"\"Orders.\n\n    Daily.\n\"\"\"\nimport x\n"
+            ),
+            Some("Orders.\n\nDaily.".into())
+        );
+        assert_eq!(module("import x\n\"\"\"Not first.\"\"\"\n"), None);
+        assert_eq!(module("f'''Not a docstring.'''\n"), None);
+        assert_eq!(module(""), None);
     }
 
     #[test]

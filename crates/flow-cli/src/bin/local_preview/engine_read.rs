@@ -5,7 +5,7 @@
 //! ```text
 //! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
 //! __engine_read history ARCHIVE [--limit N] SOURCE  Parquet batches from event_outbox
-//! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 run events
+//! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 declared and run events
 //! __engine_read inspect --run RUN SOURCE            one run with every attempt
 //! ```
 //!
@@ -30,9 +30,9 @@ use std::path::{Path, PathBuf};
 /// Deployment snapshots with their backend (`sqlite` or `postgres`).
 pub(crate) type Sources = [(Snapshot, &'static str)];
 
-/// The deployment's OpenLineage job namespace, the exported events and the
-/// events skipped as too large.
-pub(crate) type Lineage = (String, Vec<Value>, Vec<Value>);
+/// The deployment's OpenLineage job namespace, the declared (static job
+/// and dataset) events, the run events and the events skipped as too large.
+pub(crate) type Lineage = (String, Vec<Value>, Vec<Value>, Vec<Value>);
 
 /// The presentation side, which lives with the catalog commands of the
 /// installed binary that links this reader.
@@ -45,8 +45,8 @@ pub(crate) struct Exporters {
     /// Whether `publish` with these arguments would change the
     /// destination. Reads only.
     pub pending: fn(&Path, &Sources, &[OsString]) -> Result<bool, Error>,
-    /// OpenLineage run events of one run, or of every run, with or without
-    /// redacted failure messages: `(namespace, events, skipped)`.
+    /// OpenLineage events of one run, or of every run, with or without
+    /// redacted failure messages: `(namespace, declared, events, skipped)`.
     pub lineage: fn(&Snapshot, Option<&str>, bool) -> Result<Lineage, Error>,
     /// Rows per table one snapshot may hold.
     pub max_rows: usize,
@@ -246,11 +246,11 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
             if args.run.is_some() && snapshot.runs.is_empty() {
                 return Err(NOT_FOUND);
             }
-            let (namespace, events, skipped) =
+            let (namespace, declared, events, skipped) =
                 (exporters.lineage)(&snapshot, args.run.as_deref(), args.failure_messages)?;
             Ok(json!({"schema":"rustflow.openlineage-export/1",
                 "deployment":snapshot.deployment.incarnation,"namespace":namespace,
-                "events":events,"skipped":skipped}))
+                "declared":declared,"events":events,"skipped":skipped}))
         }
         (Some("inspect"), []) => {
             let run = args.run.as_deref().ok_or(USAGE)?;

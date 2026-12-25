@@ -389,7 +389,7 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | --- | --- |
 | `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
 | `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, batches:[{manifest, sha256, size}], pending}` |
-| `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}` |
+| `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
 | `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report}]}], workers}` |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
@@ -403,7 +403,10 @@ members and identity and acknowledged once, against the same manifest pin.
 `--limit` bounds outcomes per batch (at most 256, the default); one command
 publishes until nothing is pending.
 
-`openlineage` writes standard OpenLineage 2-0-2 run events: per attempt a
+`openlineage` writes the declared layer of the exported runs' plans as
+static JobEvents and DatasetEvents (`declared`, see
+[Declared events](#declared-events)) and standard OpenLineage 2-0-2 run
+events (`events`): per attempt a
 `START` and, once its dispatch ended, `COMPLETE`, `FAIL` or `ABORT` (expired
 or held); the RustFlow run
 is their `parent` and `root` with its own `START` and a terminal event once
@@ -439,7 +442,7 @@ reader of the store.
 | RustFlow run | run ID derived from `ID` and the run ID |
 | Attempt | run ID derived from `ID` and the attempt ID |
 | Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's digest is its `version` |
-| Described asset | dataset named by the asset key in namespace `rflow://ID`, one `DatasetEvent` per plan revision that declares a description, owners or tags |
+| Bound asset | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
 
 `DAG` is the registered flow the run was submitted as (`flow deploy submit
 --flow`), else the module of its plan's code (`fan_in` for `flow run
@@ -476,10 +479,13 @@ or `observed` (the deployment recorded it).
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
 | `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's content digest | standard |
 | `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
+| `documentation` | declared DAG and task jobs with a docstring | `DocumentationJobFacet` 1-1-0 | the plan module's (DAG) or the task function's docstring, as the catalog shows it; `contentType: text/plain` | `declared` |
 | `documentation` | described asset dataset | `DocumentationDatasetFacet` 1-1-0 | the declared `description`, `contentType: text/plain` | standard (declared) |
 | `ownership` | described asset dataset | `OwnershipDatasetFacet` 1-0-1 | declared `owners` (`name`, `type` when given) | standard (declared) |
 | `tags` | described asset dataset | `TagsDatasetFacet` 1-0-0 | declared `tags` (`key`, `value`, or `true` for a key-only tag; `source: declared`) | standard (declared) |
-| `rflow_asset` | every asset `DatasetEvent` | `urn:rustflow:openlineage:facet:rflow_asset:1-0-0` (`RflowAssetDatasetFacet-1-0-0.json`) | `asset` key, `planRevision` | `declared` |
+| `columnLineage` | declared outputs named by a `Uses` | `ColumnLineageDatasetFacet` 1-2-0 | `fields: {}`; `dataset`: one `INDIRECT` entry per column of each role a declared `match`, `filter`, `order` or `group` use names | `declared` (each transformation's `description`) |
+| `rflow_structure` | declared DAG job | `urn:rustflow:openlineage:facet:rflow_structure:1-0-0` (`RflowStructureJobFacet-1-0-0.json`) | `dag`, `dagSource`, `planRevision`, `tasks` in plan order and `edges` (`from`, `to`, `kind: data` or `control`, `parameter`, `slot`, `optional`) | `declared` |
+| `rflow_asset` | every asset `DatasetEvent` | `urn:rustflow:openlineage:facet:rflow_asset:1-0-0` (`RflowAssetDatasetFacet-1-0-0.json`) | `asset` key, `planRevision`, `roles` (role to columns, as declared) and `bindings` (`job`, `parameter`, `uses` when stated, `usesOrigin`) | `declared` |
 | `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
 
 An event carries names, digests, numbers and times only: no host or worker
@@ -488,9 +494,44 @@ failure text. A value's `version` is its content digest, the one the catalog
 also shows; anyone who can guess a small value (`1`, `true`) can confirm the
 guess against it, so treat the export like the catalog. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
-eventType, eventTime)`. Beyond the described asset events above, this export
-does not emit JobEvents or DatasetEvents for the declared graph, assets and
-checks, value schemas or row counts, or column lineage.
+eventType, eventTime)`. This export does not emit materializations or
+checks, value schemas, row counts or column-to-column lineage.
+
+#### Declared events
+
+`declared` states each plan revision the exported runs used, once per DAG
+name and revision, as static events (no `run`, no `eventType`), before the
+run events and in the same order rules. They are built by one function from
+the same snapshot and plan facts (`engine_lineage::declared::events`), and
+their `eventTime` is the creation time of the first exported run of that DAG
+and revision, so they replay byte-identically.
+
+| Event | Job or dataset | Inputs and outputs | Facets |
+| --- | --- | --- | --- |
+| JobEvent | `DAG` | inputs: the assets its tasks read; outputs: the assets its tasks write | `jobType: DAG`, `rflow_structure`, `documentation` when the module has a docstring |
+| JobEvent | `DAG.TASK`, per task | inputs: the value datasets of its DATA edges (`DAG/PRED/SLOT`) and the assets it reads; outputs: its declared slots (`DAG/TASK/SLOT`) and the assets it writes | `jobType: TASK`, `rflow_task` (as on its run events), `documentation` when the function has a docstring; `columnLineage` on outputs as below |
+| DatasetEvent | each bound asset, per revision | none | `rflow_asset`; `documentation`, `ownership` and `tags` for what the asset declares (R32-G07), absent otherwise |
+
+A binding reads its asset unless its uses say only `write` (a `match` with
+`write` reads the asset it merges into), and writes the asset when they say
+`write`. A value dataset in a declared event has no `version`: nothing was
+accepted yet. A binding is not a materialization, so no run event names an
+asset.
+
+RustFlow emits no column-level value lineage for a native task: no
+declaration says which input column a value column comes from. `fields` is
+always empty. The only column lineage is the declared influence of a `Uses`:
+each column of each role a `match`, `filter`, `order` or `group` use names
+is an entry of `columnLineage.dataset` with one transformation per use,
+`type: INDIRECT`, `subtype` `JOIN`, `FILTER`, `SORT` or `GROUP_BY`,
+`description: "declared: Uses(CLAUSE=ROLE)"` and `masking: false`. It is
+placed only where the declaration names the output: a written asset carries
+the uses of its own binding, and the uses of read-only bindings go to the
+task's output when it has exactly one (one slot and no written asset); a
+task with several outputs gets none rather than an all-inputs-to-all-outputs
+claim. `requires` and `write` are not influences. A plan without `Uses` has
+no column lineage. Asset roles are the columns the plan names, not the
+asset's schema, so no `schema` facet is emitted for them.
 
 #### Acceptance cases
 
@@ -507,6 +548,18 @@ checks, value schemas or row counts, or column lineage.
   namespaces and run IDs for the same job names, and no event names the
   deployment's incarnation, a host, a local path, a value or the failure
   text.
+- R32-G03-1 Declared uses are indirect influences: a plan with
+  `Uses(match=, order=, write=)` yields a JobEvent per DAG and per task and
+  a DatasetEvent per bound asset, and its column lineage is only `INDIRECT`
+  entries described as declared, on the written asset.
+- R32-G03-2 No uses, no column lineage: a plan without `Uses` yields its
+  JobEvents with their declared inputs, outputs and docstrings and no
+  `columnLineage` facet.
+- R32-G03-3 No field-level lineage: no declared event has a `fields` entry
+  or an `inputFields` list, and every declared event validates against the
+  pinned official schemas and the RustFlow facet schemas.
+- R32-G03-4 Byte-identical declared events: two exports of the same plan's
+  store are byte-identical, declared events included.
 
 ## Limits
 

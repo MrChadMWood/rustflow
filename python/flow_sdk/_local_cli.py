@@ -433,7 +433,7 @@ def build_parser():
     _add_catalog_export(export_engine)
     openlineage_engine = catalog_commands.add_parser(
         "openlineage-engine",
-        help="write execution-engine runs as replayable OpenLineage run events",
+        help="write execution-engine plans and runs as replayable OpenLineage events",
         allow_abbrev=False,
     )
     _add_backend(openlineage_engine, db_help="existing execution-engine SQLite database")
