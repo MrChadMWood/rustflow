@@ -48,11 +48,11 @@ def extract():
     '''Count the source rows.'''
     return 3
 
-@task(inputs={"rows": "extract"}, retry={"delay_ms": 1000})
+@task(inputs={"rows": "extract"})
 def clean(rows):
     '''Add the late row.
 
-    Retried once after a second.
+    One more than its input.
     '''
     return rows + 1
 
@@ -242,11 +242,11 @@ def check_export(catalog, sources, runs, reply):
             ("return", "default/1", "inline", "value/1")], value
         assert value[0]["bytes"] > 0 and value[0]["digest"].startswith("sha256:")
     assert tasks[(inc["dag"], "extract")]["description"] == "Count the source rows."
-    assert tasks[(inc["dag"], "clean")]["description"] == "Add the late row.\n\nRetried once after a second."
+    assert tasks[(inc["dag"], "clean")]["description"] == "Add the late row.\n\nOne more than its input."
     assert tasks[(inc["dag"], "report")]["description"] is None
-    assert tasks[(inc["dag"], "extract")]["retry_policy"] == {"max_retries": 0}
-    clean = tasks[(inc["dag"], "clean")]["retry_policy"]
-    assert clean["max_retries"] == 1 and clean["delay_ms"] == 1000, clean
+    # The PostgreSQL journey runs this DAG as approved runs, which take no
+    # retry; catalog_export_job covers a declared policy.
+    assert all(tasks[(inc["dag"], name)]["retry_policy"] == {"max_retries": 0} for name in DAG_TASKS)
     assert [(i["parameter"], i["task"]["id"]) for i in tasks[(inc["dag"], "report")]["inputs"]] == [
         ("rows", "enrich"), ("base", "extract")]
     assert engine["job"], engine
@@ -380,7 +380,7 @@ def journey(catalog, root, inc, hops, runs, evidence):
             visit(s, f"#/tasks/clean?d={inc['dag']}")
             browser_test.wait_ready(page, "clean")
             expect(page.get_by_test_id("task-description")).to_contain_text("Add the late row.")
-            expect(page.get_by_test_id("task-retry")).to_contain_text("1 · fixed")
+            expect(page.get_by_test_id("task-retry")).to_have_text("none")
 
             # One stock run ID in two old-route deployments: search lists
             # each; the engine run is found by its own ID.
