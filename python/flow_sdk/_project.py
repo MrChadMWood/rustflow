@@ -1265,6 +1265,15 @@ def add_parser(commands):
         "--detailed-exitcode", action="store_true",
         help="exit 0 without changes, 2 with changes and 1 on an error",
     )
+    plan.add_argument(
+        "--prune", action="store_true",
+        help="retire the flows this project applied and no longer declares "
+             "(flows.on-missing: retire for this plan)",
+    )
+    plan.add_argument(
+        "--take-ownership", action="store_true",
+        help="adopt flows and resources another project applied instead of refusing them",
+    )
     apply = operations.add_parser(
         "apply", help="apply a plan file to its target's deployment in one transaction",
         allow_abbrev=False,
@@ -1375,8 +1384,9 @@ def _destination_values(destinations, root):
     return values
 
 
-def _desired(document, root, target):
-    """The desired-state frame of ``flow-local project plan``."""
+def _desired(document, root, target, prune=False, take_ownership=False):
+    """The desired-state frame of ``flow-local project plan``. ``prune``
+    retires missing flows whatever ``flows.on-missing`` says."""
     settings = document["settings"]
     name, entry = _target(document, target)
     warnings = list(document["warnings"])
@@ -1424,6 +1434,8 @@ def _desired(document, root, target):
         "policy_values": policy_values,
         "resources": resources,
         "warnings": warnings,
+        "on_missing": "retire" if prune else settings["flows"]["on-missing"]["value"],
+        "take_ownership": take_ownership,
     }
 
 
@@ -1491,7 +1503,8 @@ def _call(args, frame=None):
 def _plan_command(options):
     root = find_root(options.project if options.project is not None else os.getcwd())
     document = load(root, target=options.target)
-    frame = local._encode(_desired(document, root, options.target))
+    frame = local._encode(_desired(document, root, options.target, prune=options.prune,
+                                   take_ownership=options.take_ownership))
     with _backend_args(options, root, document, options.target) as backend:
         plan = _call(["project", "plan", *backend], frame)
     parsed = json.loads(plan)
@@ -1509,7 +1522,14 @@ def _plan_command(options):
         for action in parsed["actions"]:
             if action["action"] == "none":
                 continue
-            print(f"{action['action']} {action['kind']} {action['name']}")
+            line = f"{action['action']} {action['kind']} {action['name']}"
+            if action["action"] == "retire":
+                line += (f" ({action['unfinished_runs']} unfinished runs, "
+                         f"{action['open_holds']} open holds, "
+                         f"{action['once_admissions']} once admissions)")
+            elif action["action"] == "adopt":
+                line += f" (from {action['managed_by']})"
+            print(line)
             for value in action["values"]:
                 if "before" in value:
                     print(f"  {value['path']}: {json.dumps(value['before'], sort_keys=True)}"

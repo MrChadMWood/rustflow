@@ -158,6 +158,20 @@ pub struct RunLimitContext {
     pub admission: Option<RunAdmission>,
 }
 
+/// What [`Tx::load_flow_usage`] counts for one flow: what a plan that
+/// retires the flow reports, never an input to a decision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FlowUsage {
+    /// Runs of the flow that are unsealed, or with an invocation in a state
+    /// that is not terminal.
+    pub unfinished_runs: i64,
+    /// Open recovery holds of the flow's runs.
+    pub open_holds: i64,
+    /// Once-only admissions the flow's runs own that are neither completed
+    /// nor void.
+    pub once_admissions: i64,
+}
+
 /// What [`Tx::load_run_admission`] counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunAdmission {
@@ -813,10 +827,10 @@ pub trait Tx {
     fn load_resource(&mut self, kind: ResourceKind, name: &str)
     -> StoreResult<Option<ResourceRow>>;
 
-    /// How many runs of `flow` are unfinished: unsealed, or with an
-    /// invocation in a state that is not terminal. Locks nothing; a count
-    /// for a plan's warning, never an input to a decision.
-    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64>;
+    /// The unfinished runs, open holds and unresolved once admissions of
+    /// the runs of `flow` ([`FlowUsage`]). Locks nothing; counts for a
+    /// plan's warning or retirement, never an input to a decision.
+    fn load_flow_usage(&mut self, flow: &str) -> StoreResult<FlowUsage>;
 
     /// The admission counts of the active-run limit of `flow` (see
     /// [`RunAdmission`]) for `run`, or for a new run when `run` is `None`.

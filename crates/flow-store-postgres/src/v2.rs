@@ -477,9 +477,14 @@ queries! {
     UPDATE_RESOURCE = "UPDATE @resource SET digest = $4, document = $5, managed_by = $6,
         changed_generation = $7
         WHERE kind = $1 AND name = $2 AND changed_generation = $3";
-    UNFINISHED_RUNS = "SELECT count(*) FROM @run r WHERE r.flow = $1 AND (NOT r.sealed
-        OR EXISTS (SELECT 1 FROM @invocation i WHERE i.run = r.run AND i.state NOT IN
-        ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))";
+    FLOW_USAGE = "SELECT
+        (SELECT count(*) FROM @run r WHERE r.flow = $1 AND (NOT r.sealed
+          OR EXISTS (SELECT 1 FROM @invocation i WHERE i.run = r.run AND i.state NOT IN
+          ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))),
+        (SELECT count(*) FROM @hold h JOIN @run r ON r.run = h.run
+          WHERE r.flow = $1 AND h.state = 'open'),
+        (SELECT count(*) FROM @once_admission o JOIN @run r ON r.run = o.run
+          WHERE r.flow = $1 AND o.state = 'admitted')";
     // Active runs of flow $1 ahead of run $2 (created at $3), or every
     // active run when $2 is null.
     RUN_ADMISSION = "SELECT count(*) FROM @run r WHERE r.flow = $1
@@ -2006,11 +2011,15 @@ impl Tx for PostgresTx<'_> {
             .transpose()
     }
 
-    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+    fn load_flow_usage(&mut self, flow: &str) -> StoreResult<FlowUsage> {
         let row = self
-            .query_opt(Q::UNFINISHED_RUNS, &[&flow])?
+            .query_opt(Q::FLOW_USAGE, &[&flow])?
             .ok_or_else(|| corrupt("count"))?;
-        get(&row, 0)
+        Ok(FlowUsage {
+            unfinished_runs: get(&row, 0)?,
+            open_holds: get(&row, 1)?,
+            once_admissions: get(&row, 2)?,
+        })
     }
 
     fn load_run_admission(

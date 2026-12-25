@@ -86,6 +86,8 @@ fn apply_policy<S: Store>(e: &mut Engine<S>, values: Vec<Setting>) {
             values,
         }],
         warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();

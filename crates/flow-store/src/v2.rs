@@ -1702,14 +1702,25 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
-    fn load_unfinished_runs(&mut self, flow: &str) -> StoreResult<i64> {
+    fn load_flow_usage(&mut self, flow: &str) -> StoreResult<FlowUsage> {
         self.tx
             .query_row(
-                "SELECT count(*) FROM run r WHERE r.flow = ?1 AND (NOT r.sealed OR EXISTS (
+                "SELECT
+                   (SELECT count(*) FROM run r WHERE r.flow = ?1 AND (NOT r.sealed OR EXISTS (
                      SELECT 1 FROM invocation i WHERE i.run = r.run AND i.state NOT IN
-                     ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))",
+                     ('succeeded', 'failed', 'skipped', 'upstream_failed', 'cancelled')))),
+                   (SELECT count(*) FROM hold h JOIN run r ON r.run = h.run
+                     WHERE r.flow = ?1 AND h.state = 'open'),
+                   (SELECT count(*) FROM once_admission o JOIN run r ON r.run = o.run
+                     WHERE r.flow = ?1 AND o.state = 'admitted')",
                 [flow],
-                |r| r.get(0),
+                |r| {
+                    Ok(FlowUsage {
+                        unfinished_runs: r.get(0)?,
+                        open_holds: r.get(1)?,
+                        once_admissions: r.get(2)?,
+                    })
+                },
             )
             .map_err(db)
     }

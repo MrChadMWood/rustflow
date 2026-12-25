@@ -363,13 +363,21 @@ pub(super) fn command(verb: &str, mut args: std::vec::IntoIter<OsString>) -> Res
             }
         }
         ("policy", Some("publish")) => {
-            let mut options = parse(args, &with_flags(&["--expect-generation"]), false)?;
+            let mut options = parse(
+                args,
+                &with_flags(&["--expect-generation", "--override-project"]),
+                false,
+            )?;
             let expect = options.expect_generation.take();
+            let overriding = options.override_project;
             let spec = read_policy()?;
             let profile = options.profile()?;
-            let published = with_profile!(profile, |engine| engine
-                .publish_policy(&spec, expect)
-                .map_err(policy_error))?;
+            let published = with_profile!(profile, |engine| if overriding {
+                engine.publish_policy_overriding_project(&spec, expect)
+            } else {
+                engine.publish_policy(&spec, expect)
+            }
+            .map_err(policy_error))?;
             write_response(&json!({
                 "version": 1,
                 "deployment": profile.describe(),

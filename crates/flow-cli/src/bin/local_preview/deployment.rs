@@ -517,6 +517,9 @@ struct Options {
     task: Option<String>,
     owner: Option<String>,
     expect_generation: Option<i64>,
+    /// `policy publish --override-project`: publish over the policy an
+    /// applied project manages.
+    override_project: bool,
     /// `flow worker` placement declarations (stored in its capability).
     pools: Vec<String>,
     capabilities: Vec<String>,
@@ -600,6 +603,10 @@ fn parse(
         }
         if flag == "--dry-run" {
             options.dry_run = true;
+            continue;
+        }
+        if flag == "--override-project" {
+            options.override_project = true;
             continue;
         }
         let value = args

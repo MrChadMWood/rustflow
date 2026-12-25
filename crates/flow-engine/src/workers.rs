@@ -171,11 +171,35 @@ impl<S: Store> Engine<S> {
     /// Publish a routing policy as the next generation. The identical
     /// policy replays. With `expect_generation`, a different current
     /// generation is a conflict, so concurrent editors cannot overwrite each
-    /// other. Admitted attempts keep the generation they recorded.
+    /// other. Admitted attempts keep the generation they recorded. A policy
+    /// an applied project manages is refused with
+    /// `RESOURCE_MANAGED_BY_PROJECT`; see
+    /// [`Engine::publish_policy_overriding_project`].
     pub fn publish_policy(
         &mut self,
         spec: &PolicySpec,
         expect_generation: Option<i64>,
+    ) -> Result<Published> {
+        self.publish(spec, expect_generation, false)
+    }
+
+    /// As [`Engine::publish_policy`], also over the policy an applied
+    /// project manages (`flow policy publish --override-project`). The new
+    /// generation is the record of the override: that project's next plan
+    /// shows its policy `drifted` and its apply restores the project's.
+    pub fn publish_policy_overriding_project(
+        &mut self,
+        spec: &PolicySpec,
+        expect_generation: Option<i64>,
+    ) -> Result<Published> {
+        self.publish(spec, expect_generation, true)
+    }
+
+    fn publish(
+        &mut self,
+        spec: &PolicySpec,
+        expect_generation: Option<i64>,
+        override_project: bool,
     ) -> Result<Published> {
         let diagnostics = spec.validate();
         if !diagnostics.is_empty() {
@@ -199,6 +223,20 @@ impl<S: Store> Engine<S> {
         }
         if expect_generation.is_some_and(|expected| expected != current) {
             return Err(Rejection::Conflict.into());
+        }
+        if !override_project
+            && let Some(row) =
+                tx.load_resource(ResourceKind::RoutePolicy, crate::project::SINGLETON)?
+            && row.managed_by != MANAGED_DIRECT
+        {
+            return Err(crate::project::refusal(
+                crate::project::RESOURCE_MANAGED_BY_PROJECT,
+                format!(
+                    "the routing policy is managed by {}; change the project and apply it, \
+                     or pass --override-project (its next plan shows the policy drifted)",
+                    row.managed_by
+                ),
+            ));
         }
         let generation = current + 1;
         let (policy, groups) = spec.rows(generation, now_ms);

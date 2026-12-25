@@ -62,6 +62,8 @@ fn apply<S: Store>(e: &mut Engine<S>, generation: Vec<Setting>, flows: Vec<Desir
             values: generation,
         }],
         warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();

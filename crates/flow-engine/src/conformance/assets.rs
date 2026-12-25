@@ -286,6 +286,8 @@ fn retention<B: Backend>(h: &mut Harness<B>) {
             values: vec![rule("keep-for", json!("1d"))],
         }],
         warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
     };
     let applied = e.plan_project(&desired).unwrap();
     e.apply_project(&applied.document, Some("ci"), None)
