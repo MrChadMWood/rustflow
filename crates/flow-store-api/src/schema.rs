@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 211;
+pub const FORMAT: i64 = 212;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -257,6 +257,8 @@ pub const TABLES: &[Table] = &[
             col("once", Bool),
             col("placement", Text),
             col("checkpoint", Text).null(),
+            // Asset declarations (format 212): slot per asset, checks.
+            col("assets", Text),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -376,6 +378,65 @@ pub const TABLES: &[Table] = &[
             "expired_at_ms IS NOT NULL OR representation = 'external' OR length(bytes) = size",
         ],
         deletable: OF_COMMIT,
+    },
+    // One asset materialization (format 212): the value an accepted
+    // success stored in the slot its plan declares for the asset, written
+    // with the acceptance. Immutable; removed with its run.
+    Table {
+        name: "materialization",
+        columns: &[
+            col("commit_id", Text),
+            col("asset", Text),
+            // '' for the whole asset.
+            col("partition_key", Text),
+            col("run", Text),
+            col("task", Text),
+            col("epoch", Int),
+            col("attempt", Text),
+            col("slot", Text),
+            col("size", Int),
+            col("digest", Text),
+            col("accepted_at_ms", Int),
+        ],
+        primary_key: &["commit_id", "asset", "partition_key"],
+        indexes: &[
+            // Latest and history of one asset; value retention's current
+            // materialization.
+            index(
+                "materialization_asset",
+                &["asset", "partition_key", "accepted_at_ms", "commit_id"],
+            ),
+            index("materialization_run", &["run", "task"]),
+            index("materialization_output", &["commit_id", "slot"]),
+        ],
+        checks: &["epoch > 0", "size >= 0"],
+        deletable: OF_RUN,
+    },
+    // One check verdict over a materialization of the same commit (format
+    // 212). Immutable; removed with its run.
+    Table {
+        name: "check_result",
+        columns: &[
+            col("commit_id", Text),
+            col("check_name", Text),
+            col("asset", Text),
+            col("partition_key", Text),
+            col("run", Text),
+            col("task", Text),
+            col("severity", Text).one_of(CheckSeverity::NAMES),
+            col("verdict", Text).one_of(CheckVerdict::NAMES),
+            col("accepted_at_ms", Int),
+        ],
+        primary_key: &["commit_id", "check_name"],
+        indexes: &[
+            index(
+                "check_result_asset",
+                &["asset", "partition_key", "commit_id"],
+            ),
+            index("check_result_run", &["run", "task"]),
+        ],
+        checks: &[],
+        deletable: OF_RUN,
     },
     // The checkpoint a dispatch committed when it deferred. Immutable; one
     // per dispatch that deferred.

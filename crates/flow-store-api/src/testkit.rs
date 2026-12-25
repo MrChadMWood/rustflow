@@ -226,6 +226,13 @@ impl<T: Tx> Tx for ControlledTx<T> {
         self.inner.load_outputs(commit)
     }
 
+    fn load_asset_records(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<(Vec<MaterializationRow>, Vec<CheckResultRow>)> {
+        self.inner.load_asset_records(commit)
+    }
+
     fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
         self.inner.load_inputs(commits)
     }

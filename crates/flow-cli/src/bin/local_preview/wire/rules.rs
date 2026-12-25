@@ -730,6 +730,10 @@ pub static RULES: &[Rule] = &[
         message: "record_assets requires a fresh unconfigured run or resume with --artifact-root",
         hint: "run with a local artifact root, without keyed_child, repair, max_attempts, object store or config",
         check: |i| {
+            // The engine records assets without an artifact root (G-04).
+            if i.read.engine {
+                return None;
+            }
             let s = sdk(i)?;
             if !(s.recorded()
                 && (!s.run_resume()
@@ -1340,7 +1344,9 @@ pub static RULES: &[Rule] = &[
         hint: "record assets in a plan without repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections",
         check: |i| {
             let plan = i.plan;
-            if !plan.has_recorded_assets() {
+            // The engine records assets with any other engine facet (G-04);
+            // the recording task's own bounds are RECORDED_ASSETS_TASK.
+            if !plan.has_recorded_assets() || i.read.engine {
                 return None;
             }
             at(

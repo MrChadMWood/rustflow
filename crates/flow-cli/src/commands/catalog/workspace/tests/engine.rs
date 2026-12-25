@@ -10,6 +10,7 @@ use flow_store::v2::SqliteStore;
 use flow_store_api::read::{self, Scope};
 use flow_store_api::{EdgeKind, Intent, TriggerRule};
 
+mod assets;
 mod declared;
 
 fn spec(name: &str, rule: TriggerRule, after: Vec<EdgeSpec>) -> TaskSpec {
@@ -80,6 +81,7 @@ fn finish(engine: &mut Engine<SqliteStore>, worker: &str, id: &InvocationId, ok:
                 Vec::new()
             },
             report: serde_json::to_vec(&report).unwrap(),
+            checks: Vec::new(),
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}
@@ -789,6 +791,7 @@ fn complete(
             status: Status::Succeeded,
             outputs,
             report: b"{}".to_vec(),
+            checks: Vec::new(),
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}

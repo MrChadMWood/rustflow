@@ -8,7 +8,16 @@
 //! once every invocation is terminal). `DAG` is the run's registered flow,
 //! else its plan's module, else (a plan without code) the run ID. Named
 //! DATA inputs and accepted output slots are the value datasets
-//! `DAG/TASK/SLOT`, with the value's digest as their `version`.
+//! `DAG/TASK/SLOT`, with the value's keyed version ID as their `version`.
+//! An accepted output slot that materializes an asset (a recorded
+//! `materialization`, format 212) is instead the asset's dataset, named by
+//! its asset key in the assets namespace (the job namespace), with the
+//! same keyed `version`, `outputStatistics` (the stored value's size) and
+//! `rflow_materialization` (`accepted`: the commit, slot and every
+//! declared check's verdict); its evaluated checks are also standard
+//! `dataQualityAssertions` (`success` is `false` for a failed check; a
+//! check that was not evaluated, `error` or `not_run`, has no assertion).
+//! An asset a task only binds (structural columns) is never an output.
 //!
 //! Jobs and value datasets live in the deployment's [`Namespace`], derived
 //! from the deployment row's namespace and its first incarnation: stable
@@ -62,6 +71,10 @@ const ERROR: &str = "https://openlineage.io/spec/facets/1-0-1/ErrorMessageRunFac
 const JOB_TYPE: &str =
     "https://openlineage.io/spec/facets/2-0-3/JobTypeJobFacet.json#/$defs/JobTypeJobFacet";
 const VERSION: &str = "https://openlineage.io/spec/facets/1-0-1/DatasetVersionDatasetFacet.json#/$defs/DatasetVersionDatasetFacet";
+const OUTPUT_STATISTICS: &str = "https://openlineage.io/spec/facets/1-0-2/OutputStatisticsOutputDatasetFacet.json#/$defs/OutputStatisticsOutputDatasetFacet";
+const ASSERTIONS: &str = "https://openlineage.io/spec/facets/1-0-2/DataQualityAssertionsDatasetFacet.json#/$defs/DataQualityAssertionsDatasetFacet";
+/// `schemas/openlineage/RflowMaterializationDatasetFacet-1-0-0.json`.
+pub(crate) const RFLOW_MATERIALIZATION: &str = "urn:rustflow:openlineage:facet:rflow_materialization:1-0-0#/$defs/RflowMaterializationDatasetFacet";
 /// `schemas/openlineage/RflowAttemptRunFacet-1-0-0.json`.
 pub(crate) const RFLOW_ATTEMPT: &str =
     "urn:rustflow:openlineage:facet:rflow_attempt:1-0-0#/$defs/RflowAttemptRunFacet";
@@ -449,6 +462,45 @@ fn value_dataset(namespace: &str, name: String, digest: Option<&str>) -> Value {
     dataset
 }
 
+/// The dataset of one accepted asset materialization.
+fn asset_dataset(
+    snapshot: &Snapshot,
+    namespace: &str,
+    m: &flow_store_api::MaterializationRow,
+) -> Value {
+    use flow_store_api::CheckVerdict;
+    let checks: Vec<&flow_store_api::CheckResultRow> = snapshot
+        .check_results
+        .iter()
+        .filter(|c| c.commit == m.commit && c.asset == m.asset && c.partition == m.partition)
+        .collect();
+    let mut body = json!({"level":"accepted","asset":m.asset,
+        "materialization":flow_engine::assets::materialization_id(
+            &snapshot.deployment.namespace, &m.commit, &m.asset, m.partition.as_deref()),
+        "commit":m.commit,"slot":m.slot,
+        "checks":checks.iter().map(|c| json!({"name":c.check,
+            "severity":c.severity.as_str(),"verdict":c.verdict.as_str()})).collect::<Vec<_>>()});
+    if let Some(partition) = &m.partition {
+        body["partition"] = json!(partition);
+    }
+    let mut facets = json!({
+        "version":standard(VERSION, json!({"datasetVersion":snapshot.versions.id(&m.digest)})),
+        "rflow_materialization":standard(RFLOW_MATERIALIZATION, body)});
+    let assertions: Vec<Value> = checks
+        .iter()
+        .filter(|c| c.verdict.evaluated())
+        .map(|c| {
+            json!({"assertion":c.check,"success":c.verdict == CheckVerdict::Pass,
+                "severity":c.severity.as_str()})
+        })
+        .collect();
+    if !assertions.is_empty() {
+        facets["dataQualityAssertions"] = standard(ASSERTIONS, json!({"assertions":assertions}));
+    }
+    json!({"namespace":namespace,"name":m.asset,"facets":facets,
+        "outputFacets":{"outputStatistics":standard(OUTPUT_STATISTICS, json!({"size":m.size}))}})
+}
+
 /// The run events of one native run (or of every run in the snapshot when
 /// `run` is `None`), ordered by event time and then by a stable key, and
 /// the declared events of the plan revisions those runs used.
@@ -623,11 +675,18 @@ pub(crate) fn events(
                             .values_of(&c.commit)
                             .iter()
                             .map(|v| {
-                                value_dataset(
-                                    &datasets,
-                                    format!("{}/{task}/{}", dag.0, v.slot),
-                                    Some(&v.version),
-                                )
+                                match snapshot
+                                    .materializations
+                                    .iter()
+                                    .find(|m| m.commit == c.commit && m.slot == v.slot)
+                                {
+                                    Some(m) => asset_dataset(snapshot, &ns.assets(), m),
+                                    None => value_dataset(
+                                        &datasets,
+                                        format!("{}/{task}/{}", dag.0, v.slot),
+                                        Some(&v.version),
+                                    ),
+                                }
                             })
                             .collect();
                         (

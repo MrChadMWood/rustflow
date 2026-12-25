@@ -156,8 +156,12 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
         (plan.keyed_child.is_some(), facet("keyed_child", 6)),
         (plan.monthly_window.is_some(), facet("monthly_window", 6)),
         (plan.all_mapping.is_some(), facet("all_mapping", 6)),
+        // A `record_assets` task records its assets on the engine (G-04);
+        // an asset declaration without it, and recording into an artifact
+        // root (the ordinary materialization route), stay on the old route.
         (
-            any(|task| !task.assets.is_empty() || task.record_assets || !task.checks.is_empty()),
+            any(|task| !task.record_assets && (!task.assets.is_empty() || !task.checks.is_empty()))
+                || (plan.has_recorded_assets() && plan.artifacts),
             facet("assets", 6),
         ),
         (
@@ -203,6 +207,44 @@ pub struct Lowered {
 
 fn digest(domain: &str, value: &Value) -> String {
     blob_digest(format!("{domain}\0{value}").as_bytes())
+}
+
+/// The output slot of each asset a `record_assets` task declares, in key
+/// order: `asset_00`, `asset_01`, ... (two digits keep them ascending).
+pub fn asset_slots(task: &wire::Task) -> Vec<(String, String)> {
+    let mut keys: Vec<&String> = task.assets.iter().collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .enumerate()
+        .map(|(index, key)| (key.clone(), format!("asset_{index:02}")))
+        .collect()
+}
+
+/// The engine's asset declaration of a `record_assets` task: its asset
+/// slots and its checks, exactly as the task declares them.
+fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
+    use flow_model::result_bundle::CheckSeverity as Declared;
+    flow_engine::TaskAssets {
+        outputs: asset_slots(task).into_iter().collect(),
+        checks: task
+            .checks
+            .iter()
+            .map(|(name, check)| {
+                let severity = match check.severity {
+                    Some(Declared::Warn) => flow_store_api::CheckSeverity::Warn,
+                    Some(Declared::Error) | None => flow_store_api::CheckSeverity::Error,
+                };
+                (
+                    name.clone(),
+                    flow_engine::CheckSpec {
+                        asset: check.asset.clone(),
+                        severity,
+                    },
+                )
+            })
+            .collect(),
+    }
 }
 
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
@@ -270,8 +312,18 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             definition: digest("rustflow/python-task/v2", &definition),
             inputs: digest("rustflow/python-inputs/v1", &task_inputs(plan, task)),
             // Named outputs replace the one `return` slot; every slot is
-            // required, and each is encoded once by its own codec.
-            outputs: if task.named_outputs.is_empty() {
+            // required, and each is encoded once by its own codec. A
+            // `record_assets` task has one slot per declared asset.
+            outputs: if task.record_assets {
+                asset_slots(task)
+                    .into_iter()
+                    .map(|(_, slot)| SlotContract {
+                        slot,
+                        codec_contract: default_codec_contract(),
+                        required: true,
+                    })
+                    .collect()
+            } else if task.named_outputs.is_empty() {
                 vec![SlotContract {
                     slot: RETURN_SLOT.to_owned(),
                     codec_contract: slot(task.output_codec.as_ref()),
@@ -310,6 +362,12 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
         });
     }
     tasks.sort_unstable_by(|a, b| a.task.cmp(&b.task));
+    let assets = plan
+        .tasks
+        .iter()
+        .filter(|task| task.record_assets)
+        .map(|task| (task.name.clone(), task_assets(task)))
+        .collect();
     let code = PlanCode {
         code,
         kept: Vec::new(),
@@ -323,6 +381,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             placement: Default::default(),
             structure: structure(plan),
             codecs,
+            assets,
         },
         request: RunRequest {
             run: run.map(str::to_owned),

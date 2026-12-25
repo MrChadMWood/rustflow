@@ -3,8 +3,9 @@ import { href, refParam } from "../app/router.ts";
 import { PartitionGrid, PartitionLegend, PartitionMatrix, type PCell } from "../components/charts.tsx";
 import { AssetName, Card, Copy, Empty, Head, KV, NR, Partition, RefLink, Show, St, Tabs, V } from "../components/ui.tsx";
 import { cmd } from "../model/commands.ts";
+import { status as statusInfo } from "../model/status.ts";
 import * as data from "../model/data.ts";
-import { ago, count, dateTime, humanize, partitionLabel, shortId } from "../model/format.ts";
+import { ago, bytes, count, dateTime, humanize, partitionLabel, shortId } from "../model/format.ts";
 import type { Asset, AssetDeclared, AssetStatusRow, AssetStructure, AssetSummary, CheckResult, CoverageRecord, Materialization, Partition as PRow, SchemaObservation } from "../source/types.ts";
 
 // Newest records only: one relation page each, and the newest 2,000
@@ -167,6 +168,7 @@ function Overview({ d }: { d: Loaded }) {
             ["Producer", latest.producer ? <RefLink r={latest.producer} /> : <NR />],
             ["Run", latest.run ? <RefLink r={latest.run} /> : latest.producer?.type === "invocation" ? <RefLink r={{ type: "run", id: latest.producer.run, deployment: latest.producer.deployment }} /> : <NR />],
             ["Rows", latest.metadata?.rows != null ? count(latest.metadata.rows) : <NR />],
+            ["Size", <V v={bytes(latest.metadata?.bytes)} />],
           ]} /> : d.mats ? <Empty>No accepted materialization in this export.</Empty> : <NR kind="not exported" />}
         </Card>
         <Card title="Checks">
@@ -187,7 +189,7 @@ function MatTable({ rows, cut }: { rows: (Materialization | CoverageRecord)[]; c
   if (!rows.length) return <p class="empty-note pad">No records.</p>;
   return (
     <table>
-      <thead><tr><th scope="col">Outcome</th><th scope="col">Partition</th><th scope="col">Accepted</th><th scope="col">Version</th><th scope="col">Producer</th><th scope="col" class="r">Rows</th></tr></thead>
+      <thead><tr><th scope="col">Outcome</th><th scope="col">Partition</th><th scope="col">Accepted</th><th scope="col">Version</th><th scope="col">Producer</th><th scope="col" class="r">Rows</th><th scope="col" class="r">Size</th></tr></thead>
       <tbody>
         {rows.map(m => (
           <tr key={m.id}>
@@ -197,6 +199,7 @@ function MatTable({ rows, cut }: { rows: (Materialization | CoverageRecord)[]; c
             <td>{m.type === "materialization" ? <V v={(m as Materialization).version} mono /> : <span class="faint">no data</span>}</td>
             <td>{m.producer ? <RefLink r={m.producer} /> : <NR />}</td>
             <td class="r num">{m.type === "materialization" ? ((m as Materialization).metadata?.rows != null ? count((m as Materialization).metadata!.rows!) : <NR />) : "0"}</td>
+            <td class="r num">{m.type === "materialization" ? <V v={bytes((m as Materialization).metadata?.bytes)} /> : "0"}</td>
           </tr>
         ))}
       </tbody>
@@ -277,11 +280,20 @@ function CheckSummary({ status, checks }: { status: AssetStatusRow | null; check
   return (
     <ul class="checks">
       {[...latest.values()].map(c => (
-        <li key={c.check}><St code={c.outcome === "failed" && c.severity === "warn" ? "check_warning" : c.outcome} /> <span class="mono">{c.check}</span> <span class="faint">{c.severity ?? ""}</span>{c.detail ? <div class="d">{c.detail}</div> : null}</li>
+        <li key={c.check}><St code={checkCode(c)} /> <span class="mono">{c.check}</span> <span class="faint">{c.severity ?? ""}</span>{c.detail ? <div class="d">{c.detail}</div> : null}</li>
       ))}
       {status?.checks && <li class="faint">{status.checks.passed}/{status.checks.total} passing on the latest evaluation</li>}
     </ul>
   );
+}
+
+/** A result's status word: a failed warn check warns, and a check that was
+ *  not evaluated says why (the task could not evaluate it, or reported
+ *  nothing for it); it is never shown as passing. */
+function checkCode(c: CheckResult): string {
+  if (c.outcome === "failed" && c.severity === "warn") return "check_warning";
+  if (c.outcome !== "unavailable") return c.outcome;
+  return c.verdict === "error" ? "check_error" : c.verdict === "not_run" ? "not_run" : "not_evaluated";
 }
 
 function Checks({ d }: { d: Loaded }) {
@@ -296,7 +308,7 @@ function Checks({ d }: { d: Loaded }) {
           return (
             <Card key={n} title={<span class="mono">{n}</span>} aside={rs[0]?.severity ?? ""}>
               <span class="pstrip checks-strip" role="img" aria-label={`${n}: ${rs.filter(r => r.outcome === "passed").length} of ${rs.length} passed`}>
-                {rs.slice(0, 40).reverse().map(r => <i key={r.id} class={r.outcome === "passed" ? "p-materialized" : r.severity === "warn" ? "p-warn" : "p-failed"} title={`${partitionLabel(r.partition_key) ?? "whole asset"} · ${r.outcome}`} />)}
+                {rs.slice(0, 40).reverse().map(r => <i key={r.id} class={r.outcome === "passed" ? "p-materialized" : r.outcome === "unavailable" ? "p-missing" : r.severity === "warn" ? "p-warn" : "p-failed"} title={`${partitionLabel(r.partition_key) ?? "whole asset"} · ${statusInfo(checkCode(r)).label}`} />)}
               </span>
               <p class="muted">{rs.filter(r => r.outcome === "passed").length} of {rs.length} passed</p>
             </Card>
@@ -308,7 +320,7 @@ function Checks({ d }: { d: Loaded }) {
           <table>
             <thead><tr><th scope="col">Check</th><th scope="col">Partition</th><th scope="col">Outcome</th><th scope="col">Severity</th><th scope="col">Evaluated</th><th scope="col">Value / detail</th></tr></thead>
             <tbody>{d.checks.rows.slice(0, 300).map(c => (
-              <tr key={c.id}><td class="mono">{c.check}</td><td><Partition k={c.partition_key} /></td><td><St code={c.outcome === "failed" && c.severity === "warn" ? "check_warning" : c.outcome} /></td><td>{c.severity ?? <NR />}</td><td class="num muted">{c.evaluated_at ? ago(c.evaluated_at, cut) : <NR />}</td><td>{c.value ?? c.detail ?? <span class="faint">—</span>}</td></tr>
+              <tr key={c.id}><td class="mono">{c.check}</td><td><Partition k={c.partition_key} /></td><td><St code={checkCode(c)} /></td><td>{c.severity ?? <NR />}</td><td class="num muted">{c.evaluated_at ? ago(c.evaluated_at, cut) : <NR />}</td><td>{c.value ?? c.detail ?? <span class="faint">—</span>}</td></tr>
             ))}</tbody>
           </table>
         ) : <p class="empty-note pad">No check results for this asset.</p>}

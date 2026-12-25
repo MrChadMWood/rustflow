@@ -206,6 +206,7 @@ fn supervised_checkpoint_survives_restart() {
             materialization_slots: None,
             requested_asset: None,
             requested_assets: None,
+            recorded_assets: None,
             completed_empty: false,
             empty_asset: None,
         },

@@ -20,7 +20,7 @@
 //! explicitly set rules count; a deployment without them expires nothing.
 //! Guards keep every value of a run that is not finished, is pinned or that
 //! a retained linked run links to or binds, and every value bound to an
-//! asset ([`asset_bound`]). Expiry empties an inline value's bytes, marks
+//! asset by the asset rules ([`asset_kept`]). Expiry empties an inline value's bytes, marks
 //! the output `expired_at_ms` and opens the output's guard-8 record with
 //! fault `expired` and the policy generation, so a consumer waits and a
 //! linked rerun reports `RERUN_INPUT_EXPIRED`. [`Engine::restore_value`]
@@ -197,13 +197,27 @@ pub(crate) fn plan_policy<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<PlanPolicy>
     Ok(policy)
 }
 
-/// Whether a value is bound to an asset, and so never expired.
-///
-/// This is the hook asset retention (G-04) supplies: until asset versions
-/// say which value is an asset's current or retained version, every value
-/// of a task that writes an asset scope is kept.
+/// Whether a value of a task that writes these scopes is bound to an
+/// asset: the task writes at least one asset scope.
 pub fn asset_bound(writes: &str) -> bool {
     !matches!(crate::plan::stored_writes(writes).as_deref(), Some([]))
+}
+
+/// The asset rules of value retention: whether a value is kept because it
+/// is an asset's version.
+///
+/// A recorded materialization ([`crate::assets`]) that is its asset's
+/// current one (no later materialization of the same asset and partition
+/// was accepted) is always kept: it is the asset's value. A superseded
+/// materialization is an ordinary value, and the value rules decide it.
+/// A value of a task that writes an asset scope but records no
+/// materialization for it says nothing about which version is current, so
+/// it is kept, as before materializations were recorded.
+pub fn asset_kept(value: &RunValue) -> bool {
+    match value.materialization {
+        Some(current) => current,
+        None => asset_bound(&value.writes),
+    }
 }
 
 /// Why a value stays. Stable codes.
@@ -260,7 +274,7 @@ fn decide_value(
     in_newest: Option<bool>,
     now_ms: i64,
 ) -> std::result::Result<(), Vec<ValueReason>> {
-    if asset_bound(&value.writes) {
+    if asset_kept(value) {
         return Err(vec![ValueReason::Asset]);
     }
     let age = now_ms - value.accepted_at_ms;

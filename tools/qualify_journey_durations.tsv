@@ -699,3 +699,5 @@ lineage_emit_job	30.000
 postgres-lineage_emit_job	30.000
 generation_settings	45.000
 postgres-generation_settings	45.000
+engine_assets	30.000
+postgres-engine_assets	30.000

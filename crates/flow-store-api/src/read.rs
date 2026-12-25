@@ -394,6 +394,11 @@ pub struct Snapshot {
     pub attempts: Vec<AttemptRow>,
     pub acceptances: Vec<AcceptanceRow>,
     pub outputs: Vec<OutputMeta>,
+    /// Asset materializations, ascending by `(run, task, asset,
+    /// partition)`.
+    pub materializations: Vec<MaterializationRow>,
+    /// Check results, ascending by `(run, task, check)`.
+    pub check_results: Vec<CheckResultRow>,
     pub events: Vec<Event>,
     /// Stored plan documents of the runs' revisions, by revision.
     pub plans: BTreeMap<String, Vec<u8>>,
@@ -527,6 +532,20 @@ pub fn snapshot(
     for row in load!("acceptance", "\"run\", \"task\"") {
         acceptances.push(acceptance_row(row, &revision)?);
     }
+    let materializations = load!(
+        "materialization",
+        "\"run\", \"task\", \"asset\", \"partition_key\", \"commit_id\""
+    )
+    .into_iter()
+    .map(materialization_row)
+    .collect::<StoreResult<Vec<_>>>()?;
+    let check_results = load!(
+        "check_result",
+        "\"run\", \"task\", \"check_name\", \"commit_id\""
+    )
+    .into_iter()
+    .map(check_result_row)
+    .collect::<StoreResult<Vec<_>>>()?;
     let events = load!("event_outbox", "\"seq\"")
         .into_iter()
         .map(event_row)
@@ -668,10 +687,50 @@ pub fn snapshot(
         attempts,
         acceptances,
         outputs,
+        materializations,
+        check_results,
         events,
         plans,
         tombstones,
     }))
+}
+
+fn partition(key: String) -> Option<String> {
+    (!key.is_empty()).then_some(key)
+}
+
+/// A `materialization` row in schema column order.
+pub fn materialization_row(row: Vec<Cell>) -> StoreResult<MaterializationRow> {
+    let mut c = Cells::new(row);
+    Ok(MaterializationRow {
+        commit: c.text()?,
+        asset: c.text()?,
+        partition: partition(c.text()?),
+        run: c.text()?,
+        task: c.text()?,
+        epoch: c.int()?,
+        attempt: c.text()?,
+        slot: c.text()?,
+        size: c.int()?,
+        digest: c.text()?,
+        accepted_at_ms: c.int()?,
+    })
+}
+
+/// A `check_result` row in schema column order.
+pub fn check_result_row(row: Vec<Cell>) -> StoreResult<CheckResultRow> {
+    let mut c = Cells::new(row);
+    Ok(CheckResultRow {
+        commit: c.text()?,
+        check: c.text()?,
+        asset: c.text()?,
+        partition: partition(c.text()?),
+        run: c.text()?,
+        task: c.text()?,
+        severity: c.word(CheckSeverity::parse)?,
+        verdict: c.word(CheckVerdict::parse)?,
+        accepted_at_ms: c.int()?,
+    })
 }
 
 pub(crate) fn run_row(row: Vec<Cell>) -> StoreResult<RunRow> {
@@ -718,6 +777,7 @@ fn invocation_row(row: Vec<Cell>) -> StoreResult<InvocationRow> {
         once: c.bool()?,
         placement: c.text()?,
         checkpoint: c.opt_text()?,
+        assets: c.text()?,
     })
 }
 

@@ -919,6 +919,9 @@ pub fn decide_complete(
     if !envelope.satisfies(&declared) {
         return Err(Rejection::Conflict.into());
     }
+    let Some(assets) = crate::assets::TaskAssets::parse(&row.assets) else {
+        return Err(StoreError::Corrupt("stored asset declarations do not parse".into()).into());
+    };
     let now_ms = ctx.now_ms;
     let next = next_state(&envelope.status, row, &attempt.id, now_ms)?;
     let class = envelope.failure_class().map(str::to_owned);
@@ -951,13 +954,20 @@ pub fn decide_complete(
     let settled = match next {
         Next::Succeeded => {
             mutations.push(update(row, |set| set.state = InvocationState::Succeeded));
-            mutations.push(accept());
+            let Mutation::InsertAcceptance(acceptance) = accept() else {
+                unreachable!("accept inserts an acceptance")
+            };
+            let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope) else {
+                return Err(Rejection::Conflict.into());
+            };
+            mutations.push(Mutation::InsertAcceptance(acceptance));
             mutations.extend(
                 envelope
                     .outputs
                     .iter()
                     .map(|output| Mutation::InsertOutput(output.row(&completion.commit))),
             );
+            mutations.extend(recorded);
             mutations.push(event(
                 &row.id,
                 row.epoch,

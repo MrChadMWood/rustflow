@@ -57,7 +57,7 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (211). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (212). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -241,12 +241,14 @@ queries read a fresh READ COMMITTED snapshot.
 | `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker; incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
 | `run` | `run` | revision, parameters digest, deadline, `max_running`, declared task count, `sealed`, cancel intent, and the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`) |
-| `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag |
+| `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag, `assets` (the task's asset declarations: slot per asset and checks, `{}` when none) |
 | `edge` | `(run, task, predecessor)` | kind, slot, parameter, optional |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |
 | `output` | `(commit_id, slot)` | codec contract, size, digest and `representation`: `inline` with the value bytes, or `external` with the identity of the artifact `store` and no bytes; `expired_at_ms` once value retention let the value go (an expired inline output has no bytes; `RestoreOutput` puts them back). Indexed on `(store, digest)` for the orphan sweep |
 | `checkpoint` | `(run, task, epoch)`; unique `commit_id` | the checkpoint a deferred attempt committed: codec contract, size, digest, `representation` as for `output`, delay, wake time and commit time. Immutable, never deleted |
+| `materialization` | `(commit_id, asset, partition_key)`; `(asset, partition_key, accepted_at_ms, commit_id)` | one asset materialization of an accepted success, inserted with the acceptance: run, task, epoch, attempt, the slot holding the value, its size and content digest (kept so the history outlives value retention), acceptance time. Immutable; deleted with its run |
+| `check_result` | `(commit_id, check_name)` | one verdict (`pass`, `fail`, `error`, `not_run`) of a declared check over a materialization of the same commit, with its asset, severity (`error` or `warn`) and time. Immutable; deleted with its run |
 | `input_unavailable` | `(commit_id, slot)` | an output whose bytes a worker found missing or corrupt, or that value retention expired: state `open` or `cleared`, fault (`missing`, `corrupt` or `expired`), the reporting run, task and epoch, report count and times, and for `expired` exactly the `policy_generation` |
 | `artifact_condemned` | `(store, digest)` | the orphan sweep's decision about one object: size, state `condemned`, `deleting` or `deleted`, condemned and changed times. A completion naming a row's object is refused until the row is removed (`DeleteCondemned`) |
 | `worker` | `incarnation` | registrations: logical id, host, capability revision, drain request, `last_seen_at_ms` (raised by claims and renewals). Deleted only by `workers.reap`, and only while unreferenced |

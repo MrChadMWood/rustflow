@@ -111,8 +111,10 @@ is unchanged. Engine invocation states map directly to the public statuses
 (`waiting`, `ready`, `running`, `deferred`, `retry_waiting`, `succeeded`,
 `failed`, `skipped`, `upstream_failed`, `cancelled`, `blocked` for `held`);
 named DATA inputs between accepted successes are `verified` lineage edges
-(`input_route` `ordinary_inputs`); CONTROL edges stay predecessors. The engine
-does not record assets, partitions, checks, recovery holds or automations yet,
+(`input_route` `ordinary_inputs`); CONTROL edges stay predecessors. Asset
+materializations and check results that the engine recorded are exported
+(format 212; see [Engine asset materializations](#engine-asset-materializations)).
+The engine does not record recovery holds or automations in this source yet,
 so those collections are empty.
 
 | Collection | Resource and relations |
@@ -348,6 +350,33 @@ its `bindings` (see
 - R32-G07-4 One plan: Python and YAML (manifest or assets file) declaring the
   same fields produce identical plan assets.
 
+### Engine asset materializations
+
+Since store format 212 the engine records each asset materialization of a
+`record_assets=True` task, and one verdict per check it declares, in the
+transaction that accepts the task's success (`flow run` with no artifact
+root, on SQLite and PostgreSQL). An engine source exports them through the
+existing 2.3 relations, so no field is new and the format stays 2.3:
+
+- each `materialization` is the asset's recorded output: `id`
+  (`materialization:sha256:...`, from the deployment namespace, commit,
+  asset key and partition), `asset_binding` the asset key, `coordinate` the
+  output slot, `commit`, `producer` and `run`, `version` the keyed version
+  ID of the stored value (never its content digest) and `metadata.bytes`
+  its stored size. An asset's `materializations` relation, its
+  `latest_materialization` and its partitions are newest first by
+  acceptance time, then by the later commit;
+- each `check_result` names the declared `check` and `severity`, its
+  `verdict` (`pass`, `fail`, `error` for a check the task could not
+  evaluate, `not_run` for one it reported nothing for) and `outcome`
+  (`passed`, `failed`, or `unavailable` when not evaluated); the newest
+  result per check decides the asset status: a failed `error` check makes
+  it `check_failed`, a failed `warn` check counts as warned, and an
+  unevaluated check is never counted as passing.
+
+An asset a task only binds (structural columns) is declared, never
+materialized: it has no `materializations`.
+
 ### Not recorded
 
 The exporter writes `null` rather than inventing: run `job` and
@@ -378,7 +407,7 @@ declaration, `check` is the check's contract ID and `severity` is `null`.
 ## Versioning
 
 `schema` carries the major version and `format.version` on the root the minor
-(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
+(`2.3`; 2.1 added the invocation relation `consumers`, 2.2 the window's rules and counts and the run coverage `outside_window`, 2.3 the engine plan and value facts: task `code` location, `description`, the full `retry_policy`, declared `inputs`, `outputs` and `roles`, invocation `outputs` and run `job`, and the declared asset `description`, `owners`, `tags` and `declared`). The declared asset fields are optional additions made to 2.3 before the initial release, so they share its minor version. Engine asset materializations and check results (store format 212) fill the existing `materialization` and `check_result` relations with no new field, so they are additive to 2.3 too. The 2.3 task `inputs` and `outputs` are declared objects; earlier exporters wrote them null. Minor versions are additive: new optional fields, resource types,
 relations and derived bodies. Readers ignore unknown fields. Removing or
 renaming a field, or changing an ID scheme, unit, enum meaning, the meaning
 of null or the file layout, is a new major version. Readers refuse an

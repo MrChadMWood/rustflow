@@ -6,6 +6,7 @@
 //! resulting mutations, commit. There is no SQL and no backend name here.
 //! See `ARCHITECTURE.md` in this crate.
 
+pub mod assets;
 pub mod catalog;
 #[cfg(feature = "conformance")]
 pub mod conformance;
@@ -28,6 +29,7 @@ pub mod trigger;
 pub mod values;
 mod workers;
 
+pub use assets::{CheckSpec, ReportedCheck, TaskAssets};
 pub use decide::{
     Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
     Settlement, Verdict, Wait, reachable_stores,
@@ -626,6 +628,7 @@ impl<S: Store> Engine<S> {
                     once: task.once,
                     placement: plan.placement_text(&task.task),
                     checkpoint: task.checkpoint.clone(),
+                    assets: plan.assets_text(&task.task),
                 }));
                 mutations.extend(task.after.iter().map(|edge| {
                     Mutation::InsertEdge(EdgeRow {
@@ -1038,6 +1041,16 @@ impl<S: Store> Engine<S> {
     pub fn outputs(&mut self, commit: &str) -> Result<Vec<OutputRow>> {
         require(valid_key(commit))?;
         Ok(self.store.begin(Intent::Read)?.load_outputs(commit)?)
+    }
+
+    /// The asset materializations and check results an accepted success
+    /// recorded ([`assets`]), by asset and by check name.
+    pub fn asset_records(
+        &mut self,
+        commit: &str,
+    ) -> Result<(Vec<MaterializationRow>, Vec<CheckResultRow>)> {
+        require(valid_key(commit))?;
+        Ok(self.store.begin(Intent::Read)?.load_asset_records(commit)?)
     }
 
     /// Invocations whose running attempt's lease has ended, oldest first.

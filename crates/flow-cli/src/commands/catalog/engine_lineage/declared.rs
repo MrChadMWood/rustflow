@@ -10,7 +10,8 @@
 //!   `rflow_task` facet as its run events and, when its function has one, a
 //!   `documentation` facet from its docstring. Its inputs are the value
 //!   datasets of its DATA edges and the assets it reads; its outputs are its
-//!   declared slots and the assets it writes.
+//!   declared slots (a slot that materializes a declared asset is that
+//!   asset) and the assets it writes.
 //!
 //! and per bound asset and plan revision, exactly one DatasetEvent of the
 //! asset, named by its key in the job namespace `rflow://ID`
@@ -138,14 +139,23 @@ pub(super) fn events(
                     inputs.push(json!({"namespace":ns.values(),"name":value}));
                 }
             }
-            let mut outputs: Vec<(Value, Vec<Value>)> = spec
-                .outputs
-                .iter()
-                .map(|slot| {
-                    let value = format!("{name}/{task}/{}", slot.slot);
-                    (json!({"namespace":ns.values(),"name":value}), Vec::new())
-                })
-                .collect();
+            // A slot that materializes a declared asset (G-04) is the
+            // asset's dataset, as its run event names it.
+            let recorded = plan.assets.get(task);
+            let mut outputs: Vec<(Value, Vec<Value>)> = Vec::new();
+            for slot in &spec.outputs {
+                match recorded.and_then(|a| a.asset_of(&slot.slot)) {
+                    Some(key) => {
+                        let asset = json!({"namespace":ns.assets(),"name":key});
+                        push_once(&mut dag_outputs, &asset);
+                        outputs.push((asset, Vec::new()));
+                    }
+                    None => {
+                        let value = format!("{name}/{task}/{}", slot.slot);
+                        outputs.push((json!({"namespace":ns.values(),"name":value}), Vec::new()));
+                    }
+                }
+            }
             let mut read_only = Vec::new();
             for binding in structure.of(task) {
                 let asset = json!({"namespace":ns.assets(),"name":binding.asset});

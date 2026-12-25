@@ -62,14 +62,15 @@ pub(super) struct Inputs<'a, 'l> {
 pub(super) fn asset_status(facts: &AssetFacts) -> Value {
     let data = &facts.data;
     let open_hold = facts.holds.iter().find(|(open, _)| *open);
-    // Latest result per check contract (rows are newest first by ID order of
-    // the relation; acceptance decides recency where recorded).
+    // Latest result per check contract: acceptance decides recency where
+    // recorded, then the later commit (as the store orders them).
     let mut latest = BTreeMap::<&str, &Value>::new();
     for c in &facts.checks {
         let check = c["check"].as_str().unwrap_or_default();
-        let newer = latest
-            .get(check)
-            .is_none_or(|old| c["evaluated_at"].as_str() > old["evaluated_at"].as_str());
+        let newer = latest.get(check).is_none_or(|old| {
+            (c["evaluated_at"].as_str(), c["commit"].as_str())
+                > (old["evaluated_at"].as_str(), old["commit"].as_str())
+        });
         if newer {
             latest.insert(check, c);
         }

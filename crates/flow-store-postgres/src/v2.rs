@@ -126,7 +126,7 @@ queries! {
     INVOCATION = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
@@ -134,7 +134,7 @@ queries! {
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait', 'deferred')
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
@@ -143,7 +143,7 @@ queries! {
     DISCOVER_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
         FROM @invocation i
         WHERE i.state IN ('ready', 'retry_wait', 'deferred')
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
@@ -194,7 +194,7 @@ queries! {
     WAITING = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
@@ -207,12 +207,12 @@ queries! {
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
         FROM @invocation i WHERE i.run = $1 ORDER BY i.task LIMIT $2 /*lock*/ FOR UPDATE";
     RUN_PAGE_AFTER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
-        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint
+        i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets
         FROM @invocation i WHERE i.run = $1 AND i.task > $3 ORDER BY i.task LIMIT $2
         /*lock*/ FOR UPDATE";
     RUN_PAGE_ATTEMPTS = "SELECT a.id, a.run, a.task, a.epoch, a.worker_incarnation,
@@ -234,6 +234,11 @@ queries! {
         ORDER BY i.run, i.task LIMIT $1";
     OUTPUTS = "SELECT commit_id, slot, codec_contract, representation, store, bytes, size,
         digest, expired_at_ms FROM @output WHERE commit_id = $1 ORDER BY slot";
+    MATERIALIZATIONS = "SELECT commit_id, asset, partition_key, run, task, epoch, attempt,
+        slot, size, digest, accepted_at_ms FROM @materialization WHERE commit_id = $1
+        ORDER BY asset, partition_key";
+    CHECK_RESULTS = "SELECT commit_id, check_name, asset, partition_key, run, task, severity,
+        verdict, accepted_at_ms FROM @check_result WHERE commit_id = $1 ORDER BY check_name";
     CHECKPOINT = "SELECT run, task, epoch, commit_id, codec_contract, representation, store,
         bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms FROM @checkpoint
         WHERE run = $1 AND task = $2 AND ($3::bigint IS NULL OR epoch = $3)
@@ -290,11 +295,12 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested, writes, once, placement, checkpoint)
+        cancel_requested, writes, once, placement, checkpoint, assets)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
         $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
         $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
-        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[], $23::text[])";
+        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[], $23::text[],
+        $24::text[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional,
         binding)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
@@ -369,6 +375,12 @@ queries! {
         status, outcome, accepted_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
     INSERT_OUTPUT = "INSERT INTO @output (commit_id, slot, codec_contract, representation,
         store, bytes, size, digest, expired_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+    INSERT_MATERIALIZATION = "INSERT INTO @materialization (commit_id, asset, partition_key,
+        run, task, epoch, attempt, slot, size, digest, accepted_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+    INSERT_CHECK_RESULT = "INSERT INTO @check_result (commit_id, check_name, asset,
+        partition_key, run, task, severity, verdict, accepted_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
     INSERT_CHECKPOINT = "INSERT INTO @checkpoint (run, task, epoch, commit_id, codec_contract,
         representation, store, bytes, size, digest, delay_ms, wake_at_ms, committed_at_ms)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
@@ -968,6 +980,7 @@ fn invocation(row: &Row) -> StoreResult<InvocationRow> {
         once: get(row, 20)?,
         placement: get(row, 21)?,
         checkpoint: get(row, 22)?,
+        assets: get(row, 23)?,
     })
 }
 
@@ -1769,6 +1782,50 @@ impl Tx for PostgresTx<'_> {
             .collect()
     }
 
+    fn load_asset_records(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<(Vec<MaterializationRow>, Vec<CheckResultRow>)> {
+        let partition = |key: String| (!key.is_empty()).then_some(key);
+        let materializations = self
+            .query(Q::MATERIALIZATIONS, &[&commit])?
+            .iter()
+            .map(|r| {
+                Ok(MaterializationRow {
+                    commit: get(r, 0)?,
+                    asset: get(r, 1)?,
+                    partition: partition(get(r, 2)?),
+                    run: get(r, 3)?,
+                    task: get(r, 4)?,
+                    epoch: get(r, 5)?,
+                    attempt: get(r, 6)?,
+                    slot: get(r, 7)?,
+                    size: get(r, 8)?,
+                    digest: get(r, 9)?,
+                    accepted_at_ms: get(r, 10)?,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let checks = self
+            .query(Q::CHECK_RESULTS, &[&commit])?
+            .iter()
+            .map(|r| {
+                Ok(CheckResultRow {
+                    commit: get(r, 0)?,
+                    check: get(r, 1)?,
+                    asset: get(r, 2)?,
+                    partition: partition(get(r, 3)?),
+                    run: get(r, 4)?,
+                    task: get(r, 5)?,
+                    severity: word(r, 6, CheckSeverity::parse)?,
+                    verdict: word(r, 7, CheckVerdict::parse)?,
+                    accepted_at_ms: get(r, 8)?,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok((materializations, checks))
+    }
+
     fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
         let outputs = self
             .query(Q::OUTPUT_HEADS, &[&commits])?
@@ -2295,6 +2352,7 @@ impl PostgresTx<'_> {
                 &rows.iter().map(|r| r.once).collect::<Vec<_>>(),
                 &text(|r| &r.placement),
                 &optional(|r| r.checkpoint.as_deref()),
+                &text(|r| &r.assets),
             ],
         )
     }
@@ -2588,6 +2646,38 @@ impl PostgresTx<'_> {
                     &row.size,
                     &row.digest,
                     &row.expired_at_ms,
+                ],
+            ),
+            Mutation::InsertMaterialization(row) => self.one(
+                "materialization",
+                Q::INSERT_MATERIALIZATION,
+                &[
+                    &row.commit,
+                    &row.asset,
+                    &row.partition.as_deref().unwrap_or(""),
+                    &row.run,
+                    &row.task,
+                    &row.epoch,
+                    &row.attempt,
+                    &row.slot,
+                    &row.size,
+                    &row.digest,
+                    &row.accepted_at_ms,
+                ],
+            ),
+            Mutation::InsertCheckResult(row) => self.one(
+                "check_result",
+                Q::INSERT_CHECK_RESULT,
+                &[
+                    &row.commit,
+                    &row.check,
+                    &row.asset,
+                    &row.partition.as_deref().unwrap_or(""),
+                    &row.run,
+                    &row.task,
+                    &row.severity.as_str(),
+                    &row.verdict.as_str(),
+                    &row.accepted_at_ms,
                 ],
             ),
             Mutation::InsertCheckpoint(row) => self.one(

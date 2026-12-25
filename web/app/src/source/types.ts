@@ -210,6 +210,8 @@ export interface CoverageRecord extends Resource {
 export interface CheckResult extends Resource {
   type: "check_result"; id: string; asset: Ref; check: string; partition_key?: string | null;
   materialization?: Ref | null; outcome: "passed" | "failed" | "unavailable"; severity?: "error" | "warn" | null;
+  /** The recorded verdict: pass, fail, error (could not be evaluated) or not_run (none reported). */
+  verdict?: "pass" | "fail" | "error" | "not_run" | null;
   evaluated_at?: Instant | null; value?: string | null; detail?: string | null;
 }
 

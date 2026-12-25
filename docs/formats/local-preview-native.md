@@ -444,6 +444,7 @@ reader of the store.
 | Attempt | run ID derived from `ID` and the attempt ID |
 | Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's keyed version ID is its `version` |
 | Bound asset | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
+| Asset materialization | an output of the producing attempt's `COMPLETE`, named by its asset key in the job namespace `rflow://ID` instead of its value dataset (format 212); its value's keyed version ID is its `version` |
 
 `DAG` is the registered flow the run was submitted as (`flow deploy submit
 --flow`), else the module of its plan's code (`fan_in` for `flow run
@@ -478,7 +479,10 @@ or `observed` (the deployment recorded it).
 | `jobType` | every job | `JobTypeJobFacet` 2-0-3 | `processingType: BATCH`, `integration: RFLOW`, `jobType: DAG` or `TASK` | standard |
 | `parent` | every attempt run | `ParentRunFacet` 1-1-0 | the RustFlow run and its job `DAG`, and the same as `root` | standard |
 | `errorMessage` | `FAIL` attempt run | `ErrorMessageRunFacet` 1-0-1 | failure class, or with `--failure-messages` the redacted message; `programmingLanguage: python` | standard |
-| `version` | every value dataset with a recorded value | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's keyed version ID (below), never its content digest | standard |
+| `version` | every value dataset with a recorded value, and every materialized asset output | `DatasetVersionDatasetFacet` 1-0-1 | `datasetVersion`: the value's keyed version ID (below), never its content digest | standard |
+| `outputStatistics` | every materialized asset output (`outputFacets`) | `OutputStatisticsOutputDatasetFacet` 1-0-2 | `size`: the stored value's bytes; no `rowCount` or `fileCount`, which the engine does not know | standard (accepted) |
+| `dataQualityAssertions` | a materialized asset output with an evaluated check | `DataQualityAssertionsDatasetFacet` 1-0-2 | one assertion per declared check over it whose verdict is `pass` or `fail`: `assertion` (the check name), `success` (`false` for `fail`) and `severity` (`error` or `warn`); a check that was not evaluated (`error`, `not_run`) has none | standard (accepted) |
+| `rflow_materialization` | every materialized asset output | `urn:rustflow:openlineage:facet:rflow_materialization:1-0-0` (`RflowMaterializationDatasetFacet-1-0-0.json`) | `asset`, `partition` when partitioned, `materialization` ID, `commit`, `slot` and every declared check over it (`name`, `severity`, `verdict`: `pass`, `fail`, `error` or `not_run`) | `accepted` |
 | `rflow_task` | every task job | `urn:rustflow:openlineage:facet:rflow_task:1-0-0` (`RflowTaskJobFacet-1-0-0.json`) | `dag`, `dagSource`, `task`, `planRevision`; when the plan states them, `code` (`kind`, `module`, `function`, bundle-relative `file`, `line`, `bundle` digest), `retryPolicy` as stored, declared `inputs` (`parameter`, `task`, `slot`, `optional`) and `outputs` (`slot`, `required`, `codec`) | `declared` |
 | `documentation` | declared DAG and task jobs with a docstring | `DocumentationJobFacet` 1-1-0 | the plan module's (DAG) or the task function's docstring, as the catalog shows it; `contentType: text/plain` | `declared` |
 | `documentation` | described asset dataset | `DocumentationDatasetFacet` 1-1-0 | the declared `description`, `contentType: text/plain` | standard (declared) |
@@ -513,8 +517,8 @@ rerun checks use it. The key protects what leaves the store, not the store:
 a login that may read the store (on PostgreSQL also the `<prefix>_read`
 group role) can read the key, as it can read the values themselves. Replaying the same store with the same product version gives
 byte-identical events; a consumer deduplicates a replay by `(runId,
-eventType, eventTime)`. This export does not emit materializations or
-checks, value schemas, row counts or column-to-column lineage.
+eventType, eventTime)`. This export does not emit value schemas, row counts
+or column-to-column lineage.
 
 #### Declared events
 
@@ -528,14 +532,15 @@ and revision, so they replay byte-identically.
 | Event | Job or dataset | Inputs and outputs | Facets |
 | --- | --- | --- | --- |
 | JobEvent | `DAG` | inputs: the assets its tasks read; outputs: the assets its tasks write | `jobType: DAG`, `rflow_structure`, `documentation` when the module has a docstring |
-| JobEvent | `DAG.TASK`, per task | inputs: the value datasets of its DATA edges (`DAG/PRED/SLOT`) and the assets it reads; outputs: its declared slots (`DAG/TASK/SLOT`) and the assets it writes | `jobType: TASK`, `rflow_task` (as on its run events), `documentation` when the function has a docstring; `columnLineage` on outputs as below |
+| JobEvent | `DAG.TASK`, per task | inputs: the value datasets of its DATA edges (`DAG/PRED/SLOT`) and the assets it reads; outputs: its declared slots (`DAG/TASK/SLOT`; a slot that materializes a declared asset is the asset) and the assets it writes | `jobType: TASK`, `rflow_task` (as on its run events), `documentation` when the function has a docstring; `columnLineage` on outputs as below |
 | DatasetEvent | each bound asset, per revision | none | `rflow_asset`; `documentation`, `ownership` and `tags` for what the asset declares (R32-G07), absent otherwise |
 
 A binding reads its asset unless its uses say only `write` (a `match` with
 `write` reads the asset it merges into), and writes the asset when they say
 `write`. A value dataset in a declared event has no `version`: nothing was
-accepted yet. A binding is not a materialization, so no run event names an
-asset.
+accepted yet. A binding is not a materialization: a run event names an
+asset only as a recorded materialization (below), so an asset a task only
+binds is never a run event's output.
 
 RustFlow emits no column-level value lineage for a native task: no
 declaration says which input column a value column comes from. `fields` is
@@ -579,6 +584,54 @@ asset's schema, so no `schema` facet is emitted for them.
   pinned official schemas and the RustFlow facet schemas.
 - R32-G03-4 Byte-identical declared events: two exports of the same plan's
   store are byte-identical, declared events included.
+
+#### Asset materializations and checks
+
+A `record_assets=True` task on the engine (`flow run` with no artifact
+root, SQLite or PostgreSQL) has one required default-codec output slot per
+declared asset key, `asset_00`, `asset_01`, ... in key order. The engine
+records, in the transaction that accepts its success, one `materialization`
+row per declared slot present in the outputs (asset key, partition, commit,
+run, task, epoch, attempt, slot, stored size, content digest and acceptance
+time) and one `check_result` row per declared check (name, asset,
+severity and verdict: `pass`, `fail`, `error` or, for a declared check the
+task reported nothing for, `not_run`). A verdict never decides the outcome.
+A completion reporting a check its task does not declare, twice, as
+`not_run`, or over an asset it did not materialize is refused and writes
+nothing. The content digest stays inside the store; the export publishes the
+keyed version ID. `COMPLETE` names each materialized asset by its key, with
+`version`, `outputStatistics`, `rflow_materialization` and, for the checks
+that were evaluated, `dataQualityAssertions`.
+
+`DataQualityAssertionsDatasetFacet` 1-0-2 is declared an input dataset
+facet; OpenLineage has no output-side assertion facet, and the checks
+examine what the attempt produced, so the facet is placed in the output
+dataset's `facets`, where its schema (a dataset facet) still validates.
+Within one deployment a materialized asset is the current one until a later
+acceptance (by acceptance time, then commit) materializes the same asset and
+partition: value retention keeps the current materialization's value with
+reason `asset` and lets a superseded one follow the value rules (PC-06).
+
+##### Acceptance cases
+
+- R32-G04-1 Recorded materialization: a `record_assets` task on the engine
+  records one materialization per asset in its acceptance's transaction,
+  with the output's digest and size, the commit and the attempt, on SQLite
+  and PostgreSQL.
+- R32-G04-2 Verdict per check: each declared check has one recorded verdict
+  with its declared name and severity: `pass`, `fail`, or `not_run` when
+  the task reports nothing; a verdict contradicting the declaration is
+  refused and writes nothing.
+- R32-G04-3 Lineage outputs: `COMPLETE` names each materialized asset by its
+  key in `rflow://ID`, with the keyed `version`, `outputStatistics.size`
+  and `dataQualityAssertions` (`success: false` for a failed check, no
+  assertion for one not evaluated); a bound-only asset is never an output,
+  and every event validates against the pinned official schemas and the
+  RustFlow facet schemas.
+- R32-G04-4 Read model: each asset shows its latest materialization and
+  history with keyed versions and bytes, its check results, and a status
+  rollup that a failed `error` check makes `check_failed` and a later
+  passing verdict makes `healthy`.
 
 ### Durable OpenLineage emission
 

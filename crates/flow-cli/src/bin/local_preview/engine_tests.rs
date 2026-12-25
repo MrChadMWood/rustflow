@@ -347,6 +347,7 @@ fn drive<S: Store>(engine: &mut Engine<S>, job: &Job<'_>) -> Result<()> {
                 status,
                 outputs,
                 report: Vec::new(),
+                checks: Vec::new(),
             })
             .map_err(engine_error)?;
     }

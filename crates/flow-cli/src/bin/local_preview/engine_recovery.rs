@@ -296,6 +296,7 @@ fn retained(path: &std::path::Path) -> Result<Envelope> {
             })
             .collect(),
         report: Vec::new(),
+        checks: Vec::new(),
     })
 }
 

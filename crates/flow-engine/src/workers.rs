@@ -526,5 +526,6 @@ fn probe_invocation(task: &str) -> InvocationRow {
         once: false,
         placement: "{}".to_owned(),
         checkpoint: None,
+        assets: "{}".to_owned(),
     }
 }

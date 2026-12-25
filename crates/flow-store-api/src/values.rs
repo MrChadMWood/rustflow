@@ -26,10 +26,20 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
         session,
         "SELECT a.\"task\", a.\"epoch\", a.\"accepted_at_ms\", i.\"writes\",
                 o.\"commit_id\", o.\"slot\", o.\"codec_contract\", o.\"representation\",
-                o.\"store\", o.\"size\", o.\"digest\", o.\"expired_at_ms\"
+                o.\"store\", o.\"size\", o.\"digest\", o.\"expired_at_ms\",
+                CAST(CASE WHEN m.\"commit_id\" IS NULL THEN NULL
+                     WHEN EXISTS (SELECT 1 FROM @materialization n
+                                  WHERE n.\"asset\" = m.\"asset\"
+                                    AND n.\"partition_key\" = m.\"partition_key\"
+                                    AND (n.\"accepted_at_ms\" > m.\"accepted_at_ms\"
+                                         OR (n.\"accepted_at_ms\" = m.\"accepted_at_ms\"
+                                             AND n.\"commit_id\" > m.\"commit_id\")))
+                     THEN 0 ELSE 1 END AS BIGINT)
          FROM @acceptance a
          JOIN @output o ON o.\"commit_id\" = a.\"commit_id\"
          JOIN @invocation i ON i.\"run\" = a.\"run\" AND i.\"task\" = a.\"task\"
+         LEFT JOIN @materialization m
+           ON m.\"commit_id\" = o.\"commit_id\" AND m.\"slot\" = o.\"slot\"
          WHERE a.\"run\" = ?1
          ORDER BY a.\"task\", o.\"slot\"",
         vec![
@@ -44,6 +54,7 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
             Type::Text,
             Type::Int,
             Type::Text,
+            Type::Int,
             Type::Int,
         ],
     );
@@ -67,6 +78,7 @@ pub fn run_values(session: &mut dyn Session, run: &str) -> StoreResult<Vec<RunVa
                     digest: c.text()?,
                     expired_at_ms: c.opt_int()?,
                 },
+                materialization: c.opt_int()?.map(|current| current != 0),
             })
         })
         .collect()

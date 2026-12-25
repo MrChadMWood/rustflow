@@ -1416,10 +1416,12 @@ fn project_into(
                 WorkspaceOutputKind::CompletedEmpty => coverage.push((accepted, row)),
             }
         }
-        // Newest first where acceptance is recorded, then by ID.
+        // Newest first where acceptance is recorded, then by the later
+        // commit (as the store orders an asset's materializations), then ID.
         let newest = |rows: &mut Vec<(Option<i64>, Value)>| {
             rows.sort_by(|a, b| {
                 b.0.cmp(&a.0)
+                    .then_with(|| b.1["commit"].as_str().cmp(&a.1["commit"].as_str()))
                     .then_with(|| a.1["id"].as_str().cmp(&b.1["id"].as_str()))
             });
             rows.drain(..).map(|(_, v)| v).collect::<Vec<_>>()

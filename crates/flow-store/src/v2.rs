@@ -316,7 +316,7 @@ pub struct SqliteTx<'a> {
 const INVOCATION: &str = "i.run, i.revision, i.task, i.state, i.epoch, i.retries_used, i.not_before_ms,
     i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs, i.output_contract, i.output_slots,
     i.loss_policy, i.queue, i.trigger_rule, i.retry, i.failure, i.cancel_requested, i.writes, i.once,
-    i.placement, i.checkpoint";
+    i.placement, i.checkpoint, i.assets";
 const WORKER: &str = "incarnation, deployment_incarnation, logical_id, host, registered_at_ms,
     capability_revision, drain_requested_at_ms, last_seen_at_ms";
 
@@ -435,6 +435,7 @@ fn invocation(row: &Row<'_>) -> rusqlite::Result<InvocationRow> {
         once: row.get(20)?,
         placement: row.get(21)?,
         checkpoint: row.get(22)?,
+        assets: row.get(23)?,
     })
 }
 
@@ -1208,6 +1209,66 @@ impl Tx for SqliteTx<'_> {
             .map_err(db)
     }
 
+    fn load_asset_records(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<(Vec<MaterializationRow>, Vec<CheckResultRow>)> {
+        let partition = |key: String| (!key.is_empty()).then_some(key);
+        let materializations = self
+            .tx
+            .prepare(
+                "SELECT commit_id, asset, partition_key, run, task, epoch, attempt, slot, size,
+                        digest, accepted_at_ms
+                 FROM materialization WHERE commit_id = ?1 ORDER BY asset, partition_key",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([commit], |r| {
+                        Ok(MaterializationRow {
+                            commit: r.get(0)?,
+                            asset: r.get(1)?,
+                            partition: partition(r.get(2)?),
+                            run: r.get(3)?,
+                            task: r.get(4)?,
+                            epoch: r.get(5)?,
+                            attempt: r.get(6)?,
+                            slot: r.get(7)?,
+                            size: r.get(8)?,
+                            digest: r.get(9)?,
+                            accepted_at_ms: r.get(10)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        let checks = self
+            .tx
+            .prepare(
+                "SELECT commit_id, check_name, asset, partition_key, run, task, severity, verdict,
+                        accepted_at_ms
+                 FROM check_result WHERE commit_id = ?1 ORDER BY check_name",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([commit], |r| {
+                        Ok(CheckResultRow {
+                            commit: r.get(0)?,
+                            check: r.get(1)?,
+                            asset: r.get(2)?,
+                            partition: partition(r.get(3)?),
+                            run: r.get(4)?,
+                            task: r.get(5)?,
+                            severity: word(r, 6, CheckSeverity::parse)?,
+                            verdict: word(r, 7, CheckVerdict::parse)?,
+                            accepted_at_ms: r.get(8)?,
+                        })
+                    })
+                    .and_then(Iterator::collect)
+            })
+            .map_err(db)?;
+        Ok((materializations, checks))
+    }
+
     fn load_inputs(&mut self, commits: &[String]) -> StoreResult<InputContext> {
         let mut commits: Vec<&String> = commits.iter().collect();
         commits.sort();
@@ -1831,9 +1892,9 @@ impl SqliteTx<'_> {
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
                     loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once,
-                    placement, checkpoint)
+                    placement, checkpoint, assets)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                    ?20, ?21, ?22, ?23)",
+                    ?20, ?21, ?22, ?23, ?24)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -1857,7 +1918,8 @@ impl SqliteTx<'_> {
                     row.writes,
                     row.once,
                     row.placement,
-                    row.checkpoint
+                    row.checkpoint,
+                    row.assets
                 ],
             ),
             Mutation::InsertEdge(row) => self.one(
@@ -2102,6 +2164,44 @@ impl SqliteTx<'_> {
                     row.size,
                     row.digest,
                     row.expired_at_ms
+                ],
+            ),
+            Mutation::InsertMaterialization(row) => self.one(
+                "materialization",
+                "INSERT INTO materialization
+                   (commit_id, asset, partition_key, run, task, epoch, attempt, slot, size, digest,
+                    accepted_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    row.commit,
+                    row.asset,
+                    row.partition.as_deref().unwrap_or(""),
+                    row.run,
+                    row.task,
+                    row.epoch,
+                    row.attempt,
+                    row.slot,
+                    row.size,
+                    row.digest,
+                    row.accepted_at_ms
+                ],
+            ),
+            Mutation::InsertCheckResult(row) => self.one(
+                "check_result",
+                "INSERT INTO check_result
+                   (commit_id, check_name, asset, partition_key, run, task, severity, verdict,
+                    accepted_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    row.commit,
+                    row.check,
+                    row.asset,
+                    row.partition.as_deref().unwrap_or(""),
+                    row.run,
+                    row.task,
+                    row.severity.as_str(),
+                    row.verdict.as_str(),
+                    row.accepted_at_ms
                 ],
             ),
             Mutation::InsertCheckpoint(row) => self.one(

@@ -128,6 +128,7 @@ fn success(engine: &mut Engine<PostgresStore>, worker: &str, id: &InvocationId) 
         status: Status::Succeeded,
         outputs: vec![Output::inline("return", &blob_digest(b"codec"), *b"1")],
         report: Vec::new(),
+        checks: Vec::new(),
     }
 }
 

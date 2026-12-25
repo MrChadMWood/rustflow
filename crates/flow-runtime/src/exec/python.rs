@@ -42,6 +42,11 @@
 //! from the stored plan revision; the child hands each parameter a frozen
 //! `AssetView`.
 //!
+//! A task whose plan declares assets (`PlanSpec::assets`) also receives
+//! `"assets": {slot: asset key}` and, when it declares checks,
+//! `"checks": [name, ...]`; its succeeded reply may carry
+//! `"checks": {name: "pass" | "fail" | "error"}`, only for declared names.
+//!
 //! A linked run's task whose code did not change keeps its parent's
 //! definition, and so its parent's code: `PlanSpec::code` is then a
 //! [`PlanCode`] that names, besides the plan's own reference, the earlier
@@ -50,7 +55,7 @@
 
 use super::child::{ChildCommand, Exchange, exchange};
 use super::program::{Attempt, Outcome, Program, Programs, Stop, class, worker_note};
-use flow_engine::{BodyStarted, PlanSpec};
+use flow_engine::{BodyStarted, PlanSpec, ReportedCheck};
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_store_api::EdgeKind;
@@ -659,6 +664,11 @@ impl Programs for PythonPrograms {
             functions,
             tasks,
             bound,
+            assets: plan
+                .assets
+                .iter()
+                .map(|(task, assets)| (task.clone(), assets.clone()))
+                .collect(),
         }))
     }
 }
@@ -680,6 +690,8 @@ pub struct PythonTasks {
     /// Task to `{parameter: {"key": asset, "roles": {...}}}` for its bound
     /// parameters (structural columns); absent for a task with none.
     bound: HashMap<String, Value>,
+    /// The asset declarations of each task that has any.
+    assets: HashMap<String, flow_engine::TaskAssets>,
 }
 
 #[derive(Deserialize)]
@@ -691,6 +703,30 @@ struct Reply {
     delay_ms: Option<u32>,
     #[serde(default)]
     checkpoint_hex: Option<String>,
+    #[serde(default)]
+    checks: Option<BTreeMap<String, String>>,
+}
+
+/// The verdicts of a succeeded reply, or `None` when one names a check the
+/// task does not declare or is not `pass`, `fail` or `error`.
+fn reported_checks(
+    declared: Option<&flow_engine::TaskAssets>,
+    checks: Option<BTreeMap<String, String>>,
+) -> Option<Vec<ReportedCheck>> {
+    use flow_store_api::CheckVerdict;
+    let Some(checks) = checks else {
+        return Some(Vec::new());
+    };
+    checks
+        .into_iter()
+        .map(|(name, verdict)| {
+            let verdict = CheckVerdict::parse(&verdict).filter(|v| *v != CheckVerdict::NotRun)?;
+            declared?
+                .checks
+                .contains_key(&name)
+                .then_some(ReportedCheck { name, verdict })
+        })
+        .collect()
 }
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {
@@ -819,6 +855,18 @@ impl Program for PythonTasks {
         if let Some(bound) = self.bound.get(attempt.task()) {
             request["bound"] = bound.clone();
         }
+        let declared = self.assets.get(attempt.task());
+        if let Some(assets) = declared {
+            let slots: Map<String, Value> = assets
+                .outputs
+                .iter()
+                .map(|(asset, slot)| (slot.clone(), Value::String(asset.clone())))
+                .collect();
+            request["assets"] = Value::Object(slots);
+            if !assets.checks.is_empty() {
+                request["checks"] = json!(assets.checks.keys().collect::<Vec<_>>());
+            }
+        }
         let resumable = facts.resumable && attempt.resumable;
         if resumable {
             request["checkpoint"] = Value::Bool(true);
@@ -860,6 +908,7 @@ impl Program for PythonTasks {
                 status,
                 delay_ms: Some(delay_ms),
                 checkpoint_hex: Some(checkpoint),
+                checks: None,
             }) if status == "deferred" && resumable => match from_hex(&checkpoint) {
                 Some(checkpoint) => Outcome::Deferred {
                     delay_ms,
@@ -873,8 +922,12 @@ impl Program for PythonTasks {
                 status,
                 delay_ms: None,
                 checkpoint_hex: None,
+                checks,
             }) => match status.as_str() {
                 "succeeded" => {
+                    let Some(checks) = reported_checks(declared, checks) else {
+                        return broken("the child reported a check its task does not declare");
+                    };
                     let mut values = Vec::with_capacity(files.len());
                     for (slot, file) in files {
                         match dir.read(&file) {
@@ -887,6 +940,7 @@ impl Program for PythonTasks {
                     Outcome::Succeeded {
                         outputs: values,
                         report: report(line, false),
+                        checks,
                     }
                 }
                 "failed" => failed(class::TASK),

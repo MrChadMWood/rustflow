@@ -19,11 +19,12 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retry.rs` | Retry policy: classification, backoff, jitter, maximum delay |
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
+| `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -41,7 +42,7 @@ with `Rejection::Inactive`.
 | `submit(plan, request)` | `Submitted { run, revision, replayed }` | Validates, then writes `Limits::submit_page` invocations per transaction and seals on the last page. The run key is the run id; without one an id is generated. Same key and content replays or continues an interrupted submission; anything else is `Conflict`. |
 | `claim(worker, selector, lease)` | `Option<Admission>` | Walks candidates in `(not_before_ms, run, task)` order, at most `Limits::claim_scan`, and stops at the first one not yet due. |
 | `renew(fence, lease)` | new lease end | Never beyond the absolute deadline. |
-| `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, event, dependants: one transaction. |
+| `complete(envelope)` | `Receipt` | Fence check, contract check, attempt outcome, acceptance, outputs, recorded materializations and check verdicts, event, dependants: one transaction. |
 | `defer(deferral)`, `checkpoint(id, epoch)` | `Deferred { writer, commit, wake_at_ms }`; a stored checkpoint row | A fenced dispatch ends cooperatively with a committed checkpoint and a wake time. See "Checkpoints and deferral". Replays by commit id and whole content. |
 | `return_unavailable(fence, reports)` | | A worker hands back an admitted attempt whose body did not start because committed input bytes were missing or corrupt. See "Outputs and input availability". Idempotent per fence. |
 | `restore_input(commit, slot)` | whether an open record was cleared | Records that the caller verified the bytes present again. |
@@ -383,8 +384,9 @@ bounded step and completes it. Nothing runs while no worker runs.
 - **`retention.values`, `artifacts.sweep`** (`src/values.rs`, operator guide
   `docs/runbooks/retention.md`). Value retention expires values of finished runs under the
   exclusive lock (`ExpireOutput` plus an open `expired` guard-8 record carrying the policy
-  generation); `values::asset_bound` is the G-04 hook that keeps every value of a task
-  with a write scope. The sweep is external: the worker lists its publication store and
+  generation); `values::asset_kept` keeps the value of an asset's current
+  materialization (reason `asset`), lets a superseded one follow the value rules, and
+  (`asset_bound`) keeps every value of a task with a write scope that records none. The sweep is external: the worker lists its publication store and
   calls `sweep_page` per page and `sweep_deleted` after deleting; `complete` and `defer`
   answer `Error::StoreAgain` when a value names a swept object, and `stored_again`
   removes an unchanged, not-`deleting` row once the worker confirmed the object.

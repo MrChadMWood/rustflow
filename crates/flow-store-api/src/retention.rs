@@ -248,6 +248,8 @@ fn shape(table: RunTable) -> (&'static [&'static str], &'static str) {
         RunTable::Checkpoint => (&["run", "task", "epoch"], RUN),
         RunTable::Binding => (&["run", "task"], RUN),
         RunTable::RunLink => (&["run"], RUN),
+        RunTable::CheckResult => (&["commit_id", "check_name"], RUN),
+        RunTable::Materialization => (&["commit_id", "asset", "partition_key"], RUN),
         RunTable::LineageEvent => (&["event"], RUN),
         RunTable::EventOutbox => (&["seq"], RUN),
         RunTable::Edge => (&["run", "task", "predecessor", "binding"], RUN),

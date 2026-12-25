@@ -743,6 +743,11 @@ _JOURNEY_GROUPS = (
             # resource switch, and flow overrides that only reduce.
             journey("generation_settings"),
             postgres("generation_settings"),
+            # Engine asset materializations and check verdicts on SQLite
+            # and socket-only PostgreSQL: the recorded rows, the lineage
+            # outputs and assertions, and the read model's history and status.
+            journey("engine_assets"),
+            postgres("engine_assets"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

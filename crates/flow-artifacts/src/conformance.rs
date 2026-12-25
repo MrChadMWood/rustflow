@@ -154,6 +154,7 @@ fn envelope(
             value.to_vec(),
         )?],
         report: Vec::new(),
+        checks: Vec::new(),
     })
 }
 

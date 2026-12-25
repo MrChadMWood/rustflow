@@ -480,6 +480,10 @@ pub enum Mutation {
     },
     InsertAcceptance(AcceptanceRow),
     InsertOutput(OutputRow),
+    /// One materialization of an accepted success. Never replaced.
+    InsertMaterialization(MaterializationRow),
+    /// One check verdict of an accepted success. Never replaced.
+    InsertCheckResult(CheckResultRow),
     /// The checkpoint of a deferral. Never replaced.
     InsertCheckpoint(CheckpointRow),
     /// Insert, or replace every mutable column of, the unavailability
@@ -677,6 +681,14 @@ pub trait Tx {
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>>;
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>>;
+
+    /// The materializations and check results an acceptance recorded,
+    /// ascending by `(asset, partition)` and by check name. Rows are
+    /// immutable; takes no lock.
+    fn load_asset_records(
+        &mut self,
+        commit: &str,
+    ) -> StoreResult<(Vec<MaterializationRow>, Vec<CheckResultRow>)>;
 
     /// The checkpoint an invocation committed at `epoch`, or with `None`
     /// the one of its greatest epoch. Takes no lock of its own: rows are

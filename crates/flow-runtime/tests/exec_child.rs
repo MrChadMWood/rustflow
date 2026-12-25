@@ -330,7 +330,11 @@ fn python_tasks_run_through_the_same_child_path() {
             .collect()
     };
     let value = |task: &str| match of(task)[..] {
-        [Outcome::Succeeded { outputs, report }] => {
+        [
+            Outcome::Succeeded {
+                outputs, report, ..
+            },
+        ] => {
             assert!(report.started_at_ms.is_some() && report.failure_message.is_none());
             String::from_utf8(outputs[0].1.clone()).unwrap()
         }

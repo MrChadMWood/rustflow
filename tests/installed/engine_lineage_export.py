@@ -14,8 +14,10 @@ journey checks that:
   2-0-2 `RunEvent`, `ParentRunFacet` 1-1-0, `ErrorMessageRunFacet` 1-0-1,
   `JobTypeJobFacet` 2-0-3 and `DatasetVersionDatasetFacet` 1-0-1 schemas in
   `fixtures/openlineage/` (from https://openlineage.io/spec/, Apache-2.0;
-  their SHA-256 is pinned below) and the RustFlow `rflow_attempt` and
-  `rflow_task` 1-0-0 schemas in `schemas/openlineage/` (R32-G02-2);
+  their SHA-256 is pinned below, with `OutputStatisticsOutputDatasetFacet`
+  and `DataQualityAssertionsDatasetFacet` 1-0-2, which `engine_assets.py`
+  needs) and the RustFlow facet schemas in `schemas/openlineage/`
+  (R32-G02-2);
 - the two fan-in runs are one job set (`fan_in`, `fan_in.TASK`) and one
   value dataset set (`fan_in/TASK/SLOT`), with two run IDs per job; every
   task attempt's `parent` has a `root`, every job a `jobType`, and the
@@ -83,11 +85,14 @@ PINNED = {
     "TagsDatasetFacet-1-0-0.json": "840617fcc8f08bae8a633450dfe36d8518aa5a8fac4749b673c4bd5c2141fb33",
     "DocumentationJobFacet-1-1-0.json": "b5823685c20c712d9ee1e3b310ad6ca426be7b46db60acd9f23248811af3c8d4",
     "ColumnLineageDatasetFacet-1-2-0.json": "04d96b4985ca32470c7f9d73163da76678fb160bc8d80cbbc5abf312e9537466",
+    "OutputStatisticsOutputDatasetFacet-1-0-2.json": "d89f01440d08e10bb6e4a95c437f736e70034058f97d4955a35e1cda70c9d37e",
+    "DataQualityAssertionsDatasetFacet-1-0-2.json": "31dfdb8c7a15c9275715712734cba42e922e3a171b609e6935102973a4bb1d90",
 }
 # The RustFlow facet schemas the export names in `_schemaURL`.
 RFLOW_SCHEMAS = ROOT / "schemas" / "openlineage"
 RFLOW = ("RflowAttemptRunFacet-1-0-0.json", "RflowTaskJobFacet-1-0-0.json",
-         "RflowStructureJobFacet-1-0-0.json", "RflowAssetDatasetFacet-1-0-0.json")
+         "RflowStructureJobFacet-1-0-0.json", "RflowAssetDatasetFacet-1-0-0.json",
+         "RflowMaterializationDatasetFacet-1-0-0.json")
 PRODUCER = re.compile(r"urn:rustflow:flow-engine:[0-9]+\.[0-9]+\.[0-9]+\S*")
 SSN = "{'ssn': '123-45-6789'}"
 LONG = "load_quarterly_customer_revenue_into_finance_warehouse"
@@ -309,6 +314,7 @@ def facets(event):
     for side in ("inputs", "outputs"):
         for dataset in event.get(side, ()):
             yield from ((side, n, f) for n, f in dataset.get("facets", {}).items())
+            yield from ((side, n, f) for n, f in dataset.get("outputFacets", {}).items())
 
 
 def validate(schemas, events):

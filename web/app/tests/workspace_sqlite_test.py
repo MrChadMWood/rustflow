@@ -2,11 +2,12 @@
 
 Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_sqlite_test.py INSTALLED_FLOW [--evidence DIR]
 
-The installed wheel builds four dedicated native databases: a weekly two-day
+The installed wheel builds five dedicated native databases: a weekly two-day
 partitioned publication, its stopped (held) sibling and a dependent scalar
 materialization chain on their old routes, and a plain four-task DAG run
-(`flow run`) on the execution engine. `flow catalog export-workspace` seals
-every retained run of all four, old-route and engine alike, into one
+and a `record_assets` run with three checks (`flow run`) on the execution
+engine. `flow catalog export-workspace` seals
+every retained run of all five, old-route and engine alike, into one
 generation of the versioned read model: content-addressed packs of paged
 collections, point-read resources, paged relations and derived indexes, with
 the web app as the export's index.html. Refusals keep the served head. With
@@ -14,7 +15,8 @@ the databases, sources and artifact stores renamed offline, Chromium on a
 plain static GET server opens the app, reads one old run from its index leaf
 and its pack, opens the engine run's timeline, attempts and DATA inputs,
 finds one stock run ID in two deployments and the engine run by its ID,
-inspects civil-day partitions, follows three lineage hops, opens a worker,
+inspects civil-day partitions, shows the engine asset's materialization
+and check verdicts (passed, failed, not run), follows three lineage hops, opens a worker,
 refuses a damaged pack, and runs the app's full real-export journey with axe
 in both themes.
 """
@@ -79,6 +81,23 @@ assert ENGINE_DAG.count("dw:orders") == 2
 # The plain DAG runs on the execution engine; `export-workspace` reads its
 # store beside the old-route stores of the other sources.
 DAG_TASKS = ("clean", "enrich", "extract", "report")
+# R32-G04: a recording task on the execution engine materializes one asset
+# with three checks: one passes, one fails and the warn check reports
+# nothing (not run). A verdict never fails the task.
+SUMMARY = "dw:summary"
+ASSETS = """\
+from flow_sdk.local import AssetResult, task
+
+@task
+def count():
+    return [4, 5, 6]
+
+@task(inputs={"rows": "count"}, assets=["dw:summary"], record_assets=True,
+      checks={"positive": "dw:summary", "balanced": "dw:summary",
+              "labelled": {"asset": "dw:summary", "severity": "warn"}})
+def summary(rows):
+    return AssetResult({"dw:summary": bytes(rows)}, checks={"positive": True, "balanced": False})
+"""
 DAYS = ("civil-day:1730592000", "civil-day:1730764800")
 
 
@@ -107,7 +126,8 @@ def build_sources(flow, work):
     ordinary_weekly_window.exercise(week, flow, env, publication="candidate")
     sources = {"week": week / "original.sqlite", "held": week / "partial.sqlite"}
     runs = {}
-    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", ENGINE_DAG, "run")):
+    for name, code, verb in (("chain", CHAIN, "materialize"), ("dag", ENGINE_DAG, "run"),
+                             ("assets", ASSETS, "run")):
         state = work / name
         state.mkdir(mode=0o700)
         source = state / "tasks.py"
@@ -121,7 +141,7 @@ def build_sources(flow, work):
         if verb == "run":
             assert report["route"] == "engine" and report["state"] == "succeeded", report
             assert {t: r["state"] for t, r in report["tasks"].items()} == dict.fromkeys(
-                DAG_TASKS, "succeeded"), report
+                DAG_TASKS if name == "dag" else ("count", "summary"), "succeeded"), report
             runs[name] = report["run"]
         source.rename(state / "offline.py")
         sources[name] = db
@@ -166,6 +186,7 @@ def check_export(catalog, sources, runs, reply):
     assert by[inc["held"]]["counts"]["holds"] == 1
     assert by[inc["chain"]]["input_route"] == "materialization_dag"
     assert by[inc["dag"]]["input_route"] == "ordinary_inputs"
+    assert by[inc["assets"]]["counts"]["materializations"] == 1
     assert all(s["backend"] == "sqlite" for s in cuts)
     # No invocation or attempt collections: both are reached through runs.
     assert "invocations" not in data["collections"] and "attempts" not in data["collections"]
@@ -175,9 +196,10 @@ def check_export(catalog, sources, runs, reply):
     exported = ex.collection("runs")
     assert sorted((r["deployment"]["id"], r["id"]) for r in exported) == sorted([
         (inc["week"], "local-preview-v1"), (inc["held"], "local-preview-v1"),
-        (inc["dag"], runs["dag"]), (inc["chain"], "local-materialization-v1")])
+        (inc["dag"], runs["dag"]), (inc["chain"], "local-materialization-v1"),
+        (inc["assets"], runs["assets"])])
     invocations = ex.invocations()
-    assert len(invocations) == 5 + 5 + 3 + 4
+    assert len(invocations) == 5 + 5 + 3 + 4 + 2
     attempts = ex.attempts()
     assert {a["status"] for a in attempts} <= {"succeeded", "failed", "unknown_effects", "blocked", "running"}
     workers = ex.collection("workers")
@@ -185,7 +207,7 @@ def check_export(catalog, sources, runs, reply):
     accepted = [a for a in attempts if a["accepted"]]
     assert accepted and all(a["worker"]["type"] == "worker" for a in accepted)
     assets = {a["id"]: a for a in ex.collection("assets")}
-    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total", "dw:orders"])
+    assert sorted(assets) == sorted([ASSET, "daily:total", "summary:total", "dw:orders", SUMMARY])
     # R32-G07: the declared description, owners and tags, marked declared;
     # an asset that declares none has none.
     orders = ex.get("assets", {"type": "asset", "id": "dw:orders"})
@@ -214,6 +236,20 @@ def check_export(catalog, sources, runs, reply):
     assert hold["state"] == "open" and hold["reason"] == "prior_dispatch_unresolved"
     assert hold["invocation"]["task"] == "total" and hold["deployment"]["id"] == inc["held"]
     assert len(hold["scopes"]) == 3
+    # R32-G04: the engine's recorded materialization, with its keyed
+    # version and size, and one verdict per declared check.
+    summary = ex.get("assets", {"type": "asset", "id": SUMMARY})
+    [m] = ex.listing(summary["links"]["materializations"])
+    assert re.fullmatch(r"[0-9a-f]{32}", m["version"]) and m["metadata"]["bytes"] > 0, m
+    assert "digest" not in m and "digest" not in m["metadata"], m
+    assert summary["latest_materialization"]["id"] == m["id"], summary
+    assert m["producer"]["task"] == "summary" and m["coordinate"] == "asset_00", m
+    verdicts = sorted((c["check"], c["severity"], c["verdict"], c["outcome"])
+                      for c in ex.listing(summary["links"]["check_results"]))
+    assert verdicts == [("balanced", "error", "fail", "failed"), ("labelled", "warn", "not_run", "unavailable"),
+                        ("positive", "error", "pass", "passed")], verdicts
+    status = ex.body(summary["summary"])["data"]["status"]
+    assert status["health"] == "check_failed" and status["reason"]["summary"] == "balanced", status
     sales = ex.get("assets", {"type": "asset", "id": ASSET})
     assert sales["partitioning"] == {"dimensions": []}
     [m] = ex.listing(sales["links"]["materializations"])
@@ -271,9 +307,10 @@ def check_export(catalog, sources, runs, reply):
     assert [(i["parameter"], i["task"]["id"]) for i in tasks[(inc["dag"], "report")]["inputs"]] == [
         ("rows", "enrich"), ("base", "extract")]
     assert engine["job"], engine
-    old = [t for (d, _), t in tasks.items() if d != inc["dag"]]
+    engines = (inc["dag"], inc["assets"])
+    old = [t for (d, _), t in tasks.items() if d not in engines]
     assert old and all(t["code"] is None for t in old)
-    assert all("outputs" not in i for i in invocations if i["deployment"]["id"] != inc["dag"])
+    assert all("outputs" not in i for i in invocations if i["deployment"]["id"] not in engines)
     # One run's resource and relations are one pack.
     chain = ex.get("runs", {"type": "run", "id": "local-materialization-v1", "deployment": inc["chain"]})
     assert chain["links"]["invocations"]["pack"] == chain["links"]["attempts"]["pack"]
@@ -320,7 +357,7 @@ def publish(flow, work, catalog):
     assert replay[1]["data"]["cut"] == view[1]["data"]["cut"] | {"sources": [
         s | {"captured_at": r["captured_at"]} for s, r in zip(view[1]["data"]["cut"]["sources"], replay[1]["data"]["cut"]["sources"])]}
     # Stop RustFlow's evidence: every database, source and artifact store offline.
-    for name in ("week", "chain", "dag"):
+    for name in ("week", "chain", "dag", "assets"):
         (work / name).rename(work / f"{name}-offline")
     return (*replay, runs)
 
@@ -431,6 +468,23 @@ def journey(catalog, root, inc, hops, runs, evidence):
             expect(page.get_by_test_id("asset-description")).to_contain_text("One row per order.")
             s.shot("asset-declared")
 
+            # R32-G04: the engine asset's materialization and verdicts.
+            visit(s, "#/assets/dw%3Asummary")
+            browser_test.wait_ready(page)
+            expect(main).to_contain_text("Check failed")
+            latest = page.locator("section.card", has=page.get_by_role("heading", name="Latest version"))
+            expect(latest).to_contain_text(" B")
+            # The keyed version, not the content digest (which the export
+            # never carries; the materialization ID is its own hash).
+            expect(latest).to_contain_text(re.compile(r"Version[0-9a-f]{32}"))
+            s.shot("engine-asset")
+            visit(s, "#/assets/dw%3Asummary/checks")
+            browser_test.wait_ready(page)
+            results = page.locator("section.card", has=page.get_by_role("heading", name="Results"))
+            for name, word in (("positive", "Passed"), ("balanced", "Failed"), ("labelled", "Not run")):
+                expect(results.locator("tr", has_text=name)).to_contain_text(word)
+            s.shot("engine-asset-checks")
+
             # Three lineage hops from the materialized asset's producer task,
             # then back through the browser history.
             visit(s, "#/assets/" + ASSET.replace(":", "%3A"))
@@ -511,11 +565,11 @@ def main():
         work = Path(scratch) / "work"
         work.mkdir()
         browse(flow, work, evidence)
-    print("PASS installed SQLite: one rustflow.read/2 workspace export from three old-route databases and one "
-          "execution-engine database; refusals preserve the head; with sources offline, the GET-only web app "
+    print("PASS installed SQLite: one rustflow.read/2 workspace export from three old-route databases and two "
+          "execution-engine databases; refusals preserve the head; with sources offline, the GET-only web app "
           "read one old run from its index leaf and pack, showed the engine run's timeline, attempts and DATA "
           "inputs, found one stock run ID in two deployments and the engine run by its ID, showed two civil-day "
-          "partitions, followed three lineage hops, refused a damaged pack and passed the real-export journey "
+          "partitions, showed an engine asset's materialization and check verdicts, followed three lineage hops, refused a damaged pack and passed the real-export journey "
           "with axe.")
 
 

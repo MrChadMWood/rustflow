@@ -1,7 +1,7 @@
 //! What a worker runs: programs, one attempt's inputs, its outcome and the
 //! stop signal a body must obey.
 
-use flow_engine::{BodyStarted, PlanSpec, SlotContract};
+use flow_engine::{BodyStarted, PlanSpec, ReportedCheck, SlotContract};
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
 use flow_model::native_task::Fence;
 use flow_store_api::{EdgeKind, InvocationState};
@@ -161,6 +161,9 @@ pub enum Outcome {
         /// small one inline and a large one in its artifact store.
         outputs: Vec<(String, Vec<u8>)>,
         report: AttemptReport,
+        /// The verdicts the body reported for the checks its plan declares
+        /// over its assets (`flow_engine::assets`); empty otherwise.
+        checks: Vec<ReportedCheck>,
     },
     Failed {
         class: String,
@@ -190,6 +193,7 @@ impl Outcome {
         Self::Succeeded {
             outputs: vec![(RETURN_SLOT.to_owned(), bytes.into())],
             report: AttemptReport::default(),
+            checks: Vec::new(),
         }
     }
 
