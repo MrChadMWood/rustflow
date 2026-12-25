@@ -82,8 +82,9 @@ the claim transaction and adds owned domains and soft preference:
   groups=...)`, stored in `invocation.placement`);
 - the worker's accepted capability document (`flow worker --capability`,
   `--pool`, `--allow-task`, `--allow-group`, `--exclude-task`,
-  `--exclude-group`; one `capability` row per revision, and a changed
-  capability is a new worker incarnation);
+  `--exclude-group`, `--role`, `--max-wall`, `--max-items`; one
+  `capability` row per revision, and a changed capability is a new worker
+  incarnation);
 - the current published `PolicySpec` (`flow policy publish`): `groups` with
   `tasks` and `children`, `group_routes` and `task_routes` (`pools`,
   `workers`, `prefer`), `strict_routes` and `domains`.
@@ -106,7 +107,7 @@ once admission. `flow tasks explain` and `flow workers inspect` run the same
 guards without claiming and give stable codes: the hard reasons
 (`missing_capability`, `outside_allow_list`, `explicitly_excluded`,
 `pool_not_routed`, `worker_not_routed`, `queue_not_served`,
-`unsupported_definition`) and the refusals (`worker_draining`,
+`unsupported_definition`, `role_not_held`) and the refusals (`worker_draining`,
 `not_domain_owner`, `not_preferred`, ...).
 
 Soft preference ranks only the hard-eligible workers. A hard-eligible worker
@@ -124,6 +125,34 @@ member only to the current owner. A reassignment does not revoke an attempt
 already admitted: it finishes, or is lost at lease expiry, under its own
 fence, and a returning stale owner admits nothing of the domain (P37).
 
+### Roles and bounds
+
+`WorkerProfile` carries `roles` and `bounds`, read from the capability
+document's `"roles"` and `"bounds"` keys (absent: every role, no bound).
+Roles route work; they are not isolation.
+
+- `Roles` holds the declared names (`tasks`, `automation`, `retention`,
+  `history`, `lineage`, `catalog`, `maintenance`, `maintenance:KIND`, `all`)
+  or none for the default. `tasks()` gates task claims: guard 5 adds
+  `Ineligibility::RoleNotHeld` (`role_not_held`) for a worker without it, so
+  `tasks explain` names the worker and the reason, and a claim writes
+  nothing. `maintenance(kind)` holds when a declared name covers the kind
+  directly, by its family (`maintenance::role_family`; `workers.reap` is
+  `retention`) or through `maintenance` or `all`.
+- `flow_engine::maintenance::refusal(profile, settings, kind)` is the
+  maintenance role guard: `role_not_held`, `strict_requires_declared_role`
+  (with `MaintenanceSettings::strict`, a worker with the default roles holds
+  no job) or `capability` (an unreadable document). `claim_maintenance`
+  reads the worker's capability in its transaction and considers only the
+  held kinds; `workers inspect` reports each kind with the same reason.
+- `Bounds { max_wall_ms, max_items }` are read by the runtime worker loop:
+  on reaching one it stops claiming even while work is ready, drains and
+  exits `Exit::Bounded`. `max_items` counts task claims and maintenance
+  steps and caps `MaintenanceSettings::batch`.
+- `Roles::narrow` and `Bounds::narrow` apply command-line flags over a
+  profile: a role not held or a larger bound is an error
+  (`WORKER_PROFILE_WIDENED`), never a widening.
+
 ### Transactional order and the admission record
 
 Policy publication and domain assignment lock the deployment row
@@ -137,9 +166,16 @@ admitted under an earlier generation completes under its own fence (WP08).
 
 - conformance: `crates/flow-engine/src/conformance/eligibility.rs` on the
   memory, SQLite and PostgreSQL stores (including the soft-preference case
-  and `claims_and_placement_writes_have_one_transactional_order`);
+  and `claims_and_placement_writes_have_one_transactional_order`), the role
+  cases `a_worker_without_the_tasks_role_never_claims_a_task_and_is_explained`
+  and, in `conformance/maintenance.rs`,
+  `a_worker_claims_only_the_maintenance_its_roles_hold` and
+  `with_strict_maintenance_only_a_declared_role_claims_a_job`;
+- runtime: `roles_route_work_and_bounds_stop_claiming_while_work_is_ready`
+  in `crates/flow-runtime/tests/exec_cases`;
 - installed: `tests/installed/shared_deployment_eligibility.py`,
-  `shared_deployment_workers.py`, `shared_deployment_control.py` (group
+  `shared_deployment_workers.py`, `worker_roles.py` (roles, bounds,
+  narrowing and `flow run --target`), `shared_deployment_control.py` (group
   expansion, hard pin, preference, reassignment, publish-versus-claim race,
   cancellation and holds, stale owner after a partition) and the
   `shared_deployment_modes.py` measurement
