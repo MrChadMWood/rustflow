@@ -80,8 +80,8 @@ pub struct ExecOptions {
     /// idle and before it exits idle. `None` takes none.
     pub maintenance: Option<Maintenance>,
     /// The clock lease renewals are scheduled on and each body's local lease
-    /// end is checked against: the monotonic clock unless a test sets
-    /// [`LeaseClock::manual`].
+    /// end, attempt timeout and deadline stop are checked against: the
+    /// monotonic clock unless a test sets [`LeaseClock::manual`].
     pub lease_clock: LeaseClock,
 }
 

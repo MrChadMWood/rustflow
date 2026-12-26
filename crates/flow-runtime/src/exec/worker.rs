@@ -1418,7 +1418,6 @@ impl<S: Store> Worker<'_, S> {
 
     /// Claim one invocation and start its body. `false` when nothing is claimable.
     fn claim(&mut self) -> Result<bool, ExecError> {
-        let before = Instant::now();
         let lease_before = self.options.lease_clock.now();
         let admission = match self.engine.claim(
             &self.report.incarnation,
@@ -1436,7 +1435,7 @@ impl<S: Store> Worker<'_, S> {
             Err(error) => return Err(error.into()),
         };
         self.report.claimed += 1;
-        let stop = self.stop_for(&admission, before)?;
+        let stop = self.stop_for(&admission, lease_before)?;
         let (deadline_at_ms, capped) = (
             admission.deadline_at_ms,
             admission.deadline_at_ms == Some(admission.lease_until_ms),
@@ -1510,8 +1509,10 @@ impl<S: Store> Worker<'_, S> {
         Ok(true)
     }
 
-    /// The clock bounds of an attempt on the local monotonic clock.
+    /// The clock bounds of an attempt on the worker's [`LeaseClock`];
+    /// `claimed` is that clock before the claim.
     fn stop_for(&mut self, admission: &Admission, claimed: Instant) -> Result<Stop, ExecError> {
+        let clock = self.options.lease_clock.clone();
         let deadline = match admission.deadline_at_ms {
             None => None,
             Some(deadline_at_ms) => {
@@ -1521,7 +1522,7 @@ impl<S: Store> Worker<'_, S> {
                 let (now_ms, at) = if admission.lease_until_ms < deadline_at_ms {
                     (admission.lease_until_ms - lease, claimed)
                 } else {
-                    let at = Instant::now();
+                    let at = clock.now();
                     (patient(|| self.engine.now_ms())?, at)
                 };
                 let left = u64::try_from(deadline_at_ms - now_ms).unwrap_or(0);
@@ -1530,12 +1531,8 @@ impl<S: Store> Worker<'_, S> {
         };
         let timeout = admission
             .attempt_timeout_ms
-            .map(|ms| Instant::now() + Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
-        Ok(Stop::new(
-            deadline,
-            timeout,
-            self.options.lease_clock.clone(),
-        ))
+            .map(|ms| clock.now() + Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
+        Ok(Stop::new(deadline, timeout, clock))
     }
 
     fn program(&mut self, revision: &str) -> Result<Result<Arc<dyn Program>, String>, ExecError> {
