@@ -286,3 +286,288 @@ fn every_short_interleaving_keeps_the_protocol_invariants() {
         assert_eq!(visited, 111_110);
     }
 }
+
+/// Schedule evaluation and dispatch (AU-02): two evaluators, a dispatcher,
+/// a dispatcher that dies after creating a run, lost commits and
+/// acknowledgements of an evaluation, a finishing run and the clock moving
+/// by a tick, in every order up to a fixed depth. After every step no tick
+/// has two requests, no run lacks its request and no request names a run
+/// that is missing; and from every state an undisturbed pass reaches one
+/// dispatched run for every due tick.
+mod schedules {
+    use flow_engine::automation::request_run;
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{Desired, DesiredFlow, Value, canonical};
+    use flow_engine::*;
+    use flow_model::identity::blob_digest;
+    use flow_model::native_task::LossPolicy;
+    use flow_store_api::memory::MemoryStore;
+    use flow_store_api::testkit::{CommitFault, Controlled, Controls};
+    use flow_store_api::*;
+    use serde_json::json;
+
+    const HOUR: i64 = 3_600_000;
+    const OPS: usize = 8;
+    const FLOW: &str = "etl.orders";
+
+    struct World {
+        store: MemoryStore,
+        clock_ms: i64,
+        start_ms: i64,
+    }
+
+    fn spec() -> PlanSpec {
+        PlanSpec::new(vec![TaskSpec {
+            task: "a".into(),
+            definition: blob_digest(b"a"),
+            inputs: blob_digest(b"inputs"),
+            outputs: Vec::new(),
+            loss_policy: LossPolicy::Hold,
+            queue: "default".into(),
+            trigger_rule: TriggerRule::AllSuccess,
+            retry: None,
+            deadline_at_ms: None,
+            attempt_timeout_ms: None,
+            after: Vec::new(),
+            writes: Vec::new(),
+            once: false,
+            checkpoint: None,
+        }])
+    }
+
+    impl World {
+        fn new() -> Self {
+            let store = MemoryStore::initialize("deployment");
+            let mut engine = Engine::open(store.clone()).unwrap();
+            let desired = Desired {
+                project: "sales".into(),
+                target: "prod".into(),
+                namespace: "deployment".into(),
+                flows: vec![DesiredFlow {
+                    name: FLOW.into(),
+                    plan: spec(),
+                    values: vec![Value {
+                        path: "file".into(),
+                        value: json!("flows/etl/orders.py"),
+                        origin: "explicit".into(),
+                        source: "rflow_project.yml:9".into(),
+                    }],
+                }],
+                policy: PolicySpec::parse(b"{}").unwrap(),
+                policy_values: Vec::new(),
+                resources: Vec::new(),
+                warnings: Vec::new(),
+                on_missing: Default::default(),
+                take_ownership: false,
+                automations: Vec::new(),
+                automation_on_missing: flow_engine::project::OnMissing::Warn,
+            };
+            let planned = engine.plan_project(&desired).unwrap();
+            engine.apply_project(&planned.document, None, None).unwrap();
+            let now = engine.now_ms().unwrap();
+            let start_ms = (now / HOUR + 24) * HOUR;
+            let value = |path: &str, value: serde_json::Value| json!({"path": path, "value": value, "origin": "explicit", "source": "x"});
+            let document = canonical(&json!([
+                value("catchup.mode", json!("all")),
+                value("every", json!("1h")),
+                value("flow", json!(FLOW)),
+            ]));
+            let mut handle = store.clone();
+            let mut tx = handle.begin(Intent::Write).unwrap();
+            tx.apply(vec![Mutation::InsertAutomation(AutomationRow {
+                name: "hourly".into(),
+                kind: AutomationKind::Schedule,
+                flow: Some(FLOW.into()),
+                state: AutomationState::Active,
+                digest: blob_digest(document.as_bytes()),
+                document,
+                managed_by: "project:sales".into(),
+                changed_generation: 1,
+                pinned_revision: None,
+                cursor: Some((start_ms - 1).to_string()),
+                revision: 0,
+                evaluation: 0,
+                evaluation_run: None,
+                due_at_ms: Some(start_ms - 1),
+                paused_at_ms: None,
+                last_evaluated_at_ms: None,
+                last_result: None,
+                changed_at_ms: start_ms - 1,
+            })])
+            .unwrap();
+            tx.commit().unwrap();
+            Self {
+                store,
+                clock_ms: start_ms + 1000,
+                start_ms,
+            }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                store: self.store.fork(),
+                ..*self
+            }
+        }
+
+        fn engine(&self, fault: Option<CommitFault>) -> Engine<Controlled<MemoryStore>> {
+            let controls = Controls::default();
+            controls.freeze_clock(self.clock_ms);
+            if let Some(fault) = fault {
+                controls.fail_next_commit(fault);
+            }
+            Engine::open(Controlled {
+                inner: self.store.clone(),
+                controls,
+            })
+            .unwrap()
+        }
+
+        fn step(&mut self, op: usize) {
+            match op {
+                0 | 1 => {
+                    self.engine(None).evaluate_automations(16).unwrap();
+                }
+                2 => {
+                    self.engine(Some(CommitFault::CommitLost))
+                        .evaluate_automations(16)
+                        .unwrap();
+                }
+                3 => {
+                    self.engine(Some(CommitFault::AcknowledgementLost))
+                        .evaluate_automations(16)
+                        .unwrap();
+                }
+                4 => {
+                    self.engine(None).dispatch_requests(16).unwrap();
+                }
+                5 => {
+                    // A dispatcher that dies after its run is sealed.
+                    let mut engine = self.engine(None);
+                    let pending = engine
+                        .store_mut()
+                        .begin(Intent::Read)
+                        .unwrap()
+                        .load_pending_requests(1)
+                        .unwrap();
+                    if let Some(request) = pending.first() {
+                        engine.submit_flow(FLOW, &request_run(request)).unwrap();
+                    }
+                }
+                6 => {
+                    let mut engine = self.engine(None);
+                    let worker = engine.register_worker("w", "host").unwrap();
+                    if let Some(admission) =
+                        engine.claim(&worker, &Selector::default(), 60_000).unwrap()
+                    {
+                        let envelope = Envelope {
+                            fence: admission.fence.clone(),
+                            commit: format!("{}-a", admission.invocation.id.run),
+                            status: Status::Succeeded,
+                            outputs: Vec::new(),
+                            report: Vec::new(),
+                            checks: Vec::new(),
+                        };
+                        engine.complete(&envelope).unwrap();
+                    }
+                }
+                _ => self.clock_ms += HOUR,
+            }
+        }
+
+        fn requests(&self) -> Vec<AutomationRequestRow> {
+            let mut store = self.store.clone();
+            store
+                .begin(Intent::Read)
+                .unwrap()
+                .load_requests("hourly", None, 256)
+                .unwrap()
+        }
+
+        fn runs(&self) -> Vec<RunRow> {
+            let mut store = self.store.clone();
+            store
+                .begin(Intent::Read)
+                .unwrap()
+                .load_runs(None, 256)
+                .unwrap()
+        }
+
+        fn due_ticks(&self) -> Vec<String> {
+            (0..)
+                .map(|n| self.start_ms + n * HOUR)
+                .take_while(|at| *at <= self.clock_ms)
+                .map(|at| flow_core::tick::key(at / 1000))
+                .collect()
+        }
+
+        fn check(&self) {
+            let requests = self.requests();
+            let due = self.due_ticks();
+            for request in &requests {
+                assert!(due.contains(&request.key), "a request for a tick not due");
+            }
+            // Catch-up `all`: the requests are a prefix of the due ticks.
+            let keys: Vec<&String> = requests.iter().map(|row| &row.key).collect();
+            assert_eq!(keys, due.iter().take(keys.len()).collect::<Vec<_>>());
+            let runs = self.runs();
+            for run in &runs {
+                let key = run
+                    .run
+                    .strip_prefix("hourly:")
+                    .expect("only scheduled runs");
+                assert!(
+                    requests.iter().any(|row| row.key == key),
+                    "a run without its request"
+                );
+            }
+            for request in &requests {
+                if let Some(run) = &request.run {
+                    assert!(
+                        runs.iter().any(|row| &row.run == run),
+                        "a request names a missing run"
+                    );
+                }
+            }
+        }
+
+        /// Undisturbed passes until nothing changes.
+        fn settle(&self) {
+            let settled = self.fork();
+            let mut engine = settled.engine(None);
+            for _ in 0..4 {
+                engine.evaluate_automations(16).unwrap();
+                engine.dispatch_requests(16).unwrap();
+            }
+            settled.check();
+            let requests = settled.requests();
+            assert_eq!(requests.len(), settled.due_ticks().len(), "a lost tick");
+            assert!(
+                requests
+                    .iter()
+                    .all(|row| row.state == RequestState::Dispatched)
+            );
+            assert_eq!(settled.runs().len(), requests.len(), "one run per tick");
+        }
+    }
+
+    fn explore(world: &World, depth: u32, visited: &mut u64) {
+        for op in 0..OPS {
+            let mut next = world.fork();
+            next.step(op);
+            next.check();
+            next.settle();
+            *visited += 1;
+            if depth > 1 {
+                explore(&next, depth - 1, visited);
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_interleaving_of_evaluation_and_dispatch_makes_one_run_per_tick() {
+        let mut visited = 0;
+        explore(&World::new(), 4, &mut visited);
+        assert_eq!(visited, 8 + 64 + 512 + 4096);
+    }
+}

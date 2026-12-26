@@ -2070,6 +2070,13 @@ fn worker(options: Options) -> Result<u8> {
         "recovered_held": report.recovered_held,
         "unknown_commits": report.unknown_commits,
         "maintenance_checks": report.maintenance_checks,
+        "automation": {
+            "passes": report.automation_passes,
+            "requested": report.automation_requested,
+            "dispatched": report.automation_dispatched,
+            "skipped": report.automation_skipped,
+        },
+        "next_due_at_ms": report.next_automation_ms,
         "maintenance": report.maintenance.iter().map(|step| json!({
             "kind": step.kind.as_str(),
             "epoch": step.epoch,
@@ -2661,6 +2668,15 @@ fn work_available<S: Store>(
         if held {
             return Ok(true);
         }
+    }
+    // An automation due, or a request ready to dispatch, is work for a
+    // worker holding `automation`.
+    if profile
+        .as_ref()
+        .is_ok_and(|profile| profile.roles.automation())
+        && engine.automation_work().map_err(engine_error)?.due()
+    {
+        return Ok(true);
     }
     if !profile.as_ref().is_ok_and(|profile| profile.roles.tasks()) {
         return Ok(false);

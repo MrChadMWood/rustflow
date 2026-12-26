@@ -53,6 +53,9 @@ const MAX_RENEW_INTERVAL: Duration = Duration::from_secs(2);
 const DEADLINE_MARGIN: Duration = Duration::from_millis(200);
 /// A drain requested in the deployment is noticed within this interval.
 const DRAIN_CHECK: Duration = Duration::from_secs(1);
+/// The longest a resident worker holding `automation` goes between two
+/// automation probes; it also wakes at the next due time.
+const AUTOMATION_INTERVAL: Duration = Duration::from_secs(1);
 /// How long stopped bodies get to acknowledge before the worker returns.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const MIN_IDLE: Duration = Duration::from_millis(1);
@@ -320,6 +323,11 @@ struct Worker<'a, S: Store> {
     draining: bool,
     /// The worker's roles hold `tasks`: it claims workflow tasks.
     claims_tasks: bool,
+    /// The worker's roles hold `automation` and it follows no run: it
+    /// evaluates due automations and dispatches their requests.
+    evaluates: bool,
+    /// When the next automation pass is due; `None`: at once.
+    automation_at: Option<Instant>,
     /// The capability document's bounds, measured from `started`.
     bounds: flow_engine::eligibility::Bounds,
     started: Instant,
@@ -564,6 +572,8 @@ pub(super) fn run<S: Store>(
         reconcile_after: None,
         draining: false,
         claims_tasks: profile.roles.tasks(),
+        evaluates: follow.is_none() && profile.roles.automation(),
+        automation_at: None,
         bounds: profile.bounds,
         started: Instant::now(),
         report: WorkerReport {
@@ -705,6 +715,12 @@ impl<S: Store> Worker<'_, S> {
                 let status = self.status()?;
                 return Ok((Exit::AttemptLimit, status));
             }
+            // The automation pass: after recovery and propagation, before
+            // task claims, so a run it dispatches is claimed at once.
+            if self.evaluates && !spent && self.automation_at.is_none_or(|at| Instant::now() >= at)
+            {
+                progressed |= self.automate()?;
+            }
             let mut claimed = false;
             while settled.is_none()
                 && !spent
@@ -806,11 +822,53 @@ impl<S: Store> Worker<'_, S> {
             if self.undecided() {
                 wait = wait.min(Duration::from_millis(10));
             }
+            if self.evaluates
+                && let Some(at) = self.automation_at
+            {
+                wait = wait.min(at.saturating_duration_since(Instant::now()));
+            }
             if let Ok(done) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
                 self.finished(done)?;
                 idle_wait = MIN_IDLE;
             }
         }
+    }
+
+    /// One automation pass ([`Engine::automation_pass`]): evaluate due
+    /// automations and dispatch pending requests, bounded by the applied
+    /// `maintenance.max-items`. Returns whether it created or dispatched
+    /// anything. With nothing due it only reads.
+    fn automate(&mut self) -> Result<bool, ExecError> {
+        let limit = self
+            .engine
+            .maintenance_settings()
+            .batch
+            .clamp(1, MAX_DISCOVERY_PAGE);
+        let pass = match busy(self.engine.automation_pass(limit)) {
+            Ok(Some(pass)) => pass,
+            // Undecided: the next pass reads what is stored.
+            Ok(None) | Err(Error::CommitUnknown) => {
+                self.automation_at = Some(Instant::now() + MIN_IDLE.max(Duration::from_millis(10)));
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let interval = AUTOMATION_INTERVAL.max(self.options.poll);
+        let until_due = pass.next_ms.map(|next| {
+            Duration::from_millis(u64::try_from(next.saturating_sub(pass.now_ms)).unwrap_or(0))
+        });
+        self.automation_at =
+            Some(Instant::now() + until_due.map_or(interval, |due| due.min(interval)));
+        self.report.next_automation_ms = pass.next_ms;
+        if pass.ran {
+            self.report.automation_passes += 1;
+        }
+        self.report.automation_requested += u64::from(pass.evaluated.requested);
+        self.report.automation_dispatched +=
+            u64::from(pass.dispatched.dispatched + pass.dispatched.replayed);
+        self.report.automation_skipped += u64::from(pass.dispatched.skipped);
+        Ok(pass.evaluated.requested > 0
+            || pass.dispatched.dispatched + pass.dispatched.replayed > 0)
     }
 
     /// Claim one due maintenance job and complete its step. Returns the

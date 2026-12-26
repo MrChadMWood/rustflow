@@ -218,7 +218,7 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | Role | Work |
 | --- | --- |
 | `tasks` | claim and run workflow tasks |
-| `automation` | evaluate due schedules and sensors (recorded; no automation runs on workers yet) |
+| `automation` | evaluate due schedules and dispatch their runs, one step of the worker loop (sensors are not evaluated yet) |
 | `retention` | the `retention.runs` and `workers.reap` maintenance jobs |
 | `catalog` | the `catalog.export` maintenance job |
 | `lineage` | the `lineage.emit` maintenance job |
@@ -754,8 +754,8 @@ authority over the whole deployment.
 - Maintenance settings: the idle age of `workers.reap` is fixed at one day,
   and `maintenance.strict` is a per-process test option; plain `rflow run`
   (without `--target`) takes no maintenance.
-- Synced worker profiles (`rflow worker --profile-name P`) and the
-  `automation` role's work.
+- Synced worker profiles (`rflow worker --profile-name P`) and sensor
+  evaluation.
 - `requires` and `groups` with `--yaml` plans, and an operator command to
   change a running worker's capability (restart it with new flags instead).
 - `rflow run --backend` on a profile: use `rflow run --target T` on a project
