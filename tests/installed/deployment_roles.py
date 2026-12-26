@@ -186,8 +186,11 @@ class Case:
 
 
 def own(plan):
-    """A plan's warnings, without the project's about the SQLite target."""
-    return [warning for warning in plan["warnings"] if warning.get("target") != "lite"]
+    """A plan's warnings, without the project's about the SQLite target and
+    the expected HISTORY_NOT_ARCHIVED: the project keeps runs by retention
+    and declares no history destination."""
+    return [warning for warning in plan["warnings"]
+            if warning.get("target") != "lite" and warning["code"] != "HISTORY_NOT_ARCHIVED"]
 
 
 def show_and_init(case):
