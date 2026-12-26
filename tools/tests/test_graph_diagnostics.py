@@ -26,7 +26,7 @@ class GraphDiagnostics(unittest.TestCase):
             with path.open('x') as stream:json.dump(dict(scope='PUBLIC_NATIVE_GRAPH_DIAGNOSTIC_CANDIDATE',observations=cls.observations),stream,indent=2);stream.write('\n')
 
     def source_text(self):
-        return "from flow_sdk import DAG,task\n@task\ndef a():raise RuntimeError('body')\n@task\ndef b():raise RuntimeError('body')\nwith DAG('cycle') as workflow:\n    second=b()\n    first=a()\nfirst >> second\nsecond >> first\n"
+        return "from rflow import DAG,task\n@task\ndef a():raise RuntimeError('body')\n@task\ndef b():raise RuntimeError('body')\nwith DAG('cycle') as workflow:\n    second=b()\n    first=a()\nfirst >> second\nsecond >> first\n"
 
     def assert_call(self,span,text,lexeme,role):
         raw=text.encode();start=raw.rindex(lexeme.encode());prefix=raw[:start].decode().replace('\r\n','\n').replace('\r','\n')
@@ -41,13 +41,13 @@ class GraphDiagnostics(unittest.TestCase):
         self.assert_call(data['error']['source_spans'][1],text,'b()','RELATED_TASK')
 
     def test_blocked_downstream_task_is_not_a_cycle_member_even_when_lexically_first(self):
-        text="from flow_sdk import DAG,task\n@task\ndef z1():raise RuntimeError('body')\n@task\ndef z2():raise RuntimeError('body')\n@task\ndef a_tail():raise RuntimeError('body')\nwith DAG('tail') as workflow:\n    tail=a_tail()\n    second=z2()\n    first=z1()\nfirst >> second\nsecond >> first\nsecond >> tail\n"
+        text="from rflow import DAG,task\n@task\ndef z1():raise RuntimeError('body')\n@task\ndef z2():raise RuntimeError('body')\n@task\ndef a_tail():raise RuntimeError('body')\nwith DAG('tail') as workflow:\n    tail=a_tail()\n    second=z2()\n    first=z1()\nfirst >> second\nsecond >> first\nsecond >> tail\n"
         data=self.compile_error(text,code='GRAPH_CYCLE')
         self.assertEqual(data['error']['details']['cycle_paths'],['z1','z2','z1'])
         self.assert_call(data['error']['source_spans'][0],text,'z1()','ERROR')
 
     def test_three_node_witness_follows_edge_direction_instead_of_sorting_members(self):
-        text="from flow_sdk import DAG,task\n@task\ndef a():raise RuntimeError('body')\n@task\ndef b():raise RuntimeError('body')\n@task\ndef c():raise RuntimeError('body')\nwith DAG('directed') as workflow:\n    second=b()\n    third=c()\n    first=a()\nfirst >> third\nthird >> second\nsecond >> first\n"
+        text="from rflow import DAG,task\n@task\ndef a():raise RuntimeError('body')\n@task\ndef b():raise RuntimeError('body')\n@task\ndef c():raise RuntimeError('body')\nwith DAG('directed') as workflow:\n    second=b()\n    third=c()\n    first=a()\nfirst >> third\nthird >> second\nsecond >> first\n"
         data=self.compile_error(text,code='GRAPH_CYCLE');self.assertEqual(data['error']['details']['cycle_paths'],['a','c','b','a'])
         self.assert_call(data['error']['source_spans'][1],text,'c()','RELATED_TASK')
 
@@ -81,6 +81,6 @@ class GraphDiagnostics(unittest.TestCase):
         self.assertEqual(data['error']['source_spans'],[]);self.assertNotIn('details',data['error'])
 
     def test_grouped_cycle_paths_retain_visible_scopes_and_individual_call_sites(self):
-        text=self.source_text().replace('from flow_sdk import DAG,task','from flow_sdk import DAG,task,TaskGroup').replace('    second=b()\n    first=a()',"    with TaskGroup('right'):\n        second=b()\n    with TaskGroup('left'):\n        first=a()")
+        text=self.source_text().replace('from rflow import DAG,task','from rflow import DAG,task,TaskGroup').replace('    second=b()\n    first=a()',"    with TaskGroup('right'):\n        second=b()\n    with TaskGroup('left'):\n        first=a()")
         data=self.compile_error(text,code='GRAPH_CYCLE');self.assertEqual(data['error']['details']['cycle_paths'],['left/a','right/b','left/a'])
         self.assert_call(data['error']['source_spans'][0],text,'a()','ERROR');self.assert_call(data['error']['source_spans'][1],text,'b()','RELATED_TASK')

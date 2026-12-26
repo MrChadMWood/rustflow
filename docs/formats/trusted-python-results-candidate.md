@@ -10,7 +10,7 @@
 RF-SDK-FIRST-002 / LF-DX005; implementation is under recovery review. This is
 not a G1 READY receipt, full prepared-project support or release qualification.
 
-`flow run ... --trust-project --trusted-python-results` selects
+`rflow run ... --trust-project --trusted-python-results` selects
 `TRUSTED_PYTHON_V1`. `--secret-env REFERENCE SCOPE ENV_NAME` independently grants
 private credential delivery. Without the result-policy flag, `RESTRICTIVE_V1`
 retains the existing null-only credential-result rule and tests. Author Python

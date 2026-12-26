@@ -20,9 +20,9 @@ It uses the existing fenced registry writer and passive resolver.
 ```
 
 ```sh
-flow asset alias REQUEST.json --intent command:r128:<32 lowercase hex digits> \
+rflow asset alias REQUEST.json --intent command:r128:<32 lowercase hex digits> \
   --workspace WORKSPACE --profile PROFILE --candidate-profile --json
-flow asset resolve ASSET_BINDING_ID --workspace WORKSPACE \
+rflow asset resolve ASSET_BINDING_ID --workspace WORKSPACE \
   --profile PROFILE --candidate-profile --json
 ```
 

@@ -191,7 +191,7 @@ def main():
                     elif 'test_config_defaults.py' in command or command[-1]=='test-tools':errors.append('SCHEMA_DEFAULT_OBSERVATIONS_MISSING:'+key)
             rows.append(row)
         binaries=[]
-        binary=Path(env['CARGO_TARGET_DIR'])/'debug/flow'
+        binary=Path(env['CARGO_TARGET_DIR'])/'debug/rflow'
         if binary.is_file():binaries.append(dict(archive_binary(binary,'flow'),name='flow'))
         else:errors.append('NATIVE_BINARY_MISSING:flow')
         rustc=subprocess.check_output(['rustc','--version','--verbose'],env=env,cwd=ROOT,text=True)

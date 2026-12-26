@@ -44,8 +44,8 @@ def check_effects(cwd, counts, *, interrupted=False):
 
 def check_lifecycle(journey):
     """An expanded repair of a failed run continues as a linked run in the
-    same deployment: `flow rerun --parent` with the edited source, an
-    interrupted launch with a held task, and `flow resume --run-id` with the
+    same deployment: `rflow rerun --parent` with the edited source, an
+    interrupted launch with a held task, and `rflow resume --run-id` with the
     same edited source and without the original one."""
     cwd = journey.root / "work"
     operator = journey.root / "operator"
@@ -273,7 +273,7 @@ def check_renewable_route(journey, route):
     source.write_text(f"""\
 from pathlib import Path
 from time import monotonic, sleep
-from flow_sdk.local import task
+from rflow.local import task
 
 @task({options})
 def producer():
@@ -391,7 +391,7 @@ def check_materialization_ack(journey):
     source = cwd / "dag.py"
     source.write_text("""\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(assets=["example:rows"])
 def producer():

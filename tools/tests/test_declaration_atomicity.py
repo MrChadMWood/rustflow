@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-from flow_sdk import (
+from rflow import (
     DAG,
     task,
     definition_from_manifest,
@@ -18,7 +18,7 @@ from flow_sdk import (
     RequiredInputWindow,
     TaskGroup,
 )
-from flow_sdk.authoring import AuthoringError, OutputRef
+from rflow.authoring import AuthoringError, OutputRef
 
 
 @task
@@ -745,15 +745,15 @@ class DeclarationAtomicity(unittest.TestCase):
             self.assertEqual(self.state(graph), before)
 
     def test_construction_observer_budget_refuses_before_graph_mutation(self):
-        import flow_sdk.authoring as sdk
-        from flow_sdk._locations import CallLocations
+        import rflow.authoring as sdk
+        from rflow._locations import CallLocations
 
         original_call, original_definition = sdk.Task.__call__, sdk.DAG.definition
         self.addCleanup(setattr, sdk.Task, "__call__", original_call)
         self.addCleanup(setattr, sdk.DAG, "definition", original_definition)
         # CallLocations also wraps Registry.instantiate and sets the blueprint
         # observer for the rest of the process; undo both for later modules.
-        from flow_sdk import blueprint
+        from rflow import blueprint
         self.addCleanup(setattr, blueprint.Registry, "instantiate", blueprint.Registry.instantiate)
         self.addCleanup(blueprint._locations.reset, blueprint._locations.set(blueprint._locations.get()))
         observer = CallLocations(sdk, {"source_id": "fixture", "source_work": "1024", "source_bytes": "1"}, ast.parse(""), b"")

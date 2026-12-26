@@ -24,7 +24,7 @@ URLs, extension data and raw events are retained, not redacted.
    `event_key_contract` to `null` for these raw framings.
 3. In an owner-controlled directory, publish immutable segment bytes and the
    manifest before replacing the registered head. `publish_openlineage_segment`
-   in `flow_sdk.observations` takes the exact bytes of a complete snapshot plus
+   in `rflow.observations` takes the exact bytes of a complete snapshot plus
    a fresh `locator` and the previous head, if any. It does not reserialize
    events. With JSONL, keep an unterminated tail in the producer's active file.
    Finish that record and rotate to a fresh immutable segment, or use the
@@ -33,7 +33,7 @@ URLs, extension data and raw events are retained, not redacted.
    close it. For trusted producer order or event keys use the separately selected
    `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
    envelope is transport metadata, not part of a standard OpenLineage event.
-4. Run `flow observation step` with the workspace, fresh step intent, exact
+4. Run `rflow observation step` with the workspace, fresh step intent, exact
    catalog intent and producer directory. The writer first acknowledges the
    exact validated raw segment. `APPLIED` then records occurrences, projection
    and applied progress together, bound to that raw acknowledgement. If the
@@ -58,13 +58,13 @@ URLs, extension data and raw events are retained, not redacted.
    receipt. They cannot change the other source's progress.
 
 The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
-uses both the public `flow` entry point and the SDK publisher from the same
+uses both the public `rflow` entry point and the SDK publisher from the same
 installed wheel. Run it from the repository root, with a private temporary
 directory on a local filesystem that the store admits (see the
 [storage capabilities](../runbooks/storage.md#storage-capabilities)):
 
 ```sh
-FLOW_INSTALLED_OBSERVATION="$VENV/bin/flow" TMPDIR="$SCRATCH" \
+FLOW_INSTALLED_OBSERVATION="$VENV/bin/rflow" TMPDIR="$SCRATCH" \
   "$VENV/bin/python" -IB -c 'import sys, unittest; sys.path.insert(0, "."); unittest.main(module="tools.tests.test_standard_observation_journey", verbosity=2)'
 ```
 
@@ -116,7 +116,7 @@ head is a refusal to continue, not authorization to infer progress. Native
 
 ## Owner-controlled JSONL append snapshots
 
-`flow_sdk.observations.publish_openlineage_append` is an alternative producer
+`rflow.observations.publish_openlineage_append` is an alternative producer
 publisher for one local JSONL file per fresh `INDEXED_BATCHES/1` registration.
 The SDK opens the private source by basename inside the registered directory
 and requires a singly linked regular file owned by the caller. Owners may
@@ -349,11 +349,11 @@ cases with an in-process exact-version reader and the stock verifier.
 
 ### Stock installed route
 
-The wheel's `flow observation register-s3` seals one exact object version from
+The wheel's `rflow observation register-s3` seals one exact object version from
 an owner-private object file (`bucket`, `version_id`, `blob_digest`,
 `byte_count`, `frame_count`) in the stock fixed profile. The managed key is
 derived from the observation workspace and digest; registration makes no
-request. `flow observation step ... [DIRECTORY] --object-store FILE` steps a
+request. `rflow observation step ... [DIRECTORY] --object-store FILE` steps a
 catalog of one or two local and/or sealed sources: the selected registration
 chooses the local directory or the configured client
 (`flow_runtime::s3_client`, shared with the installed managed-object store).
@@ -421,7 +421,7 @@ endpoint checks the binding and authenticates the provider role. The response
 reports `receipt`, `source_access` and `native_authority:false`. An absent
 response does not establish non-commit; inspect the intent. Exact replay can
 recover the original receipt without connecting. This private caller uses
-neither the stock `flow observation` S3 route nor a worker execution route.
+neither the stock `rflow observation` S3 route nor a worker execution route.
 
 For a live fixture, use the stock supervised HTTPS provider/CA and a fresh
 versioned bucket. Create a separate provider-side read-only principal granting
@@ -450,7 +450,7 @@ Only this fixture mode provisions a PUT-only producer and a
 `GetObjectVersion`-only reader for the same exact managed key. The ordinary
 shared-worker fixture keeps its existing policy. The reader and provider run as
 distinct mapped nonroot UIDs. The observation caller and the passive
-`flow observation` commands run from a fresh installation; only initialization
+`rflow observation` commands run from a fresh installation; only initialization
 and sealed registration use a Rust test executable. The SDK publisher writes
 the same bytes in a separately registered local directory; an installed CLI
 turn ingests them into the same observation catalog before the sealed turn.
@@ -488,12 +488,12 @@ mkdir "$r/tmp"
 export TMPDIR="$r/tmp" CARGO_TARGET_DIR="$r/target" CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
-  --features operator-observation-reader --bin flow-observation-reader --bin flow \
+  --features operator-observation-reader --bin flow-observation-reader --bin rflow \
   --root "$r/install"
 cargo test --offline --locked --jobs 1 -p flow-runtime --test installed_observation_setup \
   --no-run --message-format=json >"$r/setup.jsonl"
 export RF_M501_INSTALLED_READER="$r/install/bin/flow-observation-reader"
-export RF_M501_FLOW="$r/install/bin/flow"
+export RF_M501_FLOW="$r/install/bin/rflow"
 RF_M501_SETUP=$("$PYTHON" -Ic '
 import json, sys
 paths = [x["executable"] for line in open(sys.argv[1]) if
@@ -572,9 +572,9 @@ input report, live image check, receipt evidence and terminal
 
 ## Passive catalog handoff
 
-For a stock local workspace, use `flow observation lineage-snapshot WORKSPACE
+For a stock local workspace, use `rflow observation lineage-snapshot WORKSPACE
 CATALOG_INTENT SOURCE_INTENT` to read the handoff directly. Use
-[`flow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-native-metadata-and-observed-lineage-with-the-engine-stopped)
+[`rflow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-native-metadata-and-observed-lineage-with-the-engine-stopped)
 to publish that source's lineage alongside one native run for stopped
 inspection. Both use the same fixed local profile. The development
 `indexed-lineage-snapshot` command still takes an explicit workspace/profile
@@ -700,17 +700,17 @@ seal. `ArtifactRef::s3` and `sealed_s3::register` cannot establish its origin.
 #### Metadata-only replay and refusal
 
 Once the provider is offline, a permitted operator can recover the exact
-receipt and compare its applied progress using the public `flow` binary. The
+receipt and compare its applied progress using the public `rflow` binary. The
 deployment supplies the observation workspace and its profile, and the
 catalog/source/turn intent IDs returned by its provisioner. No storage
 authority is passed to these read commands:
 
 ```sh
-flow observation intent --json --candidate-profile --profile "$PROFILE" \
+rflow observation intent --json --candidate-profile --profile "$PROFILE" \
   --workspace "$WORKSPACE" --intent "$TURN_INTENT"
-flow observation indexed-inspect --json --candidate-profile \
+rflow observation indexed-inspect --json --candidate-profile \
   --profile "$PROFILE" --workspace "$WORKSPACE" --catalog "$CATALOG_INTENT"
-flow observation indexed-lineage-snapshot --json --candidate-profile \
+rflow observation indexed-lineage-snapshot --json --candidate-profile \
   --profile "$PROFILE" --workspace "$WORKSPACE" --catalog "$CATALOG_INTENT" \
   --source-intent "$SOURCE_INTENT"
 ```

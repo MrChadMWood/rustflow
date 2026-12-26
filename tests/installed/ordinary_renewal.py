@@ -37,7 +37,7 @@ def barrier(name):
 '''
 
 SCALAR = WAIT + '''\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(deadline_at_ms={cutoff})
@@ -54,7 +54,7 @@ def consumer(value):
 '''
 
 OBJECT = '''\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(output_codec={codec!r})
@@ -75,7 +75,7 @@ from os import getcwd, getpid
 from pathlib import Path
 from time import sleep, time_ns
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -147,7 +147,7 @@ def loss_authoring(source, *, opted_in, yaml, cutoff=None):
     if yaml:
         body = "".join(
             line for line in default.splitlines(keepends=True)
-            if not line.startswith(("@task", "from flow_sdk.local import task"))
+            if not line.startswith(("@task", "from rflow.local import task"))
         )
         source.write_text(body, encoding="utf-8")
         manifest = source.with_suffix(".yaml")

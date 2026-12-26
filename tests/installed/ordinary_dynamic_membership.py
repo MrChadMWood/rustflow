@@ -12,7 +12,7 @@ from ordinary_retry import install_sqlite_venv
 
 
 PRODUCERS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a_leap():

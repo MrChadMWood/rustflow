@@ -58,7 +58,7 @@ fn passive_inventory_keeps_independent_roots_at_one_retained_cut() {
 #[ignore = "requires RF_M503_INSTALLED_FLOW with the public history commands"]
 fn wheel_installed_history_inspects_archive_roots() {
     let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
-    assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
+    assert!(flow.is_absolute() && flow.ends_with("bin/rflow") && flow.is_file());
     exercise_inventory(false, Some(&flow));
 }
 

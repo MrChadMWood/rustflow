@@ -17,7 +17,7 @@ wheel into their own private filesystem and hold their own copy of one
 ``postgresql://`` profile, the fixture's root certificate and the password
 file; operator commands run on node-b.
 
-1. ``flow deploy submit`` stores the run; node-a's ``flow worker`` runs the
+1. ``rflow deploy submit`` stores the run; node-a's ``rflow worker`` runs the
    seed and one branch. While its body is running, workers on node-b and
    node-c join the deployment and take the other branches. All three hold
    concurrent active attempts. Hosts cannot reach each other: there is no
@@ -58,7 +58,7 @@ import socket
 from pathlib import Path
 from time import monotonic, sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def mark(name, event):
@@ -139,9 +139,9 @@ class Journey:
             stream.write(message + "\n")
 
     def operator(self, *args, code=0):
-        """One installed `flow` command on node-b, with its JSON reply."""
+        """One installed `rflow` command on node-b, with its JSON reply."""
         host = self.hosts["node-b"]
-        result = host.nsenter(["/run/host/venv/bin/flow", *args, "--backend", "team"],
+        result = host.nsenter(["/run/host/venv/bin/rflow", *args, "--backend", "team"],
                               cwd="/run/host/work", env=host.profile_env(), capture=True,
                               check=False)
         require(code is None or result.returncode == code,
@@ -153,14 +153,14 @@ class Journey:
         env = host.profile_env(host.clock_env() if clock else None)
         files = [open(self.out / f"{name}.{suffix}", "w+") for suffix in ("stdout", "stderr")]
         self.procs[name] = (host.popen(
-            ["/run/host/venv/bin/flow", "worker", "--backend", "team", "--logical-id", name,
+            ["/run/host/venv/bin/rflow", "worker", "--backend", "team", "--logical-id", name,
              "--slots", "1", "--lease-ms", "3000"],
             cwd="/run/host/work", env=env, stdout=files[0], stderr=files[1],
         ), files[0])
         self.registered[name] = self.event(name, "registered")
         require(self.registered[name]["deployment"]["tls"] == "verify-full",
                 f"{name}: {self.registered[name]}")
-        self.log(f"{name}: flow worker {self.registered[name]['incarnation']}")
+        self.log(f"{name}: rflow worker {self.registered[name]['incarnation']}")
 
     def event(self, name, kind):
         """The worker's first `kind` event; no wall-clock deadline, bounded by the worker."""

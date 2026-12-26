@@ -34,7 +34,7 @@ import os
 from pathlib import Path
 from time import monotonic, sleep, time_ns
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):

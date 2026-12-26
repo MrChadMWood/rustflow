@@ -115,7 +115,7 @@ class VirtualResolution(unittest.TestCase):
 
     def run_asset(self, value, number):
         self.source.write_text(
-            f"from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['value']))\ndef value(): return {value}\n"
+            f"from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['value']))\ndef value(): return {value}\n"
         )
         intent = "command:r128:" + f"{number:032x}"
         result = self.call(intent=intent)
@@ -184,7 +184,7 @@ class VirtualResolution(unittest.TestCase):
         self.source.unlink()
         self.assertEqual(self.resolve(outer)["terminal"], resolved["terminal"])
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         following = self.call(intent="command:r128:" + f"{4050:032x}")
         self.assertEqual(following.returncode, 0, following.stdout + following.stderr)
@@ -327,7 +327,7 @@ class VirtualResolution(unittest.TestCase):
                 )
             self.assertEqual(self.resolve(root), expected)
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         following = self.call(intent="command:r128:" + f"{4220:032x}")
         self.assertEqual(following.returncode, 0, following.stdout + following.stderr)

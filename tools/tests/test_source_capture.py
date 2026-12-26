@@ -18,13 +18,13 @@ class SourceCapture(unittest.TestCase):
     def setUpClass(cls):
         cls.observations = []
         build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-store','--example','source_capture',
-            '--example','plan_context','-p','flow-cli','--bin','flow'],cwd=ROOT,
+            '--example','plan_context','-p','flow-cli','--bin', 'rflow'],cwd=ROOT,
             env=dict(os.environ),capture_output=True,text=True)
         if build.returncode: raise AssertionError('Source capture must build: '+build.stderr)
         target = ROOT/os.environ.get('CARGO_TARGET_DIR','target')
         cls.driver = target/'debug/examples/source_capture'
         cls.plan = target/'debug/examples/plan_context'
-        cls.flow = target/'debug/flow'
+        cls.flow = target/'debug/rflow'
 
     @classmethod
     def tearDownClass(cls):

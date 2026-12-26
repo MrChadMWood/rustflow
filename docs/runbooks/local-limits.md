@@ -43,17 +43,17 @@ authority for what that cut was tested with.
 
 ### Capture the installed environment
 
-Run `flow environment` or call `flow_sdk.local.environment()` to get the same
+Run `rflow environment` or call `rflow.local.environment()` to get the same
 version-1 JSON report: interpreter implementation and version, operating-system
 and machine architecture names, and the installed preview distribution version.
-Save it alongside a run if useful (`flow environment > environment.json`). Without
+Save it alongside a run if useful (`rflow environment > environment.json`). Without
 `--db`, the command does not open a database, load task source, launch a worker,
 or collect hostnames, paths, or environment variables. It describes the current
 interpreter, not a historical worker. The report is not an admission or cache key.
 
 Fresh, unconfigured SQLite runs also retain the launch report with the plan.
-Read it without source using `flow environment --db run.sqlite` or
-`flow_sdk.local.environment(db="run.sqlite")`. This is the original launch
+Read it without source using `rflow environment --db run.sqlite` or
+`rflow.local.environment(db="run.sqlite")`. This is the original launch
 interpreter's diagnostic identity, not evidence about each task or worker.
 No record is created by inspection. A missing report is an error, not a fallback
 to current diagnostics. PostgreSQL runs, materialization,
@@ -99,7 +99,7 @@ syscall.
 A plan (unconfigured SQLite or dedicated PostgreSQL, scalar, bytes
 or managed objects) accepts up to 100,000 tasks by default. Set
 `RUSTFLOW_MAX_PLAN_TASKS` to a decimal count from 1 to 100,000 in the
-environment of `flow` (the native runner inherits it) to change the limit.
+environment of `rflow` (the native runner inherits it) to change the limit.
 100,000 is the hard ceiling of one whole-plan submission transaction. A plan
 above the limit is refused before any state is written with
 `PLAN_TOO_LARGE: the plan has more than N tasks, the configured limit; ...`;
@@ -146,7 +146,7 @@ Invalid values are refused before any state is written with
 `BUDGETS_UNSUPPORTED`. The plan revision includes the declared budgets, so an
 exact resume uses the same values and a changed declaration is a different
 plan. Configured budgets are also recorded beside the plan and shown as
-`budgets` by `flow inspect`, including on a restored store; an omitted
+`budgets` by `rflow inspect`, including on a restored store; an omitted
 declaration uses the defaults and is not shown. Without a declaration, a
 renewal that cannot be confirmed keeps the established lost-lease outcome
 rather than naming `EXCHANGE_BUDGET_EXCEEDED`. On SQLite, a budget refusal

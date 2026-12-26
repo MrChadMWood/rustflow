@@ -10,9 +10,9 @@ import unittest
 import venv
 
 
-SDK = Path(__file__).resolve().parents[2] / "python" / "flow_sdk"
+SDK = Path(__file__).resolve().parents[2] / "python" / "rflow"
 ORIGINAL = dedent("""\
-    from flow_sdk.local import task
+    from rflow.local import task
     import math
 
     @task
@@ -66,7 +66,7 @@ class LocalRepair(unittest.TestCase):
     def test_static_mixed_request_requires_exact_standalone_producer_and_pin(self):
         source = dedent("""\
             from math import missing_name
-            from flow_sdk.local import task
+            from rflow.local import task
 
             @task(assets=['ns:b', 'ns:a'])
             def produce():
@@ -92,7 +92,7 @@ class LocalRepair(unittest.TestCase):
         # A run's declaration check carries the whole plan, which may be far
         # larger than an ordinary 512 KiB exchange frame.
         padding = "# " + "x" * 1022 + "\n"
-        source = "from flow_sdk.local import task\n" + padding * 1024 + dedent("""\
+        source = "from rflow.local import task\n" + padding * 1024 + dedent("""\
             @task
             def produce():
                 return 1
@@ -105,7 +105,7 @@ class LocalRepair(unittest.TestCase):
     def test_static_pair_requires_exact_sorted_selection_and_plural_parameter(self):
         source = dedent("""\
             from math import missing_name
-            from flow_sdk.local import task
+            from rflow.local import task
 
             @task(assets=['ns:c', 'ns:b', 'ns:a'], subsettable=True)
             def produce(*, requested_assets):
@@ -134,7 +134,7 @@ class LocalRepair(unittest.TestCase):
 
     def test_static_subset_requires_matching_explicit_selection_and_source(self):
         source = dedent("""\
-            from flow_sdk.local import task
+            from rflow.local import task
 
             @task(assets=['ns:b', 'ns:a'], subsettable=True)
             def produce(requested_asset):
@@ -178,7 +178,7 @@ class LocalRepair(unittest.TestCase):
                 text=True,
             ).strip()
         )
-        package = site / "flow_sdk"
+        package = site / "rflow"
         package.mkdir()
         (package / "__init__.py").touch()
         for name in ("local.py", "_local_repair.py", "_local_object.py", "_dependency.py", "_structure.py"):
@@ -186,7 +186,7 @@ class LocalRepair(unittest.TestCase):
 
     def invoke(self, frame):
         return subprocess.run(
-            [self.python, "-I", "-B", "-m", "flow_sdk._local_repair"],
+            [self.python, "-I", "-B", "-m", "rflow._local_repair"],
             input=frame,
             capture_output=True,
             cwd=self.root,
@@ -244,13 +244,13 @@ class LocalRepair(unittest.TestCase):
         self.accept(
             request(ORIGINAL.replace("\n", "\r\n"), REPAIRED.replace("\n", "\r\n"))
         )
-        start = "from flow_sdk.local import task\n@task\ndef B():\n\t"
+        start = "from rflow.local import task\n@task\ndef B():\n\t"
         self.accept(request(start + 'return "é\u2028x"', start + 'return "β"'))
 
     def test_static_asset_declarations_match_source_without_importing_it(self):
         source = (
             "import math.no_such_local_asset_module\n"
-            "from flow_sdk.local import task\n"
+            "from rflow.local import task\n"
             '@task(assets=["ns:second", "ns:first"])\n'
             "def B():\n    return None\n"
         )
@@ -273,7 +273,7 @@ class LocalRepair(unittest.TestCase):
     def test_static_retry_policy_must_match_the_exact_normalized_declaration(self):
         source = (
             "from math import missing_name\n"
-            "from flow_sdk.local import task\n"
+            "from rflow.local import task\n"
             '@task(retry={"backoff": "exponential", "delay_ms": 25, "max_retries": 3})\n'
             "def B():\n    return None\n"
         )
@@ -311,7 +311,7 @@ class LocalRepair(unittest.TestCase):
 
     def test_static_all_done_must_match_source_and_cannot_be_repaired(self):
         source = dedent('''\
-            from flow_sdk.local import task
+            from rflow.local import task
 
             @task(assets=["ns:output"])
             def A():
@@ -337,7 +337,7 @@ class LocalRepair(unittest.TestCase):
     def test_static_completed_empty_matches_the_exact_standalone_declaration(self):
         source = (
             "import math.no_such_local_asset_module\n"
-            "from flow_sdk.local import task, COMPLETED_EMPTY\n"
+            "from rflow.local import task, COMPLETED_EMPTY\n"
             '@task(assets=["ns:first"])\n'
             "def B():\n    return COMPLETED_EMPTY\n"
         )
@@ -366,7 +366,7 @@ class LocalRepair(unittest.TestCase):
 
     def test_body_repair_preserves_explicit_asset_declarations(self):
         original = (
-            "from flow_sdk.local import task\n"
+            "from rflow.local import task\n"
             '@task(assets=["data:z", "data:a/sub"])\n'
             "def B():\n    return 1\n"
         )
@@ -388,7 +388,7 @@ class LocalRepair(unittest.TestCase):
 
     def test_all_64_tasks_can_change_in_noncanonical_source_order(self):
         names = [f"t{index:02d}" for index in range(64)]
-        original = "from flow_sdk.local import task\n" + "".join(
+        original = "from rflow.local import task\n" + "".join(
             f"@task\ndef {name}():\n    return 1\n" for name in reversed(names)
         )
         tasks = [{"name": name, "inputs": {}} for name in names]
@@ -398,7 +398,7 @@ class LocalRepair(unittest.TestCase):
 
     def test_does_not_import_or_execute_user_source(self):
         # Importing this stdlib-rooted module at runtime would fail; static planning permits it.
-        prefix = "import math.no_such_local_repair_module\nfrom flow_sdk.local import task\n@task\ndef B():\n"
+        prefix = "import math.no_such_local_repair_module\nfrom rflow.local import task\n@task\ndef B():\n"
         marker = self.root / "not-executed"
         self.accept(
             request(
@@ -465,7 +465,7 @@ class LocalRepair(unittest.TestCase):
                 self.refuse(request(repaired=repaired, repair_tasks=("B", "C")))
 
     def test_multi_task_spans_cannot_share_header_lines_or_swallow_declarations(self):
-        header = "from flow_sdk.local import task\n@task\ndef B():\n"
+        header = "from rflow.local import task\n@task\ndef B():\n"
         original = header + "    return 1\n@task\ndef C():\n    return 2\n"
         edited = header + "    return 3\n@task\ndef C()"
         tasks = [{"name": name, "inputs": {}} for name in ("B", "C")]
@@ -479,7 +479,7 @@ class LocalRepair(unittest.TestCase):
                 self.refuse(request(original, repaired, ("B", "C"), tasks))
 
     def test_statement_boundary_tricks(self):
-        header = "from flow_sdk.local import task\n@task\ndef B():"
+        header = "from rflow.local import task\n@task\ndef B():"
         for original, repaired in (
             (header + " return 1\n", header + " return 2\n"),
             (header + " \\\n    return 1\n", header + " \\\n    return 2\n"),
@@ -563,7 +563,7 @@ class LocalRepair(unittest.TestCase):
             self.refuse(json.dumps(message).encode())
 
     def test_refuses_nested_expressions_that_make_the_task_a_generator(self):
-        header = "from flow_sdk.local import task\n@task\ndef B():\n"
+        header = "from rflow.local import task\n@task\ndef B():\n"
         for generator in (
             "    def nested(x=(yield 1)):\n        pass\n",
             "    class Nested((yield 1)):\n        pass\n",

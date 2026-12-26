@@ -65,7 +65,7 @@ class ExternalDeclaration(unittest.TestCase):
 
     def ordinary(self, number):
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         result = self.call(intent="command:r128:" + f"{number:032x}")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -147,7 +147,7 @@ class ExternalDeclaration(unittest.TestCase):
             with tempfile.TemporaryDirectory(
                 prefix="prior-reader-", dir=self.root
             ) as temporary:
-                executable = Path(temporary) / "flow"
+                executable = Path(temporary) / "rflow"
                 executable.write_bytes(old.read_bytes())
                 executable.chmod(0o700)
                 argv[0] = str(executable)
@@ -189,7 +189,7 @@ class ExternalDeclaration(unittest.TestCase):
             with tempfile.TemporaryDirectory(
                 prefix="prior-reader-", dir=self.root
             ) as temporary:
-                executable = Path(temporary) / "flow"
+                executable = Path(temporary) / "rflow"
                 executable.write_bytes(old.read_bytes())
                 executable.chmod(0o700)
                 argv[0] = str(executable)

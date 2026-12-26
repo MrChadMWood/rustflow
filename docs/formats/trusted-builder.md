@@ -7,7 +7,7 @@
 
 # Supervised isolated trusted builder — internal single-source candidate
 
-`flow-runtime::python_builder`, `python/rustflow_worker/builder.py` and the
+`flow-runtime::python_builder`, `python/rflow/_worker/builder.py` and the
 `trusted_builder` example implement the D04/I03 authoring bridge for one retained
 Python source. It is a trusted authoring process, not a Python scheduler or task
 executor. Its `build_definition(context)` entry returns a candidate definition

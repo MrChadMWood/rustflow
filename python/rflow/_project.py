@@ -1,10 +1,10 @@
 """The project file (`rflow_project.yml`) and its effective configuration.
 
-`flow project show` and `flow project flows` read the project file, its
+`rflow project show` and `rflow project flows` read the project file, its
 `config-paths` fragments and the flows under its `flow-paths`, offline: no
 backend is opened and no flow file is imported or run. Python flows are
-planned by the same static planner as `flow plan`; YAML flows are lowered
-with their implementation module like `flow plan --yaml`.
+planned by the same static planner as `rflow plan`; YAML flows are lowered
+with their implementation module like `rflow plan --yaml`.
 
 Every setting resolves to an effective value with an ``origin``
 (``explicit``, ``default`` or ``derived``) and a ``source`` (``FILE:LINE``,
@@ -16,7 +16,7 @@ Secrets are references (``{env: NAME}``, ``{file: PATH}``). A URL holding a
 password and a literal ``password`` value are refused, and ``show`` and
 ``flows`` read no environment variable or secret file.
 
-`flow project plan|apply|status` compare the project with a target's
+`rflow project plan|apply|status` compare the project with a target's
 deployment and apply it (``docs/formats/project-plan.md``). Only they open a
 backend: the target's backend becomes a temporary owner-private profile,
 and a ``{env: NAME}`` password is written only to a temporary 0600 file
@@ -1233,7 +1233,7 @@ def _flows_document(document):
 
 
 def add_parser(commands):
-    """Add ``flow project show|flows|plan|apply|status`` to the ``flow`` argparse tree."""
+    """Add ``rflow project show|flows|plan|apply|status`` to the ``rflow`` argparse tree."""
     project = commands.add_parser(
         "project", help="show, plan and apply a project's flows and configuration",
         allow_abbrev=False,
@@ -1270,7 +1270,7 @@ def add_parser(commands):
         "apply", help="apply a plan file to its target's deployment in one transaction",
         allow_abbrev=False,
     )
-    apply.add_argument("plan_file", metavar="FILE", help="a plan file written by flow project plan")
+    apply.add_argument("plan_file", metavar="FILE", help="a plan file written by rflow project plan")
     apply.add_argument("--target", metavar="T", help="the target (default: the one the plan names)")
     apply.add_argument("--actor", metavar="NAME", help="who applies, recorded with the revision")
     apply.add_argument("--source-ref", metavar="REF", help="the source revision, recorded with it")
@@ -1313,7 +1313,7 @@ def _entry(path, leaf):
 
 
 def _sdk_plan(root, flow):
-    """The SDK plan frame of a flow, as ``flow deploy submit`` compiles it."""
+    """The SDK plan frame of a flow, as ``rflow deploy submit`` compiles it."""
     try:
         if flow["kind"] == "yaml":
             plan = local._execution_plan(
@@ -1584,7 +1584,7 @@ def _status_command(options):
 
 
 def run(options):
-    """Run a parsed ``flow project`` command; refusals exit 2 (1 for a plan
+    """Run a parsed ``rflow project`` command; refusals exit 2 (1 for a plan
     with ``--detailed-exitcode``)."""
     commands = {"plan": _plan_command, "apply": _apply_command, "status": _status_command}
     if options.operation in commands:

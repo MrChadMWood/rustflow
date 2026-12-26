@@ -15,11 +15,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, _local_object, _local_repair, _local_worker, local
+from rflow import _local_cli, _local_object, _local_repair, _local_worker, local
 from local_plan_check import admit_checks, assert_admitted, assert_refused, assert_request_refused, check, refusing_native
 
 
-_IMPORT = "from flow_sdk.local import task\n"
+_IMPORT = "from rflow.local import task\n"
 _SOURCE = _IMPORT + """
 @task(output_codec="json")
 def root():
@@ -397,7 +397,7 @@ def join():
 
     def test_managed_task_classifies_only_its_declared_body_retry(self):
         source = _SOURCE.replace(
-            _IMPORT, "from flow_sdk.local import RetryTask, task\n"
+            _IMPORT, "from rflow.local import RetryTask, task\n"
         ).replace(
             'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}'
         ).replace(
@@ -420,7 +420,7 @@ def join():
                                  'return "🚀" * (256 * 1024)')
         sender, receiver = socket.socketpair()
         with sender, receiver, subprocess.Popen(
-            [sys.executable, "-B", "-m", "flow_sdk._local_worker", "--attempt-descriptors"],
+            [sys.executable, "-B", "-m", "rflow._local_worker", "--attempt-descriptors"],
             cwd=Path(_local_worker.__file__).resolve().parent.parent,
             stdin=receiver, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as worker:

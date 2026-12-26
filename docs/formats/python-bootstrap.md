@@ -7,7 +7,7 @@
 
 # Isolated Python bootstrap — internal startup subset
 
-Implementation: `python/rustflow_worker/bootstrap.py` and
+Implementation: `python/rflow/_worker/bootstrap.py` and
 `crates/flow-runtime/src/python_worker.rs`. The `python_bootstrap` example is a
 startup/shutdown driver, not a workflow or Python task executor. It uses the
 existing native gate, store owner and typed worker-envelope validator.

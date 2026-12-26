@@ -177,7 +177,7 @@ pub struct Task {
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
-    /// On `flow run`, record the declared assets as this task's outputs.
+    /// On `rflow run`, record the declared assets as this task's outputs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub record_assets: bool,
     /// Named checks over this task's recorded assets.

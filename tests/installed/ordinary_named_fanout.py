@@ -67,7 +67,7 @@ def consumer(value):
 def stored_sources(*, mixed):
     """A fanout whose two slots are above the inline limit (store objects)."""
     right = "pickle" if mixed else "json"
-    decorated = ("from flow_sdk.local import task\n" + STORED).replace(
+    decorated = ("from rflow.local import task\n" + STORED).replace(
         "def producer(", f'@task(outputs={{"left": "json", "right": "{right}"}})\ndef producer(',
     ).replace(
         "def a_left(", '@task(inputs={"label": {"task": "producer", "output": "left"}})\ndef a_left(',

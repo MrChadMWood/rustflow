@@ -1,6 +1,6 @@
 # Cancel work
 
-`flow cancel` stops RustFlow from starting a task, or every task in a run, and
+`rflow cancel` stops RustFlow from starting a task, or every task in a run, and
 from accepting a late result. It does not kill code that is already running,
 so check what a cancelled task may already have done.
 
@@ -13,20 +13,20 @@ This `dag.py` runs `extract`, then `transform`, then `load`:
 ```
 
 Start it, and while `extract` is still running, use a second terminal in the
-same directory. Name the task exactly as `flow inspect` shows it. Neither
+same directory. Name the task exactly as `rflow inspect` shows it. Neither
 command needs the source file:
 
 ```sh
-flow run dag.py --db run.sqlite
+rflow run dag.py --db run.sqlite
 ```
 
 ```sh
-flow inspect --db run.sqlite
-flow cancel transform --db run.sqlite
+rflow inspect --db run.sqlite
+rflow cancel transform --db run.sqlite
 ```
 
 On PostgreSQL, use `--postgres` in place of `--db run.sqlite`. From Python,
-call `flow_sdk.local.cancel("transform", db="run.sqlite")`; it returns the
+call `rflow.local.cancel("transform", db="run.sqlite")`; it returns the
 same answer as a dictionary. When the database holds several runs, add
 `--run-id RUN` (`run_id=` in Python) to name one.
 
@@ -60,10 +60,10 @@ was not saved.
 ## Cancel the whole run
 
 ```sh
-flow cancel --run --db run.sqlite
+rflow cancel --run --db run.sqlite
 ```
 
-From Python, call `flow_sdk.local.cancel_run(db="run.sqlite")`. Every task
+From Python, call `rflow.local.cancel_run(db="run.sqlite")`. Every task
 that has not started is cancelled, every finished task keeps its result, and
 every running task is held. After that, no task in the run can start. The
 answer lists each task's outcome:
@@ -79,5 +79,5 @@ answer lists each task's outcome:
 | `already_completed` | Every task had already finished. |
 | `unresolved` | At least one task was running and is now held. Its code may still be running or may already have had effects. |
 
-`flow inspect` then reports `"cancel_requested":true` for the run. Repeating
+`rflow inspect` then reports `"cancel_requested":true` for the run. Repeating
 the command returns the same answer and changes nothing.

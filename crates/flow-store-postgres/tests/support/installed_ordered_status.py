@@ -25,13 +25,13 @@ SELECTION = "ORDERED_STATUS_SELECTION_REFUSED"
 
 
 def installed_native(commit):
-    dist = distribution("rustflow-local-preview")
+    dist = distribution("rflow")
     site = Path(sysconfig.get_path("platlib"))
     assert sys.flags.isolated and sys.prefix != sys.base_prefix
     assert site.is_relative_to(sys.prefix)
     assert dist.version == f"0.1.0.dev0+g{commit}"
     provenance = json.loads(dist.read_text("local-preview-source.json"))
-    executable = site / "flow_sdk/_bin/flow-local"
+    executable = site / "rflow/_bin/flow-local"
     assert provenance["commit"] == commit and provenance["profile"] == "release"
     assert provenance["native_sha256"] == sha256(executable.read_bytes()).hexdigest()
     assert os.access(executable, os.X_OK) and not executable.is_symlink()
@@ -223,7 +223,7 @@ def resolve(commit, scratch):
         assert_refused(call(held, mode=mode), "INVALID_ARGUMENTS")
     assert_refused(call(held, extra=("extra",)), "INVALID_ARGUMENTS")
     public = confined(
-        [sys.executable, "-I", "-m", "flow_sdk._local_cli", SELECTOR, "resolve", config],
+        [sys.executable, "-I", "-m", "rflow._local_cli", SELECTOR, "resolve", config],
         env=env, timeout=10,
     )
     assert public.returncode == 2 and not public.stdout, public

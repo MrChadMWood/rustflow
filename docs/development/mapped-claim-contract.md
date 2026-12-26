@@ -27,15 +27,15 @@ does not dispatch an authored callable or perform destination I/O.
 ### Installed Linux operator
 
 ```sh
-flow mapped project approved-projection
-flow mapped inspect approved-projection
+rflow mapped project approved-projection
+rflow mapped inspect approved-projection
 ```
 
 The logical name is the only command operand. It follows the same name rules
-as `flow inspect --retained`. The command takes no database, source, interpreter,
+as `rflow inspect --retained`. The command takes no database, source, interpreter,
 input, digest, or JSON request from the caller. Run it as the trusted local
-deployment owner (real and effective UIDs must match). Ordinary `flow run`,
-`flow resume`, and the named retained operator use their existing interfaces.
+deployment owner (real and effective UIDs must match). Ordinary `rflow run`,
+`rflow resume`, and the named retained operator use their existing interfaces.
 
 Before the first command, the owner independently reviews the
 [bounded S11/S15 construction and retained planner cut](scopes/core.md#private-mapped-loader-and-sqlite-storage-check-s11s15-handoff)
@@ -49,7 +49,7 @@ for `y`, and no authored outputs. The bounded loader checks the declaration
 and binds its signature without invoking the body.
 
 Create an owner-only `.mapped` directory beside the installed
-`flow_sdk/_bin/flow-local`, and an owner-private `reference.json` inside it:
+`rflow/_bin/flow-local`, and an owner-private `reference.json` inside it:
 
 | Field | Owner-provisioned value |
 | --- | --- |
@@ -86,7 +86,7 @@ a PostgreSQL mapped path, or caller-specified bindings.
 The stock Linux console can read a named monthly `RequiredInputWindow` from
 an admitted ordinary mapped DATA workflow in a local prepared Python workspace.
 Use the existing [prepared mapped DATA setup](../runbooks/mapped-data-invocation-candidate.md)
-with monthly-calendar windows enabled (`flow init --monthly-calendar-windows`
+with monthly-calendar windows enabled (`rflow init --monthly-calendar-windows`
 on the development console).
 Declare the window over named inputs and use the exact registered sparse space,
 TIME bindings and directed `partition_mapping` revisions in those inputs and
@@ -96,7 +96,7 @@ cover the window's declared membership exactly.
 With the scheduler and workers stopped, run:
 
 ```sh
-flow mapped explain /absolute/private/monthly-explanation.json
+rflow mapped explain /absolute/private/monthly-explanation.json
 ```
 
 Use an owner-private JSON file (mode `0600`) naming the original workspace and
@@ -134,7 +134,7 @@ PostgreSQL are outside this route.
 
 ### Inspect a mapped condition at an exact workspace cut
 
-The same `flow mapped explain PROFILE` command accepts the following
+The same `rflow mapped explain PROFILE` command accepts the following
 owner-private (mode `0600`) version-2 profile for one named mapped DATA input
 in a prepared local SQLite workspace:
 
@@ -256,7 +256,7 @@ the original child.
   back. Generic completion, substituted results and completion after hold fail.
 
 Both paths use the same stock SQLite binary and schema. The authored
-`flow run` preview database still owns one ordinary DAG; a mapped operation
+`rflow run` preview database still owns one ordinary DAG; a mapped operation
 uses a separate database rather than mixing into that graph.
 
 ## Focused validation
@@ -306,8 +306,8 @@ checks the stock console's owner reference, lost response, same-receipt
 readback, and absence of a second native attempt.
 
 To exercise the monthly read on an exact wheel, set `RF_MONTHLY_MAPPING_FLOW`
-to its installed `bin/flow`, `RUSTFLOW_MONTHLY_FLOW` to the matching source
-build's development `flow` for ordinary prepared workspace provisioning and
+to its installed `bin/rflow`, `RUSTFLOW_MONTHLY_FLOW` to the matching source
+build's development `rflow` for ordinary prepared workspace provisioning and
 execution, and `FLOW_MONTHLY_EVIDENCE_ROOT` to a fresh private scratch directory.
 From the checkout, with the fixture's Python test dependencies:
 
@@ -323,7 +323,7 @@ new membership and relation are registered.
 
 The same two executables can exercise a prepared **AssetWorkflow** Definition
 with `test_monthly_calendars.MonthlyCalendars.test_installed_stopped_explain_of_prepared_yaml_definition`.
-The stock wheel validates the YAML; the development `flow` prepares and runs
+The stock wheel validates the YAML; the development `rflow` prepares and runs
 it in the existing owner workspace. An excluded registered mapping pair,
 an incomplete required-input group and a crossed TIME pin each refuse before
 any task admission. The installed stopped `mapped explain` then reads the
@@ -339,7 +339,7 @@ enabled, use the stock console to register a sealed `partition_space`,
 `partition_time_axis`, or `partition_mapping` record:
 
 ```sh
-flow mapped register-monthly-partition /absolute/private/monthly-registration.json \
+rflow mapped register-monthly-partition /absolute/private/monthly-registration.json \
   --record-id "$reviewed_record_id"
 ```
 
@@ -366,8 +366,8 @@ using the exact `data.definition_ref.definition_id` independently selected
 from the original run. Use the same owner-private workspace and profile file:
 
 ```sh
-flow mapped bind-monthly /absolute/private/monthly-binding.json
-flow mapped bind-monthly /absolute/private/monthly-binding.json --binding-pin "$binding_pin"
+rflow mapped bind-monthly /absolute/private/monthly-binding.json
+rflow mapped bind-monthly /absolute/private/monthly-binding.json --binding-pin "$binding_pin"
 ```
 
 The first command computes a binding pin; the second compares it with the
@@ -392,7 +392,7 @@ the consumer in the original workflow gives its driver execution authority
 and the stock monthly route refuses it.
 
 ```sh
-flow mapped run-monthly /absolute/private/monthly-binding.json --binding-pin "$binding_pin"
+rflow mapped run-monthly /absolute/private/monthly-binding.json --binding-pin "$binding_pin"
 ```
 
 `Snapshot::stage_monthly_materialization` authenticates the captured YAML
@@ -416,7 +416,7 @@ reservation held; repeating the command cannot dispatch it again.
 The response contains the accepted receipt and exact bundle. Invoking the
 same command again with the same pin returns the original response even when
 the captured source and CAS bytes are offline. Crossed selectors and pins
-refuse. `flow materialize --yaml` still refuses this mapped shape through
+refuse. `rflow materialize --yaml` still refuses this mapped shape through
 the unpartitioned bytes route.
 
 `test_stock_binds_original_yaml_month_receipts_and_artifact` exercises stock

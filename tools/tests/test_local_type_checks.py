@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-from flow_sdk import local
+from rflow import local
 
 from test_local_structure import _MYPY_BAD, _MYPY_GOOD
 

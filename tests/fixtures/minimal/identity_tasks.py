@@ -1,5 +1,5 @@
 """Deliberately supplied LF-T013 tasks; construction must not execute bodies."""
-from flow_sdk import task
+from rflow import task
 
 
 @task

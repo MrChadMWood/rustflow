@@ -151,9 +151,9 @@ class NamedPlanConstruction(unittest.TestCase):
             venv / "bin/python", "-IB", "-c",
             "import sysconfig;print(sysconfig.get_path('platlib'))",
         ], text=True).strip())
-        native = site / "flow_sdk/_bin/flow-local"
+        native = site / "rflow/_bin/flow-local"
         self.assertTrue(native.is_file())
-        (provenance_file,) = site.glob("rustflow_local_preview-*.dist-info/local-preview-source.json")
+        (provenance_file,) = site.glob("rflow-*.dist-info/local-preview-source.json")
         provenance = json.loads(provenance_file.read_text())
         head = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
@@ -171,7 +171,7 @@ class NamedPlanConstruction(unittest.TestCase):
             self.assertTrue(all(name.startswith(("docs/", "tools/tests/test_named_"))
                                 for name in paths), paths)
         self.assertEqual(provenance["native_sha256"], sha256(native.read_bytes()).hexdigest())
-        return native, venv / "bin/flow"
+        return native, venv / "bin/rflow"
 
     def check_named_operator(self, *, inspect_status=False, public_launch=False, source_native=None):
         with tempfile.TemporaryDirectory(prefix="named-installed-operator-") as tmp:
@@ -191,17 +191,17 @@ class NamedPlanConstruction(unittest.TestCase):
                      "import sysconfig; print(sysconfig.get_path('platlib'))"],
                     text=True, timeout=10,
                 ).strip())
-                native, shim = site / "flow_sdk/_bin/flow-local", venv / "bin/flow"
+                native, shim = site / "rflow/_bin/flow-local", venv / "bin/rflow"
                 native.parent.mkdir(parents=True)
                 shutil.copy2(source_native, native)
                 for module in ("local", "_local_cli", "_local_worker", "_local_repair",
                                "_local_object"):
-                    shutil.copyfile(ROOT / f"python/flow_sdk/{module}.py",
+                    shutil.copyfile(ROOT / f"python/rflow/{module}.py",
                                     native.parent.parent / f"{module}.py")
                 (native.parent.parent / "__init__.py").touch()
                 shim.write_text(
                     f"#!{staged_python} -IB\n"
-                    "from flow_sdk._local_cli import main\n"
+                    "from rflow._local_cli import main\n"
                     "raise SystemExit(main())\n",
                     encoding="utf-8",
                 )
@@ -303,7 +303,7 @@ class NamedPlanConstruction(unittest.TestCase):
             self.refuse_installed_operator(command, refusal)
             self.assertEqual(binding_path.read_bytes(), b"")
             binding_path.unlink()  # synthetic fixture only, no claim was possible
-            codec_file = site / "flow_sdk/_local_object.py"
+            codec_file = site / "rflow/_local_object.py"
             codec = codec_file.read_bytes()
             codec_file.write_bytes(codec + b"\n# changed installed codec\n")
             self.refuse_installed_operator(command, "NAMED_INSTALLED_CODEC_MISMATCH")
@@ -883,7 +883,7 @@ class NamedPlanConstruction(unittest.TestCase):
 
     def check_ordinary_inspect(self, shim, path):
         source, db = path / "ordinary.py", path / "ordinary.db"
-        source.write_text("from flow_sdk.local import task\n@task\ndef one():\n    return False\n")
+        source.write_text("from rflow.local import task\n@task\ndef one():\n    return False\n")
         accepted = self.call([shim, "run", source, "--db", db], cwd=path)
         self.assertIs(accepted["tasks"]["one"]["value"], False)
         source.unlink()
@@ -1141,7 +1141,7 @@ class NamedPlanConstruction(unittest.TestCase):
         (sdk_bundle,) = [
             entry
             for entry in environment["dependency_files"]
-            if entry["path"] == "builtin:flow_sdk/bundle-v1"
+            if entry["path"] == "builtin:rflow/bundle-v1"
         ]
         self.assertEqual(sdk_bundle["role"], "TRUSTED_BOOTSTRAP")
         self.assertGreater(int(sdk_bundle["size_bytes"]), 0)
@@ -1436,7 +1436,7 @@ class NamedPlanConstruction(unittest.TestCase):
                             "-S",
                             "-B",
                             fixture,
-                            ROOT / "python/rustflow_worker",
+                            ROOT / "python/rflow/_worker",
                             mode,
                         ],
                         stdin=receiver,

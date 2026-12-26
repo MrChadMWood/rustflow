@@ -660,7 +660,7 @@ mod object_checkpoint {
     // subprocess receives only this descriptor and the runner's exact bytes.
     fn python_codec(codec: &ObjectCodec, mode: &str, input: &[u8]) -> Vec<u8> {
         let script = concat!(
-            include_str!("../../../python/flow_sdk/_local_object.py"),
+            include_str!("../../../python/rflow/_local_object.py"),
             r#"
 
 import tempfile

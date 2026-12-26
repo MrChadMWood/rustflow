@@ -7,13 +7,13 @@ deployment-owned directory, the stock wheel's `flow-local`, and the same
 installation's Python. Initialize a fresh native store; stock SQLite format 102
 retains both the immutable evaluator acceptance binding and scoped target requests.
 
-The wheel registers `flow` on `PATH`. Sensor commands use the separate bundled
+The wheel registers `rflow` on `PATH`. Sensor commands use the separate bundled
 native executable. To run the examples below, put its directory on `PATH` for
 this shell using the Python from the wheel's environment:
 
 ```sh
 flow_local=$(/private/venv/bin/python -I -B -c \
-  'from importlib.metadata import distribution; print(distribution("rustflow-local-preview").locate_file("flow_sdk/_bin/flow-local"))')
+  'from importlib.metadata import distribution; print(distribution("rflow").locate_file("rflow/_bin/flow-local"))')
 export PATH="$(dirname "$flow_local"):$PATH"
 ```
 
@@ -103,7 +103,7 @@ update.
 
 Use `sensor evaluate` with a version 3 profile, the single-target fields
 from version 1, and `mapped_condition`: the absolute path of an owner-private
-version 2 profile also accepted by `flow mapped explain`. It contains
+version 2 profile also accepted by `rflow mapped explain`. It contains
 `workspace` (absolute path), `workspace_id`, the workspace `incarnation`,
 `workflow_id` (the original workflow command ID), consumer `task` and `input`,
 the registered `asset_binding` for the assigned producer slice, and optional
@@ -226,7 +226,7 @@ exercise an external destination effect.
 For the mapped sensor journey, use a fresh virtual environment with the exact
 wheel installed. Set `RF_MAPPED_SENSOR_INSTALLED_PYTHON` to its absolute Python
 path and `RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL` to the installed
-`flow_sdk/_bin/flow-local`. Run:
+`rflow/_bin/flow-local`. Run:
 
 ```sh
 cargo test --locked --offline -j 2 -p flow-store --lib \

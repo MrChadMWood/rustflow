@@ -7,7 +7,7 @@ import sqlite3
 import unittest
 
 import observation_files_development as fixtures
-from flow_sdk.observations import _canonical, publish_empty_list
+from rflow.observations import _canonical, publish_empty_list
 
 
 def encode(value):

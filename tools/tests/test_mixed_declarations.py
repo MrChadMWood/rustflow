@@ -169,7 +169,7 @@ class MixedDeclarations(unittest.TestCase):
 
         self.prepared = False
         self.source = self.root / "alias-cycle.py"
-        self.source.write_text("""from flow_sdk import DAG, AssetKey, virtual_asset
+        self.source.write_text("""from rflow import DAG, AssetKey, virtual_asset
 a = virtual_asset(key=AssetKey("demo", ["a"]), target=AssetKey("demo", ["b"]))
 b = virtual_asset(key=AssetKey("demo", ["b"]), target=AssetKey("demo", ["a"]))
 with DAG("cycle", declarations=[a, b]) as workflow:
@@ -180,7 +180,7 @@ with DAG("cycle", declarations=[a, b]) as workflow:
             json.loads(result.stdout)["error"]["code"], "INVALID_ASSET_GRAPH_CYCLE"
         )
         self.assertEqual(self.counts(), dict(tasks=0, results=0, materializations=0))
-        self.source.write_text("""from flow_sdk import DAG,task
+        self.source.write_text("""from rflow import DAG,task
 @task
 def ordinary():
     return 7
@@ -292,8 +292,8 @@ DAG.definition = altered_definition
     ):
         sys.path.insert(0, str(ROOT / "python"))
         try:
-            from flow_sdk import AssetKey, DAG, external_asset, task, virtual_asset
-            from flow_sdk.authoring import AuthoringError
+            from rflow import AssetKey, DAG, external_asset, task, virtual_asset
+            from rflow.authoring import AuthoringError
         finally:
             sys.path.pop(0)
         reference = dict(
@@ -410,7 +410,7 @@ DAG.definition = altered_definition
     def test_terminal_only_prepared_import_discovers_alias_hidden_producer_once(self):
         marker = self.root / "upstream-executions"
         module = """from pathlib import Path
-from flow_sdk import asset, AssetKey, AssetRef, virtual_asset
+from rflow import asset, AssetKey, AssetRef, virtual_asset
 @asset(key=AssetKey("demo", ["upstream"]))
 def upstream():
     with Path(MARKER).open("a") as stream:

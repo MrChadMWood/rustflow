@@ -14,11 +14,11 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from flow_sdk import local
+from rflow import local
 
-MODULE = "flow_sdk._local_semantic_yield"
+MODULE = "rflow._local_semantic_yield"
 CANDIDATE = "--semantic-yield-candidate"
-STOCK = "flow_sdk/_bin/flow-local"
+STOCK = "rflow/_bin/flow-local"
 SIDECAR = STOCK + "-semantic-yield"
 PRODUCER = "semantic_yield.py"
 
@@ -133,25 +133,25 @@ def main():
     parser.add_argument("commit")
     options = parser.parse_args()
     private = options.selection == "private"
-    dist = importlib.metadata.distribution("rustflow-local-preview")
+    dist = importlib.metadata.distribution("rflow")
     site = Path(sysconfig.get_path("platlib"))
     prefix = Path(sys.prefix)
     assert sys.flags.isolated and sys.prefix != sys.base_prefix and Path.cwd() != site
-    assert Path(local.__file__) == site / "flow_sdk/local.py" and site.is_relative_to(prefix)
+    assert Path(local.__file__) == site / "rflow/local.py" and site.is_relative_to(prefix)
     for module in ("_local_worker", "_local_repair", "_local_deferral_worker"):
-        assert importlib.util.find_spec(f"flow_sdk.{module}").origin == str(site / f"flow_sdk/{module}.py")
+        assert importlib.util.find_spec(f"rflow.{module}").origin == str(site / f"rflow/{module}.py")
     assert (dist.read_text("INSTALLER") or "").strip() == "pip"
     assert dist.version == f"0.1.0.dev0+g{options.commit}" + (".semantic.yield" if private else "")
     provenance = json.loads(dist.read_text("local-preview-source.json"))
     assert provenance["commit"] == options.commit
     assert provenance["profile"] == "dist"
     assert provenance["native_sha256"] == sha256((site / STOCK).read_bytes())
-    assert not (site / "flow_sdk/_bin/flow-local-deferral").exists()
-    assert importlib.util.find_spec("flow_sdk._local_deferral_package") is None
+    assert not (site / "rflow/_bin/flow-local-deferral").exists()
+    assert importlib.util.find_spec("rflow._local_deferral_package") is None
     if private:
         assert provenance["kind"] == "private-semantic-yield-wheel"
         assert provenance["features"] == {STOCK: [], SIDECAR: ["sqlite-semantic-yield-candidate"]}
-        sdk_files = {str(path.relative_to(site)) for path in (site / "flow_sdk").rglob("*") if path.is_file()}
+        sdk_files = {str(path.relative_to(site)) for path in (site / "rflow").rglob("*") if path.is_file()}
         assert set(provenance["payload_sha256"]) == sdk_files
         for path, digest in provenance["payload_sha256"].items():
             assert sha256((site / path).read_bytes()) == digest
@@ -160,7 +160,7 @@ def main():
         assert importlib.util.find_spec(MODULE) is None
     python = Path(sys.executable)
     launcher = [python, "-IB", "-m", MODULE]
-    flow = prefix / "bin/flow"
+    flow = prefix / "bin/rflow"
     os.environ.pop("RUSTFLOW_POSTGRES_DSN", None)
     with TemporaryDirectory(dir=Path.cwd(), prefix="p07-") as tmp:
         root = Path(tmp)

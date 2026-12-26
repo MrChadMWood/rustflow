@@ -15,7 +15,7 @@ from ordinary_rerun import install
 
 GRAPH = b"""\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id": "json", "max_bytes": 4096})
 def captured():

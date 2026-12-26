@@ -11,60 +11,60 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
 };
 
-pub const LOADER: &str = include_str!("../../../python/flow_sdk/_bundle.py");
-pub(crate) const AUTHORING_SOURCE: &str = include_str!("../../../python/flow_sdk/authoring.py");
+pub const LOADER: &str = include_str!("../../../python/rflow/_bundle.py");
+pub(crate) const AUTHORING_SOURCE: &str = include_str!("../../../python/rflow/authoring.py");
 pub const BUDGET_SOURCE: &str = include_str!("../../../contracts/sdk-bundle-budget.json");
-pub const RECEIVER: &str = include_str!("../../../python/rustflow_worker/sdk_handle.py");
+pub const RECEIVER: &str = include_str!("../../../python/rflow/_worker/sdk_handle.py");
 const SOURCES: &[(&str, &[u8])] = &[
     (
-        "flow_sdk/__init__.py",
-        include_bytes!("../../../python/flow_sdk/__init__.py"),
+        "rflow/__init__.py",
+        include_bytes!("../../../python/rflow/__init__.py"),
     ),
-    ("flow_sdk/_bundle.py", LOADER.as_bytes()),
+    ("rflow/_bundle.py", LOADER.as_bytes()),
     (
-        "flow_sdk/_dependency.py",
-        include_bytes!("../../../python/flow_sdk/_dependency.py"),
-    ),
-    (
-        "flow_sdk/_inbox_resolution.py",
-        include_bytes!("../../../python/flow_sdk/_inbox_resolution.py"),
+        "rflow/_dependency.py",
+        include_bytes!("../../../python/rflow/_dependency.py"),
     ),
     (
-        "flow_sdk/_locations.py",
-        include_bytes!("../../../python/flow_sdk/_locations.py"),
+        "rflow/_inbox_resolution.py",
+        include_bytes!("../../../python/rflow/_inbox_resolution.py"),
     ),
     (
-        "flow_sdk/_manifest.py",
-        include_bytes!("../../../python/flow_sdk/_manifest.py"),
+        "rflow/_locations.py",
+        include_bytes!("../../../python/rflow/_locations.py"),
     ),
     (
-        "flow_sdk/_native.py",
-        include_bytes!("../../../python/flow_sdk/_native.py"),
+        "rflow/_manifest.py",
+        include_bytes!("../../../python/rflow/_manifest.py"),
     ),
     (
-        "flow_sdk/_prepared.py",
-        include_bytes!("../../../python/flow_sdk/_prepared.py"),
+        "rflow/_native.py",
+        include_bytes!("../../../python/rflow/_native.py"),
     ),
     (
-        "flow_sdk/_protected_recovery.py",
-        include_bytes!("../../../python/flow_sdk/_protected_recovery.py"),
-    ),
-    ("flow_sdk/authoring.py", AUTHORING_SOURCE.as_bytes()),
-    (
-        "flow_sdk/blueprint.py",
-        include_bytes!("../../../python/flow_sdk/blueprint.py"),
+        "rflow/_prepared.py",
+        include_bytes!("../../../python/rflow/_prepared.py"),
     ),
     (
-        "flow_sdk/client.py",
-        include_bytes!("../../../python/flow_sdk/client.py"),
+        "rflow/_protected_recovery.py",
+        include_bytes!("../../../python/rflow/_protected_recovery.py"),
+    ),
+    ("rflow/authoring.py", AUTHORING_SOURCE.as_bytes()),
+    (
+        "rflow/blueprint.py",
+        include_bytes!("../../../python/rflow/blueprint.py"),
     ),
     (
-        "flow_sdk/observations.py",
-        include_bytes!("../../../python/flow_sdk/observations.py"),
+        "rflow/client.py",
+        include_bytes!("../../../python/rflow/client.py"),
     ),
     (
-        "flow_sdk/prepare.py",
-        include_bytes!("../../../python/flow_sdk/prepare.py"),
+        "rflow/observations.py",
+        include_bytes!("../../../python/rflow/observations.py"),
+    ),
+    (
+        "rflow/prepare.py",
+        include_bytes!("../../../python/rflow/prepare.py"),
     ),
 ];
 
@@ -111,7 +111,7 @@ impl SdkPackage {
         };
         let mut manifest = json!({"schema_version":1,"protocol_major":1,
             "modules":SOURCES.iter().map(|(path,bytes)|json!({"path":path,"sha256":identity::blob_digest(bytes),"size_bytes":bytes.len().to_string()})).collect::<Vec<_>>(),
-            "entrypoints":{"installed":"flow_sdk","builder":"flow_sdk.authoring","worker":"flow_sdk.authoring"}});
+            "entrypoints":{"installed":"rflow","builder":"rflow.authoring","worker":"rflow.authoring"}});
         manifest["bundle_id"] = identity::content_id("fingerprint", &manifest, structural)?.into();
         let parsed = SdkBundleManifest::parse(&manifest, budget, structural)?;
         parsed.verify(SOURCES)?;
@@ -143,7 +143,7 @@ impl SdkPackage {
         bytes.extend_from_slice(&header);
         let mut loader_offset = 0;
         for (path, raw) in SOURCES {
-            if *path == "flow_sdk/_bundle.py" {
+            if *path == "rflow/_bundle.py" {
                 loader_offset = bytes.len();
             }
             bytes.extend_from_slice(raw);

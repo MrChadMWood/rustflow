@@ -64,7 +64,7 @@ Use a fresh intent to execute corrected code after a normally committed user
 failure. Inspect the original intent without its source or Python:
 
 ```sh
-flow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile \
+rflow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile \
   --intent ORIGINAL_ID --json
 ```
 

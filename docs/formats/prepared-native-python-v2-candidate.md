@@ -20,7 +20,7 @@ The broader support/profile/release limits below remain.
 
 ## Explicit preparation and admission
 
-`python -m flow_sdk.prepare --native-extensions ...` accepts already local,
+`python -m rflow.prepare --native-extensions ...` accepts already local,
 hash-declared compatible wheels through the existing offline/no-index uv target
 installation. The flag is required; the default still refuses native wheels.
 Explicit uv preparation is a separate authorized operation and may probe its

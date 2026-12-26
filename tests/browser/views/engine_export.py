@@ -7,20 +7,20 @@ Usage: PLAYWRIGHT_PYTHON -B tests/browser/views/engine_export.py INSTALLED_FLOW
 name axe.min.js when web/app/node_modules is not installed.)
 
 The installed wheel runs one Python DAG twice on the execution engine
-(``flow run --slots``) on a fresh SQLite database, or with ``--postgres`` on
+(``rflow run --slots``) on a fresh SQLite database, or with ``--postgres`` on
 the fresh database named by ``RUSTFLOW_POSTGRES_DSN``. The first run has a
 DATA chain, a task retried once, a failed task, its upstream-failed
 dependant and a tolerant cleanup; the second succeeds. Then, through the
 shared v2 reader only:
 
-- ``flow catalog export-engine`` seals both runs into the existing
+- ``rflow catalog export-engine`` seals both runs into the existing
   rustflow.read/2 static generation (the web app as its index.html);
-- ``flow history export-engine`` writes every accepted outcome to Parquet
+- ``rflow history export-engine`` writes every accepted outcome to Parquet
   batches from ``event_outbox`` and a second call finds nothing pending;
-- ``flow catalog openlineage-engine`` writes the runs as OpenLineage 2-0-2
+- ``rflow catalog openlineage-engine`` writes the runs as OpenLineage 2-0-2
   run events of the jobs ``dag`` and ``dag.TASK``, byte-identical when
   replayed;
-- ``flow inspect --run-id --attempts`` reads one run with every attempt.
+- ``rflow inspect --run-id --attempts`` reads one run with every attempt.
 
 With the source database renamed away, Chromium on a plain static GET
 server (web/app/tests/browser_test.py) lists the runs with their exported
@@ -46,7 +46,7 @@ import browser_test  # noqa: E402
 
 DAG = """\
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 @task
@@ -229,7 +229,7 @@ def browse(export, evidence, label):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("flow", help="installed flow executable")
+    parser.add_argument("flow", help="installed rflow executable")
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--postgres", action="store_true")
     args = parser.parse_args()

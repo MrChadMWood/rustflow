@@ -1,7 +1,7 @@
 # Project plan file
 
-`flow project plan --target T --out FILE` writes a plan file: everything
-`flow project apply FILE` will change in the target's deployment, and what
+`rflow project plan --target T --out FILE` writes a plan file: everything
+`rflow project apply FILE` will change in the target's deployment, and what
 it was computed against. This page is the reference for that document,
 `rflow.project-plan/1`. For a walk-through, see
 [Lay out a project](../runbooks/projects.md#plan-and-apply).
@@ -9,13 +9,13 @@ it was computed against. This page is the reference for that document,
 ## Commands
 
 ```text
-flow project plan [--target T] [--project DIR] --out FILE [--json] [--detailed-exitcode]
+rflow project plan [--target T] [--project DIR] --out FILE [--json] [--detailed-exitcode]
                   [--prune] [--take-ownership]
-flow project apply FILE [--target T | --backend NAME | --profile FILE] [--project DIR]
+rflow project apply FILE [--target T | --backend NAME | --profile FILE] [--project DIR]
                         [--actor NAME] [--source-ref REF] [--json]
-flow project status [--target T | --backend NAME | --profile FILE] [--project DIR] [--json]
-flow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
-flow policy publish POLICY.json (--backend NAME | --profile FILE) [--override-project]
+rflow project status [--target T | --backend NAME | --profile FILE] [--project DIR] [--json]
+rflow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
+rflow policy publish POLICY.json (--backend NAME | --profile FILE) [--override-project]
 ```
 
 `plan` exits 0 and `apply` exits 0 on success; a refusal exits 2. With
@@ -83,13 +83,13 @@ writes the same bytes.
 | `update` | The values differ from the applied ones; `before` and `after` are the digests of the two. |
 | `none` | The values equal the applied ones. Listed so the plan is complete. |
 | `adopt` | No project applied it (`managed_by: "direct"`, such as a routing policy published by hand), or, with `--take-ownership`, another project did (`managed_by` names it). Apply writes the values and takes ownership. |
-| `drifted` | The routing policy was published over this project's (`flow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. |
+| `drifted` | The routing policy was published over this project's (`rflow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. |
 | `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have. |
 | `reactivate` | A retired flow the project declares again. Changed values show `before` and `after`. |
 
 Each action lists every effective value with its `origin` (`explicit`,
 `default` or `derived`) and `source` (`FILE:LINE` relative to the project
-root, a flow file, or `builtin`), as `flow project show` prints them. In an
+root, a flow file, or `builtin`), as `rflow project show` prints them. In an
 `update`, a changed value carries `before` and `after` instead of `value`;
 a value the project no longer sets has `after: null` and origin `removed`.
 A digest covers the values only: moving a line changes a source, not the
@@ -106,12 +106,12 @@ digest, and is not a change.
 | `retention_policy` | the data class (`runs`, `values`, …, `workers`) | `retention.CLASS.*` |
 | `maintenance` | `default` | `maintenance.*` |
 
-A flow's name is its stable identity in the deployment: `flow deploy submit
+A flow's name is its stable identity in the deployment: `rflow deploy submit
 --flow NAME` submits it, runs record it, and later lineage and catalog jobs
 use it. The routing policy keeps its own generations: an apply that changes
-it publishes a new generation, exactly as `flow policy publish` does. Workers
+it publishes a new generation, exactly as `rflow policy publish` does. Workers
 read the applied `retention.workers.idle` and `maintenance.strict` when they
-start, and `flow worker --profile-name NAME` starts from the applied worker
+start, and `rflow worker --profile-name NAME` starts from the applied worker
 profile `NAME` (flags may only narrow it). Workers read the applied
 `generate.failure-text.store` and `generate.attempt-report.resources`, with
 the overrides of the run's flow, when they claim a task. The other settings
@@ -126,7 +126,7 @@ A retired flow keeps its revision and values. Its unfinished runs continue
 on their own revision under its `max-active-runs` and `on-limit`; nothing is
 cancelled and no hold is resolved. A new run of it is refused with
 `FLOW_RETIRED`, nothing written; an admitted run replays. Once a project
-manages the routing policy, `flow policy publish` is refused with
+manages the routing policy, `rflow policy publish` is refused with
 `RESOURCE_MANAGED_BY_PROJECT` unless `--override-project` is given.
 
 ### Warnings
@@ -141,14 +141,14 @@ manages the routing policy, `flow policy publish` is refused with
 
 ## Apply
 
-`flow project apply FILE`, in one transaction under the deployment lock:
+`rflow project apply FILE`, in one transaction under the deployment lock:
 
 1. refuses a document whose `plan_digest`, action digests or document
    bodies do not match with `PROJECT_PLAN_DIGEST`;
 2. answers `replayed: true` and writes nothing if this plan was applied;
 3. refuses a plan whose `target.incarnation` or `base` is not the
    deployment's current state with `PROJECT_PLAN_STALE` and writes nothing.
-   Any other apply and any `flow policy publish` after the plan make it
+   Any other apply and any `rflow policy publish` after the plan make it
    stale;
 4. writes every flow and resource whose action is not `none`, a new routing
    policy generation if the policy changed, and one project revision with

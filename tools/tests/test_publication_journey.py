@@ -103,7 +103,7 @@ class PublicationJourney(unittest.TestCase):
 
     def produce(self, body, number):
         self.source.write_text(
-            "from flow_sdk import DAG, task\n@task\ndef produce():\n"
+            "from rflow import DAG, task\n@task\ndef produce():\n"
             + body
             + '\nwith DAG("ordinary") as workflow:\n    produce()\n'
         )
@@ -135,7 +135,7 @@ class PublicationJourney(unittest.TestCase):
         entry = project / "entry.py"
         helper = project / "helper.py"
         entry.write_text(
-            'from flow_sdk import DAG, task\nfrom helper import value\n@task\ndef produce():\n    return value()\nwith DAG("ordinary") as workflow:\n    produce()\n'
+            'from rflow import DAG, task\nfrom helper import value\n@task\ndef produce():\n    return value()\nwith DAG("ordinary") as workflow:\n    produce()\n'
         )
         helper.write_text(helper_body)
         self.source = self.root / f"prepared-{number}.rfpy"
@@ -145,7 +145,7 @@ class PublicationJourney(unittest.TestCase):
             "-B",
             "-S",
             "-c",
-            "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+            "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
             str(fixture.ROOT / "python"),
             "--entry",
             str(entry),

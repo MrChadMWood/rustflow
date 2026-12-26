@@ -51,7 +51,7 @@ class PartitionExecution(unittest.TestCase):
         return record
 
     def program(self):
-        self.source.write_text("""from flow_sdk import asset,AssetKey,context_ref
+        self.source.write_text("""from rflow import asset,AssetKey,context_ref
 @asset(key=AssetKey('demo',['part']),inputs={'key':context_ref('partition_key')})
 def produce(key):
     return {'tenant':key['values']['tenant'],'space':key['space_revision_id']}
@@ -285,7 +285,7 @@ def final(data):
             "from pathlib import Path\nPath("
             + repr(str(imported))
             + ').write_text("must not import")\n'
-            + 'from flow_sdk import asset,AssetKey\n@asset(key=AssetKey("demo",["part"]))\ndef produce(): return 7\n'
+            + 'from rflow import asset,AssetKey\n@asset(key=AssetKey("demo",["part"]))\ndef produce(): return 7\n'
         )
         self.selected = (record["record_id"], 1)
         result = self.call()
@@ -692,7 +692,7 @@ def final(data):
             self.setUp()
             record = self.space([f"member{index:04d}" for index in range(count)])
             self.source.write_text(
-                "from flow_sdk import asset,AssetKey,context_ref\n@asset(key=AssetKey('demo',['part']),inputs={'key':context_ref('partition_key')})\ndef produce(key): return key\n"
+                "from rflow import asset,AssetKey,context_ref\n@asset(key=AssetKey('demo',['part']),inputs={'key':context_ref('partition_key')})\ndef produce(key): return key\n"
             )
             compiled = self.call("compile")
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -772,7 +772,7 @@ def final(data):
         self.program()
         script = """import json,sys
 sys.path.insert(0,sys.argv[1])
-from flow_sdk import run
+from rflow import run
 request=json.loads(sys.argv[2])
 print(json.dumps(run(request)))
 """

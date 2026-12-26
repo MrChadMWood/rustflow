@@ -14,10 +14,10 @@ import types
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import DAG
-from flow_sdk.authoring import AuthoringError, _GeneratedPredecessorConflict
-from flow_sdk.blueprint import Registry, prepared_permission
-from flow_sdk.prepare import prepare, prepare_yaml
+from rflow import DAG
+from rflow.authoring import AuthoringError, _GeneratedPredecessorConflict
+from rflow.blueprint import Registry, prepared_permission
+from rflow.prepare import prepare, prepare_yaml
 import test_source_cli as native
 from current_cli import build_current_example
 from source_journey import ROOT, build_journey_cli, call_source, source_argv
@@ -177,7 +177,7 @@ class NativeBlueprints(unittest.TestCase):
         current_workspace = self.workspace
         self.workspace = legacy
         self.source.write_text(
-            "from flow_sdk import DAG, task\n@task\ndef value():\n    return 7\nwith DAG('legacy') as workflow:\n    value()\n"
+            "from rflow import DAG, task\n@task\ndef value():\n    return 7\nwith DAG('legacy') as workflow:\n    value()\n"
         )
         command = source_argv(self)
         command[0] = str(old_flow)
@@ -260,7 +260,7 @@ class NativeBlueprints(unittest.TestCase):
         )
         self.tasks = self.root / "tasks.py"
         self.tasks.write_text(
-            "from flow_sdk import task\nfrom pathlib import Path\n"
+            "from rflow import task\nfrom pathlib import Path\n"
             "@task\ndef inc(x):\n    Path("
             + repr(str(self.marker))
             + ").open('a').write('task\\n')\n    return x + 1\n"
@@ -300,7 +300,7 @@ class NativeBlueprints(unittest.TestCase):
         else:
             entry = self.root / "entry.py"
             entry.write_text(
-                "from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\n"
+                "from rflow import DAG\nfrom rflow.blueprint import Registry\n"
                 "def build_definition(context):\n"
                 "    with DAG('example') as workflow:\n"
                 f"        outputs = Registry.captured().instantiate('local.{form}@v1', instance_id='component', config={{'seed': {seed}}}, inputs={{}}, construction_inputs={{}})\n"
@@ -614,7 +614,7 @@ class NativeBlueprints(unittest.TestCase):
 
     def predecessor_state_blueprint(self):
         self.tasks.write_text(f"""from pathlib import Path
-from flow_sdk import context_ref, task
+from rflow import context_ref, task
 @task
 def seed(at):
     with Path({str(self.marker)!r}).open('a') as out:
@@ -691,8 +691,8 @@ def build(config, inputs, construction_inputs):
                 if matched
                 else "    payload['partition_predecessors'] = {'balance': group.as_dict()}\n"
             )
-            entry.write_text(f"""from flow_sdk import DAG, PredecessorGroup
-from flow_sdk.blueprint import Registry
+            entry.write_text(f"""from rflow import DAG, PredecessorGroup
+from rflow.blueprint import Registry
 def build_definition(context):
     group = PredecessorGroup(**{group!r})
     with DAG('predecessor_pins'{group_argument}) as workflow:
@@ -764,8 +764,8 @@ def build_definition(context):
                 if mode == "conflict-unobserved" and side == "right"
                 else "_contribute_partition_predecessor"
             )
-            text = f"""from flow_sdk import PredecessorGroup, task
-from flow_sdk.authoring import _contribute_partition_predecessor as {hook}
+            text = f"""from rflow import PredecessorGroup, task
+from rflow.authoring import _contribute_partition_predecessor as {hook}
 
 @task
 def declaration_owner():
@@ -819,8 +819,8 @@ def build(config, inputs, construction_inputs):
                 for instance, pin in instances.items()
             ] + [(side, side, {}) for side in sides]
             entry = self.root / "entry.py"
-            entry.write_text(f"""from flow_sdk import DAG
-from flow_sdk.blueprint import Registry
+            entry.write_text(f"""from rflow import DAG
+from rflow.blueprint import Registry
 
 def build_definition(context):
     registry = Registry.captured()
@@ -1006,7 +1006,7 @@ def build_definition(context):
             path = self.root / f"{name}.py"
             asset_name = "left" if asset_conflict else name
             text = (
-                "from flow_sdk import AssetKey, asset\n"
+                "from rflow import AssetKey, asset\n"
                 "from pathlib import Path\n"
                 f"@asset(key=AssetKey('demo', ['{asset_name}']), task_id='{task_id}')\n"
                 f"def {name}_value(value):\n"
@@ -1037,7 +1037,7 @@ def build_definition(context):
                 "right": "        build_right({}, {}, {})\n",
             }
             entry.write_text(
-                "from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\n"
+                "from rflow import DAG\nfrom rflow.blueprint import Registry\n"
                 "from right import build as build_right\n"
                 "def build_definition(context):\n"
                 "    registry = Registry.captured()\n"
@@ -1296,7 +1296,7 @@ def build_definition(context):
                     initialized.returncode, 0, initialized.stdout + initialized.stderr
                 )
                 statements = [
-                    "import flow_sdk.blueprint as b",
+                    "import rflow.blueprint as b",
                     "b.validate_requests = lambda definition: None",
                     "request = proposal['blueprint_requests'][0]",
                 ]

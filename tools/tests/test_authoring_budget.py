@@ -13,9 +13,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 # Exercise the workspace SDK without requiring an ambient installation.
-from flow_sdk import DAG, task  # noqa: E402
-from flow_sdk import authoring as sdk  # noqa: E402
-from flow_sdk._locations import CallLocations  # noqa: E402
+from rflow import DAG, task  # noqa: E402
+from rflow import authoring as sdk  # noqa: E402
+from rflow._locations import CallLocations  # noqa: E402
 from test_environment_store import content_id  # noqa: E402
 from source_journey import PROFILE, build_journey_cli, call_source, setup_workspace, source_argv  # noqa: E402
 from store_fixtures import database  # noqa: E402
@@ -150,7 +150,7 @@ class AuthoringBudget(unittest.TestCase):
         self.addCleanup(setattr, sdk.DAG, "definition", original_definition)
         # CallLocations also wraps Registry.instantiate and sets the blueprint
         # observer for the rest of the process; undo both for later modules.
-        from flow_sdk import blueprint
+        from rflow import blueprint
         self.addCleanup(setattr, blueprint.Registry, "instantiate", blueprint.Registry.instantiate)
         self.addCleanup(blueprint._locations.reset, blueprint._locations.set(blueprint._locations.get()))
         with sdk._construction_budget(budget(2, 0)):
@@ -191,7 +191,7 @@ class AuthoringBudget(unittest.TestCase):
         self.addCleanup(setattr, sdk.DAG, "definition", original_definition)
         # CallLocations also wraps Registry.instantiate and sets the blueprint
         # observer for the rest of the process; undo both for later modules.
-        from flow_sdk import blueprint
+        from rflow import blueprint
         self.addCleanup(setattr, blueprint.Registry, "instantiate", blueprint.Registry.instantiate)
         self.addCleanup(blueprint._locations.reset, blueprint._locations.set(blueprint._locations.get()))
         with sdk._construction_budget(budget(2, 0)):
@@ -326,7 +326,7 @@ class NativeAuthoringBudget(unittest.TestCase):
     def test_native_selected_budget_precedes_mutation_then_source_free_replay(self):
         admission = self.root / "admission.txt"
         self.source.write_text(
-            "from pathlib import Path\nfrom flow_sdk import DAG,task\nfrom flow_sdk.authoring import AuthoringError\n@task\ndef unit(previous=None): raise RuntimeError('body')\nwith DAG('selected') as workflow:\n    first=unit()\n    try: unit(first)\n    except AuthoringError as error: Path("
+            "from pathlib import Path\nfrom rflow import DAG,task\nfrom rflow.authoring import AuthoringError\n@task\ndef unit(previous=None): raise RuntimeError('body')\nwith DAG('selected') as workflow:\n    first=unit()\n    try: unit(first)\n    except AuthoringError as error: Path("
             + repr(str(admission))
             + ").write_text(error.code)\n    second=unit()\n"
         )
@@ -345,7 +345,7 @@ class NativeAuthoringBudget(unittest.TestCase):
     def test_native_successful_calls_across_discarded_drafts_share_budget(self):
         admission = self.root / "aggregate.txt"
         self.source.write_text(
-            "from pathlib import Path\nfrom flow_sdk import DAG,task\nfrom flow_sdk.authoring import AuthoringError\n@task\ndef unit(): raise RuntimeError('body')\ndef draft():\n    with DAG('discarded'): unit()\ndraft()\nwith DAG('selected') as workflow:\n    unit()\n    try: unit()\n    except AuthoringError as error: Path("
+            "from pathlib import Path\nfrom rflow import DAG,task\nfrom rflow.authoring import AuthoringError\n@task\ndef unit(): raise RuntimeError('body')\ndef draft():\n    with DAG('discarded'): unit()\ndraft()\nwith DAG('selected') as workflow:\n    unit()\n    try: unit()\n    except AuthoringError as error: Path("
             + repr(str(admission))
             + ").write_text(error.code)\n"
         )
@@ -359,7 +359,7 @@ class NativeAuthoringBudget(unittest.TestCase):
     def test_native_graph_admission_refuses_trusted_bypass_of_sdk_budget(self):
         proposed = self.root / "proposed.txt"
         self.source.write_text(
-            "from pathlib import Path\nfrom flow_sdk import DAG,task\nfrom flow_sdk.authoring import _construction_budget\n@task\ndef unit(): raise RuntimeError('body')\nwith _construction_budget({'schema_version':1,'graph_nodes':'3','graph_edges':'0'}):\n    with DAG('forged') as workflow:\n        for _ in range(3): workflow._call(unit,{})\nPath("
+            "from pathlib import Path\nfrom rflow import DAG,task\nfrom rflow.authoring import _construction_budget\n@task\ndef unit(): raise RuntimeError('body')\nwith _construction_budget({'schema_version':1,'graph_nodes':'3','graph_edges':'0'}):\n    with DAG('forged') as workflow:\n        for _ in range(3): workflow._call(unit,{})\nPath("
             + repr(str(proposed))
             + ").write_text('candidate constructed')\n"
         )

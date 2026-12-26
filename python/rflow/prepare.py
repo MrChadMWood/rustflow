@@ -786,7 +786,7 @@ def prepare_yaml(
             if source_locations
             else ""
         )
-        + "import json as _json\nfrom flow_sdk import definition_from_manifest as _lower\n"
+        + "import json as _json\nfrom rflow import definition_from_manifest as _lower\n"
         + "_MANIFEST = _json.loads("
         + repr(manifest)
         + ")\n"
@@ -814,7 +814,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--entry")
     source.add_argument("--yaml")
-    parser.add_argument("--native-executable", default="flow")
+    parser.add_argument("--native-executable", default="rflow")
     parser.add_argument("--profile")
     parser.add_argument("--candidate-profile", action="store_true")
     parser.add_argument(

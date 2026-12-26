@@ -40,7 +40,7 @@ def setup_workspace(case):
     if initialized.returncode != 0:
         raise AssertionError(initialized.stdout + initialized.stderr)
     case.source.write_text(f'''from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task
 def produce():
     Path({str(case.marker)!r}).open('a').write('produce\\n')

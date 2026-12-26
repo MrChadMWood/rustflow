@@ -79,7 +79,7 @@ def execute(frame, fds, resources):
     file_descriptor = frame["file"]
     file_fd = sealed(fds[2], file_descriptor)
     sdk = resources.enter_context(scope["load_sdk_handle"]((sdk_bytes, descriptor)).install("worker"))
-    from flow_sdk._prepared import install
+    from rflow._prepared import install
 
     task = frame["task"]
     source_id = task["source_record"]["record_id"]

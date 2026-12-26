@@ -132,7 +132,7 @@ class CommandChecks(unittest.TestCase):
             root = Path(folder)
             manifest = root / 'tests/fixtures/compatibility/readers.json'
             manifest.parent.mkdir(parents=True)
-            executable = root / 'flow'
+            executable = root / 'rflow'
             executable.write_bytes(b'synthetic current executable')
             executable.chmod(0o700)
             selected = hashlib.sha256(executable.read_bytes()).hexdigest()

@@ -53,7 +53,7 @@ fn stock_pack_retries_on_both_sides_of_the_layout_link() {
 #[ignore = "requires RF_M503_INSTALLED_FLOW with the public history commands"]
 fn wheel_installed_stock_pack_resumes_after_link_loss() {
     let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
-    assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
+    assert!(flow.is_absolute() && flow.ends_with("bin/rflow") && flow.is_file());
     exercise_stock_pack_restart(Some(&flow));
 }
 

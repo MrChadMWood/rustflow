@@ -34,7 +34,7 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(graph[blocked]["parents"], [lost])
         source, _ = workload.make_dag(graph)
         stub = SimpleNamespace(task=lambda **_: lambda fn: fn)
-        with patch.dict(sys.modules, {"flow_sdk.local": stub}):
+        with patch.dict(sys.modules, {"rflow.local": stub}):
             local = {}
             exec(source, local)
         events = []
@@ -163,7 +163,7 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(expected, plain_expected)
         self.assertNotIn(b"record_body", plain)
         stub = SimpleNamespace(task=lambda **_: lambda fn: fn)
-        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {"flow_sdk.local": stub}):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {"rflow.local": stub}):
             root = Path(directory)
             (root / workload.TRACE_DIR).mkdir()
             traced = {"open": lambda name, *a, **kw: (root / name).open(*a, **kw)}
@@ -344,10 +344,10 @@ class WorkloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             site, wheel = root / "site", root / "input.whl"
-            dist = "rustflow_local_preview-1.0.dist-info/"
+            dist = "rflow-1.0.dist-info/"
             source = {"commit": "a" * 40, "native_sha256": workload.sha(b"native"),
                       "profile": "release"}
-            files = {workload.NATIVE: b"native", "flow_sdk/local.py": b"# installed SDK",
+            files = {workload.NATIVE: b"native", "rflow/local.py": b"# installed SDK",
                      dist + "local-preview-source.json": json.dumps(source).encode(),
                      dist + "METADATA": b"metadata", dist + "WHEEL": b"tag"}
             with ZipFile(wheel, "w") as archive:
@@ -358,8 +358,8 @@ class WorkloadTests(unittest.TestCase):
                     archive.writestr(name, data)
             runtime = {"site": str(site), "prefix": str(root), "distribution": "1.0"}
             self.assertEqual(workload.verify_install(wheel, root, runtime)["source_commit"], "a" * 40)
-            (site / "flow_sdk/local.py").write_text("# different SDK")
-            with self.assertRaisesRegex(ValueError, "installed file differ: flow_sdk/local.py"):
+            (site / "rflow/local.py").write_text("# different SDK")
+            with self.assertRaisesRegex(ValueError, "installed file differ: rflow/local.py"):
                 workload.verify_install(wheel, root, runtime)
 
     def test_absent_input_fails_without_observation(self):

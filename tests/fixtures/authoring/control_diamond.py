@@ -1,5 +1,5 @@
 """Four individually visible tasks; right-shift sequences add only control edges."""
-from flow_sdk import DAG, task
+from rflow import DAG, task
 
 
 @task

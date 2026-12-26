@@ -3,9 +3,9 @@
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import DAG, TaskGroup
-from flow_sdk import blueprint as b
-from flow_sdk.authoring import AuthoringError, _active
+from rflow import DAG, TaskGroup
+from rflow import blueprint as b
+from rflow.authoring import AuthoringError, _active
 from test_blueprint_boundaries import value_task
 import test_blueprint_transactions as transactions
 from test_keyed_map_authoring import state, rows, mapped

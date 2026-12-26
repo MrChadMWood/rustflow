@@ -2,7 +2,7 @@
 
 You can declare the tasks and their dependencies in a YAML file and keep the
 code in plain Python functions with no RustFlow decorators. YAML and Python
-workflows run on the same engine and use the same `flow` commands, with
+workflows run on the same engine and use the same `rflow` commands, with
 `--yaml` added.
 
 For a guided example that also records assets, follow the
@@ -43,19 +43,19 @@ that supplies its value.
 ## Check, run and inspect
 
 ```sh
-flow list tasks.py --yaml dag.yaml
-flow plan tasks.py --yaml dag.yaml --json
-flow run tasks.py --yaml dag.yaml --db run.sqlite
-flow inspect --db run.sqlite
+rflow list tasks.py --yaml dag.yaml
+rflow plan tasks.py --yaml dag.yaml --json
+rflow run tasks.py --yaml dag.yaml --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
-`flow list` and `flow plan` check both files without importing `tasks.py` or
-running anything. `flow run` runs trusted Python: it is not a sandbox.
-`flow inspect` needs neither file.
+`rflow list` and `rflow plan` check both files without importing `tasks.py` or
+running anything. `rflow run` runs trusted Python: it is not a sandbox.
+`rflow inspect` needs neither file.
 
 From Python, pass `yaml="dag.yaml"`, for example
-`flow_sdk.local.run("tasks.py", yaml="dag.yaml", db="run.sqlite")` or
-`flow_sdk.local.list_tasks("tasks.py", yaml="dag.yaml")`.
+`rflow.local.run("tasks.py", yaml="dag.yaml", db="run.sqlite")` or
+`rflow.local.list_tasks("tasks.py", yaml="dag.yaml")`.
 
 ## Order tasks without passing a value
 
@@ -76,7 +76,7 @@ success or a failure.
 Use both exact original files to continue the same run:
 
 ```sh
-flow resume tasks.py --yaml dag.yaml --db run.sqlite
+rflow resume tasks.py --yaml dag.yaml --db run.sqlite
 ```
 
 The run is pinned to the bytes of both files, so even a comment change in
@@ -103,10 +103,10 @@ as files in a private directory that you name with `--artifact-root`:
 
 ```sh
 mkdir -m 700 cas
-flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$PWD/cas"
+rflow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$PWD/cas"
 ```
 
-Use the same directory again on `flow resume`. The default size limit is
+Use the same directory again on `rflow resume`. The default size limit is
 16 MiB per value; set another limit with
 `output_codec: {id: json, version: 1, max_bytes: 65536}`.
 
@@ -122,7 +122,7 @@ Add a `retry` policy under a task whose code is safe to repeat:
     retry: {delay_ms: 250}
 ```
 
-The function raises `flow_sdk.local.RetryTask` to ask for the retry. See
+The function raises `rflow.local.RetryTask` to ask for the retry. See
 [Retry failed tasks](retry.md) for how the run waits for the retry.
 
 ## Split a large manifest into fragments
@@ -154,7 +154,7 @@ map and give a task parameter a view of them with `bind:`. See
 
 ## Reference
 
-- [`flow run`](../reference/cli/run.md) and the other commands accept
+- [`rflow run`](../reference/cli/run.md) and the other commands accept
   `--yaml` where they support it.
 - The [diagnostics reference](../reference/diagnostics.md) lists the YAML
   combinations that are refused today.

@@ -384,7 +384,7 @@ class AssetRegistry(unittest.TestCase):
         )
 
     def produced(self, *, file_output=False, file_input=False):
-        self.source.write_text("""from flow_sdk import DAG, task, Output
+        self.source.write_text("""from rflow import DAG, task, Output
 @task(outputs={'data': Output(), 'side': Output()})
 def produce(value):
     return {'data': value, 'side': 11}
@@ -395,7 +395,7 @@ with DAG('assets') as workflow:
     produce(other())
 """)
         if file_output:
-            self.source.write_text("""from flow_sdk import DAG, task, Output, TaskContext
+            self.source.write_text("""from rflow import DAG, task, Output, TaskContext
 @task(outputs={'data': Output(codec='file'), 'side': Output()}, max_bytes=32)
 def produce(value, *, context: TaskContext):
     output = context.output_file('data')
@@ -409,7 +409,7 @@ with DAG('assets') as workflow:
     produce(other())
 """)
         if file_input:
-            self.source.write_text("""from flow_sdk import DAG, task, Output, TaskContext
+            self.source.write_text("""from rflow import DAG, task, Output, TaskContext
 @task(outputs={'data': Output(), 'side': Output()})
 def produce(value):
     with value.open() as stream:

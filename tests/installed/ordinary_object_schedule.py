@@ -1,6 +1,6 @@
 """Verify object-passing tasks with all_done joins and deadlines on an installed backend.
 
-An unconfigured `flow run` graph that passes stored values runs on the
+An unconfigured `rflow run` graph that passes stored values runs on the
 execution engine, which pins control-only `all_done` joins and absolute task
 cutoffs in each invocation, in one plan and beside classified retries. The
 join settles on a stored success and a definitive failure; a past cutoff
@@ -30,7 +30,7 @@ SENTINEL = "R32_OBJECT_SCHEDULE_FAILURE_5E1A"
 
 JOIN = f'''\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -70,7 +70,7 @@ def after_join(summary, total):
 
 DEADLINES = '''\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -101,7 +101,7 @@ def late():
 # producer has none on either backend.
 COMBINED = f'''\
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):
@@ -169,7 +169,7 @@ def after_join(summary, total):
 '''
 
 ASSETS = '''\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(output_codec="json", assets=["ns:objects"])

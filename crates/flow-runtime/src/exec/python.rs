@@ -1,4 +1,4 @@
-//! Python task bodies through one SDK child, `flow_sdk._engine_worker`.
+//! Python task bodies through one SDK child, `rflow._engine_worker`.
 //!
 //! A plan's `PlanSpec::code` is a code reference ([`CodeRef`]), not source
 //! text to execute:
@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex};
 pub const BUNDLE_KIND: &str = "python-bundle/1";
 /// `PlanSpec::code` kind of an installed module.
 pub const INSTALLED_KIND: &str = "python-installed/1";
-const WORKER_MODULE: &str = "flow_sdk._engine_worker";
+const WORKER_MODULE: &str = "rflow._engine_worker";
 /// Largest checkpoint the child exchanges, as in the module.
 pub const CHECKPOINT_BYTES: usize = 1 << 20;
 /// A deferred reply: the checkpoint as hex, and its envelope.
@@ -85,7 +85,7 @@ pub const MAX_BUNDLE_FILES: usize = 4096;
 pub const MAX_VALUE_BYTES: u64 = 64 << 20;
 
 /// The canonical descriptor text of the default value registry
-/// (`flow_sdk._values`): every value a task returns without a declared
+/// (`rflow._values`): every value a task returns without a declared
 /// codec. Its encoded bytes describe themselves, so one contract decodes
 /// every default value.
 pub const DEFAULT_CODEC: &str = r#"{"id":"default","version":1}"#;
@@ -540,7 +540,7 @@ impl Drop for BundleCache {
 /// interpreter. Clones share one bundle cache.
 #[derive(Debug, Clone)]
 pub struct PythonPrograms {
-    /// Absolute path of an interpreter that can import `flow_sdk`.
+    /// Absolute path of an interpreter that can import `rflow`.
     pub python: PathBuf,
     /// The trust policy: whether pickle and custom codecs may run. Without
     /// it an attempt whose slots or inputs name one fails before its body

@@ -864,7 +864,7 @@ shared request key, first on a new head and then on an established one. Each
 round has exactly one acceptance; every other contender and a later retry are
 stale and leave no evaluation, link or intent.
 The installed `tests/installed/ordinary_postgres_orders_merge.py --sensor-race`
-lane uses the public `flow capture ordered-sensor-wake` route instead of these
+lane uses the public `rflow capture ordered-sensor-wake` route instead of these
 fixtures. Two different wakes for one revision wait on the deployment row inside
 their write transactions. Exactly one advances the head; the loser exits 2, and
 retry or replay changes nothing.
@@ -987,21 +987,21 @@ hooks, assets, objects, named outputs and resources are refused.
 - Native run IDs are `approved:NAME` (`NAME` is 1–63 of `[a-z0-9_-]`,
   starting alphanumeric); no reserved preview, materialization, trigger or
   stock run uses that prefix. The revision is the plan digest, as for `run`.
-- `flow runs submit SOURCE --run NAME --postgres` installs the complete
+- `rflow runs submit SOURCE --run NAME --postgres` installs the complete
   invocation set of one plan atomically (generic native `submit` refuses
-  approved runs). `flow runs approve` submits if needed and inserts an
+  approved runs). `rflow runs approve` submits if needed and inserts an
   immutable `flow_native_v1.plan_approval` row keyed by
   `(namespace, run, revision)` with the plan-pin digest
   (`approved_plan_pins`: run, revision and every task's definition, input and
   output pins, loss policy and sorted predecessors) and task count.
-  `flow runs revoke --run NAME --revision SHA256 --postgres` inserts an
+  `rflow runs revoke --run NAME --revision SHA256 --postgres` inserts an
   immutable `plan_revocation` row; revocation is final for that revision.
-  `flow runs status --postgres` lists the records. The SDK has
-  `flow_sdk.local.submit_run`, `approve_run`, `revoke_run`, `approved_runs`
+  `rflow runs status --postgres` lists the records. The SDK has
+  `rflow.local.submit_run`, `approve_run`, `revoke_run`, `approved_runs`
   and `work_approved_runs`. A database used this way holds only approved
   runs: stock `run`/`resume` refuse it and approval refuses a stock database
   or a second revision of a run.
-- `flow runs work --plan NAME SOURCE ... --postgres --workers N` resolves at
+- `rflow runs work --plan NAME SOURCE ... --postgres --workers N` resolves at
   most eight operator-supplied plans to their exact graphs and pins. Workers
   use the bounded 32-candidate cursor over all runs, the durable expiry scan
   and the separate renewal and acceptance owners of the stock scalar worker.
@@ -1038,12 +1038,12 @@ including refusal of an approval that does not match the retained invocations.
 `tests/installed/ordinary_postgres_approved_runs.py "$wheel"` runs the same
 journey through the installed CLI and SDK.
 
-The present `flow run` and `flow resume` continue to use one dedicated
+The present `rflow run` and `rflow resume` continue to use one dedicated
 database for one retained graph.
 
 The installed `ordinary_postgres_retry_safe_loss` fixture stops the runner and
 crash-restarts its private PostgreSQL server while the original retry-safe lease
-is still live. Stock `flow resume` verifies the same retained plan, runs an
+is still live. Stock `rflow resume` verifies the same retained plan, runs an
 independent task before expiry, and polls until it can claim and accept a new
 epoch for the retry-safe task. The default Hold control retains the held
 attempt and blocks its dependent without stopping independent progress.
@@ -1066,11 +1066,11 @@ and fresh claims on unrelated queued work with retained predecessor evidence.
 It does not test physical stop, post-cut recovery or independent-source fencing.
 
 The [private PostgreSQL operator runbook](../runbooks/postgres-restore.md)
-documents the `flow restore-postgres` command. The focused
+documents the `rflow restore-postgres` command. The focused
 `tools/test-native-postgres-restore-operator.sh` driver runs the same fixture
 through the operator with two separately initialized, socket-only clusters.
 It takes a prebuilt `restore_postgres` test executable and the `flow-local`
-binary or installed `flow` console. `pg-preflight` exercises only the
+binary or installed `rflow` console. `pg-preflight` exercises only the
 disposable SQL setup, not the RustFlow product:
 
 ```sh
@@ -1159,17 +1159,17 @@ or keys. A changed kind, envelope or guard set is `Invariant`. A new incarnation
 cannot re-record the old authority's decision. The schema marker is constraint
 `write_exclusion_release_kind_v2`. Attach refuses a database without it with
 `UnsupportedFormat`; initialize a fresh dedicated database. There is no
-migration. The public `flow recovery release-without-repeat`, `hold` and
+migration. The public `rflow recovery release-without-repeat`, `hold` and
 `exclusion-release` commands and the SDK `release_without_repeat`,
 `inspect_recovery_hold` and `exclusion_release_history` reach this API through
 `--postgres-socket DIR PORT DB ROLE` (SDK `PostgresRecoverySocket`). The release
 requires an owner-private socket directory (mode 0700, owned by the caller's
 effective UID); otherwise it answers `EXCLUSION_RELEASE_DENIED` before
 connecting. An unknown or inactive deployment identity is also denied. The role's server-side privileges remain the access boundary.
-`flow recovery authority` stays SQLite-only; read the PostgreSQL identity with
-`flow recovery-status --postgres`.
+`rflow recovery authority` stays SQLite-only; read the PostgreSQL identity with
+`rflow recovery-status --postgres`.
 
-The public `flow recovery repeat-once --postgres-socket DIR PORT DB ROLE ...`
+The public `rflow recovery repeat-once --postgres-socket DIR PORT DB ROLE ...`
 command and SDK `repeat_once(PostgresRecoverySocket(...), ...)` record a
 deliberate once-recovery repeat through `record_once_recovery` with the same
 owner-session checks; a socket directory that is not owner-private answers

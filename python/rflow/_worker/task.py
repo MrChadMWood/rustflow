@@ -567,7 +567,7 @@ def _execute_task(channel, binding, task, permission, resources):
         prepared = {}
         if task.get("prepared_archive") is not None:
             require(sdk is not None)
-            from flow_sdk._prepared import install
+            from rflow._prepared import install
 
             prepared = resources.enter_context(
                 install(

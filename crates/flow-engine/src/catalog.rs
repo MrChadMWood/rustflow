@@ -64,7 +64,7 @@ pub struct CatalogExport {
 
 impl CatalogExport {
     /// The export command options these settings stand for, in the order
-    /// `flow catalog export-engine` takes them.
+    /// `rflow catalog export-engine` takes them.
     pub fn options(&self) -> Vec<String> {
         let mut options = vec![
             "--runs-per-flow".to_owned(),

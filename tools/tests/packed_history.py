@@ -48,7 +48,7 @@ def journey(flow, root, inactive_reader=None):
             return json.loads(result.stdout)
 
     source = work / "tasks.py"
-    source.write_text("from flow_sdk.local import task\n" + "".join(
+    source.write_text("from rflow.local import task\n" + "".join(
         f"@task\ndef task_{index}():\n    return {index}\n" for index in range(9)
     ), encoding="utf-8")
     native = work / "native.sqlite"
@@ -410,7 +410,7 @@ if __name__ == "__main__":
     parser.add_argument("--inactive-reader", type=Path, help="also verify inactive ACKs with this console")
     args = parser.parse_args()
     flow = args.flow.resolve(strict=True)
-    assert flow.is_file() and flow.name == "flow"
+    assert flow.is_file() and flow.name == "rflow"
     reader = args.inactive_reader.resolve(strict=True) if args.inactive_reader is not None else None
     with tempfile.TemporaryDirectory(prefix="rf-packed-history-") as temp:
         journey(flow, Path(temp).resolve(), reader)

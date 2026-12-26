@@ -263,7 +263,7 @@ class FutureCalendars(unittest.TestCase):
         self.assignments_file = self.root / "assignments.json"
         self.assignments_file.write_text(json.dumps(self.assignments))
         contract = self.calendar_identity(raw, start, end)
-        self.source.write_text(f"""from flow_sdk import DAG, asset, AssetKey, RequiredInputWindow, context_ref
+        self.source.write_text(f"""from rflow import DAG, asset, AssetKey, RequiredInputWindow, context_ref
 @asset(key=AssetKey('demo',['hour_a']))
 def hour_a(coordinate):
     assert coordinate['values']['hour'] == {hours[0]}
@@ -301,7 +301,7 @@ with DAG('future') as workflow:
                 time_axis_binding_id=self.day_time,
             ),
         )
-        script = f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});from flow_sdk import run;print(json.dumps(run({request!r})))"
+        script = f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});from rflow import run;print(json.dumps(run({request!r})))"
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,
@@ -386,7 +386,7 @@ producers:
         input_names: [first, second]
         window: {{axis_binding_id: '{hour_time}', grain: HOUR, anchor_local_seconds: '{local}', preceding_grains: '0'}}
 """
-        module = f"""from flow_sdk import task, TaskContext
+        module = f"""from rflow import task, TaskContext
 @task
 def hour_a(*, context: TaskContext):
     coordinate = context.field('partition_key')['value']
@@ -411,7 +411,7 @@ def day_total(first, second, *, context: TaskContext):
         prepared_request = dict(
             request, source=str(self.source), command_id=intent, prepared_project=True
         )
-        script = f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});from flow_sdk import run;print(json.dumps(run({prepared_request!r})))"
+        script = f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});from rflow import run;print(json.dumps(run({prepared_request!r})))"
         prepared = subprocess.run(
             [sys.executable, "-I", "-S", "-c", script],
             capture_output=True,

@@ -8,7 +8,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 
 
 _COMMAND = "artifact-restore-materialization"

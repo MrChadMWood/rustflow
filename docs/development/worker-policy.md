@@ -80,12 +80,12 @@ the claim transaction and adds owned domains and soft preference:
 
 - the task's declarations fixed at submission (`@task(requires=...,
   groups=...)`, stored in `invocation.placement`);
-- the worker's accepted capability document (`flow worker --capability`,
+- the worker's accepted capability document (`rflow worker --capability`,
   `--pool`, `--allow-task`, `--allow-group`, `--exclude-task`,
   `--exclude-group`, `--role`, `--max-wall`, `--max-items`; one
   `capability` row per revision, and a changed capability is a new worker
   incarnation);
-- the current published `PolicySpec` (`flow policy publish`): `groups` with
+- the current published `PolicySpec` (`rflow policy publish`): `groups` with
   `tasks` and `children`, `group_routes` and `task_routes` (`pools`,
   `workers`, `prefer`), `strict_routes` and `domains`.
 
@@ -103,7 +103,7 @@ replays.
 `flow_engine::decide::GUARDS` evaluates, in order, deployment and worker,
 run and invocation state, deadline, dependencies, eligibility (guard 5),
 owned domain (guard 6), budgets, input availability, write scopes and the
-once admission. `flow tasks explain` and `flow workers inspect` run the same
+once admission. `rflow tasks explain` and `rflow workers inspect` run the same
 guards without claiming and give stable codes: the hard reasons
 (`missing_capability`, `outside_allow_list`, `explicitly_excluded`,
 `pool_not_routed`, `worker_not_routed`, `queue_not_served`,
@@ -117,7 +117,7 @@ the invocation's `not_before_ms` and its predecessors' acceptance); after
 that any hard-eligible worker may claim it. The fallback never reaches a
 worker outside the hard route (WP03).
 
-An owned domain names its member tasks. `flow domains assign NAME --owner
+An owned domain names its member tasks. `rflow domains assign NAME --owner
 INCARNATION` checks that the worker can run every policy-level member
 (`DOMAIN_WITHOUT_COMMON_PROFILE`) and writes the next domain generation;
 `release` leaves the domain unowned, and its tasks wait. Guard 6 admits a
@@ -175,7 +175,7 @@ admitted under an earlier generation completes under its own fence (WP08).
   in `crates/flow-runtime/tests/exec_cases`;
 - installed: `tests/installed/shared_deployment_eligibility.py`,
   `shared_deployment_workers.py`, `worker_roles.py` (roles, bounds,
-  narrowing and `flow run --target`), `shared_deployment_control.py` (group
+  narrowing and `rflow run --target`), `shared_deployment_control.py` (group
   expansion, hard pin, preference, reassignment, publish-versus-claim race,
   cancellation and holds, stale owner after a partition) and the
   `shared_deployment_modes.py` measurement

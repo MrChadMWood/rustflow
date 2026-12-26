@@ -15,7 +15,7 @@ import test_native_controls as controls
 import test_blueprints as blueprints
 from current_cli import build_current_lib_tests
 from fake_service_diagnostics import preserve_transcript
-from flow_sdk.prepare import prepare, prepare_yaml
+from rflow.prepare import prepare, prepare_yaml
 from store_fixtures import database
 from wall_clock_profile import wall_clock_incidental
 
@@ -58,7 +58,7 @@ class BlueprintEffects(unittest.TestCase):
         self.token = "paired-private-" + uuid.uuid4().hex if private else None
         port = self.service(self.token)
         operation = effects.operation_id("account-a", "one")
-        self.tasks.write_text(f"""from flow_sdk import task
+        self.tasks.write_text(f"""from rflow import task
 import json
 import urllib.request
 @task
@@ -79,7 +79,7 @@ def valid(config, inputs):
 def leaf():
     return 7
 def build(config, inputs, construction_inputs):
-    from flow_sdk import secret_ref
+    from rflow import secret_ref
     return {{"result": mutate(secret_ref("credential", "account-a"))}}
 """)
         digest = "sha256:" + hashlib.sha256(self.tasks.read_bytes()).hexdigest()
@@ -133,7 +133,7 @@ def build(config, inputs, construction_inputs):
         else:
             entry = self.root / "entry.py"
             entry.write_text(
-                "from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\ndef build_definition(context):\n    with DAG('coupled') as graph:\n        Registry.captured().instantiate('local.effect@v1', instance_id='component', config={}, inputs={}, construction_inputs={})\n    return graph.definition(context)\n"
+                "from rflow import DAG\nfrom rflow.blueprint import Registry\ndef build_definition(context):\n    with DAG('coupled') as graph:\n        Registry.captured().instantiate('local.effect@v1', instance_id='component', config={}, inputs={}, construction_inputs={})\n    return graph.definition(context)\n"
             )
             if mixed:
                 entry.write_text(

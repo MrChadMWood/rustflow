@@ -1,4 +1,4 @@
-"""The SDK and `flow` CLI surface of the execution engine (migration stage 2).
+"""The SDK and `rflow` CLI surface of the execution engine (migration stage 2).
 
 Request building is checked without a native build. With
 a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), the engine verbs run
@@ -17,12 +17,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 from local_plan_check import admit_checks
 from local_plan_check import use_engine
 
 _DAG = """\
-from flow_sdk.local import task
+from rflow.local import task
 @task()
 def a(): return 1
 @task(retry={"delay_ms": 10, "max_retries": 3, "backoff": "exponential"})
@@ -211,7 +211,7 @@ class EngineVerbs(unittest.TestCase):
             self.assertIn(other["run"], str(refused.exception))
         local.cancel_run(self.db, run_id=other["run"])
         self.assertEqual(local.submit(self.source, self.db)["run"], stopped["run"])
-        # `flow run --new-run` passes the same request.
+        # `rflow run --new-run` passes the same request.
         self.assertEqual(_local_cli.main(
             ["run", str(self.source), "--db", str(self.db), "--slots", "0", "--new-run"]), 0)
         self.assertEqual(len(local.runs(self.db)["runs"]), 3)
@@ -250,7 +250,7 @@ class EngineWorkerDeclarations(unittest.TestCase):
     further down (docs: bind tasks by reference)."""
 
     SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(inputs={"value": produce, "named": {"task": produce, "output": "result"}}, after=[prepare])
 def consume(value, named):
@@ -269,7 +269,7 @@ def prepare():
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def run_task(self, kind):
-        from flow_sdk import _engine_worker, _values
+        from rflow import _engine_worker, _values
 
         module = f"forward_{kind}"
         bundle = self.directory / kind

@@ -10,7 +10,7 @@ fn atomic_sensor_stock_installed_dispatch() {
         "target.json",
         json!({
             "version": 1,
-            "source": r#"from flow_sdk.local import task
+            "source": r#"from rflow.local import task
 
 @task
 def load():

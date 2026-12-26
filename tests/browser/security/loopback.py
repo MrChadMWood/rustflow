@@ -603,7 +603,7 @@ def main():
     directory = Path(tempfile.mkdtemp(prefix="wi-", dir=os.environ.get("FLOW_INSPECT_TEST_OUTPUT_ROOT")))
     FIXTURE_DIRECTORY = directory
     source = directory / "workflow.py"
-    source.write_text("from flow_sdk import DAG,task,Output,TaskContext\n"
+    source.write_text("from rflow import DAG,task,Output,TaskContext\n"
         "@task(outputs={'data':Output(codec='file')},max_bytes=1024)\n"
         "def produce(*,context:TaskContext):\n"
         f"    with context.output_file('data').open() as stream:\n        stream.write({HOSTILE!r})\n"

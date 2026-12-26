@@ -99,7 +99,7 @@ fn config(db: &Path, deployment: &Deployment, task: &Invocation) -> Value {
 }
 
 fn call(action: &str, config: &Path, error: Option<&str>) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rflow"))
         .args(["protected-plan", action])
         .arg(config)
         .arg("--json")

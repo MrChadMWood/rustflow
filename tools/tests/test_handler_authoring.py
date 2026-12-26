@@ -5,9 +5,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import flow_sdk
-from flow_sdk import AssetKey, DAG, graph_asset, task
-from flow_sdk.authoring import (
+import rflow
+from rflow import AssetKey, DAG, graph_asset, task
+from rflow.authoring import (
     AuthoringError,
     Task,
     TaskContext,
@@ -125,8 +125,8 @@ INVALID = (
 class HandlerAuthoringTests(unittest.TestCase):
     def test_sdk_is_the_isolated_copy(self):
         self.assertEqual(
-            Path(flow_sdk.__file__).resolve().parent,
-            Path(__file__).resolve().parents[2] / "python/flow_sdk",
+            Path(rflow.__file__).resolve().parent,
+            Path(__file__).resolve().parents[2] / "python/rflow",
         )
 
     def test_decorator_rules_control_edges_and_normal_results(self):
@@ -322,7 +322,7 @@ class HandlerAuthoringTests(unittest.TestCase):
                 ],
             )
             before = copy.deepcopy(manifest)
-            with patch("flow_sdk.authoring.DAG") as constructor:
+            with patch("rflow.authoring.DAG") as constructor:
                 with self.subTest(value=value), self.assertRaises(AuthoringError):
                     definition_from_manifest(manifest, context())
                 constructor.assert_not_called()
@@ -340,7 +340,7 @@ class HandlerAuthoringTests(unittest.TestCase):
                 ],
             )
             before = copy.deepcopy(manifest)
-            with patch("flow_sdk.authoring.DAG") as constructor:
+            with patch("rflow.authoring.DAG") as constructor:
                 with self.subTest(value=value), self.assertRaises(AuthoringError):
                     definition_from_manifest(manifest, context())
                 constructor.assert_not_called()
@@ -443,7 +443,7 @@ class HandlerAuthoringTests(unittest.TestCase):
                 ],
             )
             before = copy.deepcopy(manifest)
-            with patch("flow_sdk.authoring.DAG") as constructor:
+            with patch("rflow.authoring.DAG") as constructor:
                 with self.subTest(value=value), self.assertRaises(AuthoringError):
                     definition_from_manifest(manifest, context())
                 constructor.assert_not_called()
@@ -531,7 +531,7 @@ class HandlerAuthoringTests(unittest.TestCase):
                     ],
                 )
                 before = copy.deepcopy(manifest)
-                with patch("flow_sdk.authoring.DAG") as constructor:
+                with patch("rflow.authoring.DAG") as constructor:
                     with self.subTest(rule=rule, value=value), self.assertRaises(AuthoringError):
                         definition_from_manifest(manifest, context())
                     constructor.assert_not_called()

@@ -33,7 +33,7 @@ class ManagedPythonFile(unittest.TestCase):
 
     def prepared(self,body=None,limit=1048576):
         body=body or "with output.open() as stream:stream.write(b'payload\\x00'*1024)"
-        self.authoring_source('''from flow_sdk import DAG,task,TaskContext
+        self.authoring_source('''from rflow import DAG,task,TaskContext
 @task(codec='file',max_bytes='''+str(limit)+''')
 def execute(*,context: TaskContext):
     output=context.output_file()
@@ -182,8 +182,8 @@ with DAG('file') as workflow:
         with database(self.workspace/'metadata.sqlite') as connection:
             admission=json.loads(connection.execute('SELECT body FROM runtime_admissions').fetchone()[0]);environment=admission['context']['environment_id']
             payload=json.loads(connection.execute('SELECT canonical_body FROM records WHERE record_id=?',(environment,)).fetchone()[0])
-            selected=next(item for item in payload['dependency_files'] if item['path']=='builtin:rustflow_worker/task.py')
-            executor=(ROOT/'python/rustflow_worker/values.py').read_bytes()+b'\n'+(ROOT/'python/rustflow_worker/task.py').read_bytes()
+            selected=next(item for item in payload['dependency_files'] if item['path']=='builtin:rflow/_worker/task.py')
+            executor=(ROOT/'python/rflow/_worker/values.py').read_bytes()+b'\n'+(ROOT/'python/rflow/_worker/task.py').read_bytes()
             self.assertEqual(selected['digest'],'sha256:'+hashlib.sha256(executor).hexdigest())
             selected['digest']='sha256:'+'0'*64;raw=json.dumps(payload,sort_keys=True,separators=(',',':')).encode()
             connection.execute('UPDATE records SET canonical_body=?,body_digest=? WHERE record_id=?',(raw,'sha256:'+hashlib.sha256(raw).hexdigest(),environment))

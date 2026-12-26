@@ -1,5 +1,5 @@
-//! Project desired state: plan, apply and registered flows (`flow project
-//! plan|apply|status`, `flow deploy submit --flow`).
+//! Project desired state: plan, apply and registered flows (`rflow project
+//! plan|apply|status`, `rflow deploy submit --flow`).
 //!
 //! A project's desired state is a set of flows and resources, each a list of
 //! effective [`Value`]s with their origin and source. [`Engine::plan_project`]
@@ -32,7 +32,7 @@
 //! (`direct`, or a routing policy published by hand) is `adopt`ed; one
 //! another project applied is refused ([`RESOURCE_OWNED_ELSEWHERE`]) unless
 //! the plan takes ownership. A routing policy published over the project's
-//! own (`flow policy publish --override-project`) is `drifted`, and apply
+//! own (`rflow policy publish --override-project`) is `drifted`, and apply
 //! restores the project's.
 
 use crate::eligibility::PolicySpec;
@@ -158,7 +158,7 @@ pub struct Applied {
     pub policy_generation: i64,
 }
 
-/// The deployment's applied project state, for `flow project status`.
+/// The deployment's applied project state, for `rflow project status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub deployment: DeploymentRow,

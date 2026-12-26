@@ -5,8 +5,8 @@ Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_sqlite_test.py INSTALLE
 The installed wheel builds five dedicated native databases: a weekly two-day
 partitioned publication, its stopped (held) sibling and a dependent scalar
 materialization chain on their old routes, and a plain four-task DAG run
-and a `record_assets` run with three checks (`flow run`) on the execution
-engine. `flow catalog export-workspace` seals
+and a `record_assets` run with three checks (`rflow run`) on the execution
+engine. `rflow catalog export-workspace` seals
 every retained run of all five, old-route and engine alike, into one
 generation of the versioned read model: content-addressed packs of paged
 collections, point-read resources, paged relations and derived indexes, with
@@ -44,7 +44,7 @@ from dependent_materialization import ASSET, SOURCE as CHAIN  # noqa: E402
 from read_model import HEAD, Export, invocation_ref as inv  # noqa: E402
 
 DAG = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def extract():
@@ -70,8 +70,8 @@ def report(rows, base):
 # R32-G07: on SQLite the engine DAG's first task binds an asset declared
 # with a description, owners and tags (the PostgreSQL journey runs DAG as
 # approved old-route runs, which take no asset bindings).
-ENGINE_DAG = DAG.replace("from flow_sdk.local import task\n", """\
-from flow_sdk.local import AssetView, asset, task
+ENGINE_DAG = DAG.replace("from rflow.local import task\n", """\
+from rflow.local import AssetView, asset, task
 
 orders = asset("dw:orders", description="One row per order.",
                owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
@@ -91,7 +91,7 @@ ORDERS_V1 = ROOT / "crates" / "flow-engine" / "src" / "observed" / "fixtures" / 
 ASSETS = """\
 from pathlib import Path
 
-from flow_sdk.local import AssetResult, task
+from rflow.local import AssetResult, task
 
 
 class DataFrame:

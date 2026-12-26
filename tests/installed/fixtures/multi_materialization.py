@@ -6,7 +6,7 @@ import signal
 import sys
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(assets=["ns:a", "ns:b"])

@@ -81,7 +81,7 @@ async function load(app: App, inv: Invocation, path: string[], via: string | nul
 function others(inv: Invocation, up: Hop[] | null) {
   if (!up || !inv.predecessors) return null;
   const rest = inv.predecessors.map(r => r.task).filter(t => !up.some(h => h.task === t)).sort();
-  return rest.length ? <p class="faint">Other predecessors, not lineage here: <span class="mono">{rest.join(", ")}</span> (control-only, or reused by a linked run: see <span class="mono">flow catalog upstream</span>).</p> : null;
+  return rest.length ? <p class="faint">Other predecessors, not lineage here: <span class="mono">{rest.join(", ")}</span> (control-only, or reused by a linked run: see <span class="mono">rflow catalog upstream</span>).</p> : null;
 }
 
 export function ReceiptLineage({ inv, params }: { inv: Invocation; params: URLSearchParams }) {

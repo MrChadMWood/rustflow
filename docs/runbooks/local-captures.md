@@ -5,21 +5,21 @@ Retain completed source polls and sealed captures, and deliver them to destinati
 
 ## Record completed source polls
 
-Use `flow capture` to retain outputs from a local source reader. The reader
+Use `rflow capture` to retain outputs from a local source reader. The reader
 defines the interval, cursor and schema; RustFlow compares the expected
 revision and atomically accepts the checkpoint and batch reference or explicit
 empty evidence. Use a single private workspace across polls:
 
 ```sh
-flow capture init ./orders-capture
-flow capture checkpoint ./orders-capture orders
-flow capture record ./orders-capture orders --expect-revision 0 \
+rflow capture init ./orders-capture
+rflow capture checkpoint ./orders-capture orders
+rflow capture record ./orders-capture orders --expect-revision 0 \
   --cursor "$cursor1_digest" --window "$window1_digest" --schema "$schema_digest" \
   --batch orders.batch
-flow capture record ./orders-capture orders --expect-revision 1 \
+rflow capture record ./orders-capture orders --expect-revision 1 \
   --cursor "$cursor2_digest" --window "$window2_digest" --schema "$schema_digest" \
   --empty
-flow capture pending ./orders-capture orders --cut 2 \
+rflow capture pending ./orders-capture orders --cut 2 \
   --consumer warehouse-load --target warehouse --target-incarnation warehouse-v1 \
   --policy "$policy_digest" --reader "$schema_digest=$reader_digest"
 ```
@@ -45,7 +45,7 @@ them to stdout; it fails on a crossed pin, missing object or damaged bytes.
 Fetching never advances either checkpoint or consumption.
 
 ```sh
-flow capture fetch ./orders-capture orders --revision "$revision" \
+rflow capture fetch ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" > retained.batch
 ```
 
@@ -68,7 +68,7 @@ regular JSON plan:
 }
 ```
 
-Take `deployment` from `flow capture init`. The stock reader supports the
+Take `deployment` from `rflow capture init`. The stock reader supports the
 declared v1 or v2 orders columns and reads the sealed interval `(after,
 through]`, with the current predecessor revision and cursor. Its schema digest
 is SHA-256 of compact JSON `["fixture-order-columns-v1",columns]`, in the
@@ -77,8 +77,8 @@ issuing the plan. The installed stock `extract-orders` task must observe that
 coverage and schema; a regular task return is not capture authority.
 
 ```sh
-flow capture task-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
-flow capture task-receipt ./orders-capture --plan poll.json
+rflow capture task-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
+rflow capture task-receipt ./orders-capture --plan poll.json
 ```
 
 The snapshot must be an owner-private regular file. The native claim binds
@@ -100,8 +100,8 @@ admission, or restore/activation of a capture deployment.
 Use the standalone stock capture declaration:
 
 ```python
-from flow_sdk.capture import orders_snapshot
-from flow_sdk.local import task
+from rflow.capture import orders_snapshot
+from rflow.local import task
 
 @task
 def extract_orders():
@@ -115,12 +115,12 @@ come from the owner. The installed CLI checks the declaration without
 importing it and passes those same bytes for native verification before
 claim. The declaration selects the stock reader; the native task reads the
 owner-pinned snapshot and records capture. Calling `orders_snapshot()` from
-a `flow run` body cannot publish capture evidence.
+a `rflow run` body cannot publish capture evidence.
 
 ```sh
-flow capture task-poll ./orders-capture --plan poll.json \
+rflow capture task-poll ./orders-capture --plan poll.json \
   --snapshot sealed-orders.json --declaration extract.py
-flow capture task-receipt ./orders-capture --plan poll.json
+rflow capture task-receipt ./orders-capture --plan poll.json
 ```
 
 The task keeps the same native identity at that source predecessor as the
@@ -140,7 +140,7 @@ take the accepted `commit` and sole materialization ID from the plain
 stock orders plan:
 
 ```sh
-flow capture task-receipt ./orders-capture --plan poll.json \
+rflow capture task-receipt ./orders-capture --plan poll.json \
   --landing-schema --commit "$COMMIT" --materialization "$MATERIALIZATION"
 ```
 
@@ -181,8 +181,8 @@ python3.14 -B tests/installed/ordinary_postgres_capture.py "$WHEEL" --image post
 For a non-orders source on local SQLite, declare a native file reader:
 
 ```python
-from flow_sdk.capture import sealed_json_rows
-from flow_sdk.local import task
+from rflow.capture import sealed_json_rows
+from rflow.local import task
 
 @task
 def capture_rows():
@@ -277,8 +277,8 @@ Use `consumer`, `target`, `target_incarnation`, `policy` and
 querying `capture pending` in this destination's scope.
 
 ```sh
-flow capture append-inbox-init DIRECTORY --destination INBOX.sqlite
-flow capture append-inbox-record DIRECTORY --destination INBOX.sqlite \
+rflow capture append-inbox-init DIRECTORY --destination INBOX.sqlite
+rflow capture append-inbox-record DIRECTORY --destination INBOX.sqlite \
   --target-incarnation "$target_incarnation" --plan "$original_poll_plan" \
   --commit "$capture_commit" --materialization "$materialization"
 ```
@@ -306,10 +306,10 @@ Later records for that landing and other landings into the same inbox are
 then refused, before and after the 60-second lease expires.
 
 ```sh
-flow capture append-inbox-recover DIRECTORY \
+rflow capture append-inbox-recover DIRECTORY \
   --target-incarnation "$target_incarnation" --plan "$original_poll_plan" \
   --commit "$capture_commit" --materialization "$materialization"
-flow recovery hold DIRECTORY/native.sqlite sealed-json-append-inbox-v1 "$revision" record --json
+rflow recovery hold DIRECTORY/native.sqlite sealed-json-append-inbox-v1 "$revision" record --json
 ```
 
 `append-inbox-recover` takes the same pins as the record command, without the
@@ -319,10 +319,10 @@ live. After expiry it converts the original attempt to its durable
 `PriorDispatchUnresolved` hold and reports `held` with the original attempt,
 epoch and `hold_generation`. It keeps the write reservation, does not read
 the inbox or CAS, and never dispatches. Repeating it returns the same hold.
-`flow recovery hold` (with `revision` from the reported invocation) and
-`flow recovery list DIRECTORY/native.sqlite --limit N --json` show the hold.
+`rflow recovery hold` (with `revision` from the reported invocation) and
+`rflow recovery list DIRECTORY/native.sqlite --limit N --json` show the hold.
 The hold keeps the scope blocked; records for that landing and other
-landings into the inbox stay refused. `flow recovery release-without-repeat`
+landings into the inbox stay refused. `rflow recovery release-without-repeat`
 refuses this dedicated destination-confirmation route, and the assessed
 inbox stop refuses it with `INBOX_RELEASE_ROUTE_REFUSED` before writing
 anything. Use one authoritative file for the incarnation, and never replace
@@ -331,13 +331,13 @@ reprocessing generations.
 
 ### Settle a held inbox delivery
 
-The installed `flow` console and `flow_sdk` settle the hold through a
+The installed `rflow` console and `rflow` settle the hold through a
 one-connection Linux service that holds the operator grant. Write the grant
 as an owner-only (`0600`) JSON file. Put the socket in an owner-only (`0700`)
 directory that you own; every parent directory must be owned by you or root
 and not writable by others. The native database and inbox must be owner-only
 files in owner-private directories. The grant names the deployment
-(`flow recovery authority`), the invocation reported by `append-inbox-recover`,
+(`rflow recovery authority`), the invocation reported by `append-inbox-recover`,
 the inbox's single write scope `{"kind":"resource","name":TARGET_INCARNATION}`,
 your UID as `peer_uid`, and a stable actor and reason code:
 
@@ -356,10 +356,10 @@ your UID as `peer_uid`, and a stable actor and reason code:
 reconcile it:
 
 ```sh
-flow recovery serve-inbox-once GRANT.json --json &
-flow recovery reconcile-inbox SOCKET "$(id -u)" NAMESPACE INCARNATION \
+rflow recovery serve-inbox-once GRANT.json --json &
+rflow recovery reconcile-inbox SOCKET "$(id -u)" NAMESPACE INCARNATION \
   sealed-json-append-inbox-v1 REVISION record ATTEMPT HOLD_GENERATION --json
-flow recovery reconciliation DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION record --json
+rflow recovery reconciliation DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION record --json
 ```
 
 The service verifies the inbox's own record of the original operation and
@@ -376,10 +376,10 @@ non-start instead. Use a separate grant without `inbox_db` and
 "epoch":1,"hold_reason":"prior_dispatch_unresolved"}`:
 
 ```sh
-flow recovery serve-seal-once SEAL-GRANT.json --json &
-flow recovery seal-non-start SOCKET "$(id -u)" NAMESPACE INCARNATION \
+rflow recovery serve-seal-once SEAL-GRANT.json --json &
+rflow recovery seal-non-start SOCKET "$(id -u)" NAMESPACE INCARNATION \
   sealed-json-append-inbox-v1 REVISION record ATTEMPT HOLD_GENERATION --json
-flow recovery seal DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION record --json
+rflow recovery seal DIRECTORY/native.sqlite sealed-json-append-inbox-v1 REVISION record --json
 ```
 
 A seal records that the original never started. It keeps the hold and the
@@ -389,7 +389,7 @@ the hold is unchanged. An attempt whose dispatch was authorized cannot prove
 non-start and is refused with `DISPATCH_SEAL_REFUSED_GATE_AUTHORIZED`. Another
 route, plan or deployment refusal, or a different retained seal, is refused
 with `DISPATCH_SEAL_REFUSED`. Only `DISPATCH_SEAL_UNKNOWN_CHECK_HISTORY` or a
-lost reply leaves the outcome uncertain; then `flow recovery seal` shows
+lost reply leaves the outcome uncertain; then `rflow recovery seal` shows
 whether a seal exists. Each listener
 serves one connection and removes its socket. After a lost reply or an
 `..._UNKNOWN_CHECK_HISTORY` code, read the passive history instead of
@@ -413,9 +413,9 @@ declare the **atomic group in source order** contract when you create the
 target, rooted at the source's first accepted landing:
 
 ```sh
-flow capture append-inbox-init DIRECTORY --destination GROUPED.sqlite --grouped \
+rflow capture append-inbox-init DIRECTORY --destination GROUPED.sqlite --grouped \
   --plan "$first_plan" --commit "$first_commit" --materialization "$first_materialization"
-flow capture append-inbox-record DIRECTORY --destination GROUPED.sqlite --grouped \
+rflow capture append-inbox-record DIRECTORY --destination GROUPED.sqlite --grouped \
   --target-incarnation "$target_incarnation" \
   --plan "$plan_1" --commit "$commit_1" --materialization "$materialization_1" \
   --plan "$plan_2" --commit "$commit_2" --materialization "$materialization_2"
@@ -455,9 +455,9 @@ pins one midnight occurrence with a one-day wake window. Run these as separate
 owner operations:
 
 ```sh
-flow capture scheduled-register DIRECTORY --plan PLAN
-flow capture scheduled-wake DIRECTORY --plan PLAN --observed-utc UNIX_SECONDS
-flow capture scheduled-poll DIRECTORY --plan PLAN --evaluation EVALUATION \
+rflow capture scheduled-register DIRECTORY --plan PLAN
+rflow capture scheduled-wake DIRECTORY --plan PLAN --observed-utc UNIX_SECONDS
+rflow capture scheduled-poll DIRECTORY --plan PLAN --evaluation EVALUATION \
     --snapshot FILE --declaration DECLARATION.py
 ```
 
@@ -486,7 +486,7 @@ use their stock plans. No background timer or retry is started by these commands
 
 To inspect an accepted sealed JSON landing, a later completed-empty poll, and
 the exact inbox evidence together, run
-`flow catalog export-capture DB STATIC_DIRECTORY CONFIRMED_CONSUMER_RUN --pins PROFILE`
+`rflow catalog export-capture DB STATIC_DIRECTORY CONFIRMED_CONSUMER_RUN --pins PROFILE`
 with the `rustflow.catalog-sealed-json-inbox-pins/1` profile documented in
 `web/catalog/README.md`. The independent confirmation and the pending scope
 are selected separately. The scheduled batch and empty rows show their

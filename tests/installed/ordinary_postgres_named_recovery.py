@@ -1,12 +1,12 @@
 """Stage PostgreSQL stock named JSON pairs and fanout as inactive engine copies.
 
 A named pair or fanout with an artifact root is an execution-engine plan. Its
-deployment is fenced (`flow restore deactivate`), dumped and loaded into a
-dedicated database, and the loaded cut is validated (`flow restore
+deployment is fenced (`rflow restore deactivate`), dumped and loaded into a
+dedicated database, and the loaded cut is validated (`rflow restore
 validate`): every accepted slot's stored bytes, selected or not, are verified
 in the given store, and missing, corrupt or swapped bytes are named problems
 that refuse activation. The older `recovery-*` verbs run the matching
-`flow restore` verb. Unstarted work is a recoverable cut: its loaded copy
+`rflow restore` verb. Unstarted work is a recoverable cut: its loaded copy
 activates under a fresh incarnation and runs the work once there.
 """
 
@@ -186,7 +186,7 @@ def check_copy(case):
     out = pg.command(
         "SDK passive inspect",
         [pg.flow.with_name("python"), "-I", "-c",
-         "import json, sys; from flow_sdk.local import inspect_run; "
+         "import json, sys; from rflow.local import inspect_run; "
          "print(json.dumps(inspect_run(sys.argv[1], postgres=True)))", completed["run"]],
         cwd=case.cwd, env=env,
     )

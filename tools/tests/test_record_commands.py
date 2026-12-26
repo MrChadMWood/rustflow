@@ -129,7 +129,7 @@ class RecordCommands(unittest.TestCase):
             for name in ('Cargo.lock', 'profiles/candidates/gate-linux.json', 'profiles/candidates/builder-linux.json',
                          'contracts/namespace-helper.json', 'contracts/python-bootstrap-interpreter.json',
                          'contracts/python-fixed-runtime.json', 'contracts/python-builder-interpreter.json',
-                         'python/rustflow_worker/bootstrap.py', 'tests/fixtures/compatibility/cases.txt',
+                         'python/rflow/_worker/bootstrap.py', 'tests/fixtures/compatibility/cases.txt',
                          'tools/historical-test-cases.txt', 'tests/fake_service/.keep', 'tools/tests/.keep',
                          'tests/fixtures/minimal/two_tasks.py'):
                 write(name)

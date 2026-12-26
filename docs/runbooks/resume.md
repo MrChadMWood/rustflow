@@ -1,10 +1,10 @@
 # Resume a run
 
-When a run stops before every task has finished, `flow resume` continues it in
+When a run stops before every task has finished, `rflow resume` continues it in
 the same database and skips every task that already succeeded. Use it after the
 runner exits, crashes or is stopped, as long as you still have the exact source
-file the run started with. Repeating the original `flow run` command continues
-the run the same way; unlike `flow resume`, it starts a new run when nothing
+file the run started with. Repeating the original `rflow run` command continues
+the run the same way; unlike `rflow resume`, it starts a new run when nothing
 is left unfinished (see
 [Run from a scheduler](local-python-tasks.md#run-from-a-scheduler)).
 
@@ -20,16 +20,16 @@ Start a run that stops after one task attempt, as if the runner had been
 stopped:
 
 ```sh
-flow run dag.py --db run.sqlite --max-attempts 1
+rflow run dag.py --db run.sqlite --max-attempts 1
 ```
 
 The command exits `1`. Read what the database holds:
 
 ```sh
-flow inspect --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
-`flow inspect` does not need `dag.py`, import your code or start any task.
+`rflow inspect` does not need `dag.py`, import your code or start any task.
 `extract` has `succeeded` with value `21`; `double` and `unrelated` are
 `ready` and have no attempt yet. A task whose attempt had started when the
 runner stopped shows `running` until RustFlow decides that the attempt was
@@ -39,8 +39,8 @@ whether an external effect happened.
 Continue the same run with the exact original source:
 
 ```sh
-flow resume dag.py --db run.sqlite
-flow inspect --db run.sqlite
+rflow resume dag.py --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
 - Tasks that are ready run, including branches unrelated to a failure or
@@ -50,23 +50,23 @@ flow inspect --db run.sqlite
 - Failed and [held](held-task.md) tasks do not run again. Tasks that need a
   failed task are `upstream_failed`; tasks that need a held task stay
   `waiting`.
-- `flow resume` exits `0` when every task has succeeded, `1` when the run is
+- `rflow resume` exits `0` when every task has succeeded, `1` when the run is
   still incomplete (the report can still include new successes), and `2` when
   the command is refused.
 - A changed source file is refused before any task starts, even if the task
   declarations look the same. To run changed code, start a new run with
-  `flow run`; the database keeps the earlier run beside it. You can also
+  `rflow run`; the database keeps the earlier run beside it. You can also
   [rerun selected tasks](rerun.md) as a new run that reuses earlier results.
 
-Without `--run-id`, `flow resume` continues the one unfinished run of this
+Without `--run-id`, `rflow resume` continues the one unfinished run of this
 source. When every run of the source has finished, it prints the newest one's
 report and starts nothing. When several runs of the source are unfinished, it
 refuses with `ENGINE_RUNS_UNFINISHED` and names them: continue one with
-`--run-id RUN` (`flow runs list --db run.sqlite` lists them) or cancel the
-others. `flow inspect` and `flow cancel` need `--run-id` as soon as the
+`--run-id RUN` (`rflow runs list --db run.sqlite` lists them) or cancel the
+others. `rflow inspect` and `rflow cancel` need `--run-id` as soon as the
 database holds more than one run.
 
-From Python, `flow_sdk.local.resume("dag.py", db="run.sqlite")` returns the
+From Python, `rflow.local.resume("dag.py", db="run.sqlite")` returns the
 report on success. It raises `LocalRunIncomplete`, with the report in
 `.report`, when work remains, and `LocalCommandError` when the command is
 refused.
@@ -75,7 +75,7 @@ For a workflow written in YAML, keep both original files and pass the manifest
 again:
 
 ```sh
-flow resume tasks.py --yaml dag.yaml --db run.sqlite
+rflow resume tasks.py --yaml dag.yaml --db run.sqlite
 ```
 
 A change to either file, even a comment, is refused.
@@ -86,16 +86,16 @@ every option.
 
 ## Add workers to a running DAG
 
-To add capacity while the original `flow run` is still going, start
-`flow resume` on the same database and run with the same source. Naming the
+To add capacity while the original `rflow run` is still going, start
+`rflow resume` on the same database and run with the same source. Naming the
 run with `--run-id` lets the second command find it:
 
 ```sh
-flow run dag.py --db shared.sqlite --run-id nightly --workers 1 &
-flow resume dag.py --db shared.sqlite --run-id nightly --workers 1
+rflow run dag.py --db shared.sqlite --run-id nightly --workers 1 &
+rflow resume dag.py --db shared.sqlite --run-id nightly --workers 1
 ```
 
-Start `flow resume` after `flow run` has created the run. Each command
+Start `rflow resume` after `rflow run` has created the run. Each command
 registers its own worker, and both take ready tasks from the same queue. A
 task already started by one is not started again by the other. Both wait for
 the whole run and print the same final report. If the run already succeeded,
@@ -126,10 +126,10 @@ to poll an external system without keeping a worker busy:
 ```
 
 ```sh
-flow run poll.py --db poll.sqlite
-flow inspect --db poll.sqlite
+rflow run poll.py --db poll.sqlite
+rflow inspect --db poll.sqlite
 # At or after the reported eligible_at_ms:
-flow resume poll.py --db poll.sqlite
+rflow resume poll.py --db poll.sqlite
 ```
 
 The first run reports `poll` as `deferred`, with the time it becomes eligible
@@ -147,11 +147,11 @@ task.
 
 ## What resume does not do
 
-- It does not start a run. `flow run` does, when nothing is unfinished;
-  `flow run --new-run` always does.
-- It does not apply a code change. Start a new run with `flow run`, or
+- It does not start a run. `rflow run` does, when nothing is unfinished;
+  `rflow run --new-run` always does.
+- It does not apply a code change. Start a new run with `rflow run`, or
   [rerun](rerun.md) selected tasks.
 - It does not repeat a held task. See [Resolve a held task](held-task.md).
 - It does not continue a run with a different source. A run made by
-  `flow rerun` is continued like any other run, with its own source and
+  `rflow rerun` is continued like any other run, with its own source and
   `--run-id`.

@@ -1,21 +1,21 @@
 # Materialize assets
 
-Store bounded bytes and materialize declared assets with `flow materialize`. Install the preview and run a first DAG with the
+Store bounded bytes and materialize declared assets with `rflow materialize`. Install the preview and run a first DAG with the
 [local workflow guide](local-preview.md).
 
 ## Bounded local bytes on SQLite
 
 Opt in with `--artifact-root PATH` (SDK `artifact_root=...`). Use a trusted,
 pre-provisioned absolute directory owned by the invoking user with mode `0700`
-on persistent local storage. `flow run` prepares a managed namespace inside
+on persistent local storage. `rflow run` prepares a managed namespace inside
 that root. Keep it stable and do not change or collect its content behind
 RustFlow. Tasks can return Python `bytes` up to 2 KiB, including empty bytes.
 Consumers receive the exact verified bytes, not a filesystem path. Scalars
 keep their existing behavior.
 
 ```sh
-flow run dag.py --db run.sqlite --artifact-root /absolute/private/cas
-flow inspect --db run.sqlite
+rflow run dag.py --db run.sqlite --artifact-root /absolute/private/cas
+rflow inspect --db run.sqlite
 ```
 
 For a bytes return, the task report has `artifact` instead of `value`. The
@@ -31,7 +31,7 @@ the explicit `COMPLETED_EMPTY` marker from a standalone no-input task with one
 declared key:
 
 ```python
-from flow_sdk.local import task, COMPLETED_EMPTY
+from rflow.local import task, COMPLETED_EMPTY
 
 @task(assets=["sales:daily/totals"])
 def totals():
@@ -43,8 +43,8 @@ trusted local Unix socket](postgres-preview.md#record-completed-empty-coverage).
 Omit `--artifact-root` and asset selections. For SQLite:
 
 ```sh
-flow local materialize totals.py --db empty.sqlite --completed-empty
-flow inspect-materialization sales:daily/totals --db empty.sqlite
+rflow local materialize totals.py --db empty.sqlite --completed-empty
+rflow inspect-materialization sales:daily/totals --db empty.sqlite
 ```
 
 The SDK equivalents are `local.materialize(source, db, completed_empty=True)`
@@ -56,7 +56,7 @@ declared key without creating an artifact. Inspection can read it after reopenin
 the database, without the source, a worker, or an artifact store.
 
 `None`, bytes (even `b""`), and task exceptions are failures in this mode and
-record no coverage. `flow run` still accepts `None`, and byte
+record no coverage. `rflow run` still accepts `None`, and byte
 materialization can still publish `b""` as a zero-byte artifact.
 Completed-empty mode does not support an artifact store, multiple
 outputs or tasks, selection, retries, continuation or restore,
@@ -74,7 +74,7 @@ both outputs together. Explicitly pin which key must return the
 2 KiB of bytes for the other key. `b""` is a zero-byte artifact, not a marker.
 
 ```python
-from flow_sdk.local import task, COMPLETED_EMPTY
+from rflow.local import task, COMPLETED_EMPTY
 
 @task(assets=["sales:daily/totals", "sales:daily/adjustments"])
 def daily():
@@ -85,10 +85,10 @@ Save this as `daily.py`. Use a fresh SQLite path and an existing private local
 artifact store at an absolute path:
 
 ```sh
-flow local materialize daily.py --db mixed.sqlite \
+rflow local materialize daily.py --db mixed.sqlite \
   --artifact-root /absolute/path/to/private-store --empty-asset sales:daily/adjustments
-flow inspect-materialization sales:daily/totals --db mixed.sqlite
-flow inspect-materialization sales:daily/adjustments --db mixed.sqlite
+rflow inspect-materialization sales:daily/totals --db mixed.sqlite
+rflow inspect-materialization sales:daily/adjustments --db mixed.sqlite
 ```
 
 In the SDK, use `local.materialize(source, db, artifact_root=root,
@@ -115,7 +115,7 @@ For one unpartitioned asset, use a source file with one no-input task and one
 declared key. For example:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(assets=["sales:daily/totals"])
 def totals():
@@ -123,8 +123,8 @@ def totals():
 ```
 
 ```sh
-flow materialize totals.py --db totals.sqlite --artifact-root /absolute/private/cas
-flow inspect-materialization sales:daily/totals --db totals.sqlite
+rflow materialize totals.py --db totals.sqlite --artifact-root /absolute/private/cas
+rflow inspect-materialization sales:daily/totals --db totals.sqlite
 ```
 
 For PostgreSQL 16, configure `RUSTFLOW_POSTGRES_DSN` for a precreated, empty, dedicated
@@ -132,8 +132,8 @@ database over a [trusted Unix socket](postgres-preview.md#install-run-and-inspec
 Use the same database for inspection:
 
 ```sh
-flow materialize totals.py --postgres --artifact-root /absolute/private/cas
-flow inspect-materialization sales:daily/totals --postgres
+rflow materialize totals.py --postgres --artifact-root /absolute/private/cas
+rflow inspect-materialization sales:daily/totals --postgres
 ```
 
 The SDK equivalents are `local.materialize(source, db, artifact_root=...)`
@@ -153,7 +153,7 @@ def totals():
 The all-required native claim reserves all declared assets in that database,
 then accepts all verified references with one receipt and one outbox record. A missing,
 extra, invalid, or oversized output publishes no sibling. The same declaration
-under `flow run` still describes producer intent and does not publish an asset
+under `rflow run` still describes producer intent and does not publish an asset
 unless the task opts in with `record_assets=True`
 ([record declared assets in a run](local-asset-records.md#record-declared-assets-in-a-run)).
 
@@ -171,7 +171,7 @@ def totals():
     yield "sales:daily/audit", b"rows=4\n"
 ```
 
-The same `flow materialize` command publishes the batch only after normal
+The same `rflow materialize` command publishes the batch only after normal
 exhaustion. Every declared key must occur once and the same 2 KiB total
 budget applies. A raise, missing key, or malformed record accepts no
 materialization. Effects already performed by the task are still visible.
@@ -265,7 +265,7 @@ exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
 evidence but does not report follower status.
 
-If the local artifact store fails to stage a producer output, `flow materialize`
+If the local artifact store fails to stage a producer output, `rflow materialize`
 exits with status 2, reports the staging failure on stderr, and emits no
 completion report. The SDK raises `LocalCommandError` with the same diagnostic.
 Earlier blobs may already exist, but no output in that batch reaches native

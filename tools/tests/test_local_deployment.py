@@ -1,5 +1,5 @@
-"""`flow deploy`, `flow worker`, `flow workers`, `flow tasks`, `flow policy`
-and `flow domains` (shared deployments).
+"""`rflow deploy`, `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`
+and `rflow domains` (shared deployments).
 
 Argument handling is checked without a native build. With
 a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), a SQLite profile is
@@ -18,11 +18,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, _local_deployment, _project, local
+from rflow import _local_cli, _local_deployment, _project, local
 from local_plan_check import use_engine
 
 _DAG = """\
-from flow_sdk.local import task
+from rflow.local import task
 @task(loss_policy="retry_safe")
 def a(): return 1
 @task(inputs={"x": "a"})
@@ -30,7 +30,7 @@ def b(x): return x + 1
 """
 
 _ELIGIBLE = """\
-from flow_sdk.local import task
+from rflow.local import task
 @task(requires=["gpu", "os:linux"], groups=["train"])
 def fit(): return 1
 @task(groups=("etl",))
@@ -54,7 +54,7 @@ class Eligibility(unittest.TestCase):
                 "requires" not in entry and "groups" not in entry for entry in plan["tasks"]
             ))
             # Every other route refuses them instead of ignoring them.
-            with self.assertRaisesRegex(ValueError, "flow deploy submit"):
+            with self.assertRaisesRegex(ValueError, "rflow deploy submit"):
                 local._execution_plan(str(source))
         # The worker child accepts the source it is given.
         _, tasks = local._plan(_ELIGIBLE, eligibility_out={})
@@ -64,7 +64,7 @@ class Eligibility(unittest.TestCase):
         for bad in ('requires="gpu"', 'requires=[1]', 'groups=["a b"]', 'requires=[x]'):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "requires and groups"):
                 local._plan(
-                    f"from flow_sdk.local import task\n@task({bad})\ndef a(): return 1\n",
+                    f"from rflow.local import task\n@task({bad})\ndef a(): return 1\n",
                     eligibility_out={},
                 )
         with self.assertRaisesRegex(ValueError, "requires and groups"):
@@ -86,9 +86,9 @@ class Arguments(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(_local_cli.main(["deploy", "--help"]), 0)
             self.assertEqual(_local_cli.main(["workers"]), 2)
-        self.assertIn("flow worker (--backend NAME | --profile FILE)", out.getvalue())
-        for command in ("flow tasks explain", "flow policy publish", "flow domains assign",
-                        "flow workers inspect", "--allow-group"):
+        self.assertIn("rflow worker (--backend NAME | --profile FILE)", out.getvalue())
+        for command in ("rflow tasks explain", "rflow policy publish", "rflow domains assign",
+                        "rflow workers inspect", "--allow-group"):
             self.assertIn(command, out.getvalue())
 
 
@@ -203,7 +203,7 @@ class SqliteProfile(unittest.TestCase):
         self.assertIn("ROLES_IGNORED", err.getvalue())
 
     def run_target(self, project, *args):
-        """`flow run --target` in `project`: its exit code, JSON lines and stderr."""
+        """`rflow run --target` in `project`: its exit code, JSON lines and stderr."""
         stdout = self.directory / "stdout"
         err = io.StringIO()
         with (stdout.open("w+") as out, patch("sys.stdout", out),
@@ -232,8 +232,8 @@ class SqliteProfile(unittest.TestCase):
         code, lines, err = self.run_target(project, "daily")
         self.assertEqual((code, lines), (2, []))
         self.assertIn("PROJECT_NOT_APPLIED", err)
-        self.assertIn("flow project plan --target lite --out plan.json", err)
-        self.assertIn("flow run --target lite daily --apply", err)
+        self.assertIn("rflow project plan --target lite --out plan.json", err)
+        self.assertIn("rflow run --target lite daily --apply", err)
         self.assertFalse(database.exists())
         # Initialized but never applied, with and without FLOW.
         with contextlib.redirect_stderr(io.StringIO()):

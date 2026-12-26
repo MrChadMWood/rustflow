@@ -19,9 +19,9 @@ startup=importlib.util.module_from_spec(spec);spec.loader.exec_module(startup)
 class FrontendLoss(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
+        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli','--bin', 'rflow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow';cls.observations=[]
+        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/rflow';cls.observations=[]
 
     def setUp(self):
         temp=tempfile.TemporaryDirectory(prefix='frontend-loss-',dir=ROOT/'target');self.addCleanup(temp.cleanup)

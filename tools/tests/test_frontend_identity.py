@@ -16,8 +16,8 @@ import sys
 import tempfile
 import unittest
 
-from flow_sdk import DAG, definition_from_manifest
-from flow_sdk.prepare import prepare, prepare_yaml
+from rflow import DAG, definition_from_manifest
+from rflow.prepare import prepare, prepare_yaml
 
 import test_blueprints as blueprints
 from historical_inputs import historical_executable, provisioned_path
@@ -32,7 +32,7 @@ class FrontendIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.build = Path(os.environ['CARGO_TARGET_DIR'])
-        cls.flow = cls.build / 'debug/flow'
+        cls.flow = cls.build / 'debug/rflow'
         cls.adapter = cls.build / 'debug/examples/frontend_identity'
         # Prebuild explicitly, outside timed native calls. No hidden build or install.
         for binary in (cls.flow, cls.adapter):
@@ -193,10 +193,10 @@ class FrontendIdentity(unittest.TestCase):
         self.assertEqual(manifest['schema_version'], 1)
         self.assertEqual(manifest['protocol_major'], 1)
         expected = dict(schema_version=1, protocol_major=1, modules=[], entrypoints=dict(
-            installed='flow_sdk', builder='flow_sdk.authoring', worker='flow_sdk.authoring'))
-        for path in sorted((ROOT / 'python/flow_sdk').glob('*.py')):
+            installed='rflow', builder='rflow.authoring', worker='rflow.authoring'))
+        for path in sorted((ROOT / 'python/rflow').glob('*.py')):
             raw = path.read_bytes()
-            expected['modules'].append(dict(path='flow_sdk/' + path.name,
+            expected['modules'].append(dict(path='rflow/' + path.name,
                 sha256='sha256:' + hashlib.sha256(raw).hexdigest(), size_bytes=str(len(raw))))
         expected['bundle_id'] = reference.content_id('fingerprint', expected)
         self.assertEqual(manifest, expected)
@@ -227,7 +227,7 @@ class FrontendIdentity(unittest.TestCase):
             module_path.write_text(
                 'from pathlib import Path\n'
                 f'Path({str(root / "ambient-executed")!r}).write_text("ambient import")\n'
-                'from flow_sdk import task\n'
+                'from rflow import task\n'
                 '@task\ndef a_seed(value=1):\n    return 999\n')
         workspace = root / 'workspace'
         initialized = self.successful([self.adapter, 'init-layout' if getattr(self, 'callable_layout_binding', False) else 'init-semantic', PROFILE], json.dumps(dict(
@@ -271,7 +271,7 @@ class FrontendIdentity(unittest.TestCase):
         self.callable_layout_binding = True
         first = self.captured('yaml-original', yaml=self.yaml_graph(['a_seed', 'b_extra', 'c_finish']))
         second = self.captured('yaml-reordered', yaml=self.yaml_graph(['c_finish', 'b_extra', 'a_seed']))
-        entry = "from flow_sdk import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
+        entry = "from rflow import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
         python = self.captured('python-original', entry=entry)
         reordered = self.captured('python-reordered', entry=entry.replace(
             '    a = a_seed(value=1)\n    b = b_extra()', '    b = b_extra()\n    a = a_seed(value=1)'))
@@ -298,7 +298,7 @@ class FrontendIdentity(unittest.TestCase):
         module = root / 'identity_tasks.py'
         module.write_bytes(TASKS.read_bytes())
         entry = root / 'entry.py'
-        entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+        entry.write_text("from rflow import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
         source = root / 'project.rfpy'
         previous = sys.modules.pop('identity_tasks', None)
         try:
@@ -340,7 +340,7 @@ class FrontendIdentity(unittest.TestCase):
         # The selected callable is byte-identical, but the whole prepared manifest
         # gains another finite module. It cannot borrow the first closure binding.
         other = root / 'other.py'
-        other.write_text('from flow_sdk import task\n@task\ndef extra():\n    return 7\n')
+        other.write_text('from rflow import task\n@task\ndef extra():\n    return 7\n')
         second = root / 'other-closure.rfpy'
         previous = sys.modules.pop('identity_tasks', None)
         try:
@@ -357,12 +357,12 @@ class FrontendIdentity(unittest.TestCase):
         self.assertEqual(refusal.stderr.strip(), 'IMPLEMENTATION_BINDING_MISMATCH')
 
     def test_dynamic_globals_and_default_preparation_keep_legacy_binding(self):
-        entry = "from flow_sdk import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
+        entry = "from rflow import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n"
         self.semantic_code_binding = False
         legacy = self.captured('default-legacy', entry=entry)
         self.assertEqual(legacy['implementation_descriptor']['kind'], 'PYTHON_PREPARED_AST_V1')
         self.semantic_code_binding = True
-        module = TASKS.read_text().replace('from flow_sdk import task', 'from flow_sdk import task\nshared = [2]').replace('return 2', 'return shared[0]')
+        module = TASKS.read_text().replace('from rflow import task', 'from rflow import task\nshared = [2]').replace('return 2', 'return shared[0]')
         before = self.captured('global-before', entry=entry, module=module)
         after = self.captured('global-after', entry='import identity_tasks\nidentity_tasks.shared[0] = 3\n' + entry, module=module)
         for record in (before, after):
@@ -379,7 +379,7 @@ class FrontendIdentity(unittest.TestCase):
         root = self.root / 'default-option'
         root.mkdir()
         entry, module = root / 'entry.py', root / 'identity_tasks.py'
-        entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+        entry.write_text("from rflow import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
         module.write_bytes(TASKS.read_bytes())
         previous = sys.modules.pop('identity_tasks', None)
         try:
@@ -416,7 +416,7 @@ class FrontendIdentity(unittest.TestCase):
         old.write_bytes(previous.read_bytes())
         old.chmod(0o700)
         source = self.root / 'legacy.py'
-        source.write_text("from flow_sdk import DAG, task\n@task\ndef unit(): return 7\nwith DAG('legacy') as graph:\n    unit()\n")
+        source.write_text("from rflow import DAG, task\n@task\ndef unit(): return 7\nwith DAG('legacy') as graph:\n    unit()\n")
         common = ['--profile', PROFILE, '--candidate-profile', '--json']
         receipts = {}
         for name, binary in (('old', old), ('new', self.flow), ('default', self.flow)):
@@ -523,7 +523,7 @@ class FrontendIdentity(unittest.TestCase):
             root.mkdir()
             source, module, entry = root / 'project.rfpy', root / 'identity_tasks.py', root / 'entry.py'
             module.write_bytes(TASKS.read_bytes())
-            entry.write_text("from flow_sdk import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
+            entry.write_text("from rflow import DAG\nfrom identity_tasks import a_seed\nwith DAG('identity') as graph:\n    a_seed(value=1)\n")
             previous = sys.modules.pop('identity_tasks', None)
             try:
                 prepare(entry, [('identity_tasks', module)], [], source, semantic_code_binding=True,
@@ -669,7 +669,7 @@ class FrontendIdentity(unittest.TestCase):
         (self.root / 'history-capability-controls.json').write_text(json.dumps(observations, indent=2))
 
     def test_fourway_mixed_blueprint_exact_records_and_validator_provenance(self):
-        module = '''from flow_sdk import task
+        module = '''from rflow import task
 @task
 def inc(x): return x + 1
 def valid(config, inputs): return config['seed'] >= 0
@@ -695,8 +695,8 @@ def build(config, inputs, construction_inputs):
             for language in ('python', 'yaml'):
                 with self.subTest(form=form, language=language):
                     name = form + '-' + language
-                    entry = f'''from flow_sdk import DAG
-from flow_sdk.blueprint import Registry
+                    entry = f'''from rflow import DAG
+from rflow.blueprint import Registry
 from identity_tasks import inc
 def build_definition(context):
     with DAG('mixed') as graph:

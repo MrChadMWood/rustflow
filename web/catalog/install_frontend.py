@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 FRONTEND = ("index.html", "catalog.js", "source.js", "catalog.css")
-NATIVE = "flow_sdk/_bin/flow-local"
+NATIVE = "rflow/_bin/flow-local"
 MAX_ASSET = 1 << 20
 MAX_PROVENANCE = 1 << 20
 
@@ -22,8 +22,8 @@ def matching_frontend(wheel: Path, archive: Path, commit: str, wheel_sha256: str
         raise ValueError("expected a full lowercase source commit")
     if not re.fullmatch(r"[0-9a-f]{64}", wheel_sha256):
         raise ValueError("expected a trusted lowercase wheel SHA-256")
-    version = f"rustflow_local_preview-0.1.0.dev0+g{commit}"
-    tag = re.fullmatch(re.escape(version) + r"-(cp31[1-4]-none-manylinux_2_28_(x86_64|aarch64))\.whl", wheel.name)
+    version = f"rflow-0.1.0.dev0+g{commit}"
+    tag = re.fullmatch(re.escape(version) + r"-(py3-none-manylinux_2_28_(x86_64|aarch64))\.whl", wheel.name)
     if tag is None or archive.name != f"rustflow-source-{commit}.tar.gz":
         raise ValueError("expected the exact stock preview wheel and its named source archive")
     record = f"{version}.dist-info/local-preview-source.json"
@@ -34,7 +34,7 @@ def matching_frontend(wheel: Path, archive: Path, commit: str, wheel_sha256: str
         with zipfile.ZipFile(stream) as package:
             names = package.namelist()
             if (names.count(record) != 1 or package.getinfo(record).file_size > MAX_PROVENANCE
-                    or [name for name in names if name.startswith("flow_sdk/_bin/")] != [NATIVE]
+                    or [name for name in names if name.startswith("rflow/_bin/")] != [NATIVE]
                     or any(Path(name).name in FRONTEND for name in names)):
                 raise ValueError("expected stock wheel provenance and payload")
             provenance = json.loads(package.read(record))

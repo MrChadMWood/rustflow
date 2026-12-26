@@ -20,35 +20,35 @@ unset PYTHONPATH PYTHONHOME
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip --isolated install --no-index "$wheel"
-flow --help
+rflow --help
 cp "$repo/examples/local_preview/scalars.py" ./scalars.py
-flow run scalars.py --db run.sqlite --workers 2
+rflow run scalars.py --db run.sqlite --workers 2
 ```
 
-A database can hold many runs: `flow run` starts a new run in it when no
+A database can hold many runs: `rflow run` starts a new run in it when no
 run of the same source is unfinished, and earlier runs keep their results. The example at
 `examples/local_preview/scalars.py` defines `disabled`, `empty`,
 and `total`. The first two succeed with `false` and `null` in JSON. `total`
 checks that its Python inputs are exactly `False` and `None`, then succeeds with
 `42`. Neither `False` nor `None` is a failure or missing result.
 
-Once `flow run` has returned and its local workers have stopped, move the input
+Once `rflow run` has returned and its local workers have stopped, move the input
 file aside and inspect the database from a separate command:
 
 ```sh
 mv scalars.py saved-scalars.py
-flow inspect --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
 Inspect reads retained state without loading the source, starting workers, or
 rerunning task bodies. SQLite may create empty WAL and shared-memory sidecars
 for read coordination; inspection does not change the retained results.
-Running `flow run` against `run.sqlite` again continues the run if it is
-unfinished and otherwise starts a second run; `flow run --new-run` always
+Running `rflow run` against `run.sqlite` again continues the run if it is
+unfinished and otherwise starts a second run; `rflow run --new-run` always
 starts one. Once the database holds several runs, `inspect`, `resume` and `cancel` need
 `--run-id NAME` to choose one; without it they refuse with
 `ENGINE_RUN_REQUIRED` and list the most recent runs.
-`flow runs list --db run.sqlite` lists them all. `flow resume` continues a run
+`rflow runs list --db run.sqlite` lists them all. `rflow resume` continues a run
 of the same plan without rerunning the tasks that succeeded.
 
 ## How-to pages
@@ -56,8 +56,8 @@ of the same plan without rerunning the tasks that succeeded.
 | Page | What it covers |
 | --- | --- |
 | [Write and inspect Python tasks](local-python-tasks-details.md) | Declare tasks with `@task`, pass values and Python objects between them, and read attempt history. |
-| [Run workers on a shared deployment](shared-deployments.md) | Submit runs to one PostgreSQL deployment and run them with `flow worker` on several nodes. |
-| [Materialize assets](local-materialize.md) | Store bounded bytes and materialize declared assets with `flow materialize`. |
+| [Run workers on a shared deployment](shared-deployments.md) | Submit runs to one PostgreSQL deployment and run them with `rflow worker` on several nodes. |
+| [Materialize assets](local-materialize.md) | Store bounded bytes and materialize declared assets with `rflow materialize`. |
 | [Record, restore and select assets](local-asset-records.md) | Record declared assets during a run, restore missing bytes and select declared keys. |
 | [Limits, environment and verification](local-limits.md) | What the local preview supports, which versions were tested, process and resource controls, and how to verify an installed wheel. |
 | [Capture source data](local-captures.md) | Retain completed source polls and sealed captures, and deliver them to destinations. |

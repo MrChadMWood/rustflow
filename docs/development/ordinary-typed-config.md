@@ -21,9 +21,9 @@ Use the trusted `dag.py` shown below, with a task input from `configuration`:
 
 ```sh
 mkdir -m 700 cas
-flow run dag.py --db run.sqlite --artifact-root cas --config config.json --max-attempts 1
-flow resume dag.py --db run.sqlite --artifact-root cas --config config.json
-flow inspect --db run.sqlite
+rflow run dag.py --db run.sqlite --artifact-root cas --config config.json --max-attempts 1
+rflow resume dag.py --db run.sqlite --artifact-root cas --config config.json
+rflow inspect --db run.sqlite
 ```
 
 `--max-attempts 1` is optional; here it makes the first command exit 1 with
@@ -44,8 +44,8 @@ does not discover a configuration file or change the ordinary execution path.
 In the launcher, construct and pass the exact snapshot:
 
 ```python
-from flow_sdk.local import LocalRunIncomplete, run
-from flow_sdk.local_config import ConfigSnapshot
+from rflow.local import LocalRunIncomplete, run
+from rflow.local_config import ConfigSnapshot
 
 snapshot = ConfigSnapshot(
     {"enabled": False, "count": -9007199254740993, "label": "Café"},
@@ -61,7 +61,7 @@ Use an existing owner-only (`0700`) directory on persistent local storage as
 `artifact_root`. In the trusted DAG source, use the normal task input syntax:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(inputs={"config": "configuration"})
 def consume(config):
@@ -112,13 +112,13 @@ and environment/secret references remain separate work.
 `DAG.definition` names Python implementations by module and qualified name
 and declares tagged bindings, ports and output contracts. Stock `local.run`
 accepts a path to a statically checked source module, not that Definition or
-a factory, and the wheel does not ship `flow_sdk.authoring`. General
+a factory, and the wheel does not ship `rflow.authoring`. General
 Definition execution, merge conflicts/source locations (R32-S19), resources,
 YAML, PostgreSQL and secret/environment lookups are not covered here.
 
 ### Exact ordinary-source handoff
 
-[`_ordinary_definition.py`](../../python/flow_sdk/_ordinary_definition.py)
+[`_ordinary_definition.py`](../../python/rflow/_ordinary_definition.py)
 checks a passive `DAG.definition` proposal against one complete ordinary plan:
 `configuration.result → consume.config`, with both tasks declaring required
 default JSON v1 outputs. It uses `ConfigSnapshot` and the existing literal
@@ -222,7 +222,7 @@ The plan revision covers the lowered source, so a different valid snapshot is
 another plan revision and `resume` refuses it with `ENGINE_RESUME_MISMATCH`
 before any claim; an equivalent snapshot reproduces the source byte for byte.
 Exact resume completes only the ready consumer and keeps the original run,
-revision, attempt and configuration receipt. Passive `flow inspect` reads the
+revision, attempt and configuration receipt. Passive `rflow inspect` reads the
 identical report without the source, the snapshot or the artifact root. The
 value is stored inline in the engine database, not in the artifact root.
 

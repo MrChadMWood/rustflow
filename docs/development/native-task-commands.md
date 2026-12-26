@@ -71,7 +71,7 @@ work. The checks below exercise the actual contention point on each backend:
   test checks for one winner and one attempt. The loser's next `ready` read omits the
   task, and its repeated claim admits nothing.
 - Installed, both backends: `tests/installed/ordinary_claim_race.py <wheel>`
-  and `... --postgres`. One `flow resume --workers 2` process runs two workers
+  and `... --postgres`. One `rflow resume --workers 2` process runs two workers
   with separate connections. A task's explicit retry becomes eligible to both
   workers at the same time. On PostgreSQL, a separate session holds the
   invocation row until both workers' claim statements are observed waiting

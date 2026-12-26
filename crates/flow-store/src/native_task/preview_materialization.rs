@@ -77,7 +77,7 @@ pub(super) fn has_key_table(conn: &Connection) -> Result<bool> {
 }
 /// Declared assets of one materialized task.
 pub const MAX_OUTPUTS: usize = 4;
-/// Declared assets per ordinary `flow run` task (the plan's per-task bound).
+/// Declared assets per ordinary `rflow run` task (the plan's per-task bound).
 pub const MAX_ORDINARY_OUTPUTS: usize = 16;
 const ID_LIMITS: Limits = Limits {
     bytes: 4096,
@@ -481,7 +481,7 @@ impl PreviewMaterialization {
         })
     }
 
-    /// Pin the declared outputs of one ordinary `flow run` asset task: the
+    /// Pin the declared outputs of one ordinary `rflow run` asset task: the
     /// standalone route's slots, bound to the ordinary run, with explicit
     /// completeness and named checks. `checks` holds (name, asset, severity).
     pub fn ordinary_contract(

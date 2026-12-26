@@ -9,7 +9,7 @@ mod admission;
 #[cfg(target_os = "linux")]
 pub(crate) use admission::observe_backfill_runtime;
 
-pub(crate) const BACKFILL_SOURCE: &str = r#"from flow_sdk import Output, task
+pub(crate) const BACKFILL_SOURCE: &str = r#"from rflow import Output, task
 
 @task(outputs={"other": Output(codec="json"), "result": Output(codec="json")})
 def up(): return {"other": 20, "result": 20}

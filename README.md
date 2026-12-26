@@ -11,7 +11,7 @@ that compute, reads the workflow's state from its database, runs the tasks that
 are due or unfinished, and exits when the work is done.
 
 Nothing stays running between runs. The scheduled job repeats one command,
-`flow run`: if the last run ended early because the job reached its time
+`rflow run`: if the last run ended early because the job reached its time
 limit or the machine was reclaimed, the command continues it from the
 accepted results instead of repeating them, and otherwise it starts the next
 run.
@@ -53,10 +53,10 @@ Once the preview wheel is installed and the quickstart files are in place:
 
 ```sh
 python orders.py
-flow run orders.py --db stopped.sqlite --max-attempts 1
-flow inspect --db stopped.sqlite
+rflow run orders.py --db stopped.sqlite --max-attempts 1
+rflow inspect --db stopped.sqlite
 mv orders.csv orders.csv.saved
-flow run orders.py --db stopped.sqlite
+rflow run orders.py --db stopped.sqlite
 ```
 
 The first command prints the total, **4,000 cents**. The second deliberately

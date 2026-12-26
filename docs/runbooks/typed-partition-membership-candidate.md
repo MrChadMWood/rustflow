@@ -63,7 +63,7 @@ retired or undeclared values. This includes invocation selection, mapping endpoi
 TIME bindings/resolution and asset coordinates/closure reads. Sealing portable shape
 alone is not registered-membership authority.
 
-Use ordinary `flow run ... --partition-space EXACT_SPACE_ID --partition-index N`.
+Use ordinary `rflow run ... --partition-space EXACT_SPACE_ID --partition-index N`.
 The exact space identity already includes its definitions and dynamic revision refs;
 no additional selector or lookup service is needed. A retirement changes the new
 revision/space, not an old pinned space. An old b invocation can still execute,

@@ -25,7 +25,7 @@ like:
 import dataclasses
 import datetime
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @dataclasses.dataclass(frozen=True)
@@ -80,7 +80,7 @@ example `{"id": "json", "version": 1, "max_bytes": 65536}`. A value can never
 be larger than 64 MiB.
 
 `pickle` and custom codecs run only when you trust them for the run. Pass
-`--trust-codecs` to `flow run`, `flow resume` and `flow rerun`, or
+`--trust-codecs` to `rflow run`, `rflow resume` and `rflow rerun`, or
 `trust_codecs=True` to `run` and `resume`. Without it, the command is refused
 with `TRUST_POLICY_FORBIDS_CODEC` before anything is written.
 
@@ -117,8 +117,8 @@ Name a local directory with `--artifact-root`, an S3-compatible bucket with
 
 ```sh
 mkdir -m 700 values
-flow run dag.py --db run.sqlite --artifact-root "$PWD/values"
-flow run dag.py --postgres --object-store "$PWD/s3.json"
+rflow run dag.py --db run.sqlite --artifact-root "$PWD/values"
+rflow run dag.py --postgres --object-store "$PWD/s3.json"
 ```
 
 The object store file is JSON, readable only by you:
@@ -136,21 +136,21 @@ write, the attempt fails with `artifact_store`. Give the same store options to
 every later `resume` and `rerun` of the run.
 
 Values are addressed by content and verified when they are read. If a stored
-value is missing or damaged, the consumer waits and `flow inspect` reports the
+value is missing or damaged, the consumer waits and `rflow inspect` reports the
 missing input. It does not run on bad bytes. The rest of the run goes on;
-when nothing else can run, the run's `state` is `blocked` and `flow run` or
-`flow resume` exits with status 1. The waiting task stays `ready` and lists
+when nothing else can run, the run's `state` is `blocked` and `rflow run` or
+`rflow resume` exits with status 1. The waiting task stays `ready` and lists
 each value it waits for in `input_unavailable`: the producer's `commit`, the
 output `slot` and the `fault` found, `missing` or `corrupt`.
 
 To continue, put an exact copy of the stored object back with
-`flow artifact-restore`, then run `flow resume` with the same store options.
+`rflow artifact-restore`, then run `rflow resume` with the same store options.
 It verifies the bytes again and runs the consumer:
 
 ```sh
-flow artifact-restore producer /private/backup/object.bin --db run.sqlite \
+rflow artifact-restore producer /private/backup/object.bin --db run.sqlite \
   --artifact-root "$PWD/values" --slot right --run-id nightly
-flow resume dag.py --db run.sqlite --artifact-root "$PWD/values" --run-id nightly
+rflow resume dag.py --db run.sqlite --artifact-root "$PWD/values" --run-id nightly
 ```
 
 The copy is the stored object itself: the encoded value the store holds
@@ -169,7 +169,7 @@ deployment holds several, and the store with `--artifact-root` or
 deployment. A copy with other contents, an inline value, a task without an
 accepted success and a directory that is not an initialized store are
 refused with an `ENGINE_ARTIFACT_RESTORE_*` code, and nothing is written.
-`flow_sdk.local.restore_artifact` is the Python form.
+`rflow.local.restore_artifact` is the Python form.
 
 If no copy exists and running the producer again is safe, recompute it with
 a linked rerun that selects the producer and its consumers, as
@@ -178,7 +178,7 @@ shows.
 
 ## Read what was stored
 
-`flow inspect` lists each task's `outputs`. For each output it shows the codec
+`rflow inspect` lists each task's `outputs`. For each output it shows the codec
 contract, `inline` or `external`, the size, the digest and, for an external
 value, the store. A small plain-JSON return value is also shown as `value`.
 Other values are not decoded by `inspect`.

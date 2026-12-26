@@ -7,7 +7,7 @@
 
 # Native sparse mapping preview — development candidate
 
-Use `flow asset map` to inspect a finite declared relation between two already
+Use `rflow asset map` to inspect a finite declared relation between two already
 registered immutable partition-space revisions. Native forward/inverse traversal
 uses the same pure partition semantics and aggregate operation limits as other
 native readers. No author, worker or provider executes.
@@ -24,11 +24,11 @@ For example, an hour-to-day relation can contain four explicit edges:
 }
 ```
 
-Replace the two placeholders with exact IDs returned by `flow asset register`
+Replace the two placeholders with exact IDs returned by `rflow asset register`
 for `partition_space` records, then save the request as `mapping.json`:
 
 ```sh
-flow asset map mapping.json --workspace workspace \
+rflow asset map mapping.json --workspace workspace \
   --profile profiles/candidates/builder-linux.json --candidate-profile --json
 ```
 
@@ -53,13 +53,13 @@ verify local-day UTC boundaries against its pinned calendar; labels such as
 
 The registered-relation successor accepts a `partition_mapping` record whose
 payload is the example's `source_space_revision_id`, `target_space_revision_id`
-and `pairs`. Use the existing `flow asset seal` / `flow asset register` commands.
+and `pairs`. Use the existing `rflow asset seal` / `rflow asset register` commands.
 Sealing checks portable shape; the fenced writer independently resolves both
 registered spaces and every index before registration. An out-of-space late pair
 refuses the complete registration. Changing either membership revision creates a
 different relation ID and never changes an older declaration.
 
-Then pass a three-field request to the same `flow asset map` command:
+Then pass a three-field request to the same `rflow asset map` command:
 
 ```json
 {

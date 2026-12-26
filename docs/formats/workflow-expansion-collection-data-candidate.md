@@ -91,18 +91,18 @@ before workflow publication/effects. In matched candidate workspaces, native
 materialization and passive readers authenticate the complete original-admission
 proof and retain named collection dependencies separately from singleton Results.
 An observed-empty family still has a named dependency; no aggregate Result or
-synthetic member input name is invented. Public `flow asset capture` derives the
+synthetic member input name is invented. Public `rflow asset capture` derives the
 candidate from retained SOURCE declarations after authoring-source removal.
 Checks, acceptance and publication remain separate; this is not a task/profile
 exit or a waiver of reuse, repair, partition and scale obligations.
 
 ## Exact native-output impact inspection
 
-The passive query `flow asset output-impact COMMAND --output NAME` takes the
+The passive query `rflow asset output-impact COMMAND --output NAME` takes the
 usual workspace/profile options. It authenticates that exact native completion
 and named PRESENT output at the reader's cut; the caller supplies no Result ID.
 It then uses the same bounded registered-materialization inverse join as
-`flow asset impact MATERIALIZATION`. Equal Results from different commands or
+`rflow asset impact MATERIALIZATION`. Equal Results from different commands or
 different output names do not select each other's consumers. A source need not
 itself have an asset materialization, which matters for physical expansion members.
 

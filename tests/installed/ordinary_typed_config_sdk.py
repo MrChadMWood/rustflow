@@ -18,8 +18,8 @@ import json
 from pathlib import Path
 import sys
 
-from flow_sdk import local
-from flow_sdk.local_config import ConfigSnapshot
+from rflow import local
+from rflow.local_config import ConfigSnapshot
 
 assert Path(local.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 mode, values = sys.argv[1], json.loads(sys.argv[2])

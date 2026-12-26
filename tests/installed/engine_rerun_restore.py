@@ -2,9 +2,9 @@
 
 Usage: python3.14 -E -s -B tests/installed/engine_rerun_restore.py /abs/path/to/preview.whl
 
-1. ``flow run --slots``: A -> B -> C and an independent D; B fails, C is
+1. ``rflow run --slots``: A -> B -> C and an independent D; B fails, C is
    upstream_failed, A and D succeed (R32-S01).
-2. ``flow rerun --dry-run`` decides without writing; ``flow rerun --from B
+2. ``rflow rerun --dry-run`` decides without writing; ``rflow rerun --from B
    --downstream`` re-executes B and C only, binding A's and D's retained
    receipts: A's body does not run again and B receives A's exact value
    (R32-C, S02). The parent's report is unchanged.
@@ -12,7 +12,7 @@ Usage: python3.14 -E -s -B tests/installed/engine_rerun_restore.py /abs/path/to/
    writes nothing; ``--upstream`` approves the expansion (S03).
 4. An edited source changes every task's declaration on this lowering, so a
    dry run re-executes all tasks (declaration changes are allowed).
-5. ``flow restore``: deactivate the deployment, copy it, validate the
+5. ``rflow restore``: deactivate the deployment, copy it, validate the
    inactive copy, refuse writes until activation, activate under a new
    incarnation, refuse a second activation with the old expectation, and
    rerun on the restored copy. The source stays inactive (R32-I).
@@ -29,7 +29,7 @@ from local_preview import command, require
 
 PIPELINE = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a() -> int:
@@ -64,12 +64,12 @@ def journey(root, wheel, env):
     command("install wheel", [venv / "bin/python", "-I", "-m", "pip", "--isolated",
                               "--disable-pip-version-check", "install", "--no-index", wheel],
             root, env)
-    flow = venv / "bin/flow"
+    flow = venv / "bin/rflow"
     (root / "pipeline.py").write_text(PIPELINE, encoding="utf-8")
     db = root / "engine.sqlite"
 
     parent = json.loads(command(
-        "flow run (parent)",
+        "rflow run (parent)",
         [flow, "run", "pipeline.py", "--db", db, "--slots", "1", "--run-id", "parent"],
         root, env, code=1,
     ))
@@ -79,17 +79,17 @@ def journey(root, wheel, env):
 
     rerun = [flow, "rerun", "pipeline.py", "--parent", "parent", "--db", db]
     dry = json.loads(command(
-        "flow rerun --dry-run", [*rerun, "--from", "b", "--downstream", "--dry-run"], root, env,
+        "rflow rerun --dry-run", [*rerun, "--from", "b", "--downstream", "--dry-run"], root, env,
     ))
     expected = {"a": ("bind", "reused"), "b": ("run", "selected"),
                 "c": ("run", "downstream"), "d": ("bind", "reused")}
     require(dry["dry_run"] and decision(dry) == expected, f"dry run: {dry}")
-    runs = json.loads(command("flow runs list", [flow, "runs", "list", "--db", db], root, env))
+    runs = json.loads(command("rflow runs list", [flow, "runs", "list", "--db", db], root, env))
     require([r["run"] for r in runs["runs"]] == ["parent"], f"a dry run wrote: {runs}")
 
     (root / "fixed").write_text("yes\n", encoding="utf-8")
     linked = json.loads(command(
-        "flow rerun --from b --downstream",
+        "rflow rerun --from b --downstream",
         [*rerun, "--from", "b", "--downstream", "--run-id", "resume"], root, env,
     ))
     require(decision(linked) == expected, f"rerun decision: {linked}")
@@ -102,72 +102,72 @@ def journey(root, wheel, env):
     require((root / "a.count").read_text().count("ran") == 1, "A's body ran again")
     a_commit = next(t["commit"] for t in linked["decision"]["tasks"] if t["task"] == "a")
     again = json.loads(command(
-        "flow rerun (replay)",
+        "rflow rerun (replay)",
         [*rerun, "--from", "b", "--downstream", "--run-id", "resume"], root, env,
     ))
     require(again["replayed"] and decision(again) == expected, f"replay: {again}")
     unchanged = json.loads(command(
-        "flow inspect parent", [flow, "inspect", "--db", db, "--run-id", "parent"], root, env,
+        "rflow inspect parent", [flow, "inspect", "--db", db, "--run-id", "parent"], root, env,
     ))
     require({n: t["state"] for n, t in unchanged["tasks"].items()} == states,
             f"parent history changed: {unchanged}")
 
     command(
-        "flow rerun --from c (missing prerequisite)",
+        "rflow rerun --from c (missing prerequisite)",
         [*rerun, "--from", "c", "--run-id", "blocked"], root, env,
         code=2, error="RERUN_MISSING_PREREQUISITE",
     )
     expanded = json.loads(command(
-        "flow rerun --from c --upstream --dry-run",
+        "rflow rerun --from c --upstream --dry-run",
         [*rerun, "--from", "c", "--upstream", "--dry-run"], root, env,
     ))
     require(decision(expanded)["b"] == ("run", "upstream"), f"upstream: {expanded}")
 
     (root / "edited.py").write_text(PIPELINE.replace("y * 2", "y * 3"), encoding="utf-8")
     edited = json.loads(command(
-        "flow rerun (edited source) --dry-run",
+        "rflow rerun (edited source) --dry-run",
         [flow, "rerun", "edited.py", "--parent", "resume", "--db", db, "--from", "c",
          "--dry-run"], root, env,
     ))
     require(all(action == "run" for action, _ in decision(edited).values()),
             f"edited source: {edited}")
 
-    status = json.loads(command("flow restore status", [flow, "restore", "status", "--db", db],
+    status = json.loads(command("rflow restore status", [flow, "restore", "status", "--db", db],
                                 root, env))
     source = status["incarnation"]
     require(status["active"], f"status: {status}")
-    command("flow restore deactivate", [flow, "restore", "deactivate", "--db", db,
+    command("rflow restore deactivate", [flow, "restore", "deactivate", "--db", db,
                                         "--expect-incarnation", source], root, env)
     copy = root / "restored.sqlite"
     copied = json.loads(command(
-        "flow restore copy",
+        "rflow restore copy",
         [flow, "restore", "copy", "--db", db, "--target-db", copy,
          "--expect-incarnation", source], root, env,
     ))
     require(copied == {**copied, "incarnation": source, "active": False}, f"copy: {copied}")
     report = json.loads(command(
-        "flow restore validate",
+        "rflow restore validate",
         [flow, "restore", "validate", "--db", copy, "--expect-incarnation", source], root, env,
     ))
     require((report["runs"], report["invocations"], report["bindings"], report["problems"],
              report["active"]) == (2, 8, 2, [], False), f"validate: {report}")
     command(
-        "flow run on the inactive copy",
+        "rflow run on the inactive copy",
         [flow, "run", "pipeline.py", "--db", copy, "--slots", "1", "--run-id", "early"],
         root, env, code=2, error="Inactive",
     )
     activated = json.loads(command(
-        "flow restore activate",
+        "rflow restore activate",
         [flow, "restore", "activate", "--db", copy, "--expect-incarnation", source], root, env,
     ))
     require(activated["active"] and activated["incarnation"] != source, f"{activated}")
     command(
-        "flow restore activate (repeat)",
+        "rflow restore activate (repeat)",
         [flow, "restore", "activate", "--db", copy, "--expect-incarnation", source],
         root, env, code=2, error="ENGINE_RESTORE_INCARNATION",
     )
     restored = json.loads(command(
-        "flow rerun on the restored copy",
+        "rflow rerun on the restored copy",
         [flow, "rerun", "pipeline.py", "--parent", "resume", "--db", copy, "--from", "c",
          "--run-id", "after-restore"], root, env,
     ))
@@ -177,7 +177,7 @@ def journey(root, wheel, env):
     require(next(t for t in restored["decision"]["tasks"] if t["task"] == "a")["commit"]
             == a_commit, "the restored copy did not bind the original receipt")
     command(
-        "flow run on the deactivated source",
+        "rflow run on the deactivated source",
         [flow, "run", "pipeline.py", "--db", db, "--slots", "1", "--run-id", "late"],
         root, env, code=2, error="Inactive",
     )

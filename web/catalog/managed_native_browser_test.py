@@ -49,7 +49,7 @@ def publish_journey(flow, state, destination, *, observe=False, pair=False):
 
     source = state / "tasks.py"
     source.write_text(
-        "from flow_sdk.local import task\n"
+        "from rflow.local import task\n"
         "@task\ndef first():\n    return 1\n"
         "@task\ndef second():\n    return 2\n",
         encoding="utf-8",
@@ -171,7 +171,7 @@ def publish_observed(flow, state, destination, invoke, publish, native, previous
     ).strip())
     assert sdk.is_relative_to(flow.parent.parent)
     sys.path.insert(0, str(sdk))
-    from flow_sdk.observations import publish_openlineage_segment
+    from rflow.observations import publish_openlineage_segment
 
     def intent(number):
         return f"command:r128:{number:032x}"
@@ -675,7 +675,7 @@ def main():
     observe = sys.argv[2:] == ["--observed"]
     pair = sys.argv[2:] == ["--observed-pair"]
     assert observe or pair or not sys.argv[2:]
-    assert flow.is_file() and flow.name == "flow"
+    assert flow.is_file() and flow.name == "rflow"
     with tempfile.TemporaryDirectory(prefix="rf-managed-native-") as tmp:
         work = Path(tmp).resolve()
         detached = work / "detached"

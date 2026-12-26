@@ -70,7 +70,7 @@ class CommandResultContract(unittest.TestCase):
         self,
     ):
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef fail(): raise RuntimeError('expected')\nwith DAG('failure') as workflow: fail()\n"
+            "from rflow import DAG,task\n@task\ndef fail(): raise RuntimeError('expected')\nwith DAG('failure') as workflow: fail()\n"
         )
         intent = "command:r128:" + f"{5600:032x}"
         failed = self.call(intent=intent)
@@ -82,7 +82,7 @@ class CommandResultContract(unittest.TestCase):
         self.assertIsInstance(envelope["data"], dict)
         self.valid(envelope)
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef corrected(): return 7\nwith DAG('corrected') as workflow: corrected()\n"
+            "from rflow import DAG,task\n@task\ndef corrected(): return 7\nwith DAG('corrected') as workflow: corrected()\n"
         )
         corrected = self.call(intent="command:r128:" + f"{5601:032x}")
         self.assertEqual(corrected.returncode, 0, corrected.stdout + corrected.stderr)

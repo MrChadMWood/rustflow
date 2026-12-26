@@ -6,10 +6,10 @@ ships when it works end to end in the installed package.
 
 ## Available in the Alpha Preview
 
-- Python tasks and DAGs, written with `@task` or in YAML, run from the `flow`
-  command or the `flow_sdk.local` Python API.
+- Python tasks and DAGs, written with `@task` or in YAML, run from the `rflow`
+  command or the `rflow.local` Python API.
 - Accepted task results are kept in a local SQLite database. Running the same
-  `flow run` command again continues a stopped run without running finished
+  `rflow run` command again continues a stopped run without running finished
   tasks again, so a scheduled job can run one command every time.
 - Explicit retries, selected reruns, cancellation, and a held state for a task
   whose outcome is uncertain, instead of a silent repeat.

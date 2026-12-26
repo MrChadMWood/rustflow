@@ -1,7 +1,7 @@
 # Native startup budget fixture V1 — proposed boundary and cache preparation
 
-The primary commands are uninstrumented human-format `flow --help` and
-`flow --version`, each in a fresh process with no Python/config/workspace/network
+The primary commands are uninstrumented human-format `rflow --help` and
+`rflow --version`, each in a fresh process with no Python/config/workspace/network
 initialization. `help`/`version` spellings, JSON and optional observation on/off are
 behavior/overhead controls, not pooled with the primary latency population.
 

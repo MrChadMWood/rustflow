@@ -95,9 +95,9 @@ controls need an owner-only umask to reach the inactive-workspace check:
   export CARGO_HOME="$PWD/.cargo-home"
   export CARGO_TARGET_DIR="$PWD/target/acceptance-backup"
   export RUSTFLOW_BACKUP_TEST_OUTPUT="$CARGO_TARGET_DIR/fixtures"
-  export FLOW_BINARY="$CARGO_TARGET_DIR/debug/flow"
+  export FLOW_BINARY="$CARGO_TARGET_DIR/debug/rflow"
   mkdir -p "$RUSTFLOW_BACKUP_TEST_OUTPUT"
-  cargo build --locked --offline -p flow-cli --bin flow &&
+  cargo build --locked --offline -p flow-cli --bin rflow &&
     python3 -B tools/project.py test-tools \
       --case test_native_backup.NativeBackup.test_live_running_cut_is_passive_after_restore
 )

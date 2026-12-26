@@ -46,7 +46,7 @@ def check_stock(wheel, provenance, work, env):
     installed = subprocess.check_output(
         [python, "-I", "-c",
          "import json; from importlib.metadata import distribution; "
-         "dist = distribution('rustflow-local-preview'); "
+         "dist = distribution('rflow'); "
          f"print(dist.locate_file('{NATIVE}').resolve()); "
          "print(json.dumps(json.loads(dist.read_text('local-preview-source.json'))))"],
         cwd=work, env=env, text=True,
@@ -58,7 +58,7 @@ def check_stock(wheel, provenance, work, env):
     empty = work / "wheel-refusal"
     empty.mkdir()
     result = subprocess.run(
-        [venv / "bin/flow", "catalog", "export-sqlite", work / "absent.sqlite", empty,
+        [venv / "bin/rflow", "catalog", "export-sqlite", work / "absent.sqlite", empty,
          "static-consumption-run", "--exact-consumption", work / "absent.json", "--json"],
         cwd=work, env=env, capture_output=True, text=True, timeout=10,
     )
@@ -74,7 +74,7 @@ def inspect(root, flow, helper, wheel, archive, commit, wheel_sha256, operator_s
     _, provenance = matching_frontend(wheel, archive, commit, wheel_sha256)
     check_native_artifact(flow, operator_sha256, "native operator")
     check_native_artifact(helper, helper_sha256, "native fixture helper")
-    if flow.name != "flow" or operator_sha256 in (helper_sha256, provenance["native_sha256"]):
+    if flow.name != "rflow" or operator_sha256 in (helper_sha256, provenance["native_sha256"]):
         raise ValueError("expected a separate installed native catalog operator")
     paths = [flow, helper, wheel, archive]
     hashes = artifact_hashes(paths)

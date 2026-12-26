@@ -27,15 +27,15 @@ You can also write a task's name without quotes, for example
 ## Check the order before running
 
 ```sh
-flow list dag.py
-flow plan dag.py
+rflow list dag.py
+rflow plan dag.py
 ```
 
-`flow list` shows each task and its direct dependencies. `flow plan` prints the
+`rflow list` shows each task and its direct dependencies. `rflow plan` prints the
 full static declarations as JSON. Neither imports your module, runs a task or
 opens a database. Unknown predecessors and cycles are refused at this step.
-From Python, use `flow_sdk.local.list_tasks("dag.py")` and
-`flow_sdk.local.plan("dag.py")`.
+From Python, use `rflow.local.list_tasks("dag.py")` and
+`rflow.local.plan("dag.py")`.
 
 The task list is sorted by name, not by run order. The order comes from the
 dependencies.
@@ -43,14 +43,14 @@ dependencies.
 ## Run and inspect
 
 ```sh
-flow run dag.py --db run.sqlite --workers 2
-flow inspect --db run.sqlite
+rflow run dag.py --db run.sqlite --workers 2
+rflow inspect --db run.sqlite
 ```
 
 If a task fails, the tasks that need its success are reported as
 `upstream_failed` and do not run. Independent tasks still finish. Resuming a
 run after changing a dependency, or anything else in `dag.py`, is refused. Run
-`flow run` again instead: it starts a new run in the same database and keeps
+`rflow run` again instead: it starts a new run in the same database and keeps
 the earlier one.
 
 ## Run a task after a parent succeeds or fails
@@ -62,7 +62,7 @@ Add a follow-up task with a `trigger_rule`:
 ```
 
 ```sh
-flow run follow_up.py --db follow-up.sqlite
+rflow run follow_up.py --db follow-up.sqlite
 ```
 
 `load` succeeds, so `notify_loaded` runs and `notify_failed` is
@@ -91,7 +91,7 @@ a task with `resources`:
 ```
 
 ```sh
-flow run resource.py --db resource.sqlite
+rflow run resource.py --db resource.sqlite
 ```
 
 `count_rows` returns `2`.

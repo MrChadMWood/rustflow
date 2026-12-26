@@ -153,7 +153,7 @@ fn request(materialization: &NativeMaterialization, commit: &str) -> LocalTextCh
 }
 
 fn inspect(db: &Path, commit: &str, version: &str, evaluation: &str) -> (bool, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rflow"))
         .args(["catalog", "check-sqlite"])
         .arg(db)
         .args([commit, version, evaluation, "--json"])
@@ -180,7 +180,7 @@ fn stage_check_operator(
                 .args([
                     "-I",
                     "-c",
-                    "from pathlib import Path; import flow_sdk; print(Path(flow_sdk.__file__).resolve().parent / '_bin')",
+                    "from pathlib import Path; import rflow; print(Path(rflow.__file__).resolve().parent / '_bin')",
                 ])
                 .output()
                 .unwrap();
@@ -190,7 +190,7 @@ fn stage_check_operator(
             (console, bin)
         }
         None => {
-            let bin = root.join("flow_sdk/_bin");
+            let bin = root.join("rflow/_bin");
             fs::create_dir_all(&bin).unwrap();
             let engine = bin.join("flow-local");
             executable::copy_executable(env!("CARGO_BIN_EXE_flow-local").as_ref(), &engine);

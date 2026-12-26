@@ -18,7 +18,7 @@ from ordinary_resume import wait_for
 
 SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def first_day():
@@ -39,7 +39,7 @@ def total(first, second):
 
 MIXED_SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a_month():
@@ -60,7 +60,7 @@ def consume(month, reference):
 
 UNPARTITIONED_SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def first_hour():
@@ -283,7 +283,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
         ).stderr, "new valid pin with identical DATA edges was accepted for the original run")
         write(declaration)
 
-    source.write_text("from flow_sdk.local import task\n@task\ndef total():\n    return False\n", encoding="utf-8")
+    source.write_text("from rflow.local import task\n@task\ndef total():\n    return False\n", encoding="utf-8")
     write(declaration | {"members": []})
     empty_binding = bind()
     require(empty_binding["required_inputs"] == [], empty_binding)
@@ -301,7 +301,7 @@ def exercise(root, flow, environment, *, mixed_output=False, two_day_output=Fals
     inputs = {row["input"]: row["producer"] for row in members}
     producers = "\n".join(f"@task\ndef {producer}():\n    return 1\n" for producer in inputs.values())
     source.write_text(
-        "from flow_sdk.local import task\n\n" + producers
+        "from rflow.local import task\n\n" + producers
         + f"\n@task(inputs={inputs!r})\ndef total({', '.join(inputs)}):\n"
         + f"    assert sum(({', '.join(inputs)})) == {len(inputs)}\n    return True\n",
         encoding="utf-8",

@@ -1,8 +1,8 @@
 """Installed stock S3 OpenLineage route against a disposable versioned MinIO.
 
-Only the wheel-installed ``flow`` ingests. A producer uploads standard event
+Only the wheel-installed ``rflow`` ingests. A producer uploads standard event
 objects to the workspace's managed keys, the owner seals each exact provider
-version with ``flow observation register-s3`` and steps catalogs with
+version with ``rflow observation register-s3`` and steps catalogs with
 ``--object-store`` (credentials only in that owner-private file). The journey
 covers all three event families, duplicates, standard and unknown facets,
 similar names, a partial tail and an invalid record (POISON, no valid prefix,
@@ -80,8 +80,8 @@ class Journey:
                         "install", "--no-index", self.wheel], check=True, env=env, capture_output=True,
                        timeout=600)
         self.python = venv / "bin/python"
-        self.flow = venv / "bin/flow"
-        engine = subprocess.run([self.python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+        self.flow = venv / "bin/rflow"
+        engine = subprocess.run([self.python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
                                 check=True, env=env, capture_output=True, text=True).stdout.strip()
         require(Path(engine).resolve().is_relative_to(venv.resolve()), "expected the wheel-installed engine")
         print(f"installed wheel {self.wheel} ({digest(Path(self.wheel).read_bytes())})", flush=True)
@@ -229,7 +229,7 @@ class Journey:
         self.local_source = self.root / "local-source"
         self.local_source.mkdir(mode=0o700)
         local_reg = self.private("local.registration.json", self.registration("local", sealed=False))
-        script = ("import json,sys;from flow_sdk.observations import publish_openlineage_segment as p;"
+        script = ("import json,sys;from rflow.observations import publish_openlineage_segment as p;"
                   "p(sys.argv[1], json.load(open(sys.argv[2])), open(sys.argv[3],'rb').read(),"
                   " locator='a.jsonl', seal=True, maximum_bytes=16384)")
         payload = self.root / "local-payload.jsonl"

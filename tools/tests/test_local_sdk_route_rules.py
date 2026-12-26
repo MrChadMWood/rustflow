@@ -2,7 +2,7 @@
 
 Plan admission is one native table (`flow-local plan check --json`, ledger
 `docs/reference/refusals.tsv`). This structural test parses (never imports)
-every module of `python/flow_sdk` and lists each `raise` whose message names a
+every module of `python/rflow` and lists each `raise` whose message names a
 backend, a storage kind or a route. The execution request builders must have
 none. Every other site is a ratchet entry with the migration stage
 (evidence/development/r32-execution-design/PLAN.md) that removes it: a new
@@ -21,7 +21,7 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = ROOT / "python/flow_sdk"
+PACKAGE = ROOT / "python/rflow"
 
 ROUTE = re.compile(
     r"PostgreSQL|SQLite|--postgres|artifact.root|object.store|byte artifacts|"

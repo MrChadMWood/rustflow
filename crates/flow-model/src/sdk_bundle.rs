@@ -46,7 +46,7 @@ fn module_name(path: &str, maximum: usize) -> Result<(String, bool), Error> {
         return Err(Error("RESOURCE_LIMIT"));
     }
     let relative = path
-        .strip_prefix("flow_sdk/")
+        .strip_prefix("rflow/")
         .and_then(|s| s.strip_suffix(".py"))
         .ok_or_else(invalid)?;
     let mut parts: Vec<&str> = relative.split('/').collect();
@@ -68,9 +68,9 @@ fn module_name(path: &str, maximum: usize) -> Result<(String, bool), Error> {
         return Err(invalid());
     }
     let name = if parts.is_empty() {
-        "flow_sdk".to_owned()
+        "rflow".to_owned()
     } else {
-        format!("flow_sdk.{}", parts.join("."))
+        format!("rflow.{}", parts.join("."))
     };
     Ok((name, package))
 }
@@ -159,7 +159,7 @@ impl SdkBundleManifest {
                 bytes,
             });
         }
-        if !packages.contains("flow_sdk")
+        if !packages.contains("rflow")
             || names.iter().any(|name| {
                 name.rsplit_once('.')
                     .is_some_and(|(parent, _)| !packages.contains(parent))
@@ -169,7 +169,7 @@ impl SdkBundleManifest {
         }
         let entrypoints = value["entrypoints"].as_object().ok_or_else(invalid)?;
         exact_fields(entrypoints, &["installed", "builder", "worker"])?;
-        if value["entrypoints"]["installed"] != "flow_sdk"
+        if value["entrypoints"]["installed"] != "rflow"
             || entrypoints
                 .values()
                 .any(|entry| entry.as_str().is_none_or(|name| !names.contains(name)))

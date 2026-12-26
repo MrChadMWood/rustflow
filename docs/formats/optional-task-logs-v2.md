@@ -7,7 +7,7 @@
 
 # Optional completed-task diagnostics, artifact version 2
 
-`flow run SOURCE ... --retain-task-logs --json` uses the existing native SOURCE
+`rflow run SOURCE ... --retain-task-logs --json` uses the existing native SOURCE
 completion handoff. After a newly committed, quiescent task (semantic SUCCEEDED or
 FAILED), the existing fenced Store synchronously publishes its optional immutable
 segment **before the next workflow scheduling step**. Ordinary task/SDK logging
@@ -96,7 +96,7 @@ hold the fence. If the controller dies, no final counters are invented.
 
 ## Passive operator view and limits
 
-`flow inspect --workspace DIR --intent SOURCE_COMMAND_ID --profile PROFILE
+`rflow inspect --workspace DIR --intent SOURCE_COMMAND_ID --profile PROFILE
 --candidate-profile --task-logs --json` returns v2 `associations` in native completion
 sequence order and their entry/summary pairs in `entries`, with
 `coverage: RETAINED_COMPLETED_TASK_SEGMENTS_ONLY`. An existing v1 report appears

@@ -116,11 +116,11 @@ raise SystemExit(result or 0)
         return parent, process
 
     def sdk(self):
-        sources = [("flow_sdk/" + p.name, p.read_bytes()) for p in sorted((ROOT / "python/flow_sdk").glob("*.py"))]
+        sources = [("rflow/" + p.name, p.read_bytes()) for p in sorted((ROOT / "python/rflow").glob("*.py"))]
         value = manifest(sources)
         encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
         raw = b"RFSKD001" + struct.pack(">I", len(encoded)) + encoded + b"".join(data for _, data in sources)
-        index = next(i for i, (name, _) in enumerate(sources) if name == "flow_sdk/_bundle.py")
+        index = next(i for i, (name, _) in enumerate(sources) if name == "rflow/_bundle.py")
         loader = sources[index][1]
         description = dict(format=1, bundle_id=value["bundle_id"], sha256=digest(raw), size_bytes=len(raw),
                            loader_offset=12 + len(encoded) + sum(len(data) for _, data in sources[:index]),
@@ -132,11 +132,11 @@ raise SystemExit(result or 0)
     def prepared(self):
         sys.path.insert(0, str(ROOT / "python"))
         try:
-            from flow_sdk.prepare import prepare
+            from rflow.prepare import prepare
             entry, module, out = (self.root / name for name in ("entry.py", "tasks.py", "prepared.py"))
             entry.write_text("from pathlib import Path\nPath(" + repr(str(self.marker)) + ").write_text('builder')\n"
-                             "from flow_sdk import DAG\nfrom tasks import work\nwith DAG('archive_test') as workflow:\n    work()\n")
-            module.write_text("from flow_sdk import task\n@task\ndef work():\n    return 1\n")
+                             "from rflow import DAG\nfrom tasks import work\nwith DAG('archive_test') as workflow:\n    work()\n")
+            module.write_text("from rflow import task\n@task\ndef work():\n    return 1\n")
             prepare(entry, [("tasks", module)], [], out, resolved_wheels=True)
             source = out.read_text()
             metadata = json.loads(source.split("\n", 2)[1][2:])

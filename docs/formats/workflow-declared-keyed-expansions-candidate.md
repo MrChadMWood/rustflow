@@ -20,7 +20,7 @@ code authenticates membership, inputs and outcomes and schedules the same tasks;
 there is no native reducer, provider registry or second scheduler/writer.
 
 ```python
-from flow_sdk import DAG, TaskContext, task
+from rflow import DAG, TaskContext, task
 
 @task(codec="file", max_bytes=4096)
 def rows(*, context: TaskContext):

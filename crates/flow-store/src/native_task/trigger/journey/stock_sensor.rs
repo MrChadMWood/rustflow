@@ -330,7 +330,7 @@ impl Installed {
         assert!(provisioned.status.success(), "{provisioned:?}");
         let mut store = SqliteTaskStore::open(&db).unwrap();
         capture(&mut store);
-        let evaluator = r#"from flow_sdk.local import task
+        let evaluator = r#"from rflow.local import task
 
 @task
 def source_input():
@@ -396,7 +396,7 @@ def evaluate(poll):
 
     fn target(&self, name: &str, scalar: i64) -> PathBuf {
         let source =
-            format!("from flow_sdk.local import task\n\n@task\ndef load():\n    return {scalar}\n");
+            format!("from rflow.local import task\n\n@task\ndef load():\n    return {scalar}\n");
         json_file(
             self.scratch.path(),
             name,

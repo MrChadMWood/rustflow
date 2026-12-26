@@ -69,7 +69,7 @@ impl CheckedLanding {
     ) -> Self {
         let workspace = native.parent().unwrap();
         let install = workspace.join(format!("checked-operator-{evaluation}"));
-        let bin = install.join("flow_sdk/_bin");
+        let bin = install.join("rflow/_bin");
         fs::create_dir_all(bin.join(".check")).unwrap();
         let named = bin.join("flow-local");
         fs::copy(engine, &named).unwrap();

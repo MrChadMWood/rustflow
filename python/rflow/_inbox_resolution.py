@@ -2,7 +2,7 @@
 
 Shipped in the installed preview wheel and re-exported by the source SDK.
 Both decisions go through a deployment-owned, one-connection Linux service
-(`flow recovery serve-inbox-once` / `serve-seal-once`) that holds the grant;
+(`rflow recovery serve-inbox-once` / `serve-seal-once`) that holds the grant;
 the client sends only the exact hold selector and never opens the database.
 """
 
@@ -146,7 +146,7 @@ def reconcile_inbox(
     server_uid: int,
     selector: InboxHoldSelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Reconcile one exact hold through the Linux service, without database access.
 
@@ -168,7 +168,7 @@ def seal_non_start(
     server_uid: int,
     selector: InboxHoldSelector,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> None:
     """Seal the exact held gate without releasing exclusion or allowing repeat.
 
@@ -191,7 +191,7 @@ def inbox_reconciliation_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read an audited reconciliation record from an authorized SQLite read path."""
     return _resolution_history("reconciliation", native_db, run, revision, task, native_executable)
@@ -203,7 +203,7 @@ def dispatch_seal_history(
     revision: str,
     task: str,
     *,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read the retained dispatch seal through an authorized SQLite read path."""
     return _resolution_history("seal", native_db, run, revision, task, native_executable)

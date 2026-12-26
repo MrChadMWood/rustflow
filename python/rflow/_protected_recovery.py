@@ -267,7 +267,7 @@ def release_without_repeat(
     hold_generation: int,
     actor: str,
     reason: str,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any]:
     """Release only native exclusion on an exact protected hold.
 
@@ -313,7 +313,7 @@ def repeat_once(
     actor: str,
     reason: str,
     risk: str,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any]:
     """Record one deliberate repeat for an exact held once-only original.
 
@@ -369,7 +369,7 @@ def reconcile_once(
     value: None | bool | int,
     actor: str,
     reason: str,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any]:
     """Record the confirmed result of a held once-only task without running it.
 
@@ -419,7 +419,7 @@ def once_reconciliation_history(
     *,
     namespace: str | None = None,
     incarnation: str | None = None,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read how a held once-only task was completed without re-execution.
 
@@ -441,7 +441,7 @@ def repeat_once_history(
     *,
     namespace: str | None = None,
     incarnation: str | None = None,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read the retained once-recovery audit (deliberate repeat or non-start).
 
@@ -461,7 +461,7 @@ def exclusion_release_history(
     *,
     namespace: str | None = None,
     incarnation: str | None = None,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Inspect the exact exclusion-only release, not an assessed stop or repeat audit.
 
@@ -481,7 +481,7 @@ def inspect_recovery_hold(
     *,
     namespace: str | None = None,
     incarnation: str | None = None,
-    native_executable: str | os.PathLike[str] = "flow",
+    native_executable: str | os.PathLike[str] = "rflow",
 ) -> dict[str, Any] | None:
     """Read the exact live hold and full write scopes, or a confirmed miss.
 

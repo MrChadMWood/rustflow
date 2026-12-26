@@ -875,7 +875,7 @@ mod tests {
             String::new()
         };
         let source = format!(
-            r#"from flow_sdk.local import task
+            r#"from rflow.local import task
 
 @task(output_codec={{"id":"json", "version":1, "max_bytes":{cap}}})
 def retained():

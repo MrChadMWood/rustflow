@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from flow_sdk import AssetKey, AssetRef, DAG, asset, external_asset, task, virtual_asset
+from rflow import AssetKey, AssetRef, DAG, asset, external_asset, task, virtual_asset
 
 outside = external_asset(
     key=AssetKey("demo", ["outside"]),

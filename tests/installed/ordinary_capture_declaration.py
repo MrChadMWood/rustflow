@@ -12,8 +12,8 @@ from local_preview import ROOT, command, require
 from ordinary_rerun import install
 
 DECLARATION = b"""\
-from flow_sdk.capture import orders_snapshot
-from flow_sdk.local import task
+from rflow.capture import orders_snapshot
+from rflow.local import task
 
 @task
 def extract_orders():
@@ -40,7 +40,7 @@ def journey(root, wheel, env):
     changed = private_file(root / "changed.py", DECLARATION + b"\n# Changed definition.\n")
     scalar = private_file(
         root / "scalar.py",
-        b"from flow_sdk.local import task\n@task\ndef extract_orders():\n    return False\n",
+        b"from rflow.local import task\n@task\ndef extract_orders():\n    return False\n",
     )
     marker = root / "imported"
     impure = private_file(

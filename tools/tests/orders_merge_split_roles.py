@@ -204,7 +204,7 @@ def stage_daily_python(root, python, engine):
     (venv / "pyvenv.cfg").write_text(
         f"home = {executable.parent}\ninclude-system-site-packages = false\n"
     )
-    sdk = venv / "lib" / version / "site-packages/flow_sdk"
+    sdk = venv / "lib" / version / "site-packages/rflow"
     (sdk / "_bin").mkdir(parents=True)
     package = engine.parent.parent
     check((package / "_local_cli.py").is_file(), "expected engine in the installed SDK")
@@ -353,7 +353,7 @@ def run(detached):
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
-        public_flow = (pass_catalog or two_consumers or recency) and Path(sys.argv[4]).name == "flow"
+        public_flow = (pass_catalog or two_consumers or recency) and Path(sys.argv[4]).name == "rflow"
         check(not (independent or recency or correction_static) or public_flow,
               "the fixture requires the installed flow console")
         if public_flow:
@@ -361,7 +361,7 @@ def run(detached):
             check(flow.is_absolute() and flow.is_file(), "expected the installed flow console")
             python = flow.with_name("python")
             engine = Path(subprocess.check_output(
-                [python, "-I", "-B", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+                [python, "-I", "-B", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
                 text=True,
             ).strip())
             stage(root, engine, "flow-local")

@@ -1,7 +1,7 @@
 """Terminal-only discovery through aliases and a nonmaterialized VIEW."""
 
 from pathlib import Path
-from flow_sdk import (
+from rflow import (
     AssetKey,
     AssetRef,
     asset,

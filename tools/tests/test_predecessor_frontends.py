@@ -45,8 +45,8 @@ class PredecessorFrontends(unittest.TestCase):
         relation = "partition_mapping:sha256:" + "2" * 64
         module = (
             prefix
-            + """from flow_sdk import asset, AssetKey
-import flow_sdk.authoring as _sdk
+            + """from rflow import asset, AssetKey
+import rflow.authoring as _sdk
 _ordinary_definition = _sdk.DAG.definition
 def _with_unsupported_field(self, context):
     payload = _ordinary_definition(self, context)
@@ -69,7 +69,7 @@ def seed():
             state_output_name="result",
             predecessor_input_name="previous",
         )
-        entry = f"""from flow_sdk import DAG, PredecessorGroup
+        entry = f"""from rflow import DAG, PredecessorGroup
 from tasks import seed
 with DAG('states', partition_predecessors={{'balance': PredecessorGroup(**{group!r})}}) as workflow:
     seed()
@@ -178,7 +178,7 @@ partition_predecessors:
         self.source = self.root / "corrected.py"
         self.prepared = False
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef seed(): return 2\nwith DAG('corrected') as workflow: seed()\n"
+            "from rflow import DAG,task\n@task\ndef seed(): return 2\nwith DAG('corrected') as workflow: seed()\n"
         )
         corrected_intent = "command:r128:" + "e" * 32
         result = self.call(intent=corrected_intent)
@@ -235,7 +235,7 @@ partition_predecessors:
                 ).fetchone()[0]
             )
         self.source = self.root / "next.py"
-        self.source.write_text("from flow_sdk import DAG\nworkflow = DAG('next')\n")
+        self.source.write_text("from rflow import DAG\nworkflow = DAG('next')\n")
         self.prepared = False
         following = self.call(intent="command:r128:" + "d" * 32)
         self.assertEqual(

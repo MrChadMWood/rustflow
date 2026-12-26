@@ -97,10 +97,10 @@ def main():
                                             text=True, timeout=10).strip())
         assert site.is_relative_to(environment)
         if not installed:
-            for package in ("flow_sdk", "rustflow_worker"):
+            for package in ("rflow",):
                 shutil.copytree(source_root / "python" / package, site / package,
                                 ignore=shutil.ignore_patterns("__pycache__", "_bin"))
-            binaries = site / "flow_sdk" / "_bin"
+            binaries = site / "rflow" / "_bin"
             binaries.mkdir()
             shutil.copy2(flow_local, binaries)
         native_root = work / "native"
@@ -109,7 +109,7 @@ def main():
         artifacts.mkdir(mode=0o700)
         db = native_root / "run.sqlite"
         source = native_root / "dag.py"
-        source.write_text('from flow_sdk.local import task\n\n'
+        source.write_text('from rflow.local import task\n\n'
                           '@task(assets=["sales:Daily"])\ndef producer():\n    return b"not-in-the-catalog"\n')
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
@@ -117,7 +117,7 @@ def main():
             materialize = [flow, "materialize", source, "--db", db, "--artifact-root", artifacts]
         else:
             materialize = [python, "-I", "-B", "-c", (
-                "import json,sys; from flow_sdk.local import materialize; "
+                "import json,sys; from rflow.local import materialize; "
                 "print(json.dumps(materialize(sys.argv[1],sys.argv[2],artifact_root=sys.argv[3])))"
             ), source, db, artifacts]
         result = subprocess.check_output(materialize, cwd=work, env=env, timeout=40)

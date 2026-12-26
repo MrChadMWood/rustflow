@@ -1,5 +1,5 @@
 """Visible independent task groups, not opaque executable group nodes."""
-from flow_sdk import DAG, TaskGroup, task
+from rflow import DAG, TaskGroup, task
 
 
 @task

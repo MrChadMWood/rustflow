@@ -3,7 +3,7 @@
 **Run Python data workflows locally. Keep the work that already finished.**
 
 RustFlow runs your Python functions as tasks and keeps each accepted result in a
-database. When a data job has several steps and stops partway, `flow resume`
+database. When a data job has several steps and stops partway, `rflow resume`
 finishes it without repeating the steps that already succeeded. Start on one
 machine with SQLite, without running a separate orchestration service.
 
@@ -15,7 +15,7 @@ machine with SQLite, without running a separate orchestration service.
 === "Python"
 
     ```python title="tasks.py"
-    from flow_sdk.local import task
+    from rflow.local import task
 
     @task
     def extract():
@@ -27,8 +27,8 @@ machine with SQLite, without running a separate orchestration service.
     ```
 
     ```sh
-    flow run tasks.py --db run.sqlite
-    flow inspect --db run.sqlite
+    rflow run tasks.py --db run.sqlite
+    rflow inspect --db run.sqlite
     ```
 
 === "YAML"
@@ -58,8 +58,8 @@ machine with SQLite, without running a separate orchestration service.
     ```
 
     ```sh
-    flow run tasks.py --yaml dag.yaml --db yaml-run.sqlite
-    flow inspect --db yaml-run.sqlite
+    rflow run tasks.py --yaml dag.yaml --db yaml-run.sqlite
+    rflow inspect --db yaml-run.sqlite
     ```
 
 ## Start here

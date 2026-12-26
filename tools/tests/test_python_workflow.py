@@ -41,7 +41,7 @@ class PythonWorkflow(PythonWorkflowFixture, unittest.TestCase):
 
     def test_unstarted_cancellation_is_durable_and_fences_task_admission(self):
         self.construct(source="""from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def alpha():
     return 1
@@ -198,7 +198,7 @@ with DAG('cancel') as workflow:
         legacy = bind_reader(self, self.flow, predecessor.workspace)
         legacy_header = (legacy.workspace / 'format.json').read_bytes()
         self.assertNotIn('workflow-unstarted-cancel', json.loads(legacy_header[5:])['record_contracts']['required_contracts'])
-        legacy.construct(source="""from flow_sdk import DAG, task
+        legacy.construct(source="""from rflow import DAG, task
 @task
 def unit():
     return 7
@@ -303,7 +303,7 @@ with DAG('legacy') as workflow:
 
     def test_unaffected_success_does_not_mask_canceled_selected_production(self):
         self.construct(source="""from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def alpha():
     Path(TASK_MARKER).write_text('alpha only')

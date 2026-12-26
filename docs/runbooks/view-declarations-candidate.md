@@ -34,7 +34,7 @@ terminal-only exported CONTROL and the explicit entry-control recipe are unchang
 
 ## Explicit metadata registration
 
-`flow asset view REQUEST.json ... --intent ...` accepts exactly:
+`rflow asset view REQUEST.json ... --intent ...` accepts exactly:
 
 ```json
 {
@@ -50,7 +50,7 @@ is unpartitioned. Existing VirtualMeaning::View, native reference/closure valida
 and four ordinary fenced registry registrations supply the persisted meaning.
 No schema change to old standalone VIEW records or hidden physical execution occurs.
 
-For source-derived selection, `flow asset declare-source REQUEST.json ...` uses
+For source-derived selection, `rflow asset declare-source REQUEST.json ...` uses
 `source_command_id`, `key`, `target_binding_id: null` and `input_binding_ids`.
 Inputs are matched against authored logical keys and recursively selected meanings,
 not zipped with ID sort order or looked up as “latest.” Exact expression/scope and
@@ -65,9 +65,9 @@ same-intent replay verifies original receipts and all member births, including
 members with missing child intents under legitimate alternative births. No atomic
 request reservation, automatic retry or arbitrary failure recovery is promised.
 
-`flow asset graph SOURCE_ID ...` exposes the retained declaration graph and static
+`rflow asset graph SOURCE_ID ...` exposes the retained declaration graph and static
 full-Definition execution/write footprints without source or Python. Existing
-`flow asset resolve BINDING_ID ...` terminates at VIEW with its registered expression
+`rflow asset resolve BINDING_ID ...` terminates at VIEW with its registered expression
 and input IDs, OPAQUE_VIEW_NOT_EVALUATED, no selected materialization and no physical
 availability/read evaluation. Neither operation evaluates an expression or grants
 execution, publication, snapshot or reuse authority.

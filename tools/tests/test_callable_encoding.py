@@ -13,10 +13,10 @@ import unittest
 import zipfile
 
 import test_frontend_identity as frontend
-from flow_sdk.prepare import prepare
+from rflow.prepare import prepare
 
-MODULE = "from flow_sdk import task\n@task\ndef unit():\n    return 'é'\n"
-ENTRY = "from flow_sdk import DAG\nfrom tasks import unit\nwith DAG('encoding') as graph:\n    unit()\n"
+MODULE = "from rflow import task\n@task\ndef unit():\n    return 'é'\n"
+ENTRY = "from rflow import DAG\nfrom tasks import unit\nwith DAG('encoding') as graph:\n    unit()\n"
 
 
 class CallableEncoding(frontend.FrontendIdentity):
@@ -130,7 +130,7 @@ class CallableEncoding(frontend.FrontendIdentity):
             self.assertTrue(all(native['construction']['implementation_descriptor']['kind'] == expected for native, _ in records))
 
     def test_cookie_worker_normalization_rejects_before_ast_or_token_growth(self):
-        spec = importlib.util.spec_from_file_location('encoding_worker_predicate', frontend.ROOT / 'python/rustflow_worker/task.py')
+        spec = importlib.util.spec_from_file_location('encoding_worker_predicate', frontend.ROOT / 'python/rflow/_worker/task.py')
         worker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(worker)
         for prefix in ('# coding: utf-8\n', '\n# coding=latin-1\n', '# note\r# coding: latin-1\r',

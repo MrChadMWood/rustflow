@@ -35,7 +35,7 @@ example, members can retain two UTC instants for one ambiguous local clock readi
 Members retain native canonical tuple order, not a Cartesian expansion. Obtain the
 space's exact ID from its public response. Seal the following payload with
 `record_type: partition_time_axis`, then register that sealed record using the existing
-`flow asset seal` and `flow asset register` routes:
+`rflow asset seal` and `rflow asset register` routes:
 
 ```json
 {
@@ -59,7 +59,7 @@ Query the exact returned binding ID with a file containing:
 ```
 
 ```sh
-flow asset time-axis query.json --workspace workspace \
+rflow asset time-axis query.json --workspace workspace \
   --profile profiles/candidates/prepared-python-linux.json --candidate-profile --json
 ```
 

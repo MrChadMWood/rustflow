@@ -22,13 +22,13 @@ class NativeGate(unittest.TestCase):
         cls.observations = []
         env = dict(os.environ)
         build = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','gated_command','--example','python_bootstrap',
-                                '-p','flow-cli','--bin','flow'],cwd=ROOT,env=env,capture_output=True,text=True)
+                                '-p','flow-cli','--bin', 'rflow'],cwd=ROOT,env=env,capture_output=True,text=True)
         if build.returncode:
             raise AssertionError('Native durable gate must build: ' + build.stderr)
         target = ROOT / os.environ.get('CARGO_TARGET_DIR','target')
         cls.driver = target / 'debug/examples/gated_command'
         cls.python_driver = target / 'debug/examples/python_bootstrap'
-        cls.flow = target / 'debug/flow'
+        cls.flow = target / 'debug/rflow'
 
     @classmethod
     def tearDownClass(cls):

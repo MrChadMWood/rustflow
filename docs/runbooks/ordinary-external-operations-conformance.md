@@ -21,10 +21,10 @@ Prepare a normal entry importing the selected function, then use existing public
 commands:
 
 ```sh
-python -m flow_sdk.prepare --entry entry.py \
+python -m rflow.prepare --entry entry.py \
   --module operations tests/fixtures/authoring/ordinary_external_operations.py \
   --out project.rfpy
-flow run project.rfpy --prepared-project --workspace WORKSPACE --profile PROFILE \
+rflow run project.rfpy --prepared-project --workspace WORKSPACE --profile PROFILE \
   --candidate-profile --interpreter PREPARED_PYTHON --trust-project --intent ID --json
 ```
 

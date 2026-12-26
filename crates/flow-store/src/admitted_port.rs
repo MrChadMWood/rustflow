@@ -580,10 +580,10 @@ fn portable_python_requirement(environment: &Value) -> Option<(u8, u8)> {
                 matches!(
                     (file["path"].as_str(), file["role"].as_str()),
                     (
-                        Some("builtin:flow_sdk/bundle-v1" | "builtin:rustflow_worker/bootstrap.py"),
+                        Some("builtin:rflow/bundle-v1" | "builtin:rflow/_worker/bootstrap.py"),
                         Some("TRUSTED_BOOTSTRAP")
                     ) | (
-                        Some("builtin:rustflow_worker/task.py"),
+                        Some("builtin:rflow/_worker/task.py"),
                         Some("TRUSTED_TASK_EXECUTOR")
                     )
                 )
@@ -659,8 +659,8 @@ mod tests {
                 "relevant_context_fields": [],
                 "preparation": {"tag": "map", "entries": {}},
                 "dependency_files": [
-                    {"path": "builtin:flow_sdk/bundle-v1", "role": "TRUSTED_BOOTSTRAP"},
-                    {"path": "builtin:rustflow_worker/task.py", "role": "TRUSTED_TASK_EXECUTOR"},
+                    {"path": "builtin:rflow/bundle-v1", "role": "TRUSTED_BOOTSTRAP"},
+                    {"path": "builtin:rflow/_worker/task.py", "role": "TRUSTED_TASK_EXECUTOR"},
                 ],
                 "abi": abi,
             })

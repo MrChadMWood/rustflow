@@ -25,7 +25,7 @@ Use the prepared development toolchain and a workspace initialized under
 copies outside the repository fixtures. Initialize a new workspace if needed:
 
 ```sh
-FLOW=target/release/flow
+FLOW=target/release/rflow
 PROFILE=profiles/candidates/prepared-python-linux.json
 WS=/absolute/path/to/owned-workspace
 "$FLOW" init --workspace "$WS" --profile "$PROFILE" --candidate-profile \
@@ -63,7 +63,7 @@ Use the Python copy as `ops.py` and an `entry.py` containing
 `from ops import workflow`. Prepare with the public SDK:
 
 ```sh
-PYTHONPATH=python .venv-dev/bin/python -m flow_sdk.prepare \
+PYTHONPATH=python .venv-dev/bin/python -m rflow.prepare \
   --entry entry.py --module ops ops.py --out joined.rfpy
 "$FLOW" run joined.rfpy --prepared-project --interpreter .venv-dev/bin/python \
   --trust-project --workspace "$WS" --profile "$PROFILE" --candidate-profile \
@@ -76,7 +76,7 @@ the final `with DAG("joined")` block: the manifest supplies the physical task gr
 Prepare the owned `joined.yaml` with:
 
 ```sh
-PYTHONPATH=python .venv-dev/bin/python -m flow_sdk.prepare \
+PYTHONPATH=python .venv-dev/bin/python -m rflow.prepare \
   --yaml joined.yaml --module ops ops.py --native-executable "$FLOW" \
   --profile "$PROFILE" --candidate-profile --out joined-yaml.rfpy
 ```
@@ -87,7 +87,7 @@ produces **both score42 and audit121**; selection does not hide its sibling outp
 resource reservation or OPAQUE effect contract. Its marker records one finish per
 successful run. The VIEW and pin create no task, Result or materialization.
 
-`flow asset graph SOURCE_ID --workspace … --profile … --candidate-profile --json`
+`rflow asset graph SOURCE_ID --workspace … --profile … --candidate-profile --json`
 shows complete Definition outputs/resources/effect contracts and the pin's metadata
 verification at the reported cut. This is static footprint inspection, not physical
 availability or a selected materialization. Use `asset capture` separately for keys
@@ -117,7 +117,7 @@ calls, old prepared YAML without the new annotation, passive `steps`, and other
 declarations remain coarse. Inspect the committed SOURCE intent:
 
 ```text
-flow inspect --workspace DIR --intent COMMAND_ID --profile PROFILE --candidate-profile --source-locations --json
+rflow inspect --workspace DIR --intent COMMAND_ID --profile PROFILE --candidate-profile --source-locations --json
 ```
 
 The native passive response includes the source map, exact retained module text,

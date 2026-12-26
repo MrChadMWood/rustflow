@@ -91,7 +91,7 @@ class TimeInvocation(unittest.TestCase):
         self.source.write_text(
             """from pathlib import Path
 import json
-from flow_sdk import DAG, task, context_ref
+from rflow import DAG, task, context_ref
 @task
 def produce(key):
     assert key['time_axis']['axis_binding_id'].startswith('partition_time_axis:sha256:')
@@ -218,7 +218,7 @@ with DAG('time-consumer') as workflow:
             self.binding(self.selected_space, start="-9000", end="9000")
         )
         self.assertNotEqual(first, changed)
-        self.source.write_text("""from flow_sdk import DAG,task
+        self.source.write_text("""from rflow import DAG,task
 @task(reuse=True)
 def pure():
     return 42
@@ -295,7 +295,7 @@ with DAG('eligible') as workflow:
         other, _ = self.space([(400, "a"), (401, "a")])
         self.selected_binding = self.register(self.binding(other))
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef pure(): return 7\nwith DAG('next') as workflow: pure()\n"
+            "from rflow import DAG,task\n@task\ndef pure(): return 7\nwith DAG('next') as workflow: pure()\n"
         )
         rejected = self.call(intent="command:r128:" + f"{41300:032x}")
         self.assertEqual(
@@ -365,7 +365,7 @@ with DAG('eligible') as workflow:
             )
             self.selected_binding = first
             self.source.write_text(
-                "from flow_sdk import DAG,task\n@task\ndef pure(): return 42\nwith DAG('direct') as workflow: pure()\n"
+                "from rflow import DAG,task\n@task\ndef pure(): return 42\nwith DAG('direct') as workflow: pure()\n"
             )
             request = self.direct_input(
                 dict(
@@ -493,11 +493,11 @@ with DAG('eligible') as workflow:
         self.selected_space, _ = self.space([(400, "a")])
         pin = self.register(self.binding(self.selected_space))
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task(reuse=True)\ndef pure(): return 42\nwith DAG('sdk-time') as workflow: pure()\n"
+            "from rflow import DAG,task\n@task(reuse=True)\ndef pure(): return 42\nwith DAG('sdk-time') as workflow: pure()\n"
         )
         sys.path.insert(0, str(ROOT / "python"))
         try:
-            client = importlib.import_module("flow_sdk.client")
+            client = importlib.import_module("rflow.client")
         finally:
             sys.path.pop(0)
         request = dict(

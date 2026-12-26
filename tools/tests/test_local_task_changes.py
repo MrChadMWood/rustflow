@@ -8,15 +8,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from flow_sdk import local
-from flow_sdk._task_changes import unchanged
+from rflow import local
+from rflow._task_changes import unchanged
 
 ROOT = Path(__file__).resolve().parents[2]
 
 PARENT = '''\
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 LIMIT = 3
 
@@ -129,7 +129,7 @@ class TaskChanges(unittest.TestCase):
         # or of the roles of an asset only one task names changes that task.
         shared = (
             "from typing import Annotated\n"
-            "from flow_sdk.local import AssetView, Uses, asset, task\n"
+            "from rflow.local import AssetView, Uses, asset, task\n"
             'customers = asset("crm:customers", roles={"key": "id"})\n'
             'products = asset("erp:products", roles={"key": "sku"})\n'
             "\n\n@task\ndef count(source: Annotated[AssetView, Uses(match=\"key\")]):\n"
@@ -159,7 +159,7 @@ class TaskChanges(unittest.TestCase):
     def test_child_protocol(self):
         def call(request):
             return subprocess.run(
-                [sys.executable, "-B", "-m", "flow_sdk._task_changes"],
+                [sys.executable, "-B", "-m", "rflow._task_changes"],
                 input=request, capture_output=True, cwd=ROOT / "python", check=False,
             )
 

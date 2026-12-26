@@ -36,7 +36,7 @@ class FoundationPolicy(unittest.TestCase):
         self.source = self.root / 'project.py'
         self.import_marker = self.root / 'imported'
         self.marker = self.root / 'tasks'
-        self.flow = BUILD / 'debug/flow'
+        self.flow = BUILD / 'debug/rflow'
         self.calls = []
         self.addCleanup(lambda: (self.root / 'calls.json').write_text(json.dumps(self.calls, indent=2) + '\n'))
         # Policy validation cases compare against the candidate's owner
@@ -51,7 +51,7 @@ class FoundationPolicy(unittest.TestCase):
                      '--profile', str(self.profile), '--candidate-profile',
                      '--intent', 'command:r128:' + 'a' * 32, '--json'], expected=0)
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 Path(IMPORT_MARKER).open('a').write('builder\\n')
 @task
 def first():
@@ -301,7 +301,7 @@ for name, flags in [
 class ExistingSourceFoundation(SourceFinalizationRepeat):
     @classmethod
     def setUpClass(cls):
-        cls.flow = BUILD / 'debug/flow'
+        cls.flow = BUILD / 'debug/rflow'
         cls.driver = BUILD / 'debug/examples/source_finalization'
 
 

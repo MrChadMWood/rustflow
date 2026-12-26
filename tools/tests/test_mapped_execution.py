@@ -163,7 +163,7 @@ class MappedExecution(unittest.TestCase):
         self.assignments_file.write_text(json.dumps(assignments))
         self.assignments = assignments
         self.relation = relation
-        self.source.write_text(f"""from flow_sdk import DAG,asset,AssetKey,context_ref
+        self.source.write_text(f"""from rflow import DAG,asset,AssetKey,context_ref
 @asset(key=AssetKey('demo',['hour_a']))
 def hour_a(coordinate):
     assert coordinate['values']['hour'] == 0
@@ -420,7 +420,7 @@ with DAG('mapped') as workflow:
             self, "time-windows-invocation-2", "invocation-two-workspace"
         )
         previous, old_workspace = predecessor.flow, predecessor.workspace
-        predecessor.source.write_text("""from flow_sdk import DAG,asset,AssetKey
+        predecessor.source.write_text("""from rflow import DAG,asset,AssetKey
 @asset(key=AssetKey('demo',['legacy']))
 def legacy(): return 7
 with DAG('legacy') as workflow: legacy()
@@ -533,7 +533,7 @@ producers:
     assets:
       result: {{namespace: demo, path: [day_total]}}
 """
-        module = """from flow_sdk import TaskContext,task
+        module = """from rflow import TaskContext,task
 @task
 def hour_a(*, context: TaskContext):
     assert context.field('partition_key')['value']['values']['hour'] == 0
@@ -568,7 +568,7 @@ def day_total(first, second, *, context: TaskContext):
         )
         script = (
             f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});"
-            f"from flow_sdk import run;print(json.dumps(run({request!r})))"
+            f"from rflow import run;print(json.dumps(run({request!r})))"
         )
         sdk_run = subprocess.run(
             [sys.executable, "-I", "-S", "-c", script],

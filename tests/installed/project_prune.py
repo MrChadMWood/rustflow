@@ -6,7 +6,7 @@ A fresh venv installs only the wheel. The journey writes a project ``sales``
 with three Python flows (``etl.orders``, ``guarded`` with ``max-active-runs:
 1, on-limit: skip``, and ``report`` with ``protect: true``) and targets a
 SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
-16.4 deployment, through the installed ``flow``:
+16.4 deployment, through the installed ``rflow``:
 
 1. a routing policy published by hand before any project is shown as
    ``adopt`` (from ``direct``) by the first plan, and the apply replaces it
@@ -22,7 +22,7 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
    original revisions;
 4. deleting the protected ``report`` fails the plan with ``FLOW_PROTECTED``,
    with ``--prune`` and with ``flows.on-missing: retire``;
-5. a hand ``flow policy publish`` is refused with
+5. a hand ``rflow policy publish`` is refused with
    ``RESOURCE_MANAGED_BY_PROJECT``; with ``--override-project`` it publishes,
    the next plan shows the policy ``drifted`` with the revision it restores,
    and the apply restores it;
@@ -59,7 +59,7 @@ targets:
     backend: {backend}
 {flows}"""
 ORDERS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -72,7 +72,7 @@ def load(rows):
     return len(rows)
 """
 SINGLE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task

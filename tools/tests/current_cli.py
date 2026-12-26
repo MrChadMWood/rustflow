@@ -31,7 +31,7 @@ def build_current_cli(root: Path, *, release: bool = False, legacy_setting: str 
         if any(reader['sha256'] == actual for reader in readers.values()):
             raise AssertionError(f'{setting} identifies a pinned compatibility executable, not current: {executable}')
         return executable
-    return _build_executable(root, 'flow-cli', 'bin', 'flow', release=release)
+    return _build_executable(root, 'flow-cli', 'bin', 'rflow', release=release)
 
 
 def build_current_example(root: Path, package: str, name: str, *, release: bool = False) -> Path:

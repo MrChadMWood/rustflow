@@ -34,7 +34,7 @@ use std::{
 };
 
 fn flow() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flow"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rflow"));
     command.arg("recovery");
     command
 }
@@ -250,7 +250,7 @@ import json, sys
 sdk, flow, db, socket, outcome, uid, namespace, incarnation, run, revision, task, attempt, generation = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import (
+from rflow import (
     HeldResolutionUnknown, InboxHoldSelector, held_resolution_history, record_held_resolution,
 )
 
@@ -272,7 +272,7 @@ print(json.dumps(history()))
 "#,
             ])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(env!("CARGO_BIN_EXE_rflow"))
             .arg(&db)
             .arg(endpoint)
             .arg(outcome)
@@ -747,7 +747,7 @@ import sys
 sdk, flow, db, socket, uid, ns, incarnation, run, revision, task, attempt, generation, action = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13)
 sys.path.insert(0, sdk)
-from flow_sdk import InboxHoldSelector, held_resolution_history, record_held_resolution
+from rflow import InboxHoldSelector, held_resolution_history, record_held_resolution
 selector = InboxHoldSelector(ns, incarnation, run, revision, task, attempt, int(generation))
 record_held_resolution(socket, int(uid), selector, native_executable=flow)
 audits = held_resolution_history(db, run, revision, task, native_executable=flow)
@@ -755,7 +755,7 @@ assert len(audits) == 1 and audits[0]['action'] == action, audits
 assert audits[0]['hold']['summary']['generation'] == generation
 "#])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow")).arg(&db).arg(&socket)
+            .arg(env!("CARGO_BIN_EXE_rflow")).arg(&db).arg(&socket)
             .args([&uid.to_string(), &authority.namespace, &authority.incarnation, &load.id.run,
                 &load.id.revision, &load.id.task, &hold.summary.attempt, &hold.summary.generation.to_string(), action])
             .output().unwrap();
@@ -1011,7 +1011,7 @@ assert audits[0]['hold']['summary']['generation'] == generation
 import sys
 sdk, flow, db, sock, uid, namespace, incarnation, attempt, generation = sys.argv[1:]
 sys.path.insert(0, sdk)
-from flow_sdk import InboxHoldSelector, dispatch_seal_history, seal_non_start
+from rflow import InboxHoldSelector, dispatch_seal_history, seal_non_start
 selector = InboxHoldSelector(namespace, incarnation, 'run', 'rev', 'load', attempt, int(generation))
 def history():
     return dispatch_seal_history(db, 'run', 'rev', 'load', native_executable=flow)
@@ -1025,7 +1025,7 @@ assert record['original']['summary']['generation'] == generation
 "#,
                 ])
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-                .arg(env!("CARGO_BIN_EXE_flow"))
+                .arg(env!("CARGO_BIN_EXE_rflow"))
                 .arg(&db)
                 .arg(&socket)
                 .arg(uid.to_string())
@@ -1135,7 +1135,7 @@ assert record['original']['summary']['generation'] == generation
 import sys
 sdk, flow, db, attempt = sys.argv[1:]
 sys.path.insert(0, sdk)
-from flow_sdk import non_start_eligibility_history
+from rflow import non_start_eligibility_history
 record = non_start_eligibility_history(db, 'run', 'rev', 'load', native_executable=flow)
 assert record['attempt'] == attempt
 assert record['replacement']['task'] == 'replacement'
@@ -1143,7 +1143,7 @@ assert record['actor'] == 'eligibility-operator'
 "#,
                 ])
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-                .arg(env!("CARGO_BIN_EXE_flow"))
+                .arg(env!("CARGO_BIN_EXE_rflow"))
                 .arg(&db)
                 .arg(&hold.summary.attempt)
                 .output()
@@ -1203,11 +1203,15 @@ assert record['actor'] == 'eligibility-operator'
         let mut server = start_action(&config, &socket, 0o600, stop_service);
         if let Some(python) = python {
             let output = Command::new(python)
-                .args(["-I", "-B", "-c", r#"
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
 import sys
 sdk, flow, db, socket, uid, namespace, incarnation, attempt, generation, outcome = sys.argv[1:]
 sys.path.insert(0, sdk)
-from flow_sdk import InboxDeliveryWon, InboxHoldSelector, inbox_release_history, stop_and_release_inbox
+from rflow import InboxDeliveryWon, InboxHoldSelector, inbox_release_history, stop_and_release_inbox
 selector = InboxHoldSelector(namespace, incarnation, 'run', 'rev', 'load', attempt, int(generation))
 read = lambda: inbox_release_history(db, 'run', 'rev', 'load', native_executable=flow)
 assert read() is None
@@ -1223,12 +1227,20 @@ else:
     assert record['authority']['incarnation'] == incarnation
     assert record['original']['summary']['attempt'] == attempt
     assert record['original']['summary']['generation'] == generation
-"#])
+"#,
+                ])
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-                .arg(env!("CARGO_BIN_EXE_flow"))
-                .arg(&db).arg(&socket).arg(uid.to_string()).arg(NS).arg(&deployment.incarnation)
-                .arg(&hold.summary.attempt).arg(generation.to_string()).arg(format!("{stop:?}"))
-                .output().unwrap();
+                .arg(env!("CARGO_BIN_EXE_rflow"))
+                .arg(&db)
+                .arg(&socket)
+                .arg(uid.to_string())
+                .arg(NS)
+                .arg(&deployment.incarnation)
+                .arg(&hold.summary.attempt)
+                .arg(generation.to_string())
+                .arg(format!("{stop:?}"))
+                .output()
+                .unwrap();
             assert!(
                 output.status.success(),
                 "{}",
@@ -1405,7 +1417,7 @@ else:
 import sys
 sdk, flow, db, socket, uid, namespace, incarnation, attempt, generation = sys.argv[1:]
 sys.path.insert(0, sdk)
-from flow_sdk import InboxHoldSelector, inbox_reconciliation_history, reconcile_inbox
+from rflow import InboxHoldSelector, inbox_reconciliation_history, reconcile_inbox
 selector = InboxHoldSelector(namespace, incarnation, 'run', 'rev', 'load', attempt, int(generation))
 read = lambda: inbox_reconciliation_history(db, 'run', 'rev', 'load', native_executable=flow)
 assert read() is None
@@ -1417,7 +1429,7 @@ assert record['original']['summary']['generation'] == generation
 "#,
             ])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(env!("CARGO_BIN_EXE_rflow"))
             .arg(&db)
             .arg(&socket)
             .arg(uid.to_string())
@@ -1522,7 +1534,7 @@ import json, sys
  task, attempt, generation, *replacement) = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import (
+from rflow import (
     DeliberateRepeatSelector, DeliberateRepeatUnknown, InboxHoldSelector,
     deliberate_repeat_history, record_deliberate_repeat,
 )
@@ -1547,7 +1559,7 @@ print(json.dumps(history(run, revision, task)))
 "#,
             ])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(env!("CARGO_BIN_EXE_rflow"))
             .arg(db)
             .arg(endpoint)
             .arg(if lost_reply {
@@ -1935,7 +1947,7 @@ import sys
  attempt, generation, *replacement) = sys.argv[1:]
 assert sys.version_info[:2] == (3, 13), sys.version
 sys.path.insert(0, sdk)
-from flow_sdk import (
+from rflow import (
     InboxHoldSelector, NonStartEligibilitySelector,
     non_start_eligibility_history, record_non_start_eligibility,
 )
@@ -1957,7 +1969,7 @@ assert history() == {
 "#,
             ])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(env!("CARGO_BIN_EXE_rflow"))
             .arg(db)
             .arg(socket)
             .args(selector)

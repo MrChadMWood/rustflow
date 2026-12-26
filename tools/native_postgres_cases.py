@@ -354,14 +354,14 @@ OPTIONAL_ENV = {
     # An S3 store configuration adds the S3 half of the artifact journey; the
     # local content-addressed half always runs.
     "RUSTFLOW_TEST_S3": "crates/flow-artifacts (conformance::s3_fixture)",
-    # The restore-operator driver supplies an installed `flow` and profile.
+    # The restore-operator driver supplies an installed `rflow` and profile.
     "RUSTFLOW_TEST_RESTORE_COMMAND": "tools/test-native-postgres-restore-operator.sh",
     "RUSTFLOW_TEST_RESTORE_PROFILE": "tools/test-native-postgres-restore-operator.sh",
     # The lease tests default to the fresh server's `postgres` database.
     "RUSTFLOW_TEST_POSTGRES_SCALAR_DATABASE": "default: postgres",
     # An alternative socket directory; the gate's socket file is the fallback.
     "M402_ISOLATED_PG_SOCKET": "RUSTFLOW_TEST_POSTGRES_SOCKET fallback",
-    # Adds the installed operator comparison when an installed `flow` is given.
+    # Adds the installed operator comparison when an installed `rflow` is given.
     "CATALOG_CHECK_INSTALLED_FLOW": "installed-wheel lane only",
 }
 

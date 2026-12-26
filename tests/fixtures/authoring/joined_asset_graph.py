@@ -1,7 +1,7 @@
 """One scheduler: entry CONTROL, shared outputs, local VIEW and exact metadata."""
 
 from pathlib import Path
-from flow_sdk import (
+from rflow import (
     AssetKey,
     DAG,
     Output,

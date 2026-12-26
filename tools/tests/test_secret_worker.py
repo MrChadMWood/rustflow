@@ -138,7 +138,7 @@ class SecretWorker(unittest.TestCase):
         listener.bind(str(address))
         listener.listen(1)
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG, task, secret_ref
+from rflow import DAG, task, secret_ref
 @task
 def first(credential):
     import os
@@ -275,7 +275,7 @@ with DAG('completed-crash-logs') as workflow:
     def source_for(self,body=None):
         body=body or "assert credential.reveal_text()\n    Path("+repr(str(self.marker))+").write_text('authorized')"
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task,secret_ref
+from rflow import DAG,task,secret_ref
 @task
 def consume(credential):
     '''+body+'''
@@ -595,7 +595,7 @@ with DAG('secrets') as workflow:
         for declaration in ("{'a':Output(),'b':Output()}", '{}'):
             with self.subTest(declaration=declaration):
                 self.setUp();self.source_for()
-                text=self.source.read_text().replace('from flow_sdk import DAG,task,secret_ref','from flow_sdk import DAG,task,secret_ref,Output')
+                text=self.source.read_text().replace('from rflow import DAG,task,secret_ref','from rflow import DAG,task,secret_ref,Output')
                 self.source.write_text(text.replace('@task\n','@task(outputs='+declaration+')\n'))
                 result=self.call()
                 self.assertNotEqual(result.returncode,0)
@@ -605,7 +605,7 @@ with DAG('secrets') as workflow:
                     self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],0)
 
     def test_secret_file_output_contract_is_refused_before_admission(self):
-        self.source.write_text('''from flow_sdk import DAG,task,secret_ref,TaskContext
+        self.source.write_text('''from rflow import DAG,task,secret_ref,TaskContext
 @task(codec='file',max_bytes=128)
 def consume(credential,*,context: TaskContext):
     with context.output_file().open() as stream:stream.write(credential.reveal_text().encode())

@@ -1,10 +1,10 @@
 # Stopped inspection of original capture and check (R32-J)
 
-The separately installed Linux native `flow` can publish the original source
+The separately installed Linux native `rflow` can publish the original source
 capture window and exact check together from **one SQLite read transaction**:
 
 ```sh
-flow catalog export-sqlite DB DEST RUN --exact-capture-window-check /absolute/private/pins.json
+rflow catalog export-sqlite DB DEST RUN --exact-capture-window-check /absolute/private/pins.json
 ```
 
 Use an existing trusted dedicated destination and an owner-private regular
@@ -86,7 +86,7 @@ no destination finality or full R32-J qualification.
 ## Reproduce offline
 
 Use an exporter built from this source with an offline `cargo install --offline
---locked --debug -j1 --path crates/flow-cli --bin flow --root "$OPERATOR_INSTALL"`
+--locked --debug -j1 --path crates/flow-cli --bin rflow --root "$OPERATOR_INSTALL"`
 in an unpacked exact source archive, following the [offline
 source install](installed-consumption-fixture.md#reproduce-offline).
 The earlier separate-mode exporter does not have the joined route. Use the
@@ -111,12 +111,12 @@ To exercise only the native join (no publication or browser), set
 Run `"$TEST_EXECUTABLE" --ignored --exact seed_stopped_capture_check`.
 
 From a fresh working directory outside the source checkout, use that executable,
-the wheel's installed `flow-local`, and the native operator's installed `flow`:
+the wheel's installed `flow-local`, and the native operator's installed `rflow`:
 
 ```sh
 TMPDIR=/absolute/private/scratch "$BROWSER_PYTHON" -B \
   "$SOURCE/web/catalog/stopped_capture_check_browser_test.py" \
-  "$TEST_EXECUTABLE" "$INSTALLED_CAPTURE_ENGINE" "$OPERATOR_INSTALL/bin/flow"
+  "$TEST_EXECUTABLE" "$INSTALLED_CAPTURE_ENGINE" "$OPERATOR_INSTALL/bin/rflow"
 ```
 
 The driver creates the database and publications only beneath its own temporary

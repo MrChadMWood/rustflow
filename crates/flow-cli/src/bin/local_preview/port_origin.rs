@@ -563,7 +563,7 @@ mod tests {
             let reply = if case == "ordinary" {
                 child::exchange(
                     child::Launch::Direct(actual_python),
-                    "flow_sdk._local_worker",
+                    "rflow._local_worker",
                     &frame,
                     fds,
                     live,
@@ -666,7 +666,7 @@ mod tests {
                 let reply = if case == "consumer-ordinary" {
                     child::exchange(
                         child::Launch::Direct(actual_python),
-                        "flow_sdk._local_worker",
+                        "rflow._local_worker",
                         &frame,
                         fds,
                         live,
@@ -1053,7 +1053,7 @@ mod tests {
             } else {
                 child::exchange(
                     child::Launch::Direct(python),
-                    "flow_sdk._local_worker",
+                    "rflow._local_worker",
                     &bytes,
                     Vec::new(),
                     live,

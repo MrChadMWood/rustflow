@@ -27,7 +27,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect_run, resume
+from rflow.local import LocalCommandError, LocalRunIncomplete, inspect_run, resume
 
 if sys.argv[1] == "inspect":
     print(json.dumps(inspect_run(sys.argv[3], sys.argv[2])))

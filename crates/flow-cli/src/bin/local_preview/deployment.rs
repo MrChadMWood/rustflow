@@ -324,7 +324,7 @@ fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::Format { found } => refused(
             "DEPLOY_NOT_FOUND",
-            format!("the profile's deployment is not usable ({found}); run `flow deploy init`"),
+            format!("the profile's deployment is not usable ({found}); run `rflow deploy init`"),
         ),
         StoreError::Transient(message) => refused("DEPLOY_UNREACHABLE", message),
         StoreError::Denied(message) => grants::permission(&message),
@@ -452,7 +452,7 @@ struct Options {
     run: Option<String>,
     /// `deploy submit --flow`: a registered flow instead of a plan on stdin.
     flow: Option<String>,
-    /// `deploy submit --as-flow NAME` (`flow run --target T FLOW`): the plan
+    /// `deploy submit --as-flow NAME` (`rflow run --target T FLOW`): the plan
     /// on stdin is a new run of flow NAME.
     as_flow: Option<String>,
     /// `project apply --actor | --source-ref`: recorded with the revision.
@@ -466,9 +466,9 @@ struct Options {
     idle_exit: Option<Duration>,
     replace: Option<String>,
     control_stdin: bool,
-    /// `flow worker --no-maintenance`: claim no maintenance job.
+    /// `rflow worker --no-maintenance`: claim no maintenance job.
     no_maintenance: bool,
-    /// Test options of `flow worker`: the `workers.reap` idle age, and the
+    /// Test options of `rflow worker`: the `workers.reap` idle age, and the
     /// maintenance ordering hook (`flow_runtime::exec::Maintenance::hold`).
     reap_idle_ms: Option<i64>,
     maintenance_hold: Option<PathBuf>,
@@ -490,7 +490,7 @@ struct Options {
     object_store: Option<PathBuf>,
     /// `retention pin --reason`.
     reason: Option<String>,
-    /// `flow worker --role R`, `--max-wall`, `--max-items`: narrow the
+    /// `rflow worker --role R`, `--max-wall`, `--max-items`: narrow the
     /// worker's profile (stored in its capability).
     roles: Vec<String>,
     max_wall_ms: Option<u64>,
@@ -500,12 +500,12 @@ struct Options {
     /// Test option: the roles and bounds of a profile document that the
     /// flags narrow, as `--profile-name` reads them from the deployment.
     profile_document: Option<PathBuf>,
-    /// `flow worker --profile-name P`: the worker profile a project
+    /// `rflow worker --profile-name P`: the worker profile a project
     /// applied; flags may only narrow it.
     profile_name: Option<String>,
     /// The applied profile's capability document, read at start.
     named_profile: Option<Value>,
-    /// `flow worker --once` (`flow run --target`): do the work available
+    /// `rflow worker --once` (`rflow run --target`): do the work available
     /// now and exit; with none, exit without registering.
     once: bool,
     after: Option<String>,
@@ -517,7 +517,7 @@ struct Options {
     /// `policy publish --override-project`: publish over the policy an
     /// applied project manages.
     override_project: bool,
-    /// `flow worker` placement declarations (stored in its capability).
+    /// `rflow worker` placement declarations (stored in its capability).
     pools: Vec<String>,
     capabilities: Vec<String>,
     allow_tasks: Vec<String>,
@@ -1141,7 +1141,7 @@ fn with_capabilities<S: Store>(
         .collect()
 }
 
-/// One maintenance job as `flow maintenance status` reports it.
+/// One maintenance job as `rflow maintenance status` reports it.
 pub(super) fn maintenance_job_json(job: &MaintenanceJobRow, status: &MaintenanceStatus) -> Value {
     let now_ms = status.now_ms;
     let leased = job.state == MaintenanceState::Leased;
@@ -1216,7 +1216,7 @@ fn init(profile: Profile) -> Result<u8> {
                         "DEPLOY_EXISTS",
                         format!(
                             "schema {schema} already exists; a deployment is never adopted \
-                             (`flow deploy status` reads it); nothing was written"
+                             (`rflow deploy status` reads it); nothing was written"
                         ),
                     ));
                 }
@@ -1268,7 +1268,7 @@ fn status(profile: Profile) -> Result<u8> {
 /// write nothing. Without a run name, the one unfinished run of the plan
 /// revision is continued (nothing is written once its submission is
 /// complete), or the next run of the revision is admitted when none is
-/// unfinished, as a plain `flow run` chooses. The report's `action` is
+/// unfinished, as a plain `rflow run` chooses. The report's `action` is
 /// `started`, `replayed` or `continued`.
 fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
     let mut raw = Vec::new();
@@ -1318,7 +1318,7 @@ fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
     Ok(0)
 }
 
-/// `flow deploy submit --flow NAME`: a run of the registered flow's current
+/// `rflow deploy submit --flow NAME`: a run of the registered flow's current
 /// revision, with nothing read from this node.
 fn submit_flow(profile: Profile, flow: &str, run: &str) -> Result<u8> {
     let request = flow_engine::RunRequest {
@@ -1405,9 +1405,9 @@ fn with_run_limit<S: Store>(engine: &mut Engine<S>, run: &str, json: &mut Value)
     Ok(())
 }
 
-/// `flow run --target T FLOW`: the plan on stdin as a run of flow `flow`.
+/// `rflow run --target T FLOW`: the plan on stdin as a run of flow `flow`.
 /// Without a run name every call admits a new run under a generated key;
-/// with one, the same name and plan replay. `flow run --target` first
+/// with one, the same name and plan replay. `rflow run --target` first
 /// refuses a target that has not applied its project
 /// (`PROJECT_NOT_APPLIED`), so the flow's applied values, such as its
 /// active-run limit, are the project's.
@@ -1450,10 +1450,10 @@ fn project_error(error: flow_engine::Error) -> Error {
     }
 }
 
-/// The largest desired-state frame `flow project plan` reads.
+/// The largest desired-state frame `rflow project plan` reads.
 const MAX_DESIRED_BYTES: u64 = 1 << 30;
 
-/// `flow project plan`: the desired state on stdin (from `flow project
+/// `rflow project plan`: the desired state on stdin (from `rflow project
 /// plan` in Python), the canonical plan document on stdout.
 fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
     let mut raw = Vec::new();
@@ -1482,7 +1482,7 @@ fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
     Ok(0)
 }
 
-/// `flow project apply`: the plan document on stdin.
+/// `rflow project apply`: the plan document on stdin.
 fn project_apply(
     profile: Profile,
     actor: Option<String>,
@@ -1509,7 +1509,7 @@ fn project_apply(
     Ok(0)
 }
 
-/// `flow project status`: what the deployment last applied.
+/// `rflow project status`: what the deployment last applied.
 fn project_status(profile: Profile) -> Result<u8> {
     let status = with_profile!(profile, |engine| engine
         .project_status()
@@ -1518,7 +1518,7 @@ fn project_status(profile: Profile) -> Result<u8> {
     Ok(0)
 }
 
-/// Lower one SDK plan frame as `flow deploy submit` admits it.
+/// Lower one SDK plan frame as `rflow deploy submit` admits it.
 fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<engine::Lowered> {
     let (raw, declared) = eligibility::split_declarations(raw)?;
     let mut facets = Vec::new();
@@ -1890,14 +1890,14 @@ fn automatic_kinds(automatic: bool, declared: bool) -> Vec<MaintenanceKind> {
         .collect()
 }
 
-/// How a worker was started: `flow worker` (and `flow run --target`), or
-/// `flow maintenance run`, which takes exactly these kinds now.
+/// How a worker was started: `rflow worker` (and `rflow run --target`), or
+/// `rflow maintenance run`, which takes exactly these kinds now.
 enum Mode {
     Worker,
     MaintenanceRun(Vec<MaintenanceKind>),
 }
 
-/// `flow worker`: join the profile's deployment and serve it.
+/// `rflow worker`: join the profile's deployment and serve it.
 fn worker(options: Options) -> Result<u8> {
     let Served { exit, report, .. } = serve_worker(options, &Mode::Worker)?;
     let Some(report) = report else {
@@ -2034,7 +2034,7 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
     let drain = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     if options.control_stdin {
-        // The SDK's `flow worker` holds the other end: `drain` on the first
+        // The SDK's `rflow worker` holds the other end: `drain` on the first
         // SIGTERM/SIGINT, `stop` on the second; end of input (the parent is
         // gone) stops this worker too.
         let (drain, stop) = (drain.clone(), stop.clone());
@@ -2142,7 +2142,7 @@ fn catalog_hook(_profile: &Profile, _prune: bool) -> Option<CatalogHook> {
 
 /// The `catalog.export` step of a worker: the deployment's own store, read
 /// in one snapshot by the shared reader, published to each local-directory
-/// destination by the installed catalog exporter (as `flow catalog
+/// destination by the installed catalog exporter (as `rflow catalog
 /// export-engine` does). Absent in a build without the exporter.
 #[cfg(not(test))]
 struct CatalogJob {
@@ -2281,7 +2281,7 @@ fn lineage_hook(_profile: &Profile) -> Option<LineageHook> {
 
 /// The `lineage.emit` step of a worker: the deployment's own store,
 /// emitted to each lineage destination by the durable emitter (as
-/// `flow lineage emit` does). Absent in a build without the exporter.
+/// `rflow lineage emit` does). Absent in a build without the exporter.
 #[cfg(not(test))]
 struct LineageJob {
     backend: Backend,
@@ -2390,7 +2390,7 @@ fn history_hook(_profile: &Profile) -> Option<HistoryHook> {
 }
 
 /// The `history.export` step of a worker: the deployment's own store,
-/// exported to the history destination as `flow history export-engine`
+/// exported to the history destination as `rflow history export-engine`
 /// does.
 #[cfg(not(test))]
 struct HistoryJob {
@@ -2475,7 +2475,7 @@ struct Serve<'a> {
     settings: Option<MaintenanceSettings>,
     /// The maintenance kinds this worker claims.
     kinds: &'a [MaintenanceKind],
-    /// `flow maintenance run`: print no `registered` event.
+    /// `rflow maintenance run`: print no `registered` event.
     quiet: bool,
 }
 

@@ -10,7 +10,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
-from flow_sdk import client, compile_definition, run
+from rflow import client, compile_definition, run
 
 
 class InvocationPolicyClient(unittest.TestCase):
@@ -32,7 +32,7 @@ class InvocationPolicyClient(unittest.TestCase):
             self.assertEqual(run(request), result)
             default = native.call_args
             self.assertEqual(default.args[0], [
-                "flow", "run", "tasks.py", "--workspace", "workspace",
+                "rflow", "run", "tasks.py", "--workspace", "workspace",
                 "--profile", "profile.json", "--interpreter", sys.executable,
                 "--intent", request["command_id"], "--json",
             ])

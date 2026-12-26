@@ -16,12 +16,12 @@ mod check_operator;
 #[path = "../history_operator.rs"]
 mod history_operator;
 // The preview console shares only its explicit catalog allowlist.
-// The other catalog commands and fixtures live in the native `flow` binary.
+// The other catalog commands and fixtures live in the native `rflow` binary.
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "../commands"]
 #[allow(
     dead_code,
-    reason = "other catalog routes belong to the native flow binary"
+    reason = "other catalog routes belong to the native rflow binary"
 )]
 mod catalog_publication {
     pub(super) mod catalog;
@@ -66,7 +66,7 @@ mod installed_inbox_recovery {
     const INVALID: Error = Error("INVALID_ARGUMENTS");
     #[allow(
         dead_code,
-        reason = "the other socket services belong to the native flow binary"
+        reason = "the other socket services belong to the native rflow binary"
     )]
     mod inbox_service;
 
@@ -218,7 +218,7 @@ fn main() -> std::process::ExitCode {
 }
 
 /// The installed catalog presentation of the shared v2 reader, which the
-/// `catalog.export` maintenance step of `flow worker` also publishes with.
+/// `catalog.export` maintenance step of `rflow worker` also publishes with.
 #[cfg(all(target_os = "linux", not(test)))]
 fn installed_exporters() -> runner::engine_read::Exporters {
     use catalog_publication::catalog;

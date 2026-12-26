@@ -3,7 +3,7 @@
 A task can ask RustFlow to try it again by raising `RetryTask`, when it hits a
 condition that is safe to retry, such as a source that is not ready yet. The
 run waits out the delay and then runs the retry itself. The waiting retry is
-saved in the database, so if the runner stops during the wait, `flow resume`
+saved in the database, so if the runner stops during the wait, `rflow resume`
 picks it up.
 
 ## Opt in on the task
@@ -27,7 +27,7 @@ the task runs, the task is [held](held-task.md), even with a retry policy.
 With no `ready` file and no `run.sqlite`, start the run:
 
 ```sh
-flow run dag.py --db run.sqlite
+rflow run dag.py --db run.sqlite
 ```
 
 `flag` succeeds, and the first attempt of `finish` raises `RetryTask`. The run
@@ -40,11 +40,11 @@ touch ready
 ```
 
 The retry receives the stored `False` without running `flag` again and
-returns `42`. The run exits `0`. `flow inspect` prints the same report, and
+returns `42`. The run exits `0`. `rflow inspect` prints the same report, and
 its `finish` entry shows the two attempts:
 
 ```sh
-flow inspect --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
 ```json
@@ -57,7 +57,7 @@ flow inspect --db run.sqlite
 the retry raises `RetryTask` again, nothing more is scheduled: `finish` is
 `failed` with `"failure":"retryable"`, and the run exits `1`.
 
-From Python, `flow_sdk.local.run("dag.py", db="run.sqlite")` returns the
+From Python, `rflow.local.run("dag.py", db="run.sqlite")` returns the
 report once the task has succeeded. It raises `LocalRunIncomplete`, with the
 report in `.report`, after a final failure.
 
@@ -65,21 +65,21 @@ In YAML, put the same `retry:` mapping under the task's entry in the manifest.
 
 ## If the runner stops while a retry waits
 
-The waiting retry stays in the database. `flow inspect` reports the task as
+The waiting retry stays in the database. `rflow inspect` reports the task as
 `retry_wait`, with `eligible_at_ms`, the time the retry may start in
 milliseconds since the Unix epoch. Its `finish` entry looks like this:
 
 ```json
-{"attempts":1,"eligible_at_ms":1797842756336,"failure":"retryable","failure_class":"retryable","failure_message":"flow_sdk.local.RetryTask: flow_sdk.local.RetryTask","retries_used":1,"state":"retry_wait","trigger_rule":"all_success"}
+{"attempts":1,"eligible_at_ms":1797842756336,"failure":"retryable","failure_class":"retryable","failure_message":"rflow.local.RetryTask: rflow.local.RetryTask","retries_used":1,"state":"retry_wait","trigger_rule":"all_success"}
 ```
 
 Resume the run with the same source and database:
 
 ```sh
-flow resume dag.py --db run.sqlite
+rflow resume dag.py --db run.sqlite
 ```
 
-`flow resume` waits until `eligible_at_ms` if that time has not come yet,
+`rflow resume` waits until `eligible_at_ms` if that time has not come yet,
 then runs the retry. Resuming does not use up a retry or move its time.
 
 ## Allow more than one retry
@@ -119,8 +119,8 @@ tasks that need it are `upstream_failed`:
 - A retry that could only start after the cutoff is not scheduled; the
   failure is final at once.
 
-If no runner is active when the cutoff passes, `flow inspect` keeps showing
-the task as it was; the next `flow resume` records the deadline failure.
+If no runner is active when the cutoff passes, `rflow inspect` keeps showing
+the task as it was; the next `rflow resume` records the deadline failure.
 Resuming does not move the cutoff. On SQLite the same task can also declare
 `retry`; the cutoff then applies to every attempt.
 

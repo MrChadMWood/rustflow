@@ -256,7 +256,7 @@ fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work
             retry: None,
         },
     ];
-    let report = PreviewEnvironment::parse(r#"{"version":1,"python":{"implementation":"CPython","version":"3.13.1"},"platform":{"system":"Linux","machine":"x86_64"},"distribution":{"name":"rustflow-local-preview","version":"unknown"}}"#).unwrap();
+    let report = PreviewEnvironment::parse(r#"{"version":1,"python":{"implementation":"CPython","version":"3.13.1"},"platform":{"system":"Linux","machine":"x86_64"},"distribution":{"name":"rflow","version":"unknown"}}"#).unwrap();
     for bad_names in [
         vec!["a".into()],
         vec!["missing".into()],

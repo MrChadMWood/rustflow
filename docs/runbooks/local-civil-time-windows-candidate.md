@@ -19,7 +19,7 @@ Select existing sparse tuples using an exact registered TIME_INSTANTS binding:
 ```
 
 ```sh
-flow asset time-window request.json --workspace workspace \
+rflow asset time-window request.json --workspace workspace \
   --profile profiles/candidates/prepared-python-linux.json --candidate-profile --json
 ```
 

@@ -2,9 +2,9 @@
 
 Drives the public wheel CLI and SDK on local SQLite, or with `--postgres` on a
 disposable socket-only PostgreSQL 16 server. No lane names a route, pool,
-slot or worker: new participants are started with the ordinary `flow resume`
-command (or `flow_sdk.local.resume`) on the same store while the original
-`flow run` is still executing.
+slot or worker: new participants are started with the ordinary `rflow resume`
+command (or `rflow.local.resume`) on the same store while the original
+`rflow run` is still executing.
 
 - Scalar: the original worker holds one gated root. A CLI joiner and then an
   SDK joiner each claim another ready root while every earlier body is still
@@ -41,7 +41,7 @@ GATE = """\
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def gate(name):
@@ -124,7 +124,7 @@ def label_length(label):
 
 SDK_RESUME = """\
 import json, sys
-from flow_sdk import local
+from rflow import local
 source, store, artifacts = sys.argv[1:4]
 options = {"postgres": True} if store == "--postgres" else {"db": store}
 if artifacts:

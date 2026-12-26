@@ -1,12 +1,12 @@
 """Verify installed multi-task repair and exact restart on SQLite or socket-only PG16.
 
 A plain plan with an artifact root runs on the execution engine. A repair is
-a linked rerun of the edited source (`flow rerun EDITED --parent RUN --from
+a linked rerun of the edited source (`rflow rerun EDITED --parent RUN --from
 B --from C`) in the parent's deployment: the selected tasks and every
 dependant of a changed task re-execute, every unchanged task whose parent
 outcome is an intact success is bound by receipt (here A, D and the
 producer whose value is a stored object), and the linked run continues with
-`flow resume EDITED --run-id RUN` after its runner is lost. The engine
+`rflow resume EDITED --run-id RUN` after its runner is lost. The engine
 detects which task bodies changed, so there is no separate repair-task list.
 """
 
@@ -48,7 +48,7 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk import local
+from rflow import local
 
 source, backend, destination, cas = sys.argv[1:]
 options = {"postgres": True} if backend == "--postgres" else {"db": backend}

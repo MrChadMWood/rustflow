@@ -42,7 +42,7 @@ def publish(flow, root):
 
     source, db_path = state / "tasks.py", state / "native.sqlite"
     tasks = ["first", "second", *(f"task_{i}" for i in range(3, 10))]
-    source.write_text("from flow_sdk.local import task\n" + "".join(
+    source.write_text("from rflow.local import task\n" + "".join(
         f"@task\ndef {task}():\n    return {i}\n" for i, task in enumerate(tasks)
     ), encoding="utf-8")
     call("run", source, "--db", db_path)
@@ -229,7 +229,7 @@ def browse_pack(browser, base, root, pages, groups, *, error=False):
 
 def main():
     flow = Path(sys.argv[1]).resolve(strict=True)
-    assert flow.name == "flow"
+    assert flow.name == "rflow"
     with tempfile.TemporaryDirectory(prefix="rf-managed-packed-") as tmp:
         detached, views = publish(flow, Path(tmp).resolve())
         with sync_playwright() as pw, server(detached) as base:

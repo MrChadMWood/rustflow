@@ -556,7 +556,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
                 ok,
             );
         }
-        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+        let result = Command::new(env!("CARGO_BIN_EXE_rflow"))
             .args(["catalog", "check-sqlite"])
             .arg(db)
             .args([commit, &member.id, "quality-evaluation", "--json"])
@@ -595,7 +595,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     if evaluate_check {
         let (console, bin) = if group == "schedule" {
             let locate = Command::new(engine.with_file_name("python"))
-                .args(["-I", "-c", "from pathlib import Path; import flow_sdk; print(Path(flow_sdk.__file__).resolve().parent / '_bin')"])
+                .args(["-I", "-c", "from pathlib import Path; import rflow; print(Path(rflow.__file__).resolve().parent / '_bin')"])
                 .output().unwrap();
             assert!(locate.status.success(), "{locate:?}");
             (
@@ -603,7 +603,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
                 PathBuf::from(String::from_utf8(locate.stdout).unwrap().trim()),
             )
         } else {
-            let bin = workspace.join("flow_sdk/_bin");
+            let bin = workspace.join("rflow/_bin");
             fs::create_dir_all(&bin).unwrap();
             let binary = bin.join("flow-local");
             crate::executable::copy_executable(engine, &binary);

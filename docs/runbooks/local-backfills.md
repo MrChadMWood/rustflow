@@ -5,11 +5,11 @@ Run, repair and restore fixed UTC daily backfill campaigns. Install the preview 
 
 ## Run a fixed UTC daily backfill campaign
 
-`flow backfill` operates one durable SQLite campaign with a compact UTC
+`rflow backfill` operates one durable SQLite campaign with a compact UTC
 epoch-day range, one stage per day and ordered one-day applies. The local
 adapter reads immutable JSON key/value updates from owner-private files and
-applies them to a separate SQLite destination. `flow capture init WORKSPACE`
-creates the native workspace; `flow backfill init-target TARGET` creates a
+applies them to a separate SQLite destination. `rflow capture init WORKSPACE`
+creates the native workspace; `rflow backfill init-target TARGET` creates a
 private destination and returns its identity. Keep both databases and the CAS
 in place across restarts.
 
@@ -58,11 +58,11 @@ is outside selected membership. Each mode-0600 `N.proof.json` stores
 to scan or regenerate the source tree.
 
 ```sh
-flow backfill provision "$profile"
-flow backfill inspect "$profile" 0
-flow backfill queue "$profile"
-flow backfill stage "$profile" 0
-flow backfill apply "$profile" 0
+rflow backfill provision "$profile"
+rflow backfill inspect "$profile" 0
+rflow backfill queue "$profile"
+rflow backfill stage "$profile" 0
+rflow backfill apply "$profile" 0
 ```
 
 Advance the request frontier with `queue` when it reaches the staging
@@ -96,7 +96,7 @@ authorization naming the exact failed stage and the corrected bytes:
 ```
 
 ```sh
-flow backfill repair "$profile" 1 "$authorization" "$corrected_day_json"
+rflow backfill repair "$profile" 1 "$authorization" "$corrected_day_json"
 ```
 
 The corrected file is a private row array in the same format. An empty
@@ -221,12 +221,12 @@ have settled and the execution processes are stopped, deactivate the original
 workspace and copy it to a fresh private workspace directory:
 
 ```sh
-flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
-flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+rflow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+rflow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
   --target-db "$restored/native.sqlite" --artifact-root "$workspace/cas"
-flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$new" \
+rflow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$new" \
   --artifact-root "$workspace/cas"
-flow backfill inspect "$restored_profile" 0
+rflow backfill inspect "$restored_profile" 0
 ```
 
 Use the new incarnation returned by `recovery-copy` for `$new`. In the private

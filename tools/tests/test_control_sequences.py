@@ -23,9 +23,9 @@ class ControlSequences(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         TrustedBuilderFixture.setUpClass.__func__(cls)
-        result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin','flow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
+        result=subprocess.run(['cargo','build','--release','--locked','--offline','-p','flow-cli','--bin', 'rflow'],cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.release_flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'release/flow'
+        cls.release_flow=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'release/rflow'
 
     def setUp(self):TrustedBuilderFixture.setUp(self)
 
@@ -38,7 +38,7 @@ class ControlSequences(unittest.TestCase):
             with path.open('x') as stream:json.dump(dict(scope='NATIVE_SEQUENCE_CONTROL_CANDIDATE',observations=cls.observations),stream,indent=2);stream.write('\n')
 
     def source_text(self,wiring):
-        return "from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('sequence') as workflow:\n    first=value()\n    left=value()\n    right=value()\n    last=value()\n"+wiring+'\n'
+        return "from rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('sequence') as workflow:\n    first=value()\n    left=value()\n    right=value()\n    last=value()\n"+wiring+'\n'
 
     def construct(self,wiring):
         self.authoring_source(self.source_text(wiring));result=self.call()
@@ -52,7 +52,7 @@ class ControlSequences(unittest.TestCase):
         self.assertTrue(all(task['bindings']=={} for task in definition['tasks']))
 
     def test_mixed_task_group_sequences_preserve_containers_and_native_edges(self):
-        text = '''from flow_sdk import DAG, TaskGroup, task
+        text = '''from rflow import DAG, TaskGroup, task
 @task
 def value():raise RuntimeError('body')
 with DAG('mixed') as workflow:
@@ -123,13 +123,13 @@ assert (targets >> finish) is finish
                 self.assertNotEqual(result.returncode,0);self.assertIn(code,result.stderr);self.assertFalse(self.task_marker.exists())
 
     def test_installed_sdk_uses_same_atomic_sequence_factory_as_verified_bridge(self):
-        script="import sys;sys.path.insert(0,sys.argv[1]);from flow_sdk import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('package') as graph:\n a=value();b=value();c=value()\n a >> [b,c]\nassert len(graph._edges)==2\ntry:[b,None] >> c\nexcept ValueError:pass\nelse:raise RuntimeError('accepted')\nassert len(graph._edges)==2\n"
+        script="import sys;sys.path.insert(0,sys.argv[1]);from rflow import DAG,task\n@task\ndef value():raise RuntimeError('body')\nwith DAG('package') as graph:\n a=value();b=value();c=value()\n a >> [b,c]\nassert len(graph._edges)==2\ntry:[b,None] >> c\nexcept ValueError:pass\nelse:raise RuntimeError('accepted')\nassert len(graph._edges)==2\n"
         result=subprocess.run([sys.executable,'-I','-S','-c',script,str(ROOT/'python')],capture_output=True,text=True)
         self.observations.append(dict(case=self.id(),installed_sdk=True,exit_code=result.returncode,stdout=result.stdout,stderr=result.stderr))
         self.assertEqual(result.returncode,0,result.stderr)
 
     def test_public_release_diamond_runs_workers_then_replays_without_source_or_python(self):
-        text="from pathlib import Path\nfrom flow_sdk import DAG,task,TaskContext\n@task\ndef value(*,context:TaskContext):\n    Path(TASK_MARKER).open('a').write(context.task_path+'\\n')\n    return context.task_path\nwith DAG('execute') as workflow:\n    first=value()\n    left=value()\n    right=value()\n    last=value()\nfirst >> [left,right] >> last\n"
+        text="from pathlib import Path\nfrom rflow import DAG,task,TaskContext\n@task\ndef value(*,context:TaskContext):\n    Path(TASK_MARKER).open('a').write(context.task_path+'\\n')\n    return context.task_path\nwith DAG('execute') as workflow:\n    first=value()\n    left=value()\n    right=value()\n    last=value()\nfirst >> [left,right] >> last\n"
         self.authoring_source(text)
         argv=[str(self.release_flow),'run',str(self.source),'--workspace',str(self.workspace),'--profile',str(self.profile),'--candidate-profile','--interpreter',sys.executable,'--trust-project','--intent','command:r128:'+'e'*32,'--json']
         result=subprocess.run(argv,capture_output=True,text=True)

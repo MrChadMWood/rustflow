@@ -12,7 +12,7 @@ original trusted source bytes, store, working directory, and task dependencies.
 
 ## Inspect and continue the retained run
 
-Start a DAG with `flow run dag.py --db run.sqlite`, using a fresh
+Start a DAG with `rflow run dag.py --db run.sqlite`, using a fresh
 store. No `retry=` policy is needed for continuation. A new run registers the
 whole bounded DAG before any task dispatch. If setup was interrupted before
 registration, the store can be empty: there is no run to resume. Use a new
@@ -21,7 +21,7 @@ fresh store for a new `run`; do not adopt or patch incomplete state.
 After the original coordinator exits, read the retained report:
 
 ```sh
-flow inspect --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
 Inspection does not need `dag.py`, import any source, or dispatch tasks. A
@@ -32,8 +32,8 @@ stopped or that an external effect did or did not happen.
 With the exact original source available, continue the same run:
 
 ```sh
-flow resume dag.py --db run.sqlite --workers 1
-flow inspect --db run.sqlite
+rflow resume dag.py --db run.sqlite --workers 1
+rflow inspect --db run.sqlite
 ```
 
 - Eligible queued work runs, including branches unrelated to an unresolved
@@ -56,14 +56,14 @@ flow inspect --db run.sqlite
 ### Add workers to a running DAG
 
 An unconfigured run uses default shared mode: any compatible worker may claim
-any ready task. To add capacity while the original `flow run` is still
-executing, start the same `resume` command (or `flow_sdk.local.resume`) on the
+any ready task. To add capacity while the original `rflow run` is still
+executing, start the same `resume` command (or `rflow.local.resume`) on the
 same store with the exact source and, for object graphs, the same
 `--artifact-root`. No route, pool or worker name is needed.
 
 ```sh
-flow run dag.py --db run.sqlite --workers 1 &
-flow resume dag.py --db run.sqlite --workers 1
+rflow run dag.py --db run.sqlite --workers 1 &
+rflow resume dag.py --db run.sqlite --workers 1
 ```
 
 Each participant registers a fresh worker incarnation (automatic workers share
@@ -74,7 +74,7 @@ produced by another participant. Every participant waits for the whole run
 and returns the same final report. A `resume` after every task has succeeded
 returns the retained report without registering a worker. Workers on other
 nodes join a [shared deployment](shared-deployments.md#run-workers) with
-`flow worker`.
+`rflow worker`.
 
 ### What a runner crash cannot lose
 
@@ -95,20 +95,20 @@ acceptance has been committed.
   [`retry_safe` loss policy](recovery.md#resume-after-runner-loss)
   the task runs again under a new committed attempt.
 
-For a linked target created by `flow rerun`, use
-[`flow resume-linked`](rerun-details.md#continue-a-linked-target-after-runner-exit)
+For a linked target created by `rflow rerun`, use
+[`rflow resume-linked`](rerun-details.md#continue-a-linked-target-after-runner-exit)
 instead. `resume` deliberately refuses linked targets.
 
 For an [task YAML run](yaml-dag-details.md), keep the exact original
 implementation **and** manifest bytes. Use
-`flow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
+`rflow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
 to the SDK call below. A change in either file is refused by the same native
 plan check before task dispatch, even if the displayed graph is unchanged.
 For [YAML JSON](yaml-dag-details.md#pass-a-json-result-by-name), also
 pass the original `--artifact-root`. YAML resume does not support linked repair.
 
-The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
-or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
+The SDK equivalent is `rflow.local.resume("dag.py", db="run.sqlite", workers=1)`
+or `rflow.local.resume("dag.py", postgres=True, workers=1)`. It returns the
 report on success, raises `LocalRunIncomplete` with `.report` on an incomplete
 run, and raises `LocalCommandError` on native refusal. A [classified retry](retry-details.md)
 is a separate opt-in policy; this journey does not depend on it. SQLite
@@ -123,7 +123,7 @@ scalar root can return a durable checkpoint and release
 its worker slot. Save this trusted example as `poll.py`:
 
 ```python
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 
 @task(deferral="checkpoint_v1")
@@ -140,10 +140,10 @@ def downstream(value):
 ```
 
 ```sh
-flow run poll.py --db poll.sqlite
-flow inspect --db poll.sqlite
+rflow run poll.py --db poll.sqlite
+rflow inspect --db poll.sqlite
 # At or after the reported eligible_at_ms:
-flow resume poll.py --db poll.sqlite
+rflow resume poll.py --db poll.sqlite
 ```
 
 To [declare the same checkpoint in YAML](yaml-dag-details.md#defer-one-scalar-root),
@@ -158,7 +158,7 @@ The waiting report includes `status: deferred` and the absolute
 `eligible_at_ms`; it never includes checkpoint bytes. Resume uses the original
 source and, for YAML, the original manifest. A successful continuation in the
 Python example releases the dependent with value `43`.
-The corresponding SDK calls are `flow_sdk.local.run`, `inspect`, and `resume`.
+The corresponding SDK calls are `rflow.local.run`, `inspect`, and `resume`.
 
 Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
 Only the first dispatch may defer. A lost continuation is held by default;
@@ -174,7 +174,7 @@ settled or queued, can be
 [copied and, without an absolute cutoff, activated](recovery.md#copy-and-activate-a-scalar-checkpoint-cut).
 Live, held, cancelled and incomplete checkpoint histories do not qualify.
 
-If the SQLite run report was lost, use `flow inspect --db ...` to check
+If the SQLite run report was lost, use `rflow inspect --db ...` to check
 the retained status before choosing what to do next. A `deferred` result
 retains the original checkpoint and wake time. Use `resume`, with the
 original source and verified inputs, to continue from that checkpoint.

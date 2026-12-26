@@ -127,7 +127,7 @@ def check_installed(flow, python, root):
     altered = call([
         python, "-IB", "-c", """
 import sys
-from flow_sdk import local
+from rflow import local
 source, yaml, db, cas = sys.argv[1:]
 raw, plan = local._asset_yaml_plan(source, yaml)
 raw = raw.replace(b"[Europe, totals]", b"[Europe, forged]")
@@ -180,7 +180,7 @@ assert result.returncode == 2 and not result.stdout, result
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, nargs="?")
-    parser.add_argument("--flow", type=Path, help="installed flow executable")
+    parser.add_argument("--flow", type=Path, help="installed rflow executable")
     parser.add_argument("--python", type=Path, help="interpreter in the same installation")
     args = parser.parse_args()
     if args.wheel is not None:

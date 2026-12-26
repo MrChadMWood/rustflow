@@ -623,7 +623,7 @@ where
     }
 }
 
-/// `flow maintenance run`: a dry run names what the steps would remove and
+/// `rflow maintenance run`: a dry run names what the steps would remove and
 /// writes nothing; `due_now` makes a job with work due before its
 /// interval, and leaves alone one already due or with nothing to do.
 fn on_demand<B: Backend>(h: &mut Harness<B>) {

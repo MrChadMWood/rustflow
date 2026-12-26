@@ -931,7 +931,7 @@ fn refusal_ledger_and_sdk_limits_are_generated_from_the_table() {
         ledger == rules::ledger_with(false),
         "docs/reference/refusals.tsv is stale: rerun this test with RUSTFLOW_WRITE_GENERATED=1"
     );
-    let sdk = std::fs::read_to_string(root.join("python/flow_sdk/local.py")).unwrap();
+    let sdk = std::fs::read_to_string(root.join("python/rflow/local.py")).unwrap();
     let start = sdk
         .find("# BEGIN native limits")
         .expect("native limits block");
@@ -941,7 +941,7 @@ fn refusal_ledger_and_sdk_limits_are_generated_from_the_table() {
         + "# END native limits\n".len();
     assert!(
         sdk[start..end] == rules::python_limits(),
-        "the native limits block of python/flow_sdk/local.py is stale; expected:\n{}",
+        "the native limits block of python/rflow/local.py is stale; expected:\n{}",
         rules::python_limits()
     );
 }

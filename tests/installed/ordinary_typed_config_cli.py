@@ -17,7 +17,7 @@ CONSUMER = """\
 import json
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task(inputs={"config": "configuration"})
@@ -34,7 +34,7 @@ def consume(config):
 """
 
 CHECKPOINT_TASK = """\
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 @task(deferral="checkpoint_v1")
 def checkpoint_root(*, checkpoint):
@@ -62,7 +62,7 @@ def install(root, wheel, env):
         root,
         env,
     )
-    return venv / "bin/flow"
+    return venv / "bin/rflow"
 
 
 def encoded(values=VALUES, schema=SCHEMA):
@@ -272,7 +272,7 @@ def omitted(cwd, flow, env):
     (cwd / "config.json").write_text("not JSON; never read implicitly", encoding="utf-8")
     source, db = cwd / "dag.py", cwd / "run.sqlite"
     source.write_bytes(
-        b"from flow_sdk.local import task\r\n"
+        b"from rflow.local import task\r\n"
         b"@task\r\n"
         b"def ordinary():\r\n"
         b"    return False"

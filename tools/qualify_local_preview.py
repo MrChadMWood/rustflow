@@ -183,7 +183,7 @@ REHEARSAL_NATIVE = (
     )),
     cargo_test(
         "managed-catalog-generations",
-        "-p flow-cli --bin flow commands::catalog::managed::private_managed_catalog_formats_and_preserves_exact_same_run_generations -- --exact",
+        "-p flow-cli --bin rflow commands::catalog::managed::private_managed_catalog_formats_and_preserves_exact_same_run_generations -- --exact",
     ),
     cargo_test(
         "native-sealed-json-inbox",
@@ -642,7 +642,7 @@ _JOURNEY_GROUPS = (
             journey("backend_parity", "--concurrent-kill", name="postgres-concurrent-kill"),
             journey("many_runs"),
             postgres("many_runs"),
-            # A scheduled job repeats one plain `flow run`: it continues the
+            # A scheduled job repeats one plain `rflow run`: it continues the
             # one unfinished run or starts the next.
             journey("ordinary_scheduled_reentry"),
             postgres("ordinary_scheduled_reentry"),
@@ -687,7 +687,7 @@ _JOURNEY_GROUPS = (
             # Stock S3 OpenLineage route against a disposable versioned MinIO.
             journey("s3_observation", name="s3-observation-route"),
             postgres("ordinary_shared_join"),
-            # Shared deployments: flow deploy and flow worker over verified TLS
+            # Shared deployments: rflow deploy and rflow worker over verified TLS
             # to the disposable 16.4 of tests/postgres_shared_deployment_fixture.sh.
             journey("shared_deployment_workers"),
             journey("shared_deployment_eligibility"),
@@ -699,12 +699,12 @@ _JOURNEY_GROUPS = (
             # `workers.reap` removing unused registrations.
             journey("maintenance_jobs"),
             postgres("maintenance_jobs"),
-            # Worker roles and bounds, and `flow run --target`: SQLite, and
+            # Worker roles and bounds, and `rflow run --target`: SQLite, and
             # the role guard and run --target on socket-only PostgreSQL.
             journey("worker_roles"),
             postgres("worker_roles"),
             # Concurrent runs of one flow and the opt-in active-run limit
-            # (skip and wait) through `flow run --target`, on SQLite and
+            # (skip and wait) through `rflow run --target`, on SQLite and
             # across worker processes on socket-only PostgreSQL.
             journey("run_concurrency"),
             postgres("run_concurrency"),
@@ -719,7 +719,7 @@ _JOURNEY_GROUPS = (
             journey("project_prune"),
             postgres("project_prune"),
             # A run refuses a project its target has not applied
-            # (PROJECT_NOT_APPLIED) and `flow run --target --apply` applies
+            # (PROJECT_NOT_APPLIED) and `rflow run --target --apply` applies
             # it first, on SQLite and socket-only PostgreSQL.
             journey("run_applied"),
             postgres("run_applied"),
@@ -734,7 +734,7 @@ _JOURNEY_GROUPS = (
             journey("value_expiry"),
             postgres("value_expiry"),
             # Local cleanup: a SQLite target deletes nothing on its own and
-            # `flow maintenance run` (and --dry-run) removes what the rules
+            # `rflow maintenance run` (and --dry-run) removes what the rules
             # allow; a PostgreSQL target's workers clean up by default.
             journey("local_cleanup"),
             postgres("local_cleanup"),
@@ -1133,7 +1133,7 @@ class Gate:
         # One small pool runs the local H/I/J chains of both lanes.
         self.hij_pool = parent.hij_pool if parent else None
         self.hij_log_lock = parent.hij_log_lock if parent else threading.Lock()
-        # H/I/J chains that run Cargo re-link target/debug/flow*, which the
+        # H/I/J chains that run Cargo re-link target/debug/rflow*, which the
         # Cargo tests of another such chain execute: they run one at a time.
         self.hij_cargo_lock = parent.hij_cargo_lock if parent else threading.Lock()
         self.tiers = tiers_of(args)
@@ -1503,7 +1503,7 @@ class Gate:
             def install():
                 python = self.install_wheel(interpreter, venv, wheel, log)
                 engine = Path(self.command(
-                    (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
+                    (python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"),
                     log, capture=True,
                 ).stdout.strip()).resolve(strict=True)
                 require(engine.is_relative_to(venv), "expected the wheel-installed flow-local")
@@ -1512,7 +1512,7 @@ class Gate:
             ok, installed = self.attempt(f"{lane.name}/native-consumers-install", install)
             if ok:
                 python, engine = installed
-                flow = str(venv / "bin/flow")
+                flow = str(venv / "bin/rflow")
                 environments = {
                     "timer": {
                         "RF_M405_INSTALLED_FLOW": flow,
@@ -1553,74 +1553,62 @@ class Gate:
         )
 
     def build_wheels(self, interpreters, arch=build_local_preview.HOST_ARCH):
-        """Build flow-local once at full width for ``arch`` and package it into every lane's wheel.
+        """Build flow-local once at full width for ``arch`` and package it as the platform's one wheel.
 
-        The host (x86_64) wheels feed the installed lanes. A cross-built
-        platform's wheels go under ``<out>/<arch>/`` and get the same identity
-        and static platform checks; this host cannot run them.
+        The wheel is ``py3-none-<platform>``; every interpreter lane installs the same
+        host (x86_64) wheel from ``<out>/wheel/``. A cross-built platform's wheel goes
+        under ``<out>/<arch>/wheel/`` and gets the same identity and static platform
+        checks; this host cannot run it.
         """
         host = arch == build_local_preview.HOST_ARCH
-        base = self.out if host else self.out / arch
+        directory = wheel_directory(self.out, arch)
         suffix = "" if host else f"-{arch}"
         step = "wheels/build" if host else f"wheels/{arch}"
         log = self.out / f"wheels-build{suffix}.log"
         clean_cut(self.args.commit)
-        lanes = []
-        for minor, interpreter in interpreters:
-            lane = base / f"python{minor}"
-            lane.mkdir(parents=True)
-            lanes.extend(("--lane", interpreter, lane))
+        directory.mkdir(parents=True)
         with timed(f"{step} ({log})"):
             self.command(
                 (
                     interpreters[-1][1], "-E", "-s", "-B", ROOT / "tools/build_local_preview.py",
                     "--offline", "--jobs", str(self.args.cargo_jobs), "--arch", arch,
-                    *(("--release",) if self.args.release else ()), *lanes,
+                    *(("--release",) if self.args.release else ()), "--out-dir", directory,
                 ),
                 log,
             )
         record = self.out / f"native{suffix}.json"
         with timed(f"wheels/native-identity{suffix} ({record})"):
-            release = self.release()
-            natives = {}
-            for minor, _ in interpreters:
-                wheel, _ = wheel_artifacts(base / f"python{minor}", self.args.commit, minor, release, arch)
-                with zipfile.ZipFile(wheel) as package:
-                    (source,) = [name for name in package.namelist()
-                                 if name.endswith(".dist-info/local-preview-source.json")]
-                    provenance = json.loads(package.read(source))
-                    native = package.read(build_local_preview.NATIVE)
-                packaged = hashlib.sha256(native).hexdigest()
-                require(provenance["native_sha256"] == packaged,
-                        f"{wheel.name}: native provenance differs from its payload")
-                # The shipped engine is fully stripped; its symbols are the
-                # debug file next to the wheel, bound by build ID and debuglink.
-                debug = native_debug_artifact(wheel.parent)
-                symbols = build_local_preview.native_debug(native, debug.read_bytes())
-                require(provenance.get("native_debug") == symbols,
-                        f"{wheel.name}: recorded debug file differs from the one next to the wheel")
-                # The ELF machine, loader, libraries and glibc symbol versions
-                # must match the wheel's platform tag, whatever the build says.
-                identity = build_local_preview.native_identity(native, arch)
-                require(provenance.get("native_platform") == identity,
-                        f"{wheel.name}: recorded native platform differs from the packaged engine")
-                # The linked SQLite build the engine admits at runtime, read
-                # from the packaged bytes so a cross-built engine is checked too.
-                sqlite = build_local_preview.native_sqlite_build(native, json.loads(
-                    (ROOT / build_local_preview.SQLITE_CONTRACT).read_text()))
-                require(provenance.get("native_sqlite") == sqlite,
-                        f"{wheel.name}: recorded SQLite build differs from the packaged engine")
-                natives[minor] = {"wheel": wheel.name, "wheel_sha256": sha256(wheel),
-                                  "native_sha256": packaged, "native_platform": identity,
-                                  "native_sqlite": sqlite, "native_debug": symbols}
-            digests = {lane["native_sha256"] for lane in natives.values()}
-            require(len(digests) == 1, "lane wheels do not carry one native build")
-            debugs = {lane["native_debug"]["sha256"] for lane in natives.values()}
-            require(len(debugs) == 1, "lane wheels do not carry one debug file")
+            wheel, _ = wheel_artifacts(directory, self.args.commit, self.release(), arch)
+            with zipfile.ZipFile(wheel) as package:
+                (source,) = [name for name in package.namelist()
+                             if name.endswith(".dist-info/local-preview-source.json")]
+                provenance = json.loads(package.read(source))
+                native = package.read(build_local_preview.NATIVE)
+            packaged = hashlib.sha256(native).hexdigest()
+            require(provenance["native_sha256"] == packaged,
+                    f"{wheel.name}: native provenance differs from its payload")
+            # The shipped engine is fully stripped; its symbols are the
+            # debug file next to the wheel, bound by build ID and debuglink.
+            debug = native_debug_artifact(wheel.parent)
+            symbols = build_local_preview.native_debug(native, debug.read_bytes())
+            require(provenance.get("native_debug") == symbols,
+                    f"{wheel.name}: recorded debug file differs from the one next to the wheel")
+            # The ELF machine, loader, libraries and glibc symbol versions
+            # must match the wheel's platform tag, whatever the build says.
+            identity = build_local_preview.native_identity(native, arch)
+            require(provenance.get("native_platform") == identity,
+                    f"{wheel.name}: recorded native platform differs from the packaged engine")
+            # The linked SQLite build the engine admits at runtime, read
+            # from the packaged bytes so a cross-built engine is checked too.
+            sqlite = build_local_preview.native_sqlite_build(native, json.loads(
+                (ROOT / build_local_preview.SQLITE_CONTRACT).read_text()))
+            require(provenance.get("native_sqlite") == sqlite,
+                    f"{wheel.name}: recorded SQLite build differs from the packaged engine")
             record.write_text(json.dumps(
-                {"native": build_local_preview.NATIVE, "native_sha256": digests.pop(), "arch": arch,
-                 "native_debug_sha256": debugs.pop(),
-                 "lanes": natives},
+                {"native": build_local_preview.NATIVE, "native_sha256": packaged, "arch": arch,
+                 "native_debug_sha256": symbols["sha256"], "wheel": wheel.name,
+                 "wheel_sha256": sha256(wheel), "native_platform": identity,
+                 "native_sqlite": sqlite, "native_debug": symbols},
                 indent=2, sort_keys=True,
             ) + "\n")
 
@@ -1634,9 +1622,9 @@ class Gate:
 
     def lane_hashes(self, minor, lane):
         release = self.release()
-        wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
+        wheel, archive = wheel_artifacts(wheel_directory(self.out), self.args.commit, release)
         with timed(f"{lane.name}/hash-before"):
-            expected = [(path, sha256(path)) for path in (wheel, archive, native_debug_artifact(lane))]
+            expected = [(path, sha256(path)) for path in (wheel, archive, native_debug_artifact(wheel.parent))]
             with zipfile.ZipFile(wheel) as package:
                 (record,) = [
                     name
@@ -1673,6 +1661,7 @@ class Gate:
     def wheel_lane(self, minor, interpreter):
         """Verify the lane's wheel, then run its journeys and native consumers."""
         lane = self.out / f"python{minor}"
+        lane.mkdir(exist_ok=True)
         clean_cut(self.args.commit)
         ok, verified = self.attempt(f"{lane.name}/hash-before", self.lane_hashes, minor, lane)
         if not ok:
@@ -1733,7 +1722,7 @@ class Gate:
         def projection():
             self.command(
                 ("cargo", "test", "--offline", "--locked", "-p", "flow-cli",
-                 "--bin", "flow", "--", "sealed_json_stopped_inbox_projection", "--ignored"),
+                 "--bin", "rflow", "--", "sealed_json_stopped_inbox_projection", "--ignored"),
                 log, extra=stopped,
             )
 
@@ -1756,7 +1745,7 @@ class Gate:
         log = self.out / "local-hij-build.log"
         self.command(
             ("cargo", "build", "--offline", "--locked", "-p", "flow-cli", "-p", "flow-runtime",
-             "--bin", "flow", "--example", "orders_merge_operator"),
+             "--bin", "rflow", "--example", "orders_merge_operator"),
             log,
         )
         target = Path(self.env["CARGO_TARGET_DIR"])
@@ -1778,7 +1767,7 @@ class Gate:
         (fixture,) = fixtures
         build = Path(self.env["CARGO_BUILD_BUILD_DIR"])
         sidecar = target / "debug/examples/orders_merge_operator"
-        recovery_cli = target / "debug/flow"
+        recovery_cli = target / "debug/rflow"
         require(
             fixture.is_relative_to(build) and all(
                 binary.is_file() and os.access(binary, os.X_OK)
@@ -1787,7 +1776,7 @@ class Gate:
             "same-wheel H/I/J requires native executables from the cut-specific build",
         )
         # Later Cargo commands of H/I/J chains (which now overlap) re-link
-        # target/debug/flow and the examples to their own feature variants;
+        # target/debug/rflow and the examples to their own feature variants;
         # the chains read private copies of the binaries built here instead.
         private = target / "hij-natives"
         shutil.rmtree(private, ignore_errors=True)
@@ -1828,7 +1817,7 @@ class Gate:
         catalog = ROOT / "web/catalog"
         lane = self.out / f"python{minor}"
         prefix = f"{lane.name}/local-hij"
-        wheel, archive = wheel_artifacts(lane, self.args.commit, minor, self.release())
+        wheel, archive = wheel_artifacts(wheel_directory(self.out), self.args.commit, self.release())
         hashes = (lane / "SHA256SUMS").read_text()
         log = lane / "local-hij.log"
         with (
@@ -1847,11 +1836,11 @@ class Gate:
                 # A regular venv is needed for system wrapper interpreters in mapped roles.
                 python = self.install_wheel(interpreter, work / "venv", wheel, log)
                 engine = Path(self.command(
-                    (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
+                    (python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"),
                     log, capture=True,
                 ).stdout.strip()).resolve(strict=True)
                 require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
-                installed.update(python=python, flow=python.with_name("flow"), engine=engine)
+                installed.update(python=python, flow=python.with_name("rflow"), engine=engine)
 
             ready = self.chain(prefix, [("install", install)])
             cause = None if ready else f"{prefix}/install"
@@ -2055,7 +2044,7 @@ class Gate:
         """Same-wheel supplements for one lane; independent checks continue past a failure."""
         lane = self.out / f"python{minor}"
         prefix = f"{lane.name}/supplements"
-        wheel, archive = wheel_artifacts(lane, self.args.commit, minor, self.release())
+        wheel, archive = wheel_artifacts(wheel_directory(self.out), self.args.commit, self.release())
         hashes = (lane / "SHA256SUMS").read_text()
         wheel_digest = hashes.split()[0]
         intact = self.chain(prefix, [("hash-before", lambda: verify_lane_hashes(wheel, archive, hashes))])
@@ -2078,7 +2067,7 @@ class Gate:
                          'import sys, unittest; sys.path.insert(0, "."); unittest.main(module=None)',
                          "-v", *OBSERVATION_MODULES),
                         log, extra=env | {
-                            "FLOW_INSTALLED_OBSERVATION": str(python.with_name("flow")),
+                            "FLOW_INSTALLED_OBSERVATION": str(python.with_name("rflow")),
                             "OBSERVATION_STORE_TEST": str(observation_fixture),
                         },
                         cwd=ROOT,
@@ -2188,10 +2177,10 @@ class Gate:
         PostgreSQL, restart and MinIO phases and the focused checks run at the
         same time, each on its own servers; the native-postgres phase is split
         across --native-jobs workers. The workspace regression follows them:
-        a Cargo build re-links target/debug/flow*, which its harnesses run, so
+        a Cargo build re-links target/debug/rflow*, which its harnesses run, so
         no other native Cargo command runs while they do. Before it, only
         native-postgres builds flow-cli integration tests, all with one package
-        selection, and no other phase executes target/debug/flow*.
+        selection, and no other phase executes target/debug/rflow*.
         """
         try:
             phases = []
@@ -2382,11 +2371,11 @@ class Gate:
             # check shares one Cargo build directory of its own, so each
             # executable compiles once, but each shard has its own Cargo
             # target directory: Cargo hard-links the executables it reports
-            # (target/debug/flow and the examples) there on every build, and
+            # (target/debug/rflow and the examples) there on every build, and
             # modules build several feature variants of one executable. A
             # shared target directory would let one shard re-link the binary
             # another shard is running. Nothing here touches the native
-            # track's target directory, whose harnesses run target/debug/flow*.
+            # track's target directory, whose harnesses run target/debug/rflow*.
             cargo = Path(self.env.get("CARGO_TARGET_DIR", scratch / "cargo"))
 
             def cargo_dirs(name):
@@ -2489,10 +2478,15 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def native_debug_artifact(lane):
+def wheel_directory(out, arch=build_local_preview.HOST_ARCH):
+    """Where the gate builds a platform's one wheel, its source archive and debug file."""
+    return out / "wheel" if arch == build_local_preview.HOST_ARCH else out / arch / "wheel"
+
+
+def native_debug_artifact(directory):
     """The engine's separate debug file, written by the builder next to the wheel."""
-    debug = lane / build_local_preview.NATIVE_DEBUG
-    require(debug.is_file() and not debug.is_symlink(), f"missing or non-regular native debug file in {lane}")
+    debug = directory / build_local_preview.NATIVE_DEBUG
+    require(debug.is_file() and not debug.is_symlink(), f"missing or non-regular native debug file in {directory}")
     return debug
 
 
@@ -2502,21 +2496,21 @@ def verify_lane_hashes(wheel, archive, hashes):
     require(observed == hashes, "wheel/source hash differs from the maintained lane")
 
 
-def wheel_artifacts(lane, cut, minor, release=None, arch=build_local_preview.HOST_ARCH):
-    # A fresh lane cannot pick up a wheel left by another run or interpreter.
-    wheels = list(lane.glob("*.whl"))
-    require(len(wheels) == 1, f"expected exactly one built wheel in {lane}")
+def wheel_artifacts(directory, cut, release=None, arch=build_local_preview.HOST_ARCH):
+    # A fresh directory cannot pick up a wheel left by another run.
+    wheels = list(directory.glob("*.whl"))
+    require(len(wheels) == 1, f"expected exactly one built wheel in {directory}")
     wheel = wheels[0]
-    tag = build_local_preview.wheel_tag(f"cp{minor.replace('.', '')}", arch)
+    tag = build_local_preview.wheel_tag(arch)
     if release:
         source_version, version = release
         require(wheel.name == f"{build_local_preview.DIST}-{version}-{tag}.whl",
-                f"wheel does not match the release version and interpreter: {wheel}")
+                f"wheel does not match the release version and platform: {wheel}")
     else:
         source_version = cut
         require(wheel.name.endswith(f"+g{cut}-{tag}.whl"),
-                f"wheel does not match the exact cut and interpreter: {wheel}")
-    archive = lane / f"rustflow-source-{source_version}.tar.gz"
+                f"wheel does not match the exact cut and platform: {wheel}")
+    archive = directory / f"rustflow-source-{source_version}.tar.gz"
     require(
         all(path.is_file() and not path.is_symlink() for path in (wheel, archive)),
         "missing or non-regular build artifact",

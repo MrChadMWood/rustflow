@@ -9,7 +9,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 
 
 _OLD = "incarnation-old"
@@ -201,7 +201,7 @@ class LocalRecovery(unittest.TestCase):
     def test_engine_deployment_runs_the_matching_restore_verb(self):
         refusal = subprocess.CompletedProcess(
             [], 2, b"", b"flow-local: ENGINE_RECOVERY_FORM: the store is an execution-engine "
-            b"deployment, restored with `flow restore`. Run: flow restore validate; nothing was written",
+            b"deployment, restored with `rflow restore`. Run: rflow restore validate; nothing was written",
         )
         engine = {**_INACTIVE, "route": "engine", "cutoffs": [], "problems": []}
         root = ["--artifact-root", str(_ROOT)]

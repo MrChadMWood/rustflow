@@ -7,7 +7,7 @@
 
 # On-demand read-only loopback inspection (development candidate)
 
-The native `flow serve` command exposes a finite, explicitly requested local
+The native `rflow serve` command exposes a finite, explicitly requested local
 inspection session. The engine does not depend on this listener. No Node, CDN,
 plugin, worker, scheduler or writer is started by serving or querying it.
 
@@ -15,11 +15,11 @@ plugin, worker, scheduler or writer is started by serving or querying it.
 
 Use an existing native workspace and its exact candidate profile. Choose a
 temporary parent **outside the workspace** for a fresh private directory. Do not
-pre-create the capability file; `flow serve` must create it exclusively.
+pre-create the capability file; `rflow serve` must create it exclusively.
 
 ```sh
 session_dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/flow-inspection.XXXXXXXX") || exit 1
-flow serve --workspace /absolute/workspace \
+rflow serve --workspace /absolute/workspace \
   --profile profiles/candidates/builder-linux.json --candidate-profile \
   --bind 127.0.0.1:8765 \
   --session-cap-file "$session_dir/capability.json" \
@@ -122,7 +122,7 @@ only an opaque continuation lifetime; each request's native Snapshot still has
 the unchanged profile `reader_lifetime_ms`. Read the first page again after expiry.
 
 Publication paging instead uses `Snapshot::publication_page` as exposed by
-`flow asset published --limit …`. First request:
+`rflow asset published --limit …`. First request:
 `{"query":"publication-page","limit":1,"after":null,"head":null}`.
 Next request uses the native `next_after` coordinate and `head_acceptance` in
 `after` and `head`. The browser requests one row at a time, with no prefetch.
@@ -138,7 +138,7 @@ acceptance chain and whole map under that read's budget. This is not sublinear
 inspection, and even small pages can refuse on native resource limits.
 
 The on-demand request is `{"query":"materialization-dependencies","id":"<materialization ID>"}`.
-It uses the same snapshot dependency reader and response as `flow asset dependencies`
+It uses the same snapshot dependency reader and response as `rflow asset dependencies`
 (without the CLI envelope). It takes no head selector and opens no catalog; the
 request validates retained input proofs, not just matching result IDs. The native
 work, row, byte and lifetime limits apply, plus the listener's `ui_rows` bound on

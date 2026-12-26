@@ -27,7 +27,7 @@ def _lower(source):
     imported, function = tree.body
     if not (
         isinstance(imported, ast.ImportFrom)
-        and imported.module == "flow_sdk.local"
+        and imported.module == "rflow.local"
         and imported.level == 0
         and [(item.name, item.asname) for item in imported.names] == [("task", None)]
         and isinstance(function, ast.FunctionDef)

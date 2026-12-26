@@ -28,10 +28,10 @@ contracts and their deterministic intents, non-atomic prefix/replay semantics.
 Passive compilation/inspection performs no external access or registration.
 Nonmaterialized declarations do not execute, materialize or publish.
 
-`flow asset graph SOURCE_COMMAND_ID` publicly inspects the retained declared graph,
+`rflow asset graph SOURCE_COMMAND_ID` publicly inspects the retained declared graph,
 managed declarations and full Definition execution/write footprints without source
 or Python. These are static declared footprints, not a selected execution plan or
-proof of registration. `flow asset declare-source REQUEST.json` explicitly selects
+proof of registration. `rflow asset declare-source REQUEST.json` explicitly selects
 one external/alias registry proposal from a native committed construction. The
 Source initial fact, immutable construction link, original permission/source/
 environment/owner and snapshot cuts are checked. It does not reconstruct a runtime

@@ -27,20 +27,20 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
             .map(|item| item["path"].as_str().unwrap())
             .collect::<Vec<_>>(),
         [
-            "flow_sdk/__init__.py",
-            "flow_sdk/_bundle.py",
-            "flow_sdk/_dependency.py",
-            "flow_sdk/_inbox_resolution.py",
-            "flow_sdk/_locations.py",
-            "flow_sdk/_manifest.py",
-            "flow_sdk/_native.py",
-            "flow_sdk/_prepared.py",
-            "flow_sdk/_protected_recovery.py",
-            "flow_sdk/authoring.py",
-            "flow_sdk/blueprint.py",
-            "flow_sdk/client.py",
-            "flow_sdk/observations.py",
-            "flow_sdk/prepare.py"
+            "rflow/__init__.py",
+            "rflow/_bundle.py",
+            "rflow/_dependency.py",
+            "rflow/_inbox_resolution.py",
+            "rflow/_locations.py",
+            "rflow/_manifest.py",
+            "rflow/_native.py",
+            "rflow/_prepared.py",
+            "rflow/_protected_recovery.py",
+            "rflow/authoring.py",
+            "rflow/blueprint.py",
+            "rflow/client.py",
+            "rflow/observations.py",
+            "rflow/prepare.py"
         ]
     );
     assert!(description["size_bytes"].as_u64().unwrap() > 16384);
@@ -79,27 +79,24 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
         let raw = &bytes[offset..offset + size];
         assert_eq!(module["sha256"], identity::blob_digest(raw));
         match module["path"].as_str().unwrap() {
-            "flow_sdk/_manifest.py" => {
-                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/_manifest.py"))
+            "rflow/_manifest.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/rflow/_manifest.py"))
             }
-            "flow_sdk/_protected_recovery.py" => assert_eq!(
+            "rflow/_protected_recovery.py" => assert_eq!(
                 raw,
-                include_bytes!("../../../python/flow_sdk/_protected_recovery.py")
+                include_bytes!("../../../python/rflow/_protected_recovery.py")
             ),
-            "flow_sdk/authoring.py" => {
-                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/authoring.py"))
+            "rflow/authoring.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/rflow/authoring.py"))
             }
-            "flow_sdk/blueprint.py" => {
-                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/blueprint.py"))
+            "rflow/blueprint.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/rflow/blueprint.py"))
             }
-            "flow_sdk/observations.py" => {
-                assert_eq!(
-                    raw,
-                    include_bytes!("../../../python/flow_sdk/observations.py")
-                )
+            "rflow/observations.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/rflow/observations.py"))
             }
-            "flow_sdk/prepare.py" => {
-                assert_eq!(raw, include_bytes!("../../../python/flow_sdk/prepare.py"))
+            "rflow/prepare.py" => {
+                assert_eq!(raw, include_bytes!("../../../python/rflow/prepare.py"))
             }
             _ => {}
         }
@@ -108,7 +105,7 @@ fn shipped_package_has_exact_manifest_and_independent_size_budget() {
     assert_eq!(offset, bytes.len());
 }
 
-/// Every relative or absolute `flow_sdk` import in a shipped module names a
+/// Every relative or absolute `rflow` import in a shipped module names a
 /// shipped module. The sealed loader refuses anything else with
 /// UNDECLARED_SDK_MODULE, so an omission fails every prepared builder.
 #[test]
@@ -137,16 +134,16 @@ fn shipped_package_is_closed_under_its_own_sdk_imports() {
                 names
                     .split(',')
                     .filter_map(|name| name.split_whitespace().next())
-                    .map(|name| format!("flow_sdk.{name}"))
+                    .map(|name| format!("rflow.{name}"))
                     .collect()
             } else if let Some(rest) = line
                 .strip_prefix("from .")
-                .or_else(|| line.strip_prefix("from flow_sdk."))
-                .or_else(|| line.strip_prefix("import flow_sdk."))
+                .or_else(|| line.strip_prefix("from rflow."))
+                .or_else(|| line.strip_prefix("import rflow."))
             {
                 rest.split([' ', ','])
                     .next()
-                    .map(|name| format!("flow_sdk.{name}"))
+                    .map(|name| format!("rflow.{name}"))
                     .into_iter()
                     .collect()
             } else {

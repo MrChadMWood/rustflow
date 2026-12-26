@@ -18,8 +18,8 @@ SOURCE = "sealed-json:daily-inventory"
 COLUMNS = [["available", "integer"], ["business_day", "string"], ["sku", "string"]]
 SCHEMA = digest(canonical(["rustflow/sealed-json-rows-schema/v1", COLUMNS]))
 DECLARATION = b"""\
-from flow_sdk.capture import sealed_json_rows
-from flow_sdk.local import task
+from rflow.capture import sealed_json_rows
+from rflow.local import task
 
 @task
 def capture_rows():

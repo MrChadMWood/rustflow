@@ -105,7 +105,7 @@ null-acknowledgement mode or claim general secret-taint detection.
 ## Public scalar sets and explicit task-only effects
 
 ```python
-from flow_sdk import DAG, Output, task, ABSENT
+from rflow import DAG, Output, task, ABSENT
 
 @task(outputs={"rows": Output(), "diagnostic": Output(optional=True)})
 def produce():
@@ -231,7 +231,7 @@ successor multi-file bytes below.
 ## Named and optional managed-file stages
 
 ```python
-from flow_sdk import DAG, Output, TaskContext, task, ABSENT
+from rflow import DAG, Output, TaskContext, task, ABSENT
 
 @task(outputs={"data": Output(codec="file"),
                "extra": Output(codec="file", optional=True),

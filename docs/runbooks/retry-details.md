@@ -12,8 +12,8 @@ Create `dag.py` in a fresh working directory after installing the wheel:
 ```python
 from pathlib import Path
 
-from flow_sdk.local import RetryTask
-from flow_sdk.local import task
+from rflow.local import RetryTask
+from rflow.local import task
 
 
 @task
@@ -43,13 +43,13 @@ From the same working directory, with `ready` absent and `run.sqlite` not yet
 created:
 
 ```sh
-flow run dag.py --db run.sqlite --workers 2
-flow inspect --db run.sqlite
+rflow run dag.py --db run.sqlite --workers 2
+rflow inspect --db run.sqlite
 ```
 
 The first command exits `1`, leaving no runner waiting for the delay. The
 `finish` row reports `retry_waiting` with `eligible_at_ms` (Unix epoch
-milliseconds). The `flag` row has succeeded with value `false`. `flow inspect`
+milliseconds). The `flag` row has succeeded with value `false`. `rflow inspect`
 does not take a source path or dispatch tasks; it reads the retained report and
 returns `0` on a successful read.
 
@@ -59,19 +59,19 @@ is refused before dispatch, even if the graph looks the same.
 
 ```sh
 touch ready
-flow resume dag.py --db run.sqlite --workers 1
-flow inspect --db run.sqlite
+rflow resume dag.py --db run.sqlite --workers 1
+rflow inspect --db run.sqlite
 ```
 
-`flow resume` accepts one or two local workers. Before eligibility it returns
+`rflow resume` accepts one or two local workers. Before eligibility it returns
 `1` without consuming the retry or changing its deadline. At or after eligibility
 the retry receives the already accepted `False`, without rerunning `flag`. This
 example then succeeds with `42` and exit `0`. If it raises `RetryTask` again,
 the task fails with exit `1` and no further retry is scheduled. Use `resume`,
 not a new `run`, for the existing store.
 
-The equivalent SDK call is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
-or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
+The equivalent SDK call is `rflow.local.resume("dag.py", db="run.sqlite", workers=1)`
+or `rflow.local.resume("dag.py", postgres=True, workers=1)`. It returns the
 report on success, raises `LocalRunIncomplete` with `.report` when work is still
 waiting or ends in reported failure, and raises `LocalCommandError` on native
 refusal.
@@ -133,7 +133,7 @@ or move a stored retry eligibility time. The cutoff uses the local store's
 wall clock, not elapsed time since a worker started.
 
 At or after the cutoff no new attempt may claim the task, and a late result
-cannot be accepted. `flow inspect` reports `deadline_expired` with the original
+cannot be accepted. `rflow inspect` reports `deadline_expired` with the original
 `deadline_at_ms` for unclaimed work, including a waiting retry. This is not a
 failure receipt, and required-success descendants stay blocked. A task that
 was already dispatched but has no accepted result stays held; the cutoff does

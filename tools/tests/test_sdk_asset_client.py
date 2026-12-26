@@ -16,8 +16,8 @@ import test_alias_declaration as fixture
 
 ROOT = fixture.fixture.fixture.fixture.ROOT
 sys.path.insert(0, str(ROOT / "python"))
-sdk = importlib.import_module("flow_sdk")
-client = importlib.import_module("flow_sdk.client")
+sdk = importlib.import_module("rflow")
+client = importlib.import_module("rflow.client")
 AssetKey = sdk.AssetKey
 declare_asset_alias = sdk.declare_asset_alias
 resolve_asset_binding = sdk.resolve_asset_binding
@@ -48,7 +48,7 @@ class SdkAssetClient(unittest.TestCase):
             options["command_id"] = "command:r128:" + f"{intent:032x}"
         script = (
             f"import sys,json;sys.path.insert(0,{str(ROOT / 'python')!r});"
-            "from flow_sdk import AssetKey,declare_asset_alias,resolve_asset_binding;"
+            "from rflow import AssetKey,declare_asset_alias,resolve_asset_binding;"
         )
         if operation == "alias":
             script += f"result=declare_asset_alias(AssetKey('demo',['sdk-friendly']),{subject!r},**{options!r});"
@@ -101,7 +101,7 @@ class SdkAssetClient(unittest.TestCase):
             resolved["data"]["terminal"],
         )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         following = self.call(intent="command:r128:" + f"{5130:032x}")
         self.assertEqual(following.returncode, 0, following.stdout + following.stderr)
@@ -230,14 +230,14 @@ class SdkAssetClient(unittest.TestCase):
             )
         }
         self.source.write_text(
-            "from flow_sdk import DAG,task,declare_asset_alias,resolve_asset_binding\n"
+            "from rflow import DAG,task,declare_asset_alias,resolve_asset_binding\n"
             "assert callable(declare_asset_alias) and callable(resolve_asset_binding)\n"
             "@task\ndef public_signatures():\n"
-            "    import flow_sdk,inspect\n"
-            "    assert flow_sdk.__file__.startswith('bundle:')\n"
+            "    import rflow,inspect\n"
+            "    assert rflow.__file__.startswith('bundle:')\n"
             f"    expected={expected!r}\n"
             "    for name,signature in expected.items():\n"
-            "        assert str(inspect.signature(getattr(flow_sdk,name)))==signature\n"
+            "        assert str(inspect.signature(getattr(rflow,name)))==signature\n"
             "    return 1\n"
             "with DAG('sdk-assets') as workflow: public_signatures()\n"
         )

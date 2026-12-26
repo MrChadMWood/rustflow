@@ -122,7 +122,7 @@ class PredecessorGroupsExecution(unittest.TestCase):
             state_output_name="result",
             predecessor_input_name="previous",
         )
-        module = "from flow_sdk import asset, AssetKey, TaskContext\n"
+        module = "from rflow import asset, AssetKey, TaskContext\n"
         calls = []
         yaml = "schema_version: 1\ndag_id: groups\nproducers:\n"
         for tenant in ("a", "b"):
@@ -153,7 +153,7 @@ class PredecessorGroupsExecution(unittest.TestCase):
         if frontend == "python":
             spec = dict(group, state_tasks=tuple(declared))
             entry = (
-                f"from flow_sdk import DAG, PredecessorGroup\nimport tasks\nwith DAG('groups', partition_predecessors={{'balance':PredecessorGroup(**{spec!r})}}) as workflow:\n"
+                f"from rflow import DAG, PredecessorGroup\nimport tasks\nwith DAG('groups', partition_predecessors={{'balance':PredecessorGroup(**{spec!r})}}) as workflow:\n"
                 + "\n".join(calls)
                 + "\n"
             )

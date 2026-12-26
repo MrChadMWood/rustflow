@@ -25,7 +25,7 @@ EXCHANGE_BUDGET_S = 5
 SOURCE = """
 from pathlib import Path
 from time import monotonic, sleep
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 @task(deferral="checkpoint_v1"CUTOFF_OPTION)
 def poll(*, checkpoint):

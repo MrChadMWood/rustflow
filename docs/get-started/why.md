@@ -19,14 +19,14 @@ serverless or batch job.
 RustFlow is only the orchestration. It starts inside the compute your scheduler
 provides, runs your Python functions as tasks, keeps each accepted result in a
 database, and exits. Your scheduler repeats one command: when a run stopped,
-for any reason, the next `flow run` continues it from where it stopped, and
+for any reason, the next `rflow run` continues it from where it stopped, and
 otherwise it starts a new run. Finished tasks are not run again; their saved
 results are passed to the tasks that still need them.
 
 ```python title="orders.py"
 from csv import DictReader
 
-from flow_sdk.local import run, task
+from rflow.local import run, task
 
 
 @task
@@ -49,7 +49,7 @@ python orders.py
 ```
 
 The script runs both tasks and prints the total. If a run stops after
-`read_orders`, running the script again (or `flow run orders.py --db
+`read_orders`, running the script again (or `rflow run orders.py --db
 orders.sqlite`) finishes the report from the rows already saved, even if
 `orders.csv` is gone by then. The
 [first tutorial](../tutorials/first-workflow.md) walks through it.
@@ -57,7 +57,7 @@ orders.sqlite`) finishes the report from the rows already saved, even if
 What sets RustFlow apart:
 
 - **Scheduling and compute stay yours.** Any scheduler can start a run, on
-  any machine that can run the `flow` command or a Python script. The run reads
+  any machine that can run the `rflow` command or a Python script. The run reads
   the stored state, does the work that is due or unfinished, and exits; nothing
   keeps running between runs.
 - **Finished results are kept exactly.** Each task's accepted result is stored
@@ -67,7 +67,7 @@ What sets RustFlow apart:
   task was running, RustFlow cannot know whether the task's side effects
   happened. By default it holds that task for you to decide, instead of running
   it again. Independent tasks keep going. You can mark a task as safe to repeat.
-- **You can inspect state without your code.** `flow inspect` reads the database
+- **You can inspect state without your code.** `rflow inspect` reads the database
   without importing your workflow or decoding saved values, so you can look at a
   run after the source has changed or moved.
 - **The same engine runs on SQLite and PostgreSQL.** Start with a local file;

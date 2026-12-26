@@ -1,6 +1,6 @@
 """Which interpreter lanes run each installed check of the local-preview gate.
 
-Every lane's wheel carries the same native binary, so another lane can only
+Every lane installs the same wheel and native binary, so another lane can only
 find a defect in what Python itself runs: the SDK, the worker and the
 console entry points. The release gate therefore runs two lanes: the full
 matrix on the newest supported CPython (3.14) and, on the oldest (3.11),
@@ -57,7 +57,7 @@ SDK_JOURNEYS = {
         "fault-paused-worker", "ordinary_durable_progress", "ordinary_deferral",
         "ordinary_provisional_yields",
     ),
-    # The repeated plain `flow run` goes through the lane's console entry
+    # The repeated plain `rflow run` goes through the lane's console entry
     # point, and `python orders.py` repeats it through the lane's own
     # `run(__file__)`.
     "scheduled re-entry": ("ordinary_scheduled_reentry", "postgres-ordinary_scheduled_reentry"),

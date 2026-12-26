@@ -222,7 +222,7 @@ pub const TABLES: &[Table] = &[
             col("flow", Text).null(),
         ],
         primary_key: &["run"],
-        // A registered flow's unfinished runs (`flow project plan`).
+        // A registered flow's unfinished runs (`rflow project plan`).
         indexes: &[
             index("run_flow", &["flow", "run"]).where_present("flow"),
             // The plan delete guard and plan retention.
@@ -903,7 +903,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: OF_RUN,
     },
-    // Applied project plans (`flow project apply`); the greatest generation
+    // Applied project plans (`rflow project apply`); the greatest generation
     // is current. Immutable and append-only, like `route_policy`.
     Table {
         name: "project_revision",
@@ -987,7 +987,7 @@ pub const TABLES: &[Table] = &[
         ],
         deletable: Deletion::Never,
     },
-    // Operator holds (`flow retention pin`): kept whatever the rules say.
+    // Operator holds (`rflow retention pin`): kept whatever the rules say.
     // `unpin` deletes the pin and nothing else.
     Table {
         name: "retention_pin",

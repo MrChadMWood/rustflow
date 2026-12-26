@@ -290,7 +290,7 @@ class QualificationTests(unittest.TestCase):
 
         def command(argv, log, *, capture=False):
             if capture:
-                engine = argv[0].parents[1] / "site-packages/flow_sdk/_bin/flow-local"
+                engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
                 engine.parent.mkdir(parents=True)
                 engine.touch()
                 return SimpleNamespace(stdout=f"{engine}\n")
@@ -314,7 +314,7 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(spec.args[-3:], ("--", "--ignored", "--test-threads=1"))
                 flow = Path(env.pop("RF_M503_INSTALLED_FLOW"))
                 self.assertEqual(env, {})
-                self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
+                self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/rflow"))
                 continue
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
             if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_CAPTURE):
@@ -323,9 +323,9 @@ class QualificationTests(unittest.TestCase):
             else:
                 flow = Path(env["RF_M405_INSTALLED_FLOW"])
                 engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
-            self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
+            self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/rflow"))
             self.assertEqual(engine.relative_to(flow.parents[1]),
-                              Path("site-packages/flow_sdk/_bin/flow-local"))
+                              Path("site-packages/rflow/_bin/flow-local"))
         self.assertEqual(
             [spec.name for spec in qualify.lane_consumers("3.11", {qualify.BLOCKING}, False)],
             ["wheel-installed-mapped-sensor"])
@@ -337,7 +337,7 @@ class QualificationTests(unittest.TestCase):
         engine = Path(env["RF_MAPPED_SENSOR_INSTALLED_FLOW_LOCAL"])
         venv = engine.parents[3]
         self.assertEqual(python.relative_to(venv), Path("bin/python"))
-        self.assertEqual(engine.relative_to(venv), Path("site-packages/flow_sdk/_bin/flow-local"))
+        self.assertEqual(engine.relative_to(venv), Path("site-packages/rflow/_bin/flow-local"))
 
     def test_tiers_keep_scale_runs_out_of_the_release_gate(self):
         every = [*(spec for _, checks in qualify.NATIVE for spec in checks), *qualify.SOURCE,
@@ -1055,8 +1055,8 @@ class QualificationTests(unittest.TestCase):
     def test_stopped_sealed_json_routes_the_same_installed_wheel_to_capture_and_browser(self):
         fixture = self.root / "sealed-json"
         log = self.root / "local-hij.log"
-        flow = self.root / "venv/bin/flow"
-        engine = self.root / "venv/lib/flow_sdk/_bin/flow-local"
+        flow = self.root / "venv/bin/rflow"
+        engine = self.root / "venv/lib/rflow/_bin/flow-local"
         browser = self.root / "browser"
         with patch.object(self.gate, "command") as command:
             self.gate.sealed_json_stopped(fixture, flow, engine, browser, log)
@@ -1080,38 +1080,38 @@ class QualificationTests(unittest.TestCase):
                 self.gate.sealed_json_stopped(fixture, flow, engine, browser, log)
             command.assert_not_called()
 
-    def lanes_of(self, argv):
-        return [argv[index + 2] for index, arg in enumerate(argv) if arg == "--lane"]
+    def out_of(self, argv):
+        return Path(argv[argv.index("--out-dir") + 1])
 
-    def fake_build(self, argv, log, native=b"one native build"):
+    def fake_build(self, argv, log, native=b"one native build", tag=None):
         arch = argv[argv.index("--arch") + 1] if "--arch" in argv else "x86_64"
-        for lane in self.lanes_of(argv):
-            tag = f"cp{lane.name.removeprefix('python').replace('.', '')}-none-manylinux_2_28_{arch}"
-            archive = lane / f"rustflow-source-{self.cut}.tar.gz"
-            archive.write_bytes(b"tracked source")
-            debug = b"symbols of " + native
-            (lane / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(debug)
-            wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-{tag}.whl"
-            with zipfile.ZipFile(wheel, "w") as file:
-                file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.11\n\n")
-                file.writestr(qualify.build_local_preview.NATIVE, native)
-                file.writestr(
-                    "preview.dist-info/local-preview-source.json",
-                    json.dumps(
-                        {
-                            "commit": self.cut,
-                            "source_archive": archive.name,
-                            "source_archive_sha256": qualify.sha256(archive),
-                            "native_sha256": hashlib.sha256(native).hexdigest(),
-                            "native_platform": {"arch": arch, "native": native.decode()},
-                            "native_sqlite": {"sqlite": native.decode()},
-                            "native_debug": {"native": native.decode(),
-                                             "sha256": hashlib.sha256(debug).hexdigest()},
-                        }
-                    ),
-                )
+        out = self.out_of(argv)
+        tag = tag or f"py3-none-manylinux_2_28_{arch}"
+        archive = out / f"rustflow-source-{self.cut}.tar.gz"
+        archive.write_bytes(b"tracked source")
+        debug = b"symbols of " + native
+        (out / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(debug)
+        wheel = out / f"rflow-0.1.0.dev0+g{self.cut}-{tag}.whl"
+        with zipfile.ZipFile(wheel, "w") as file:
+            file.writestr("rflow.dist-info/METADATA", "Requires-Python: >=3.11,<3.15\n\n")
+            file.writestr(qualify.build_local_preview.NATIVE, native)
+            file.writestr(
+                "rflow.dist-info/local-preview-source.json",
+                json.dumps(
+                    {
+                        "commit": self.cut,
+                        "source_archive": archive.name,
+                        "source_archive_sha256": qualify.sha256(archive),
+                        "native_sha256": hashlib.sha256(native).hexdigest(),
+                        "native_platform": {"arch": arch, "native": native.decode()},
+                        "native_sqlite": {"sqlite": native.decode()},
+                        "native_debug": {"native": native.decode(),
+                                         "sha256": hashlib.sha256(debug).hexdigest()},
+                    }
+                ),
+            )
 
-    def test_one_native_build_is_packaged_into_both_lane_wheels(self):
+    def test_one_native_build_is_packaged_into_one_wheel_for_every_lane(self):
         interpreters = (("3.11", "/mock/python311"), ("3.14", "/mock/python314"))
         with (
             patch.object(qualify, "clean_cut"),
@@ -1122,32 +1122,27 @@ class QualificationTests(unittest.TestCase):
         argv = call.args[0]
         self.assertEqual(argv[0], "/mock/python314")
         self.assertEqual(argv[argv.index("--jobs") + 1], "16")
-        self.assertEqual(self.lanes_of(argv), [self.root / "python3.11", self.root / "python3.14"])
-        self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--lane"],
-                         ["/mock/python311", "/mock/python314"])
+        self.assertEqual(self.out_of(argv), self.root / "wheel")
+        self.assertNotIn("--lane", argv)
         record = json.loads((self.root / "native.json").read_text())
         self.assertEqual(record["native_debug_sha256"], hashlib.sha256(b"symbols of one native build").hexdigest())
         digest = qualify.hashlib.sha256(b"one native build").hexdigest()
         self.assertEqual(record["native_sha256"], digest)
-        self.assertEqual({lane["native_sha256"] for lane in record["lanes"].values()}, {digest})
-        self.assertEqual(set(record["lanes"]), {"3.11", "3.14"})
+        self.assertEqual(record["wheel"], f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl")
+        self.assertEqual(record["wheel_sha256"], qualify.sha256(self.root / "wheel" / record["wheel"]))
         self.assertEqual(argv[argv.index("--arch") + 1], "x86_64")
         self.assertEqual(record["arch"], "x86_64")
-
-        def two_builds(argv, log):
-            for lane in self.lanes_of(argv):
-                self.fake_build([*argv[:3], "--lane", "python", lane], log, native=lane.name.encode())
-
-        for lane in ("python3.11", "python3.14"):
-            qualify.shutil.rmtree(self.root / lane)
+        # An interpreter-specific wheel is not the platform's one wheel.
+        qualify.shutil.rmtree(self.root / "wheel")
         with (
             patch.object(qualify, "clean_cut"),
-            patch.object(self.gate, "command", side_effect=two_builds),
-            self.assertRaisesRegex(ValueError, "do not carry one native build"),
+            patch.object(self.gate, "command", side_effect=lambda argv, log: self.fake_build(
+                argv, log, tag="cp314-none-manylinux_2_28_x86_64")),
+            self.assertRaisesRegex(ValueError, "does not match the exact cut and platform"),
         ):
             self.gate.build_wheels(interpreters)
 
-    def test_cross_built_wheels_get_their_own_lanes_and_platform_checks(self):
+    def test_cross_built_wheel_gets_its_own_directory_and_platform_checks(self):
         interpreters = (("3.11", "/mock/python311"), ("3.14", "/mock/python314"))
         with (
             patch.object(qualify, "clean_cut"),
@@ -1158,13 +1153,12 @@ class QualificationTests(unittest.TestCase):
         argv = call.args[0]
         self.assertEqual(argv[argv.index("--arch") + 1], "aarch64")
         self.assertEqual(call.args[1], self.root / "wheels-build-aarch64.log")
-        self.assertEqual(self.lanes_of(argv), [self.root / "aarch64/python3.11", self.root / "aarch64/python3.14"])
-        self.assertFalse((self.root / "python3.11").exists())
+        self.assertEqual(self.out_of(argv), self.root / "aarch64/wheel")
+        self.assertFalse((self.root / "wheel").exists())
         record = json.loads((self.root / "native-aarch64.json").read_text())
         self.assertEqual(record["arch"], "aarch64")
-        for minor, lane in record["lanes"].items():
-            self.assertTrue(lane["wheel"].endswith(f"-cp{minor.replace('.', '')}-none-manylinux_2_28_aarch64.whl"))
-            self.assertEqual(lane["native_platform"], {"arch": "aarch64", "native": "one native build"})
+        self.assertTrue(record["wheel"].endswith("-py3-none-manylinux_2_28_aarch64.whl"))
+        self.assertEqual(record["native_platform"], {"arch": "aarch64", "native": "one native build"})
 
         # The recorded platform must be what the packaged engine is.
         qualify.shutil.rmtree(self.root / "aarch64")
@@ -1191,7 +1185,7 @@ class QualificationTests(unittest.TestCase):
             patch.object(qualify, "clean_cut"),
             patch.object(self.gate, "command", side_effect=lambda argv, log: self.fake_build(
                 ["x86_64" if arg == "aarch64" else arg for arg in argv], log)),
-            self.assertRaisesRegex(ValueError, "does not match the exact cut and interpreter"),
+            self.assertRaisesRegex(ValueError, "does not match the exact cut and platform"),
         ):
             self.gate.build_wheels(interpreters, "aarch64")
 
@@ -1219,11 +1213,13 @@ class QualificationTests(unittest.TestCase):
         observation_fixture = self.root / "flow_store-test"
         lane = self.root / "python3.14"
         lane.mkdir()
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-manylinux_2_28_x86_64.whl"
-        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        built = qualify.wheel_directory(self.root)
+        built.mkdir()
+        wheel = built / f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl"
+        archive = built / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
-        debug = lane / qualify.build_local_preview.NATIVE_DEBUG
+        debug = built / qualify.build_local_preview.NATIVE_DEBUG
         debug.write_bytes(b"symbols")
         digest = qualify.sha256(wheel)
         hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug))
@@ -1245,7 +1241,7 @@ class QualificationTests(unittest.TestCase):
                     if log.name == "observation.log":
                         self.assertEqual(argv[-2:], qualify.OBSERVATION_MODULES)
                         self.assertEqual(kwargs["extra"]["FLOW_INSTALLED_OBSERVATION"],
-                                         str(argv[0].with_name("flow")))
+                                         str(argv[0].with_name("rflow")))
                         self.assertEqual(kwargs["extra"]["OBSERVATION_STORE_TEST"],
                                          str(observation_fixture))
                         log.write_text(
@@ -1313,15 +1309,15 @@ class QualificationTests(unittest.TestCase):
 
         def build_release(argv, log):
             self.assertIn("--release", argv)
-            (lane,) = self.lanes_of(argv)
-            archive = lane / "rustflow-source-0.0.1-alpha.1.tar.gz"
+            out = self.out_of(argv)
+            archive = out / "rustflow-source-0.0.1-alpha.1.tar.gz"
             archive.write_bytes(b"tracked source")
-            (lane / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(b"symbols")
-            wheel = lane / "rustflow_local_preview-0.0.1a1-cp311-none-manylinux_2_28_x86_64.whl"
+            (out / qualify.build_local_preview.NATIVE_DEBUG).write_bytes(b"symbols")
+            wheel = out / "rflow-0.0.1a1-py3-none-manylinux_2_28_x86_64.whl"
             with zipfile.ZipFile(wheel, "w") as file:
-                file.writestr("preview.dist-info/METADATA",
-                              "Requires-Python: >=3.11\nVersion: 0.0.1a2\n\n")
-                file.writestr("preview.dist-info/local-preview-source.json", "{}")
+                file.writestr("rflow.dist-info/METADATA",
+                              "Requires-Python: >=3.11,<3.15\nVersion: 0.0.1a2\n\n")
+                file.writestr("rflow.dist-info/local-preview-source.json", "{}")
 
         with (
             patch.object(qualify, "clean_cut"),
@@ -1329,7 +1325,7 @@ class QualificationTests(unittest.TestCase):
                          return_value=("0.0.1-alpha.1", "0.0.1a1")),
             patch.object(self.gate, "command", side_effect=build_release),
         ):
-            # Without a native payload the shared-build identity check refuses first.
+            # Without a native payload the build's identity check refuses first.
             with self.assertRaises(KeyError):
                 self.gate.build_wheels((("3.11", "/mock/cpython"),))
             self.assertFalse(self.gate.wheel_lane("3.11", "/mock/cpython"))
@@ -1482,11 +1478,13 @@ class QualificationTests(unittest.TestCase):
     def test_local_hij_blocks_a_browser_check_whose_producer_failed_and_runs_the_rest(self):
         lane = self.root / "python3.14"
         lane.mkdir()
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-manylinux_2_28_x86_64.whl"
-        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        built = qualify.wheel_directory(self.root)
+        built.mkdir()
+        wheel = built / f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl"
+        archive = built / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
-        debug = lane / qualify.build_local_preview.NATIVE_DEBUG
+        debug = built / qualify.build_local_preview.NATIVE_DEBUG
         debug.write_bytes(b"symbols")
         (lane / "SHA256SUMS").write_text(
             "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug)))
@@ -1496,7 +1494,7 @@ class QualificationTests(unittest.TestCase):
         def command(argv, log, *, capture=False, **kwargs):
             commands.append(argv)
             if capture:
-                engine = argv[0].parents[1] / "site-packages/flow_sdk/_bin/flow-local"
+                engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
                 engine.parent.mkdir(parents=True)
                 engine.touch()
                 return SimpleNamespace(stdout=f"{engine}\n")
@@ -1530,12 +1528,13 @@ class QualificationTests(unittest.TestCase):
     def hij_lane_fixture(self, minor):
         lane = self.root / f"python{minor}"
         lane.mkdir(exist_ok=True)
-        tag = minor.replace(".", "")
-        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp{tag}-none-manylinux_2_28_x86_64.whl"
-        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        built = qualify.wheel_directory(self.root)
+        built.mkdir(exist_ok=True)
+        wheel = built / f"rflow-0.1.0.dev0+g{self.cut}-py3-none-manylinux_2_28_x86_64.whl"
+        archive = built / f"rustflow-source-{self.cut}.tar.gz"
         wheel.write_bytes(b"wheel")
         archive.write_bytes(b"source")
-        debug = lane / qualify.build_local_preview.NATIVE_DEBUG
+        debug = built / qualify.build_local_preview.NATIVE_DEBUG
         debug.write_bytes(b"symbols")
         (lane / "SHA256SUMS").write_text(
             "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive, debug)))
@@ -1543,7 +1542,7 @@ class QualificationTests(unittest.TestCase):
 
         def command(argv, log, *, capture=False, **kwargs):
             if capture:
-                engine = argv[0].parents[1] / "site-packages/flow_sdk/_bin/flow-local"
+                engine = argv[0].parents[1] / "site-packages/rflow/_bin/flow-local"
                 engine.parent.mkdir(parents=True, exist_ok=True)
                 engine.touch()
                 return SimpleNamespace(stdout=f"{engine}\n")
@@ -1690,7 +1689,7 @@ class QualificationTests(unittest.TestCase):
             artifact("flow-store", "flow_store", "lib", "src/lib.rs", test=False, executable=None),
             artifact("flow-store", "flow_store", "lib", "src/lib.rs", executable="/t/deps/flow_store-1"),
             artifact("flow-cli", "flow-local", "bin", "src/bin/flow-local.rs", executable="/t/deps/flow_local-2"),
-            artifact("flow-cli", "flow", "bin", "src/main.rs", test=False, executable="/t/debug/flow"),
+            artifact("flow-cli", "rflow", "bin", "src/main.rs", test=False, executable="/t/debug/rflow"),
             artifact("flow-cli", "exclusion_release", "test", "tests/exclusion_release.rs",
                      executable="/t/deps/exclusion_release-3"),
             artifact("flow-store", "qualification", "example", "examples/qualification.rs",

@@ -12,7 +12,7 @@ task's `inputs`. The root is a placeholder: linked execution supplies
 the accepted landing, and never submits or runs that root.
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured():
@@ -24,10 +24,10 @@ def count_orders(rows):
 ```
 
 ```sh
-flow capture run-linked ./orders-capture consumer.py --plan poll.json \
+rflow capture run-linked ./orders-capture consumer.py --plan poll.json \
   --materialization "$MATERIALIZATION" --producer captured \
   --db consumer.sqlite --artifact-root "$PWD/consumer-cas"
-flow inspect --db consumer.sqlite
+rflow inspect --db consumer.sqlite
 ```
 
 Use a fresh target database and a separate private target artifact directory.
@@ -39,7 +39,7 @@ downstream task can transform the supplied JSON as input; its result
 does not attest a source read, advance the source, or confirm a destination.
 
 For a deliberate stop after one attempt, pass `--max-attempts 1`. Inspect
-the target and continue with `flow resume-linked consumer.py --db
+the target and continue with `rflow resume-linked consumer.py --db
 consumer.sqlite --artifact-root "$PWD/consumer-cas"`. The target uses the
 retained exact input and does not need the original source workspace or
 declaration. Missing target bytes refuse dispatch. After an uncertain run,
@@ -52,7 +52,7 @@ Use the same revision, commit and materialization pins for a stock Linux SQLite
 capture. Explicitly choose the evaluation clock cut and a positive maximum age:
 
 ```sh
-flow capture freshness ./orders-capture orders --revision "$revision" \
+rflow capture freshness ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" \
   --at-ms "$evaluation_unix_ms" --max-age-ms 3600000
 ```
@@ -110,13 +110,13 @@ source, observation, required exclusive prefix, exclusive expiry and evaluation
 second independently. For example:
 
 ```sh
-flow capture poll ./timestamped-capture timestamped-sample-orders-v1 \
+rflow capture poll ./timestamped-capture timestamped-sample-orders-v1 \
   --expect-revision 0 --after 0 --through 1 \
   --snapshot "$snapshot" --snapshot-sha256 "$snapshot_pin" \
   --source-attestation "$attestation" --attestation-sha256 "$attestation_pin" \
   --event-time-policy "$policy" --policy-sha256 "$policy_pin"
 
-flow capture freshness ./timestamped-capture timestamped-sample-orders-v1 \
+rflow capture freshness ./timestamped-capture timestamped-sample-orders-v1 \
   --revision 1 --commit "$commit" --materialization "$materialization" \
   --at-unix-seconds "$evaluated_at"
 ```
@@ -150,7 +150,7 @@ Enroll its `native.sqlite` in a [managed local history scope](local-history.md#e
 Archive the first attested acceptance on its own, before accepting later polls:
 
 ```sh
-flow history export-next "$history_profile" --limit 1 --run local-preview-inbox-capture-v1
+rflow history export-next "$history_profile" --limit 1 --run local-preview-inbox-capture-v1
 ```
 
 Use that acknowledged manifest's `batch_id` as the single `batches` entry in
@@ -165,12 +165,12 @@ Create an absolute owner-private pins file containing exactly `source`
 Use the commit and materialization from the original poll receipt:
 
 ```sh
-flow catalog publish-managed "$history_profile" "$generation_request" \
+rflow catalog publish-managed "$history_profile" "$generation_request" \
   --attested-capture-pins "$capture_pins"
 ```
 
 Publication reopens the accepted receipt and verifies the original retained
-snapshot, attestation and policy with the same proof as `flow capture
+snapshot, attestation and policy with the same proof as `rflow capture
 freshness`. The original input files and landing CAS may be offline at export.
 Crossed pins or missing or corrupt retained holds refuse a new publication
 without changing the served head. An already completed publication can
@@ -183,7 +183,7 @@ and exclusive prefix bound, and the assessment at the policy-pinned second.
 The original native acceptance clock sample appears separately; recency is
 not evaluated in this view. There are no actual-read, version-check,
 consumption, or activation claims. Managed publication uses the active
-deployment; the passive copy below continues to support `flow capture
+deployment; the passive copy below continues to support `rflow capture
 freshness` under the original incarnation.
 
 ### Copy the attested capture for stopped inspection
@@ -198,13 +198,13 @@ objects. Use the trusted source or its retained backup; original exports and
 policy input files are unnecessary.
 
 ```sh
-flow recovery-status --db "$workspace/native.sqlite"
-flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
-flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+rflow recovery-status --db "$workspace/native.sqlite"
+rflow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+rflow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
   --target-db "$restored/native.sqlite" --artifact-root "$restored/cas"
-flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$old" \
+rflow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$old" \
   --artifact-root "$restored/cas"
-flow capture freshness "$restored" timestamped-sample-orders-v1 \
+rflow capture freshness "$restored" timestamped-sample-orders-v1 \
   --revision 1 --commit "$commit" --materialization "$materialization" \
   --at-unix-seconds "$evaluated_at"
 ```
@@ -225,7 +225,7 @@ export. Prepare a separate, existing dedicated static directory with no
 managed history enrollment:
 
 ```sh
-flow catalog export-sqlite "$restored/native.sqlite" "$static_dir" \
+rflow catalog export-sqlite "$restored/native.sqlite" "$static_dir" \
   local-preview-inbox-capture-v1 \
   --inactive-attested-capture "$namespace" "$old" "$retained_archive" "$batch_id" \
   --attested-capture-pins "$capture_pins"

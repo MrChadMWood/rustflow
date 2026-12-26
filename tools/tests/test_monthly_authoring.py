@@ -13,8 +13,8 @@ class MonthlyAuthoring(unittest.TestCase):
         script = r'''
 import json,sys
 sys.path.insert(0,sys.argv[1])
-from flow_sdk import RequiredInputWindow,DAG,task
-from flow_sdk.authoring import _local_window_bounds
+from rflow import RequiredInputWindow,DAG,task
+from rflow.authoring import _local_window_bounds
 vectors=json.load(open(sys.argv[2]))['vectors']
 binding='partition_time_axis:sha256:'+'a'*64
 for vector in vectors:

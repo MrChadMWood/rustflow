@@ -5,7 +5,7 @@ destination is a second disposable cluster reached only over TCP through a
 loopback proxy owned by this test. The proxy injects process-level faults:
 it drops the destination's COMMIT reply after the transaction is durable,
 refuses the read-only lookup role, or parks a COMMIT until native recovery
-has held the attempt. The installed `flow` must reattach by the stable
+has held the attempt. The installed `rflow` must reattach by the stable
 operation token where lookup works, keep the attempt held (UNKNOWN) where it
 does not, and never submit the same delivery to the destination again.
 """

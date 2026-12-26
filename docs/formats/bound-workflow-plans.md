@@ -84,11 +84,11 @@ or the full task-level bound-field mutation matrix has passed.
 ## Candidate use and recovery
 
 Use the prepared interpreter and an explicitly selected candidate profile on
-each command. Initialize a fresh workspace with `flow init --bound-plans`, then
-`flow plan SOURCE --interpreter PYTHON --trust-project --plan-intent COMMAND_ID
+each command. Initialize a fresh workspace with `rflow init --bound-plans`, then
+`rflow plan SOURCE --interpreter PYTHON --trust-project --plan-intent COMMAND_ID
 --save-intent SAVE_ID --intent COMPILE_ID`. Inspect with
-`flow plan-inspect COMMAND_ID`; apply with
-`flow apply COMMAND_ID --interpreter PYTHON --trust-project`. All commands also
+`rflow plan-inspect COMMAND_ID`; apply with
+`rflow apply COMMAND_ID --interpreter PYTHON --trust-project`. All commands also
 take `--workspace DIR --profile PROFILE --candidate-profile --json`.
 Prepared YAML/blueprint input additionally uses `--prepared-project` at planning.
 The native saved bytes, rather than the original project path, are applied.
@@ -100,8 +100,8 @@ Plan compilation may run trusted construction/custom-validator code; it does not
 dispatch workflow tasks. Inspection runs neither.
 
 If planning fails with `ARTIFACT_DEADLINE`, first inspect both durable stages:
-`flow inspect --intent COMPILE_ID` checks the source compilation, and
-`flow plan-inspect COMMAND_ID` checks whether the reviewed plan was saved. Use
+`rflow inspect --intent COMPILE_ID` checks the source compilation, and
+`rflow plan-inspect COMMAND_ID` checks whether the reviewed plan was saved. Use
 the same workspace and profile for both. If inspection confirms a successful
 `compile_source` outcome with a Definition reference but `plan-inspect` returns
 `SAVED_PLAN_NOT_FOUND`, an operator can reissue the **exact original planning
@@ -129,8 +129,8 @@ introduced here; those consumers must independently adopt the new required contr
 
 ## Current composition boundaries
 
-`flow plan-inspect` uses the existing native `Snapshot` and needs neither Python
-nor writer ownership. `flow serve` does not expose a saved-plan query: its `plan`
+`rflow plan-inspect` uses the existing native `Snapshot` and needs neither Python
+nor writer ownership. `rflow serve` does not expose a saved-plan query: its `plan`
 page still selects an ordinary workflow archive's initial plan/construction.
 An unselected saved-plan HTTP query returns `UNSUPPORTED_QUERY`; no listener is
 started by planning, applying or inspecting a saved plan.
@@ -155,7 +155,7 @@ reservation. Passive saved lookup and retention inventory retain their independe
 witness checks in both modes. It grants no exception for consuming a saved command
 on a capable store, nor protection against arbitrary raw SQL injected after opening.
 
-The explicit fresh-workspace `flow init --bound-plans --module-identity-v1`
+The explicit fresh-workspace `rflow init --bound-plans --module-identity-v1`
 selection composes saved plans with prepared module identity v1. Both selections
 remain off by default; neither upgrades an existing header. Prepared source still
 requires `semantic_code_binding=True`, and callable equality never removes exact
@@ -167,7 +167,7 @@ completed copied cut, including orphan-only inventories, original construction
 and retained dependency closure. Historical validator receipts are checked under
 their original owner without running validators or renewing authority. Available
 payload inventory remains independent of saved/deletion-root selection.
-`flow plan-inspect` works through the inactive Snapshot route after restore; old
+`rflow plan-inspect` works through the inactive Snapshot route after restore; old
 apply, ordinary Store opening and initialization still refuse the inactive layout,
 even if its wrapper is removed or replaced. Continuation is not implemented.
 Observation replay is a separate join. Historical metadata or a reviewed Plan

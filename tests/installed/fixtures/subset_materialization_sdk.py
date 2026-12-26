@@ -3,7 +3,7 @@
 import json
 import sys
 
-from flow_sdk import local
+from rflow import local
 
 verb, *args = sys.argv[1:]
 

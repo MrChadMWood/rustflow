@@ -13,7 +13,7 @@ mapping pairs. Ordinary Python/YAML declarations share the native scheduler and
 writer. This is development functionality, not LF-DX008 or release qualification.
 
 ```python
-from flow_sdk import RequiredInputWindow, task
+from rflow import RequiredInputWindow, task
 
 # Replace with the exact ID returned by native TIME-binding registration.
 hour_time_id = "partition_time_axis:sha256:" + "a" * 64

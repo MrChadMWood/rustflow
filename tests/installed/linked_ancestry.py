@@ -1,7 +1,7 @@
 """Verify installed SQLite linked DATA ancestry with direct parent pins.
 
-A linked engine run (`flow rerun --parent`) lives in its parent's
-deployment and binds the parent's accepted outcomes; `flow catalog upstream`
+A linked engine run (`rflow rerun --parent`) lives in its parent's
+deployment and binds the parent's accepted outcomes; `rflow catalog upstream`
 pins each bound outcome to the parent's exact acceptance.
 """
 
@@ -18,7 +18,7 @@ from ordinary_retry import install_sqlite_venv
 
 
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def raw():
@@ -201,7 +201,7 @@ def journey(flow, work):
 
 
 if __name__ == "__main__":
-    # An installed flow executable, or a preview wheel to install first.
+    # An installed rflow executable, or a preview wheel to install first.
     flow = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-linked-ancestry-") as scratch:
         if flow.suffix == ".whl":

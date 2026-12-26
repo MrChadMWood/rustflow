@@ -99,8 +99,8 @@ def _validate_primary(row):
         text = raw.decode('utf-8')
         if (not text.startswith('Rustflow development build\n')
                 or not all(section in text for section in (
-                    '\nflow init --workspace DIR', '\nflow run|compile SOURCE',
-                    '\nflow help|version --json --startup-observation'))
+                    '\nrflow init --workspace DIR', '\nrflow run|compile SOURCE',
+                    '\nrflow help|version --json --startup-observation'))
                 or not text.endswith((
                     'current health NOT_EVALUATED.\n',
                     'HTTP plan pages remain workflow archives, not saved-plan inspection. '

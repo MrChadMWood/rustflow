@@ -77,7 +77,7 @@ class SourceCli(unittest.TestCase):
                 self.assertNotIn(b'helpful context', path.read_bytes())
 
     def test_task_log_aggregate_loss_is_explicit_without_failing_tasks(self):
-        self.source.write_text('''from flow_sdk import DAG, task
+        self.source.write_text('''from rflow import DAG, task
 @task
 def noisy():
     print('x' * 20000)
@@ -215,7 +215,7 @@ with DAG('aggregate-logs') as workflow:
             self.assertEqual(native_before, tables())
 
     def test_retained_aggregate_flood_and_workspace_exhaustion_preserve_prior_report(self):
-        self.source.write_text('''from flow_sdk import DAG, task
+        self.source.write_text('''from rflow import DAG, task
 @task
 def noisy():
     print('x' * 20000)
@@ -365,7 +365,7 @@ with DAG('retention-flood') as workflow:
             child.wait()
 
     def test_completed_task_logs_survive_later_native_resource_error(self):
-        self.source.write_text('''from flow_sdk import DAG, task
+        self.source.write_text('''from rflow import DAG, task
 @task
 def first():
     print('completed before error')
@@ -385,7 +385,7 @@ with DAG('partial-logs') as workflow:
         self.assertNotIn(b'xxxxx', bytes.fromhex(entries[0]['log_hex']))
 
     def test_durable_logs_survive_later_native_resource_error(self):
-        self.source.write_text('''from flow_sdk import DAG, task
+        self.source.write_text('''from rflow import DAG, task
 @task
 def first():
     print('completed before error')
@@ -410,7 +410,7 @@ with DAG('partial-retained-logs') as workflow:
     def test_native_failure_propagates_against_lexical_order_without_admitting_blocked_tasks(self):
         blocked_marker = self.root / 'blocked-child-ran'
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(task_id='aa_failed')
 def fail():
     raise RuntimeError('expected native failure')
@@ -452,7 +452,7 @@ with DAG('failure-frontier') as workflow:
         self.assertFalse(blocked_marker.exists())
         # A failed but quiescent native history must not fence an ordinary
         # correction, and verifying it must not rewrite the original outcome.
-        self.source.write_text('''from flow_sdk import DAG, task
+        self.source.write_text('''from rflow import DAG, task
 @task
 def corrected():
     return 9
@@ -475,7 +475,7 @@ with DAG('corrected-after-failure') as workflow:
         with database(self.workspace/'metadata.sqlite') as connection:self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0],0)
 
     def test_declared_task_log_quota_is_enforced_without_enlarging_profile_limits(self):
-        template = '''from flow_sdk import DAG, task
+        template = '''from rflow import DAG, task
 @task(resources={'memory_bytes': 33554432, 'log_bytes': 16})
 def produce():
     print(TEXT)
@@ -555,7 +555,7 @@ with DAG('bounded-logs') as workflow:
     def test_thin_sdk_client_compiles_and_runs_with_literal_native_invocations(self):
         script='''import json,sys
 sys.path.insert(0,sys.argv[1])
-from flow_sdk import compile_definition,run
+from rflow import compile_definition,run
 from dataclasses import asdict
 source,workspace,profile,native=sys.argv[2:]
 ref=compile_definition(source,True,profile,workspace=workspace,native_executable=native,candidate_profile=True,command_id='command:r128:'+'b'*32)
@@ -571,7 +571,7 @@ print(json.dumps(dict(definition=asdict(ref),result=result)))
     def test_public_file_source_runs_under_verified_network_denial(self):
         from test_python_workflow import PythonWorkflow
         source=PythonWorkflow.offline_source(self)
-        source=source.replace('from flow_sdk import DAG,task','from flow_sdk import DAG,task,TaskContext')
+        source=source.replace('from rflow import DAG,task','from rflow import DAG,task,TaskContext')
         source=source.replace('@task\ndef produce():',"@task(codec='file',max_bytes=8192)\ndef produce(*,context: TaskContext):")
         source=source.replace('    return 7',"    output=context.output_file()\n    with output.open() as stream:stream.write(b'payload')\n    return output")
         source=source.replace('    return value+1','    with value.open() as stream:return len(stream.read())')

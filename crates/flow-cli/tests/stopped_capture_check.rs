@@ -240,7 +240,7 @@ fn seed_stopped_capture_check() {
         .canonicalize()
         .unwrap();
     let engine = PathBuf::from(std::env::var_os("STOPPED_CAPTURE_CHECK_ENGINE").unwrap());
-    assert!(engine.is_absolute() && engine.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(engine.is_absolute() && engine.ends_with("rflow/_bin/flow-local"));
     assert!(engine.is_file());
     assert!(work.read_dir().unwrap().next().is_none());
     let source_dir = work.join("native");

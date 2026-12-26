@@ -88,7 +88,7 @@ class ProviderFrontendMechanism(unittest.TestCase):
         modules = {"bridge": BRIDGE.read_text()}
         if language == "python":
             self.prepare(
-                "from flow_sdk import DAG\nfrom bridge import observe\nwith DAG('mechanism') as workflow: observe()\n",
+                "from rflow import DAG\nfrom bridge import observe\nwith DAG('mechanism') as workflow: observe()\n",
                 modules,
             )
         else:
@@ -132,7 +132,7 @@ producers:
         implementation = descriptor["implementation"]
         self.assertEqual(implementation["executor_abi"], "provider-python/1")
         self.assertEqual(
-            implementation["artifact_path"], "builtin:rustflow_worker/http_version.py"
+            implementation["artifact_path"], "builtin:rflow/_worker/http_version.py"
         )
         artifact = (
             ROOT / "python" / implementation["artifact_path"].removeprefix("builtin:")
@@ -145,9 +145,9 @@ producers:
             str(artifact.stat().st_size), implementation["artifact_size_bytes"]
         )
         provider = (
-            (ROOT / "python/rustflow_worker/values.py").read_bytes()
+            (ROOT / "python/rflow/_worker/values.py").read_bytes()
             + b"\n"
-            + (ROOT / "python/rustflow_worker/provider_task.py").read_bytes()
+            + (ROOT / "python/rflow/_worker/provider_task.py").read_bytes()
         )
         self.assertEqual(
             implementation["executor_digest"],
@@ -300,7 +300,7 @@ producers:
         self.prepared = False
         self.source = self.root / "following.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef following(): return 9\nwith DAG('following') as workflow: following()\n"
+            "from rflow import DAG,task\n@task\ndef following(): return 9\nwith DAG('following') as workflow: following()\n"
         )
         self.invoke(8120, 0)
 
@@ -308,9 +308,9 @@ producers:
         self,
     ):
         self.prepare(
-            "from flow_sdk import DAG\nfrom rustflow_builtin import http_version\nwith DAG('reserved') as workflow: http_version()\n",
+            "from rflow import DAG\nfrom rustflow_builtin import http_version\nwith DAG('reserved') as workflow: http_version()\n",
             {
-                "rustflow_builtin": "from flow_sdk import task\n@task\ndef http_version(): return 73\n"
+                "rustflow_builtin": "from rflow import task\n@task\ndef http_version(): return 73\n"
             },
         )
         result = self.invoke(8130, 0)
@@ -351,13 +351,13 @@ producers:
         executor = [
             item
             for item in environment["dependency_files"]
-            if item["path"] == "builtin:rustflow_worker/task.py"
+            if item["path"] == "builtin:rflow/_worker/task.py"
         ]
         self.assertEqual(len(executor), 1)
         raw = (
-            (ROOT / "python/rustflow_worker/values.py").read_bytes()
+            (ROOT / "python/rflow/_worker/values.py").read_bytes()
             + b"\n"
-            + (ROOT / "python/rustflow_worker/task.py").read_bytes()
+            + (ROOT / "python/rflow/_worker/task.py").read_bytes()
         )
         self.assertEqual(
             executor[0]["digest"], "sha256:" + hashlib.sha256(raw).hexdigest()

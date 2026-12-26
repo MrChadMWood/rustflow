@@ -35,7 +35,7 @@ class CollectionAssetJourneys(CollectionData):
             b'{"key":"a","inputs":{"label":{"tag":"text","value":"two"}}}\n'
         )
         source = """from pathlib import Path
-from flow_sdk import DAG, task, asset, AssetKey, TaskContext
+from rflow import DAG, task, asset, AssetKey, TaskContext
 @task(codec='file', max_bytes=4096)
 def produce(*, context: TaskContext):
     output = context.output_file()

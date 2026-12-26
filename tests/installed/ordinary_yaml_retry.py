@@ -18,7 +18,7 @@ from postgres_preview import Journey
 SOURCE = '''\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask
+from rflow.local import RetryTask
 
 
 def effect(name):
@@ -61,7 +61,7 @@ SDK_RESUME = """\
 import json
 import sys
 
-from flow_sdk.local import LocalRunIncomplete, resume
+from rflow.local import LocalRunIncomplete, resume
 
 source, manifest, *storage = sys.argv[1:]
 backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}

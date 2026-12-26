@@ -20,7 +20,7 @@ parameter references are present; null is never converted into an empty map.
 
 ## Passive phase inspection
 
-`flow bindings FILE --profile PROFILE --candidate-profile --json` is offline
+`rflow bindings FILE --profile PROFILE --candidate-profile --json` is offline
 inspection, using `schemas/binding-request.schema.json`. An example is
 `tests/fixtures/config/binding-phases.json`. It owns no process/store/secret
 resolver, and every report sets `execution_authorized: false`.
@@ -61,7 +61,7 @@ when a caller names the phase RUNTIME.
 Ordinary sources can declare parameters without a custom builder manifest:
 
 ```python
-from flow_sdk import DAG, task, parameter
+from rflow import DAG, task, parameter
 
 @task
 def consume(value):

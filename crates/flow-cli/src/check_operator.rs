@@ -56,7 +56,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return Err(REFUSED);
     }
     let image = std::env::current_exe().map_err(|_| REFUSED)?;
-    if !image.ends_with("flow_sdk/_bin/flow-local") {
+    if !image.ends_with("rflow/_bin/flow-local") {
         return Err(REFUSED);
     }
     let root = image.parent().ok_or(REFUSED)?.join(".check");

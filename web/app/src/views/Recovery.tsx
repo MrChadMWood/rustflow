@@ -72,7 +72,7 @@ function Hold({ h }: { h: RecoveryHold }) {
               );
             })}</ul>
           ) : <p><NR kind="not exported" title="Allowed resolutions are not exported for this hold" /></p>}
-          <p class="faint">Commands run on an authorized host and are refused there if stale. $NAMESPACE, $INCARNATION, $ACTOR and $REASON come from <span class="mono">flow recovery authority</span> and the operator.</p>
+          <p class="faint">Commands run on an authorized host and are refused there if stale. $NAMESPACE, $INCARNATION, $ACTOR and $REASON come from <span class="mono">rflow recovery authority</span> and the operator.</p>
         </div>
       </div>
     </Card>

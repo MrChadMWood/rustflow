@@ -27,7 +27,7 @@ def check_json(journey, wheel, image, major):
         "installed site-packages",
         [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
     ).strip())
-    native = (site / "flow_sdk/_bin/flow-local").resolve()
+    native = (site / "rflow/_bin/flow-local").resolve()
     require(
         native.is_relative_to(journey.flow.parents[1])
         and native.is_file() and os.access(native, os.X_OK),

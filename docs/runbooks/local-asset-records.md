@@ -11,7 +11,7 @@ to record them on the execution engine, or with one for the artifact-root
 route below. The same plan can pass Python objects between other tasks:
 
 ```python
-from flow_sdk.local import AssetResult, task
+from rflow.local import AssetResult, task
 
 @task(output_codec="json")
 def load():
@@ -44,8 +44,8 @@ def notify():
 ```
 
 ```sh
-flow run dag.py --db dag.sqlite --artifact-root /absolute/private/cas
-flow run dag.py --postgres --artifact-root /absolute/private/cas
+rflow run dag.py --db dag.sqlite --artifact-root /absolute/private/cas
+rflow run dag.py --postgres --artifact-root /absolute/private/cas
 ```
 
 ### On the execution engine
@@ -54,8 +54,8 @@ Without `--artifact-root`, a plan whose recording tasks are not
 `subsettable` runs on the execution engine, on SQLite or PostgreSQL:
 
 ```sh
-flow run dag.py --db dag.sqlite
-flow run dag.py --postgres
+rflow run dag.py --db dag.sqlite
+rflow run dag.py --postgres
 ```
 
 Each declared key is one required output of the task, stored like any other
@@ -67,7 +67,7 @@ materialization and every declared check's verdict (`pass`, `fail`,
 accepts the task's success; a verdict never fails the task. The
 [workspace catalog](local-catalogs.md#browse-several-runs-partitions-and-lineage-in-one-catalog)
 shows each asset's materializations, newest first, its check results and
-its status, and `flow catalog openlineage-engine` names each materialized
+its status, and `rflow catalog openlineage-engine` names each materialized
 asset as an output of the task's `COMPLETE` event, with its version, size
 and the evaluated checks as data quality assertions. The current
 materialization of each asset keeps its value under value retention; an
@@ -101,7 +101,7 @@ dedicated-socket PostgreSQL with a local artifact root. Recording tasks take no
 `retry`, `loss_policy`, `deadline_at_ms`, `trigger_rule`, `output_codec`,
 `outputs` or `once`, and the plan has no object store, `all_done`
 join, deadline, named outputs, deferral or once-only scope. Linked reruns,
-`flow materialize` and partitioned keys keep their own routes. An
+`rflow materialize` and partitioned keys keep their own routes. An
 [YAML DAG](yaml-dag-details.md#record-declared-assets) declares the same
 tasks with `record_assets`, `subsettable` and `checks`.
 
@@ -128,7 +128,7 @@ Use `inspect-materialization` with the same backend selector to find the
 retained commit and artifact reference even when the bytes are missing.
 
 ```sh
-flow artifact-restore-materialization sales:daily/totals /private/backup/totals.bin \
+rflow artifact-restore-materialization sales:daily/totals /private/backup/totals.bin \
   --db totals.sqlite --artifact-root /absolute/private/cas
 ```
 
@@ -164,7 +164,7 @@ For a source with exactly one task and no inputs, `after` or retry,
 declare two to four unpartitioned keys and opt in with `subsettable=True`:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(assets=["warehouse:daily", "warehouse:monthly"], subsettable=True)
 def produce(requested_asset):
@@ -176,10 +176,10 @@ RustFlow supplies `requested_asset`; do not declare it in `inputs`. Return
 directory and a fresh SQLite database, request exactly one declared key:
 
 ```sh
-flow local materialize producer.py --asset warehouse:monthly --dry-run
-flow local materialize producer.py --db subset.sqlite --artifact-root "$PWD/cas" --asset warehouse:monthly
-flow inspect-materialization warehouse:monthly --db subset.sqlite
-flow inspect-materialization warehouse:daily --db subset.sqlite
+rflow local materialize producer.py --asset warehouse:monthly --dry-run
+rflow local materialize producer.py --db subset.sqlite --artifact-root "$PWD/cas" --asset warehouse:monthly
+rflow inspect-materialization warehouse:monthly --db subset.sqlite
+rflow inspect-materialization warehouse:daily --db subset.sqlite
 ```
 
 The `local` prefix is optional for `materialize`. The SDK equivalents are
@@ -215,7 +215,7 @@ two distinct selected keys. Return a `dict` with exactly those keys and `bytes`
 values, totaling at most 2 KiB:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(assets=["warehouse:daily", "warehouse:monthly", "warehouse:annual"], subsettable=True)
 def produce(requested_assets):
@@ -223,12 +223,12 @@ def produce(requested_assets):
 ```
 
 ```sh
-flow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
-flow materialize pair.py --db pair.sqlite --artifact-root "$PWD/cas" \
+rflow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
+rflow materialize pair.py --db pair.sqlite --artifact-root "$PWD/cas" \
   --asset warehouse:monthly --asset warehouse:daily
-flow inspect-materialization warehouse:daily --db pair.sqlite
-flow inspect-materialization warehouse:monthly --db pair.sqlite
-flow inspect-materialization warehouse:annual --db pair.sqlite
+rflow inspect-materialization warehouse:daily --db pair.sqlite
+rflow inspect-materialization warehouse:monthly --db pair.sqlite
+rflow inspect-materialization warehouse:annual --db pair.sqlite
 ```
 
 In the SDK, use `local.preview_materialization(source, assets=[key_a, key_b])`

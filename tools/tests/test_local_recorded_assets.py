@@ -2,12 +2,12 @@
 
 import unittest
 
-from flow_sdk import _local_worker as worker
-from flow_sdk import local
-from flow_sdk.local import AssetResult
+from rflow import _local_worker as worker
+from rflow import local
+from rflow.local import AssetResult
 
 _SOURCE = """\
-from flow_sdk.local import AssetResult, task
+from rflow.local import AssetResult, task
 
 @task(output_codec="json")
 def load():
@@ -52,7 +52,7 @@ class RecordedAssetDeclarations(unittest.TestCase):
             '@task(assets=["s:a"], record_assets=False)': "record_assets must be literal True",
         }
         for decorator, message in cases.items():
-            source = f"from flow_sdk.local import task\n\n{decorator}\ndef a():\n    return b''\n"
+            source = f"from rflow.local import task\n\n{decorator}\ndef a():\n    return b''\n"
             with self.subTest(decorator), self.assertRaisesRegex(ValueError, message):
                 local._plan(source)
         consumer = _SOURCE + '\n@task(inputs={"value": "regions"})\ndef sink(value):\n    return 1\n'

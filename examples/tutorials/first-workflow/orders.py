@@ -1,6 +1,6 @@
 from csv import DictReader
 
-from flow_sdk.local import run, task
+from rflow.local import run, task
 
 
 @task

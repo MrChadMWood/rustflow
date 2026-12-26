@@ -8,7 +8,7 @@
     {
       "path": "crates/flow-runtime/src/python_worker.rs",
       "line": 23,
-      "text": "pub(crate) const AUTHORING_SOURCE: &str = include_str!(\"../../../python/flow_sdk/authoring.py\");"
+      "text": "pub(crate) const AUTHORING_SOURCE: &str = include_str!(\"../../../python/rflow/authoring.py\");"
     },
     {
       "path": "crates/flow-runtime/src/python_worker.rs",
@@ -21,62 +21,62 @@
       "text": "    let mut remaining = AUTHORING_SOURCE;"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 69,
       "text": "    def exact(self, count, deadline):"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 71,
       "text": "        while len(data) < count:"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 75,
       "text": "            part = self.socket.recv(count-len(data))"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 103,
       "text": "        self.calls, self.count, self.selected, self.rejection = {}, 0, None, None"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 132,
       "text": "            self.count += 1"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 133,
       "text": "            sdk._require(self.count <= 1024,sdk._LIMIT)"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 172,
       "text": "    sdk_fields = {'major','kind','binding','source_id','environment_id','authoring_source','authoring_source_digest','index','count'}"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 175,
       "text": "    count=sdk_grant['count']"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 176,
       "text": "    require(type(count) is int and 1 <= count <= 4)"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 178,
       "text": "    for index in range(count):"
     },
     {
-      "path": "python/rustflow_worker/builder.py",
+      "path": "python/rflow/_worker/builder.py",
       "line": 182,
       "text": "        require(type(fragment['major']) is int and type(fragment['count']) is int)"
     },
     {
-      "path": "python/rustflow_worker/bootstrap.py",
+      "path": "python/rflow/_worker/bootstrap.py",
       "line": 239,
       "text": "            require(fragment['kind']=='TASK_AUTHORING_SDK' and fragment['binding']==expected"
     }
@@ -137,7 +137,7 @@
       "text": "pub(crate) fn validate_completion(envelope: &Value, outputs: &Value) -> Result<(), Error> {"
     },
     {
-      "path": "python/flow_sdk/authoring.py",
+      "path": "python/rflow/authoring.py",
       "line": 377,
       "text": "    if secret_inputs: _require(returned is None and declaration.codec == 'json', _CODEC)"
     }

@@ -1,7 +1,7 @@
 # Linux local preview: native runner protocol (v1)
 
 `flow-local` is the ordinary-only companion executable used by the local Python
-preview. It is not the legacy `flow` executable. Use the installed Python
+preview. It is not the legacy `rflow` executable. Use the installed Python
 preview to validate Python declarations and invoke the companion; the native
 boundary validates the submitted graph, not Python source syntax.
 
@@ -81,7 +81,7 @@ Use a trusted local socket directory and server. Native errors do not print
 the DSN or driver diagnostics; the DSN is not passed to the Python child or
 stored in the preview database or report.
 
-The trusted interpreter runs `-I -m flow_sdk._local_worker` with a cleared
+The trusted interpreter runs `-I -m rflow._local_worker` with a cleared
 environment. Preserve the actual interpreter path (e.g. a virtual environment
 symlink); the worker module must be installed in that environment. The child
 gets one EOF-delimited object on its private stdin pipe (at most 512 KiB):
@@ -252,7 +252,7 @@ The worker loop (`flow_runtime::exec`) is linked into the build
 `--slots N` (concurrent task bodies, 0 to 64) and `--workers N` (its old
 spelling) are equivalent. `--slots 0` submits without executing; a positive
 count executes the run in this process: one worker with that many slots
-claims, runs each task as one `python -I -m flow_sdk._local_worker` child,
+claims, runs each task as one `python -I -m rflow._local_worker` child,
 renews leases, and returns when the run is settled, including any retry delay.
 `--max-attempts N` stops the worker after N attempts and leaves the run
 resumable. An unusable child reply is a final `child_protocol` failure; it is
@@ -284,7 +284,7 @@ nothing to do: run RUN is STATE`); the report itself is the `inspect` report.
 `inspect`, `cancel TASK` and `cancel-run` (the old command forms) address the
 deployment's only run. When several runs could match, they refuse with
 `ENGINE_RUN_REQUIRED`, which lists the most recent runs; name one with `--run`
-(`flow runs list` lists them). `--max-attempts N` (any positive
+(`rflow runs list` lists them). `--max-attempts N` (any positive
 count) stops dispatching after N attempts. All seven trigger rules
 (`all_success`, `all_done`, `one_success`, `none_failed`,
 `none_failed_min_one_success`) combine with data inputs, `after`, the retry
@@ -301,7 +301,7 @@ The run report's `state` is `active` or `cancelling` while work can still
 start, `blocked` when only a hold keeps it open, and once settled `cancelled`
 (a run cancellation cancelled at least one task), `failed` or `succeeded`: a
 run cancellation that reached only settled tasks leaves the outcome alone.
-`inspect-attempts` (`flow inspect --attempts`) with only `--db PATH` or
+`inspect-attempts` (`rflow inspect --attempts`) with only `--db PATH` or
 `--postgres` serves the attempt history of the deployment's only run through
 the shared reader (`rustflow.engine-inspect/1`, as `__engine_read inspect`);
 with several runs it refuses with `ENGINE_RUN_REQUIRED`. Old-route commands do
@@ -335,21 +335,21 @@ guard the old facet routes (`flow-local plan rules
 | `restore validate --expect-incarnation ID` | `{version, route, namespace, incarnation, active, runs, invocations, bindings, open_holds, cutoffs:[{run, task}], problems, recovered:[]}`; exit 1 when a problem or cutoff would refuse activation |
 | `restore activate --expect-incarnation ID` | the validation reply under the new incarnation with `recovered:[{run, task, recovery}]`; a refusal is `ENGINE_RESTORE_REFUSED`, a wrong expectation `ENGINE_RESTORE_INCARNATION` |
 
-`rerun --parent` is a linked run (`flow rerun SOURCE --parent RUN --run-id NEW --from T`):
+`rerun --parent` is a linked run (`rflow rerun SOURCE --parent RUN --run-id NEW --from T`):
 the seeds and their closures re-execute, every other task whose declaration is unchanged
 and whose parent outcome is a retained, intact success is bound to that exact receipt
 (`action: bind`, no attempt; the report shows its value), and the rest is `skipped` with
 failure `not_selected`. A task whose declaration changed re-executes with all its
 dependants. Before planning, the wire declarations are checked against the source, as on
 every route. A task's declaration includes its code: when SOURCE differs from the
-parent's source, `flow_sdk._task_changes` (a static child that never imports the source)
+parent's source, `rflow._task_changes` (a static child that never imports the source)
 compares the two Python modules and a task keeps the parent's code only when its own
 decorated function, every top-level statement outside the task functions and every task
 function it refers to are byte-identical. Any other difference, a YAML manifest change, or
 a failed comparison changes every task. `resume --run NAME` of a linked run keeps the
 same per-task code when SOURCE is the run's exact source. A replayed `run` or `rerun`
 whose run is already settled registers no worker and writes nothing. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
-("Linked runs"). `restore` operates the restore of an inactive copy (`flow restore ...`):
+("Linked runs"). `restore` operates the restore of an inactive copy (`rflow restore ...`):
 deactivate the source, copy it, validate the copy and activate it under a new incarnation,
 which settles work that was in flight in the copy by the ordinary recovery rule ("Restore"
 there). A PostgreSQL restore is a dump restored into a fresh database that
@@ -385,13 +385,13 @@ record nothing.
 reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 `--postgres`:
 
-| Command (`flow` spelling) | Reply |
+| Command (`rflow` spelling) | Reply |
 | --- | --- |
-| `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`flow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
-| `history ARCHIVE [--limit N]` (`flow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, archive, batches:[{manifest, sha256, size}], run_batches:[{batch, file, sha256, size, runs}], pending, archived:{batches, runs}, open_run_batch}` |
-| `openlineage [--run NAME] [--failure-messages]` (`flow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
-| `lineage-emit --to DIR [--to DIR ...] [--events FAMILIES] [--limit N] [--failure-messages]` (`flow lineage emit --to DIR`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
-| `inspect --run NAME` (`flow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report, generate}]}], workers}` (`generate`: the settings the attempt ran under, `{generation, flow_generation, failure_text, resources}`) |
+| `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`rflow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
+| `history ARCHIVE [--limit N]` (`rflow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, archive, batches:[{manifest, sha256, size}], run_batches:[{batch, file, sha256, size, runs}], pending, archived:{batches, runs}, open_run_batch}` |
+| `openlineage [--run NAME] [--failure-messages]` (`rflow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
+| `lineage-emit --to DIR [--to DIR ...] [--events FAMILIES] [--limit N] [--failure-messages]` (`rflow lineage emit --to DIR`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
+| `inspect --run NAME` (`rflow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report, generate}]}], workers}` (`generate`: the settings the attempt ran under, `{generation, flow_generation, failure_text, resources}`) |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
 `succeeded` or `failed`, identified by their commit id) through the existing
@@ -453,7 +453,7 @@ of every event. A `FAIL` event's
 `--failure-messages` is given; then it carries the stored redacted failure
 text, cut to 1,024 bytes with a ` [truncated]` marker. A failure message can
 quote row data the redactor does not recognize, so the class-only default
-keeps it inside the deployment; `flow inspect` still shows the message.
+keeps it inside the deployment; `rflow inspect` still shows the message.
 `export-workspace` treats each attempt's `error.message` the same way.
 
 Each event passes the standard OpenLineage parser before it is written,
@@ -481,8 +481,8 @@ reader of the store.
 | Bound asset | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
 | Asset materialization | an output of the producing attempt's `COMPLETE`, named by its asset key in the job namespace `rflow://ID` instead of its value dataset (format 212); its value's keyed version ID is its `version` |
 
-`DAG` is the registered flow the run was submitted as (`flow deploy submit
---flow`), else the module of its plan's code (`fan_in` for `flow run
+`DAG` is the registered flow the run was submitted as (`rflow deploy submit
+--flow`), else the module of its plan's code (`fan_in` for `rflow run
 fan_in.py`), else, for a plan without code, the run ID; `rflow_task.dagSource`
 says which (`flow`, `module`, `run`). Every run of one workflow therefore
 reports to the same jobs and value datasets, and each run and attempt has
@@ -549,7 +549,7 @@ computed from its values' content digests. Equal values in one deployment
 share an ID, across replays and activations; the IDs of two deployments do
 not match, even for equal values; and a reader outside the deployment
 cannot check bytes against an ID. Inside the deployment the content digest
-stays the identity: deduplication, artifact keys, `flow runs inspect` and
+stays the identity: deduplication, artifact keys, `rflow runs inspect` and
 rerun checks use it. The key protects what leaves the store, not the store:
 a login that may read the store (on PostgreSQL also the `<prefix>_read`
 group role) can read the key, as it can read the values themselves. Replaying the same store with the same product version gives
@@ -625,7 +625,7 @@ asset's schema, so no `schema` facet is emitted for them.
 
 #### Asset materializations and checks
 
-A `record_assets=True` task on the engine (`flow run` with no artifact
+A `record_assets=True` task on the engine (`rflow run` with no artifact
 root, SQLite or PostgreSQL) has one required default-codec output slot per
 declared asset key, `asset_00`, `asset_01`, ... in key order. The engine
 records, in the transaction that accepts its success, one `materialization`
@@ -736,7 +736,7 @@ output.
 
 ### Durable OpenLineage emission
 
-`flow lineage emit --to DIR (--db PATH | --postgres)` and the maintenance
+`rflow lineage emit --to DIR (--db PATH | --postgres)` and the maintenance
 job `lineage.emit` write the same events durably (design in
 [project-configuration.md](../architecture/project-configuration.md), PC-10).
 Each acknowledged batch of at most 1,024 events (`--limit`) is two files

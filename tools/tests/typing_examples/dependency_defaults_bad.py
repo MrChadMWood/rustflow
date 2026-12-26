@@ -1,7 +1,7 @@
 """Each ``# E:`` line is a type error a checker must report (three in all)."""
 
-from flow_sdk import task
-from flow_sdk import local
+from rflow import task
+from rflow import local
 
 
 @task

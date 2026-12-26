@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
 import loopback as native
 
 
-SOURCE = """from flow_sdk import DAG, task
+SOURCE = """from rflow import DAG, task
 
 @task
 def fail():

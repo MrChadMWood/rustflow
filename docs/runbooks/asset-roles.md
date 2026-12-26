@@ -20,7 +20,7 @@ plan with roles that also uses a feature the engine does not run yet, such as
 
     ```python title="tasks.py"
     from typing import Annotated
-    from flow_sdk.local import AssetView, Uses, asset, task
+    from rflow.local import AssetView, Uses, asset, task
 
     dim_customer = asset(
         "dw:dim_customer",
@@ -63,7 +63,7 @@ plan with roles that also uses a feature the engine does not run yet, such as
 
     ```python title="tasks.py"
     from typing import Annotated
-    from flow_sdk.local import AssetView, Uses
+    from rflow.local import AssetView, Uses
 
     def extract():
         return 3
@@ -78,8 +78,8 @@ plan with roles that also uses a feature the engine does not run yet, such as
 Run it:
 
 ```sh
-flow run tasks.py --db run.sqlite --run-id nightly
-flow run tasks.py --yaml dag.yaml --db run.sqlite --run-id nightly
+rflow run tasks.py --db run.sqlite --run-id nightly
+rflow run tasks.py --yaml dag.yaml --db run.sqlite --run-id nightly
 ```
 
 When the task runs, `target` is an `AssetView`: `target.key` is the asset key,
@@ -124,11 +124,11 @@ assets:
 ```
 
 ```sh
-flow run tasks.py --yaml dag.yaml --assets assets.yaml --db run.sqlite --run-id nightly
+rflow run tasks.py --yaml dag.yaml --assets assets.yaml --db run.sqlite --run-id nightly
 ```
 
-`flow plan`, `flow list`, `flow explain`, `flow run`, `flow resume` and
-`flow rerun` accept `--assets`; the Python functions take `assets=PATH`. Pass
+`rflow plan`, `rflow list`, `rflow explain`, `rflow run`, `rflow resume` and
+`rflow rerun` accept `--assets`; the Python functions take `assets=PATH`. Pass
 the same file again to resume. Each asset is declared in exactly one place:
 the Python module, the YAML manifest, one of its fragments or the assets
 file.
@@ -178,7 +178,7 @@ enters the plan.
 The plan records the fields as written. A field you leave out is absent from
 the plan, the catalog and lineage; it is never filled with an empty value or
 guessed. The catalog shows them on the asset page, marked **declared**,
-and `flow catalog openlineage-engine` exports them as OpenLineage
+and `rflow catalog openlineage-engine` exports them as OpenLineage
 `documentation`, `ownership` and `tags` dataset facets.
 
 A field of the wrong shape is refused with `INVALID_ASSET_METADATA` before
@@ -233,13 +233,13 @@ function once and bind it once per asset. Each binding is a task of its own.
 Run either one, in a fresh directory:
 
 ```sh
-flow run reuse.py --db reuse.sqlite --run-id reuse
-flow run tasks.py --yaml reuse.yaml --db reuse.sqlite --run-id reuse
+rflow run reuse.py --db reuse.sqlite --run-id reuse
+rflow run tasks.py --yaml reuse.yaml --db reuse.sqlite --run-id reuse
 ```
 
 `customer_keys` returns 1 and `product_keys` returns 2. Each task has its own
 attempts, retries, results and holds: a retry of `product_keys` does not run
-`customer_keys` again. `flow inspect --db reuse.sqlite --run-id reuse` lists
+`customer_keys` again. `rflow inspect --db reuse.sqlite --run-id reuse` lists
 each asset with the one task bound to it.
 
 A [rerun](rerun.md) treats the tasks of one function like this:
@@ -252,8 +252,8 @@ Preview it after changing the roles of `erp:products` in `reuse.py` or in
 `reuse.yaml`:
 
 ```sh
-flow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run
-flow rerun tasks.py --yaml reuse.yaml --parent reuse --from report --db reuse.sqlite --dry-run
+rflow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run
+rflow rerun tasks.py --yaml reuse.yaml --parent reuse --from report --db reuse.sqlite --dry-run
 ```
 
 `customer_keys` keeps its result (`bind`); `product_keys` and `report` run
@@ -263,9 +263,9 @@ an edit of `count_keys` in `tasks.py` changes both producers. See
 
 ## See the roles of a run
 
-`flow inspect --run-id RUN` shows, under `assets`, the roles of each bound
+`rflow inspect --run-id RUN` shows, under `assets`, the roles of each bound
 asset and the task parameters bound to it, read from the stored plan. The
-catalog (`flow catalog export-engine`) shows the same on each asset, once per
+catalog (`rflow catalog export-engine`) shows the same on each asset, once per
 plan revision.
 
 ## See roles in the catalog
@@ -274,7 +274,7 @@ Export the runs into a catalog directory and serve it on your own machine:
 
 ```sh
 mkdir -m 700 catalog
-flow catalog export-engine "$PWD/catalog" --db run.sqlite
+rflow catalog export-engine "$PWD/catalog" --db run.sqlite
 python -m http.server --bind 127.0.0.1 --directory catalog 8000
 ```
 
@@ -321,7 +321,7 @@ to roles.
 | `INVALID_ASSET_BINDING` | A binding is malformed or names no parameter of the function, or the parameter is also an input or resource. |
 | `STRUCTURE_ROUTE_SCOPE` | The plan also uses a feature the execution engine does not run yet. |
 
-Each is reported by `flow plan`, `flow run --check` or `flow run` before
+Each is reported by `rflow plan`, `rflow run --check` or `rflow run` before
 anything is stored, at the line that declares it.
 
 ## Limits

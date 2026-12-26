@@ -24,7 +24,7 @@ task path. Repeated decorated calls get separate entries for their actual paths.
 
 Native bridge removes this transient field before validating/sealing the closed
 Definition. `flow-core::task_config::lower` calls the same pure CFG-1 resolver used
-by passive `flow config`, then installs each effective tagged map as the task's
+by passive `rflow config`, then installs each effective tagged map as the task's
 ordinary `configuration`. Unknown/duplicate task paths, malformed layers, unknown
 fields, incompatible types, unsupported schema keywords and forbidden invocation
 overrides reject. A task cannot combine a layered request with an independently

@@ -15,7 +15,7 @@ from local_preview import command
 SOURCE = r'''
 import json
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id": "json", "max_bytes": 1048576})
 def discover():
@@ -44,7 +44,7 @@ producers:
 """
 
 SDK = """
-from flow_sdk import local
+from rflow import local
 import json, sys
 mode, *options = sys.argv[1:]
 assert "/site-packages/" in local.__file__
@@ -202,7 +202,7 @@ def journey(root, flow, python, env):
     # The YAML route reaches the native request row only from a readable
     # manifest over unadorned functions; the row then refuses keyed children.
     (refused / "tasks.py").write_text(
-        SOURCE.replace("from flow_sdk.local import task\n", "").replace(
+        SOURCE.replace("from rflow.local import task\n", "").replace(
             '@task(output_codec={"id": "json", "max_bytes": 1048576})\n', ""),
         encoding="utf-8",
     )
@@ -230,7 +230,7 @@ def main():
         python = venv / "bin/python"
         command("install wheel", [python, "-I", "-m", "pip", "--isolated", "install",
                                   "--no-index", "--no-deps", options.wheel], root, env)
-        journey(root, venv / "bin/flow", python, env)
+        journey(root, venv / "bin/rflow", python, env)
     print("installed SQLite keyed child journey passed")
 
 

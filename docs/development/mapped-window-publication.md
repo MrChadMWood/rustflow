@@ -1,11 +1,11 @@
 # SQLite mapped-window publication
 
-The installed `flow mapped` window commands support an explicitly selected
+The installed `rflow mapped` window commands support an explicitly selected
 civil-day output in a fresh ordinary Linux SQLite deployment, alone (v1) or
 with one unpartitioned sibling (v2). Version 3 selects two or more civil days
 of the same asset in one month and one unpartitioned sibling. The commands continue to run and inspect existing
 scalar-only and single-output profiles with unchanged pins and receipt
-projections. `flow materialize` is not a substitute for the mapped civil
+projections. `rflow materialize` is not a substitute for the mapped civil
 output coordinate.
 
 The [registered sparse time×region input](../runbooks/local-windows.md#bind-a-registered-hourly-week-for-one-renamed-region)

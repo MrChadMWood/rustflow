@@ -18,7 +18,7 @@ paths and their expected SHA256 values; no source distributions or online
 resolution are allowed in this preparation command:
 
 ```sh
-PYTHONPATH=python .venv-dev/bin/python -m flow_sdk.prepare \
+PYTHONPATH=python .venv-dev/bin/python -m rflow.prepare \
   --entry project/main.py \
   --module project_tasks project/project_tasks.py \
   --resolved-wheels \

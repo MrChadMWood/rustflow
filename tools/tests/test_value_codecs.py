@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
-from flow_sdk import _values  # noqa: E402
+from rflow import _values  # noqa: E402
 
 UTC = datetime.timezone.utc
 

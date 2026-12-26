@@ -393,7 +393,7 @@ mod resolution {
         }
     }
 
-    /// The retained plan still matches its source, as `flow resume` checks.
+    /// The retained plan still matches its source, as `rflow resume` checks.
     fn verify(graph: &Graph) {
         let seed_key = [graph.seed.id.task.clone()];
         let held_key = [graph.held.id.task.clone()];

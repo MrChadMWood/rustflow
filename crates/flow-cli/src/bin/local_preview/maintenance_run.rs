@@ -1,4 +1,4 @@
-//! `flow maintenance run`: the deployment's maintenance that deletes, now,
+//! `rflow maintenance run`: the deployment's maintenance that deletes, now,
 //! on demand.
 //!
 //! A deployment whose maintenance is not automatic (the default of a SQLite
@@ -77,7 +77,7 @@ fn kinds(jobs: &[String]) -> Result<Vec<MaintenanceKind>> {
 }
 
 /// The settings the steps apply: the applied project's, with the test
-/// options of `flow worker`.
+/// options of `rflow worker`.
 fn settings(options: &Options, applied: MaintenanceSettings) -> MaintenanceSettings {
     MaintenanceSettings {
         worker_idle_ms: options.reap_idle_ms.unwrap_or(applied.worker_idle_ms),
@@ -106,7 +106,7 @@ fn job(kind: MaintenanceKind, removed: Vec<String>, more: bool, skip: Option<Val
     })
 }
 
-/// `flow maintenance run`.
+/// `rflow maintenance run`.
 pub(super) fn command(mut options: Options) -> Result<u8> {
     let kinds = kinds(&options.jobs)?;
     let dry_run = options.dry_run;

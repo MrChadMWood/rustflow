@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::{path::Path, process::Command};
 
 fn read(db: &Path, action: &str, args: &[&str]) -> (bool, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rflow"))
         .args(["recovery", action])
         .arg(db)
         .args(args)
@@ -32,7 +32,7 @@ fn postgres_recovery_refuses_non_socket_and_credential_inputs() {
         ("/unused", "0", "operator"),
         ("/unused", "5432", "operator password=private-fixture"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_flow"))
+        let output = Command::new(env!("CARGO_BIN_EXE_rflow"))
             .args([
                 "recovery",
                 "list",
@@ -151,7 +151,7 @@ from pathlib import Path
 assert sys.version_info[:2] == (3, 13), sys.version
 sdk, flow, db = map(Path, sys.argv[1:])
 sys.path.insert(0, str(sdk))
-from flow_sdk import NativeCommandError, inspect_recovery_hold, list_recovery_holds
+from rflow import NativeCommandError, inspect_recovery_hold, list_recovery_holds
 
 def cli(action, *args):
     return json.loads(subprocess.check_output([flow, 'recovery', action, db, *args, '--json']))['data']
@@ -215,7 +215,7 @@ observer.close()
 "#,
         ])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-        .arg(env!("CARGO_BIN_EXE_flow"))
+        .arg(env!("CARGO_BIN_EXE_rflow"))
         .arg(&db)
         .output()
         .unwrap();
@@ -355,13 +355,13 @@ fn recovery_history(sdk: bool) {
 import json, sys
 sdk, flow, db = sys.argv[1:]
 sys.path.insert(0, sdk)
-from flow_sdk import held_resolution_history
+from rflow import held_resolution_history
 assert held_resolution_history(db, 'run', 'rev', 'missing', native_executable=flow) == []
 print(json.dumps(held_resolution_history(db, 'run', 'rev', 'load', native_executable=flow)))
 "#,
             ])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"))
-            .arg(env!("CARGO_BIN_EXE_flow"))
+            .arg(env!("CARGO_BIN_EXE_rflow"))
             .arg(&restored)
             .output()
             .unwrap();

@@ -1235,15 +1235,15 @@
       "historical_locators": {
         "source": "docs/baseline/supporting/work_item_contracts.json",
         "implementation_surface": [
-          "python/flow_sdk/authoring.py",
-          "python/flow_sdk/worker.py",
+          "python/rflow/authoring.py",
+          "python/rflow/worker.py",
           "crates/flow-runtime/src/python.rs",
           "tests/fixtures/minimal/"
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
-        "python/rustflow_worker/",
+        "python/rflow/",
+        "python/rflow/_worker/",
         "crates/flow-runtime/src/python.rs",
         "tools/tests/test_python_workflow.py"
       ],
@@ -1323,7 +1323,7 @@
         "implementation_surface": [
           "crates/flow-core/src/config.rs",
           "crates/flow-model/src/binding.rs",
-          "python/flow_sdk/context.py"
+          "python/rflow/context.py"
         ]
       },
       "implementation_locators": [
@@ -1588,13 +1588,13 @@
       "historical_locators": {
         "source": "docs/baseline/supporting/work_item_contracts.json",
         "implementation_surface": [
-          "python/flow_sdk/authoring.py",
+          "python/rflow/authoring.py",
           "crates/flow-core/src/normalize.rs",
           "tests/fixtures/authoring/"
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/authoring.py",
+        "python/rflow/authoring.py",
         "crates/flow-core/src/normalize.rs"
       ],
       "execution_mapping": "TASK_EXIT_UNVERIFIED"
@@ -1745,7 +1745,7 @@
         "source": "docs/baseline/supporting/work_item_contracts.json",
         "implementation_surface": [
           "crates/flow-frontends/src/blueprint.rs",
-          "python/flow_sdk/blueprint.py",
+          "python/rflow/blueprint.py",
           "schemas/blueprint.schema.json"
         ]
       },
@@ -2889,7 +2889,7 @@
         "source": "docs/baseline/supporting/work_item_contracts.json",
         "implementation_surface": [
           "crates/flow-core/src/deferral.rs",
-          "python/flow_sdk/continuation.py",
+          "python/rflow/continuation.py",
           "crates/flow-cli/src/commands/resume.rs"
         ]
       },
@@ -7704,7 +7704,7 @@
           "tools/tests/test_named_outputs.py",
           "tools/tests/test_secret_worker.py",
           "tools/record_graph_progress.py",
-          "python/flow_sdk/authoring.py",
+          "python/rflow/authoring.py",
           "crates/flow-store/src/schema.sql",
           "todo.md"
         ],
@@ -7719,7 +7719,7 @@
         "tools/tests/test_named_outputs.py",
         "tools/tests/test_secret_worker.py",
         "tools/record_graph_progress.py",
-        "python/flow_sdk/authoring.py",
+        "python/rflow/authoring.py",
         "crates/flow-store/src/schema.sql"
       ],
       "execution_mapping": "TASK_EXIT_UNVERIFIED"
@@ -7852,10 +7852,10 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
-          "python/rustflow_worker/bootstrap.py",
-          "python/rustflow_worker/builder.py",
-          "python/rustflow_worker/task.py",
+          "python/rflow/",
+          "python/rflow/_worker/bootstrap.py",
+          "python/rflow/_worker/builder.py",
+          "python/rflow/_worker/task.py",
           "crates/flow-runtime/src/python_worker.rs",
           "crates/flow-runtime/src/python_builder.rs",
           "crates/flow-runtime/src/task_worker.rs",
@@ -7869,10 +7869,10 @@
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
-        "python/rustflow_worker/bootstrap.py",
-        "python/rustflow_worker/builder.py",
-        "python/rustflow_worker/task.py",
+        "python/rflow/",
+        "python/rflow/_worker/bootstrap.py",
+        "python/rflow/_worker/builder.py",
+        "python/rflow/_worker/task.py",
         "crates/flow-runtime/src/python_worker.rs",
         "crates/flow-runtime/src/python_builder.rs",
         "crates/flow-runtime/src/task_worker.rs",
@@ -7935,7 +7935,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
+          "python/rflow/",
           "crates/flow-model/src/scalar_output.rs",
           "crates/flow-model/src/task_output.rs",
           "crates/flow-model/src/workflow.rs",
@@ -7953,7 +7953,7 @@
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
+        "python/rflow/",
         "crates/flow-model/src/scalar_output.rs",
         "crates/flow-model/src/task_output.rs",
         "crates/flow-model/src/workflow.rs",
@@ -8023,7 +8023,7 @@
           "crates/flow-runtime/src/secrets.rs",
           "crates/flow-runtime/src/task_worker.rs",
           "crates/flow-store/src/task_context.rs",
-          "python/rustflow_worker/task.py",
+          "python/rflow/_worker/task.py",
           "tools/tests/test_secret_worker.py",
           "contracts/"
         ],
@@ -8038,7 +8038,7 @@
         "crates/flow-runtime/src/secrets.rs",
         "crates/flow-runtime/src/task_worker.rs",
         "crates/flow-store/src/task_context.rs",
-        "python/rustflow_worker/task.py",
+        "python/rflow/_worker/task.py",
         "tools/tests/test_secret_worker.py",
         "contracts/"
       ],
@@ -8193,7 +8193,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
+          "python/rflow/",
           "crates/flow-frontends/src/",
           "crates/flow-core/src/normalize.rs",
           "crates/flow-model/src/definition.rs",
@@ -8209,7 +8209,7 @@
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
+        "python/rflow/",
         "crates/flow-frontends/src/",
         "crates/flow-core/src/normalize.rs",
         "crates/flow-model/src/definition.rs",
@@ -9217,7 +9217,7 @@
         "implementation_surface": [
           "crates/flow-runtime/src/data/",
           "crates/flow-runtime/src/publish/",
-          "python/flow_sdk/components/",
+          "python/rflow/components/",
           "schemas/components/",
           "tests/fixtures/providers/"
         ],
@@ -9229,7 +9229,7 @@
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
+        "python/rflow/",
         "crates/flow-model/src/credential_use.rs",
         "crates/flow-store/src/checks.rs",
         "crates/flow-store/src/publication.rs"
@@ -9295,7 +9295,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/components/dbt/",
+          "python/rflow/components/dbt/",
           "crates/flow-frontends/src/dbt/",
           "crates/flow-runtime/src/jobs/",
           "tests/fixtures/dbt/"
@@ -9308,7 +9308,7 @@
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
+        "python/rflow/",
         "crates/flow-frontends/src/blueprint.rs",
         "crates/flow-store/src/checks.rs"
       ],
@@ -9549,7 +9549,7 @@
           "crates/flow-cli/src/",
           "crates/flow-runtime/src/notifications/",
           "docs/runbooks/",
-          "python/flow_sdk/components/"
+          "python/rflow/components/"
         ],
         "plan": "docs/decisions/RF-DATAOPS-001/IMPLEMENTATION_PLAN.md",
         "contract_sources": [
@@ -9814,7 +9814,7 @@
       "historical_locators": {
         "source": "docs/decisions/RF-DATAOPS-001/registry.json",
         "implementation_surface": [
-          "python/flow_sdk/",
+          "python/rflow/",
           "profiles/",
           "docs/runbooks/",
           "tests/fixtures/authoring/",
@@ -9829,7 +9829,7 @@
         ]
       },
       "implementation_locators": [
-        "python/flow_sdk/",
+        "python/rflow/",
         "profiles/",
         "docs/runbooks/",
         "tests/fixtures/authoring/",

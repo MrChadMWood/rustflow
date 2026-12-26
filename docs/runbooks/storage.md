@@ -57,8 +57,8 @@ On the prepared host described in the [local quickstart](local-candidate-quickst
 
 ```sh
 CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p flow-cli
-target/debug/flow init --workspace "$PWD/target/demo-workspace" --profile profiles/candidates/storage-linux.json --candidate-profile --intent command:r128:11111111111111111111111111111111 --json
-target/debug/flow inspect --workspace "$PWD/target/demo-workspace" --profile profiles/candidates/storage-linux.json --candidate-profile --json
+target/debug/rflow init --workspace "$PWD/target/demo-workspace" --profile profiles/candidates/storage-linux.json --candidate-profile --intent command:r128:11111111111111111111111111111111 --json
+target/debug/rflow inspect --workspace "$PWD/target/demo-workspace" --profile profiles/candidates/storage-linux.json --candidate-profile --json
 ```
 
 The fixed intent above is for a disposable demonstration. Choose a fresh

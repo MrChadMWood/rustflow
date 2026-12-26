@@ -2,9 +2,9 @@
 
 from typing import Any, assert_type
 
-from flow_sdk import Output, task
-from flow_sdk.authoring import Task
-from flow_sdk import local
+from rflow import Output, task
+from rflow.authoring import Task
+from rflow import local
 
 
 @task

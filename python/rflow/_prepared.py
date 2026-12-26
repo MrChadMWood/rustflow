@@ -99,7 +99,7 @@ def _members(manifest, source_id):
             )
             or name.split(".")[0]
             in sys.stdlib_module_names
-            | {"flow_sdk", "rustflow_worker", "rustflow_captured"}
+            | {"rflow", "rustflow_captured"}
             or name in names
             or name in sys.modules
             or type(path) is not str
@@ -133,7 +133,7 @@ def _members(manifest, source_id):
         if (
             root in sys.stdlib_module_names
             or root in sys.builtin_module_names
-            or root in {"flow_sdk", "rustflow_worker", "rustflow_captured"}
+            or root in {"rflow", "rustflow_captured"}
             or name in names
             or name in sys.modules
         ):

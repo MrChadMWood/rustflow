@@ -15,7 +15,7 @@ tutorial.
 ```sh
 work=$(mktemp -d "$HOME/rustflow-orders.XXXXXX")
 cd "$work"
-flow --version
+rflow --version
 ```
 
 ## Write and run the workflow
@@ -34,7 +34,7 @@ Save this workflow as `orders.py`:
 ```python title="orders.py"
 from csv import DictReader
 
-from flow_sdk.local import run, task
+from rflow.local import run, task
 
 
 @task
@@ -72,11 +72,11 @@ process. The run and both results are now in `orders.sqlite`.
 
 ## Stop after the extract, then finish the report
 
-The `flow` command runs the same file from the shell. Start a run in a new
+The `rflow` command runs the same file from the shell. Start a run in a new
 database and let the runner perform one attempt:
 
 ```sh
-flow run orders.py --db stopped.sqlite --max-attempts 1
+rflow run orders.py --db stopped.sqlite --max-attempts 1
 ```
 
 This command deliberately exits with status `1`: `read_orders` succeeded,
@@ -84,7 +84,7 @@ and `paid_total` is still pending. The runner has exited. Inspect the retained
 results:
 
 ```sh
-flow inspect --db stopped.sqlite
+rflow inspect --db stopped.sqlite
 ```
 
 The report shows `read_orders` as `succeeded`, with the saved rows under
@@ -94,7 +94,7 @@ command again, without `--max-attempts`:
 
 ```sh
 mv orders.csv orders.csv.saved
-flow run orders.py --db stopped.sqlite
+rflow run orders.py --db stopped.sqlite
 ```
 
 The command exits `0` and notes on standard error that it continued the
@@ -102,18 +102,18 @@ unfinished run. `paid_total` is now `succeeded` with `"value": 4000`.
 `read_orders` wasn't run again: the file it needs is absent, and its accepted
 rows are still available from the run's stored values.
 
-`flow run` continues the one unfinished run of the workflow when there is
+`rflow run` continues the one unfinished run of the workflow when there is
 one, and starts a new run only when there is none, so a scheduled job can
 repeat the same command; see
 [Run from a scheduler](../runbooks/local-python-tasks.md#run-from-a-scheduler).
-`flow resume` does the same but never starts a run, and `flow run --new-run`
+`rflow resume` does the same but never starts a run, and `rflow run --new-run`
 always starts one.
 
 ## Inspect without the workflow source
 
 ```sh
 mv orders.py orders.py.saved
-flow inspect --db stopped.sqlite
+rflow inspect --db stopped.sqlite
 ```
 
 You can still see which tasks succeeded and the total. Inspection reads the

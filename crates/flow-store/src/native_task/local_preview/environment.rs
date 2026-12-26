@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 const MAX_TOKEN_BYTES: usize = 128;
 const MAX_REPORT_BYTES: i64 = 1024; // Match native_task.sql.
 const MAX_INPUT_BYTES: usize = 4096; // Allow JSON formatting and escaped ASCII.
-const DISTRIBUTION: &str = "rustflow-local-preview";
+const DISTRIBUTION: &str = "rflow";
 
 /// The submitter's v1 launch diagnostics. This is neither verified runtime
 /// identity nor per-worker or per-attempt provenance.
@@ -191,7 +191,7 @@ fn python_version(s: &str) -> bool {
 }
 
 fn distribution_version(s: &str) -> bool {
-    // Match flow_sdk.local's normalized PEP 440 metadata filter (or unknown).
+    // Match rflow.local's normalized PEP 440 metadata filter (or unknown).
     if s == "unknown" {
         return true;
     }

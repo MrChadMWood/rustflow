@@ -13,13 +13,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 from local_plan_check import admit_checks, assert_cli_refused
 
 
 _TASK = "produce"
 _ASSET = "warehouse:daily/march"
-_SOURCE = f'''from flow_sdk.local import task
+_SOURCE = f'''from rflow.local import task
 
 @task(assets=[{_ASSET!r}])
 def {_TASK}():
@@ -68,7 +68,7 @@ _MIXED_OUTPUTS = {
     "completed_empty": {_OTHER: {"commit": _EVIDENCE["commit"]}},
 }
 _MIXED_SUCCESS = {**_FAILED, "status": "succeeded", "mixed_outputs": _MIXED_OUTPUTS}
-_SUBSET_SOURCE = f'''from flow_sdk.local import task
+_SUBSET_SOURCE = f'''from rflow.local import task
 
 @task(assets={[_OTHER, _ASSET]!r}, subsettable=True)
 def produce(requested_asset):

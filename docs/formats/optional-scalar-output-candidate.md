@@ -8,7 +8,7 @@
 # Optional scalar output — LF-T011 candidate increment
 
 ```python
-from flow_sdk import DAG, task, ABSENT
+from rflow import DAG, task, ABSENT
 
 @task(optional=True)
 def maybe_value():

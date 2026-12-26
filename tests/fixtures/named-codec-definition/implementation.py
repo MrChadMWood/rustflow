@@ -1,4 +1,4 @@
-from flow_sdk import DAG, Output, task
+from rflow import DAG, Output, task
 
 
 @task(outputs={"left": Output(codec="json"), "right": Output(codec="json")})

@@ -164,7 +164,7 @@ fn module_functions(source: &str, limit: usize) -> Option<BTreeSet<String>> {
         || import.tokens
             != [
                 Token::Name("from"),
-                Token::Name("flow_sdk"),
+                Token::Name("rflow"),
                 Token::Name("import"),
                 Token::Name("task"),
             ]
@@ -268,7 +268,7 @@ fn entry_is_declarative(
                 if !cursor.take(Token::Name("import")) {
                     return false;
                 }
-                if module == "flow_sdk" {
+                if module == "rflow" {
                     if dag || !cursor.take(Token::Name("DAG")) || !cursor.end() {
                         return false;
                     }
@@ -382,7 +382,7 @@ fn entry_is_yaml_lowering(source: &str, limit: usize) -> bool {
     // Only the SDK's data-only lowering template. Every string is a literal;
     // neither original YAML nor JSON text is evaluated as Python. No registry,
     // distribution, resource, custom builder or validator is eligible below.
-    let template = "_RUSTFLOW_YAML_SOURCE = 'data'\nimport json as _json\nfrom flow_sdk import definition_from_manifest as _lower\n_MANIFEST = _json.loads('data')\ndef build_definition(context):\n    return _lower(_MANIFEST, context)\n";
+    let template = "_RUSTFLOW_YAML_SOURCE = 'data'\nimport json as _json\nfrom rflow import definition_from_manifest as _lower\n_MANIFEST = _json.loads('data')\ndef build_definition(context):\n    return _lower(_MANIFEST, context)\n";
     let (Some(actual), Some(expected)) = (lines(source, limit), lines(template, limit)) else {
         return false;
     };
@@ -626,7 +626,7 @@ mod tests {
     use super::*;
 
     const MODULE: &str = include_str!("../../../tests/fixtures/minimal/identity_tasks.py");
-    const ENTRY: &str = "from flow_sdk import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n";
+    const ENTRY: &str = "from rflow import DAG\nfrom identity_tasks import a_seed, b_extra, c_finish\nwith DAG('identity') as graph:\n    a = a_seed(value=1)\n    b = b_extra()\n    c_finish(a, b)\n";
 
     #[test]
     fn finite_module_closure_and_declaration_order() {
@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn yaml_template_is_data_only_and_complete() {
-        let entry = "_RUSTFLOW_YAML_SOURCE = 'yaml\\n'\nimport json as _json\nfrom flow_sdk import definition_from_manifest as _lower\n_MANIFEST = _json.loads('{}')\ndef build_definition(context):\n    return _lower(_MANIFEST, context)\n";
+        let entry = "_RUSTFLOW_YAML_SOURCE = 'yaml\\n'\nimport json as _json\nfrom rflow import definition_from_manifest as _lower\n_MANIFEST = _json.loads('{}')\ndef build_definition(context):\n    return _lower(_MANIFEST, context)\n";
         assert!(entry_is_yaml_lowering(entry, 1000));
         for changed in [
             format!("{entry}import os\n"),

@@ -86,7 +86,7 @@ class OutputSets(unittest.TestCase):
         self,
     ):
         text = """from pathlib import Path
-from flow_sdk import DAG,task,Output
+from rflow import DAG,task,Output
 @task(outputs={'right':Output(),'left':Output()})
 def produce():
     with Path(TASK_MARKER).open('a') as trace:trace.write('once\\n')
@@ -171,7 +171,7 @@ with DAG('multiple') as workflow:
         )
 
     def test_partial_absence_preserves_present_null_and_blocks_only_absent_data(self):
-        text = """from flow_sdk import DAG,task,Output,ABSENT
+        text = """from rflow import DAG,task,Output,ABSENT
 @task(outputs={'present':Output(),'missing':Output(optional=True)})
 def produce():return {'present':None,'missing':ABSENT}
 @task
@@ -197,7 +197,7 @@ with DAG('absence') as workflow:
         self,
     ):
         text = """from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task(outputs={})
 def effect():Path(TASK_MARKER).write_text('ack')
 @task
@@ -221,7 +221,7 @@ with DAG('effect') as workflow:effect() >> after()
         self,
     ):
         text = """import sys
-from flow_sdk import DAG,task,Output
+from rflow import DAG,task,Output
 @task(outputs={'first':Output(),'last':Output()})
 def produce():
     frame=sys._getframe()
@@ -254,7 +254,7 @@ with DAG('forged') as workflow:produce()
     def test_missing_optional_report_is_failure_not_partial_acceptance_or_implicit_absence(
         self,
     ):
-        text = """from flow_sdk import DAG,task,Output
+        text = """from rflow import DAG,task,Output
 @task(outputs={'kept':Output(),'omitted':Output(optional=True)})
 def produce():return {'kept':7}
 with DAG('missing') as workflow:produce()
@@ -279,7 +279,7 @@ with DAG('missing') as workflow:produce()
 
     def test_task_only_reference_cannot_be_coerced_to_data_or_a_result_alias(self):
         text = """from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task(outputs={})
 def effect():Path(TASK_MARKER).write_text('body')
 @task
@@ -300,7 +300,7 @@ with DAG('not_data') as workflow:consume(effect())
     def prepare_outputs(self, declaration, expression):
         self.authoring_source(
             """from pathlib import Path
-from flow_sdk import DAG,task,Output
+from rflow import DAG,task,Output
 @task(outputs=DECLARATION)
 def produce():
     with Path(TASK_MARKER).open('a') as trace:trace.write('once\\n')

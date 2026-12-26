@@ -3,7 +3,7 @@
 //! The emission itself (deriving OpenLineage events from a reader snapshot,
 //! reserving them under a batch, writing one immutable NDJSON segment and
 //! its manifest per batch, then acknowledging) is done by the worker outside
-//! the engine, with the emitter `flow lineage emit` uses
+//! the engine, with the emitter `rflow lineage emit` uses
 //! ([`flow_store_api::lineage`]). The engine decides whether the job exists,
 //! who may claim it and what it emits:
 //!
@@ -70,7 +70,7 @@ impl LineageEmit {
     }
 
     /// The emitter options these settings stand for, in the order
-    /// `flow lineage emit` takes them.
+    /// `rflow lineage emit` takes them.
     pub fn options(&self) -> Vec<String> {
         let mut options = vec!["--events".to_owned(), self.events.join(",")];
         if self.failure_messages {

@@ -689,7 +689,7 @@ impl<S: Store> Engine<S> {
 
     /// What [`Self::sweep_page`] would decide for this page of `store`,
     /// read in one transaction that writes nothing and needs no claim
-    /// (`flow maintenance run --dry-run`).
+    /// (`rflow maintenance run --dry-run`).
     pub fn rehearse_sweep(
         &mut self,
         store: &str,

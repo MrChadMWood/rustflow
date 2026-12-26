@@ -40,7 +40,7 @@ impl Fixture {
         let fixture = Self(path);
         fixture.python(
             r#"import json, os, sys, time
-assert sys.argv[1:] == ["-I", "-m", "flow_sdk._local_worker"]
+assert sys.argv[1:] == ["-I", "-m", "rflow._local_worker"]
 assert "PYTHONPATH" not in os.environ and "LOCAL_TEST_SECRET" not in os.environ
 assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
 request = json.load(sys.stdin)
@@ -89,12 +89,12 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
         // These tests use synthetic sources and protocol-only workers. Real
         // declaration verification is exercised by the installed journeys.
         let preflight = r#"import json, sys
-if sys.argv[1:] == ["-I", "-m", "flow_sdk._local_repair"]:
+if sys.argv[1:] == ["-I", "-m", "rflow._local_repair"]:
     frame = json.load(sys.stdin)
     assert set(frame) == {"version", "original", "tasks"} and frame["version"] == 1
     sys.stdout.write("OK")
     sys.exit(0)
-if sys.argv[1:] == ["-I", "-m", "flow_sdk._engine_worker"]:
+if sys.argv[1:] == ["-I", "-m", "rflow._engine_worker"]:
     # The engine names the plan's code instead of sending its source (a
     # one-file bundle the worker wrote into its private cache) and passes
     # values as files in the attempt directory. Present the bundled source
@@ -121,7 +121,7 @@ if sys.argv[1:] == ["-I", "-m", "flow_sdk._engine_worker"]:
     request = {"version": engine["version"], "source": source,
                "task": engine["task"], "inputs": inputs}
     sys.stdin = io.StringIO(json.dumps(request))
-    sys.argv[1:] = ["-I", "-m", "flow_sdk._local_worker"]
+    sys.argv[1:] = ["-I", "-m", "rflow._local_worker"]
     reply_stream, sys.stdout = sys.stdout, io.StringIO()
 
     def engine_reply():

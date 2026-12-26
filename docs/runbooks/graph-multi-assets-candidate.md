@@ -17,7 +17,7 @@ put `multi_asset` on its terminal task. This factory supports reusable compositi
 and asset-only discovery without adding wrapper workers or another scheduler.
 
 ```python
-from flow_sdk import AssetKey, AssetRef, Output, asset, graph_multi_asset, task
+from rflow import AssetKey, AssetRef, Output, asset, graph_multi_asset, task
 
 @task
 def read(seed):
@@ -42,7 +42,7 @@ def report(value):
     return value + 1
 ```
 
-Ordinary `flow run SOURCE ... --trust-project --intent NEW_ID` creates
+Ordinary `rflow run SOURCE ... --trust-project --intent NEW_ID` creates
 `product/read`, `product/finish` and `report`. The graph itself is never an admitted
 task. Public export `value` resolves to physical terminal port `score`; AssetRefs
 and prepared manifests use public names. In an explicit DAG, `product(7)["value"]`

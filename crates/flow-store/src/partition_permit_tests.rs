@@ -69,23 +69,23 @@ fn permit_fixture(typed_time: bool) {
         )
         .unwrap();
         let interpreter_digest = identity::blob_digest(b"native fixture interpreter");
-        let bootstrap = include_bytes!("../../../python/rustflow_worker/bootstrap.py");
+        let bootstrap = include_bytes!("../../../python/rflow/_worker/bootstrap.py");
         let executor = [
-            include_bytes!("../../../python/rustflow_worker/values.py").as_slice(),
+            include_bytes!("../../../python/rflow/_worker/values.py").as_slice(),
             b"\n",
-            include_bytes!("../../../python/rustflow_worker/task.py").as_slice(),
+            include_bytes!("../../../python/rflow/_worker/task.py").as_slice(),
         ]
         .concat();
         let mut environment_payload = object!({"interpreter_identity":interpreter_identity,"interpreter_digest":interpreter_digest,
              "abi":"fixture-abi","platform_profile_id":profile.profile_id,"dependency_files":[
-                 {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-             {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
+                 {"path":"builtin:rflow/_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+             {"path":"builtin:rflow/_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
              "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"});
         if typed_time {
             // Native controller-attested store fixture, not physical SDK loading.
             let sdk = b"controlled SDK observation";
             environment_payload["dependency_files"].as_array_mut().unwrap().insert(0,
-                object!({"path":"builtin:flow_sdk/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}));
+                object!({"path":"builtin:rflow/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}));
         }
         let environment = record("environment", environment_payload, &profile);
         store

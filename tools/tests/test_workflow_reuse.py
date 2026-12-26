@@ -56,7 +56,7 @@ class WorkflowReuse(unittest.TestCase):
         return args
 
     def program(self, seed=7, eligible=True):
-        self.source.write_text(f"""from flow_sdk import DAG,task
+        self.source.write_text(f"""from rflow import DAG,task
 @task(reuse={eligible!r})
 def producer(seed): return seed*2
 @task(reuse={eligible!r})
@@ -157,7 +157,7 @@ with DAG('reuse_oracle') as workflow:
             with self.subTest(name=name):
                 self.setUp()
                 self.source.write_text(
-                    "from flow_sdk import DAG,task,TaskContext\n"
+                    "from rflow import DAG,task,TaskContext\n"
                     + declarations
                     + "with DAG('ineligible') as workflow:\n    consumer(producer(7))\n"
                 )
@@ -180,7 +180,7 @@ with DAG('reuse_oracle') as workflow:
                         4,
                     )
         self.setUp()
-        self.source.write_text("""from flow_sdk import DAG,task,Output,ABSENT
+        self.source.write_text("""from rflow import DAG,task,Output,ABSENT
 @task(reuse=True,outputs={'left':Output(optional=True),'right':Output()})
 def pair(): return {'left':ABSENT,'right':8}
 with DAG('optional') as workflow:
@@ -313,7 +313,7 @@ with DAG('optional') as workflow:
         self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
 
     def test_present_null_empty_and_all_sibling_outputs_are_reused_together(self):
-        self.source.write_text("""from flow_sdk import DAG,task,Output
+        self.source.write_text("""from rflow import DAG,task,Output
 @task(reuse=True,outputs={'null':Output(),'empty':Output(),'number':Output()})
 def many(): return {'null':None,'empty':'','number':7}
 with DAG('all_ports') as workflow:
@@ -443,12 +443,12 @@ with DAG('all_ports') as workflow:
             )
 
     def test_prepared_environment_closure_change_invalidates_reuse(self):
-        entry = """from flow_sdk import DAG
+        entry = """from rflow import DAG
 from functions import producer,consumer
 with DAG('prepared_reuse') as workflow:
     consumer(producer(7))
 """
-        module = """from flow_sdk import task
+        module = """from rflow import task
 @task(reuse=True)
 def producer(seed): return seed*2
 @task(reuse=True)
@@ -532,7 +532,7 @@ def consumer(value): return value+1
         self.program()
         script = """import json,sys,copy
 sys.path.insert(0,sys.argv[1])
-from flow_sdk import run
+from rflow import run
 source,workspace,profile,native=sys.argv[2:]
 request=dict(source=source,workspace=workspace,profile=profile,native_executable=native,candidate_profile=True,trust_project=True,reuse_eligible=True)
 invalid=[]

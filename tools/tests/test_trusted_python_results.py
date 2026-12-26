@@ -52,7 +52,7 @@ class TrustedPythonResults(unittest.TestCase):
         self.assertEqual(json.loads(replay.stdout)["data"], data)
 
     def test_asset_only_ordinary_python_retains_explicit_private_credential_policy(self):
-        self.source.write_text('''from flow_sdk import asset,AssetKey,secret_ref
+        self.source.write_text('''from rflow import asset,AssetKey,secret_ref
 @asset(key=AssetKey('demo',['credentialed']),inputs={'credential':secret_ref('credential','account-a')})
 def consume(credential):
     assert credential.reveal_text()
@@ -75,7 +75,7 @@ def consume(credential):
                     payload=dict(axes=['tenant'],members=[dict(tenant=dict(tag='text',value='a'))])))['data']
                 asset_fixture.AssetAuthoring.asset_record(self,'register',record,number=850)
                 self.partition_selection = (record['record_id'],0)
-                self.source.write_text('''from flow_sdk import asset,AssetKey,secret_ref,context_ref
+                self.source.write_text('''from rflow import asset,AssetKey,secret_ref,context_ref
 @asset(key=AssetKey('demo',['private-part']),inputs={'credential':secret_ref('credential','account-a'),'partition':context_ref('partition_key')})
 def consume(credential,partition):
     assert credential.reveal_text()
@@ -94,7 +94,7 @@ def consume(credential,partition):
         self.source_for("assert credential.reveal_text()\n    return 42")
         script = """import json, sys
 sys.path.insert(0, sys.argv[1])
-from flow_sdk import run
+from rflow import run
 source, workspace, profile, native = sys.argv[2:]
 print(json.dumps(run(dict(source=source, workspace=workspace, profile=profile,
     native_executable=native, trust_project=True, candidate_profile=True,
@@ -112,7 +112,7 @@ print(json.dumps(run(dict(source=source, workspace=workspace, profile=profile,
         self.assert_not_persisted(result)
 
     def test_scalar_and_managed_file_share_native_output_set(self):
-        self.source.write_text("""from flow_sdk import DAG, task, Output, TaskContext, secret_ref
+        self.source.write_text("""from rflow import DAG, task, Output, TaskContext, secret_ref
 @task(outputs={'answer': Output(), 'data': Output(codec='file')}, max_bytes=32)
 def consume(credential, *, context: TaskContext):
     assert credential.reveal_text()
@@ -160,7 +160,7 @@ with DAG('trusted') as workflow:
             self.assertEqual(connection.execute("SELECT count(*) FROM records WHERE domain='result'").fetchone()[0], 0)
 
     def test_raw_file_refuses_before_install_and_clears_owned_stage(self):
-        self.source.write_text("""from flow_sdk import DAG, task, TaskContext, secret_ref
+        self.source.write_text("""from rflow import DAG, task, TaskContext, secret_ref
 @task(codec='file', max_bytes=256)
 def consume(credential, *, context: TaskContext):
     output = context.output_file()
@@ -182,7 +182,7 @@ with DAG('raw-file') as workflow:
             with self.subTest(mode=mode):
                 self.setUp()
                 self.trusted_results = True
-                self.source.write_text("""from flow_sdk import DAG, task, Output, TaskContext, secret_ref, ABSENT
+                self.source.write_text("""from rflow import DAG, task, Output, TaskContext, secret_ref, ABSENT
 @task(outputs={'a': Output(codec='file', optional=True), 'b': Output(codec='file', optional=True), 'value': Output()}, max_bytes=256)
 def consume(credential, *, context: TaskContext):
     first = context.output_file('a')
@@ -211,7 +211,7 @@ with DAG('private-stages') as workflow:
 
     def test_fifo_stage_substitution_returns_bounded_error_after_quiescence(self):
         self.source.write_text("""import os
-from flow_sdk import DAG, task, TaskContext, secret_ref
+from rflow import DAG, task, TaskContext, secret_ref
 @task(codec='file', max_bytes=32)
 def consume(credential, *, context: TaskContext):
     assert credential.reveal_text()
@@ -236,7 +236,7 @@ with DAG('fifo') as workflow:
         second_path = self.root / 'second-stage-path'
         self.source.write_text("""import os
 from pathlib import Path
-from flow_sdk import DAG, task, Output, TaskContext, secret_ref
+from rflow import DAG, task, Output, TaskContext, secret_ref
 @task(outputs={'a': Output(codec='file'), 'b': Output(codec='file')}, max_bytes=256)
 def consume(credential, *, context: TaskContext):
     assert credential.reveal_text()

@@ -1,7 +1,0 @@
-from pathlib import Path
-from flow_sdk import DAG,task
-@task
-def unit():
-    Path('/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey/task-executed').write_text('executed')
-    return 9
-with DAG('authorization') as workflow: unit()

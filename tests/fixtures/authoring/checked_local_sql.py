@@ -1,6 +1,6 @@
 """Read one operator-pinned, quiescent local SQLite fixture."""
 
-from flow_sdk import Output, task
+from rflow import Output, task
 
 
 @task(outputs={"total": Output(codec="json")})

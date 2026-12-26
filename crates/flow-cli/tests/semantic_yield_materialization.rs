@@ -55,7 +55,7 @@ fn authored(python: &Path, dir: &Path) -> Value {
             "-I",
             "-B",
             "-c",
-            "import json, sys; from flow_sdk.local import _semantic_yield_plan; \
+            "import json, sys; from rflow.local import _semantic_yield_plan; \
              print(json.dumps(_semantic_yield_plan(sys.stdin.read())))",
         ]),
         source.as_bytes(),
@@ -139,7 +139,7 @@ fn ordinary_materialization_refuses_unbound_yields_and_missing_postgres_configur
         "artifacts": true, "materialization_assets": ["ns:a", "ns:c"],
     });
     let output = call(
-        Command::new(&python).args(["-I", "-B", "-m", "flow_sdk._local_worker"]),
+        Command::new(&python).args(["-I", "-B", "-m", "rflow._local_worker"]),
         &serde_json::to_vec(&frame).unwrap(),
     );
     assert_eq!(output.status.code(), Some(2));

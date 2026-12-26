@@ -160,7 +160,7 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
 - `load_project` returns the greatest `project_revision` (with an empty `document`),
   every `flow` by name and every `resource` by `(kind, name)`; `load_project_revision`
   finds one by `plan_digest` with its document; `load_flow` and `load_resource` read one
-  row. They take no locks: `flow project apply` takes lock 1 exclusively, so a reader under
+  row. They take no locks: `rflow project apply` takes lock 1 exclusively, so a reader under
   the deployment lock sees one applied state. `load_unfinished_runs(flow)` counts the
   flow's runs that are unsealed or have an invocation in a non-terminal state, without
   locks (a plan warning, never a decision). `InsertProjectRevision` fails on an existing
@@ -259,7 +259,7 @@ queries read a fresh READ COMMITTED snapshot.
 | `flow` | `name` | a registered flow: the plan revision new runs use, state `active` or `retired`, owner (`project:<name>` or `direct`), digest and document of its effective values, the project generation that changed it |
 | `resource` | `(kind, name)` | a desired-state resource of kind `route_policy`, `worker_profile`, `generation`, `retention_policy` or `maintenance`: digest and document of its values, owner, changing generation. The routing policy also keeps its own `route_policy` generations |
 | `run_tombstone` | `run` | what a removed run leaves: revision, flow, created and finished times, outcome, task count, the rule and policy generation that expired it, state `expiring` or `removed`, decided and removed times, and an `archive_batch` for the history export (PC-07). Never deleted; `removed_at_ms` is set once |
-| `retention_pin` | `(kind, name)` | an operator pin; kind `run` (`flow retention pin`): reason and time; deleted by `unpin` |
+| `retention_pin` | `(kind, name)` | an operator pin; kind `run` (`rflow retention pin`): reason and time; deleted by `unpin` |
 | `maintenance_job` | `(kind, scope)` | one row per maintenance kind on scope `deployment` (`artifacts.sweep`, `catalog.export`, `contracts.generate`, `history.compact`, `history.export`, `lineage.emit`, `retention.runs`, `retention.values`, `workers.reap`), seeded at init; a kind whose `MaintenanceKind::implemented` is false is never due or claimed: state `idle` or `leased`, epoch, owner incarnation and lease end (set exactly when leased), next due time, page cursor, last success, items of the last step and in total, last error |
 | `event_outbox` | `seq`; unique `(run, task, epoch, kind)` | one row per transition |
 | `lineage_batch` | `batch`; open index where no manifest | a reserved lineage emission batch: incarnation, reservation time and, once acknowledged, the manifest's SHA-256 and size (both or neither); never deleted |

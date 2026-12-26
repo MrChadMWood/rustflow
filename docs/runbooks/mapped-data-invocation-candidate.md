@@ -59,7 +59,7 @@ Write a JSON object keyed by exact Definition task paths to `assignments.json`:
 ```
 
 Indices refer to the space's canonical sparse member order, not an assumed time
-ordering. Pass `--task-partitions assignments.json` to the normal `flow run`
+ordering. Pass `--task-partitions assignments.json` to the normal `rflow run`
 command. Use the existing `--partition-space`, `--partition-index` and optional
 `--partition-time-axis` flags for the day consumer's global default. Preserve normal
 profile, prepared-project, interpreter, trust and fresh-intent options.

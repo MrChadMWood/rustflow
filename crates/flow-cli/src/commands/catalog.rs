@@ -61,7 +61,7 @@ mod checked;
 pub(crate) use checked::execute as check_sqlite;
 #[cfg(test)]
 mod composition;
-// Reached from the installed flow-local reader; the source-only `flow`
+// Reached from the installed flow-local reader; the source-only `rflow`
 // binary uses them only in tests.
 #[cfg_attr(
     not(test),
@@ -323,11 +323,11 @@ pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error>
 /// `export-sqlite` reads old-route stores only. An execution-engine database
 /// holds every run in one deployment: its runs, receipts, supplied DATA
 /// inputs and their impact are published by `export-workspace`, and one
-/// consumer's exact ancestry is `flow catalog upstream`. Nothing is written.
+/// consumer's exact ancestry is `rflow catalog upstream`. Nothing is written.
 pub(crate) const ENGINE_SOURCE: Error = Error(
     "CATALOG_ENGINE_SOURCE: an execution-engine database is published with \
-     `flow catalog export-workspace DIRECTORY DB...`; its run view shows each \
-     receipt's lineage and impact, and `flow catalog upstream DB TASK ATTEMPT` \
+     `rflow catalog export-workspace DIRECTORY DB...`; its run view shows each \
+     receipt's lineage and impact, and `rflow catalog upstream DB TASK ATTEMPT` \
      returns one consumer's exact ancestry",
 );
 
@@ -448,7 +448,7 @@ pub(crate) fn pending_engine_workspace(
 }
 
 /// Installed entry point: prune the generations of `destination` beyond
-/// `keep`, or with `dry_run` list them (`flow maintenance run`).
+/// `keep`, or with `dry_run` list them (`rflow maintenance run`).
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn prune_engine_workspace(

@@ -56,7 +56,7 @@ fn postgres_static_generation() {
     let source = work.join("producer.py");
     fs::write(
         &source,
-        "from flow_sdk.local import task\n\
+        "from rflow.local import task\n\
          @task(assets=['sales:Daily'])\n\
          def producer():\n    return b'postgres-catalog-private-payload'\n",
     )

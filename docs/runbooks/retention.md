@@ -1,12 +1,12 @@
 # Keep and remove old runs, values and artifacts
 
 A shared deployment keeps every run until its project says otherwise. Set
-`retention.runs` in `rflow_project.yml`, apply it with `flow project apply`,
+`retention.runs` in `rflow_project.yml`, apply it with `rflow project apply`,
 and the deployment's workers remove the finished runs the policy no longer
 keeps. Each removed run leaves a small **tombstone**, so its id still answers
 and is never reused.
 
-On a SQLite target nothing is removed on its own: run `flow maintenance run`
+On a SQLite target nothing is removed on its own: run `rflow maintenance run`
 when you want to clean up (see [Clean up a local deployment](#clean-up-a-local-deployment)).
 
 ## Set a policy
@@ -23,8 +23,8 @@ maintenance:
 ```
 
 ```sh
-flow project plan --target prod --out plan.json
-flow project apply plan.json
+rflow project plan --target prod --out plan.json
+rflow project apply plan.json
 ```
 
 The rules are a union: a finished run stays while **any** rule you set keeps
@@ -64,8 +64,8 @@ A run kept by a policy rule shows `keep_for`, `keep_last` or
 ## See why a run is kept
 
 ```sh
-flow retention explain --profile team.json --json
-flow retention explain r-2026-12-01 --profile team.json --json
+rflow retention explain --profile team.json --json
+rflow retention explain r-2026-12-01 --profile team.json --json
 ```
 
 ```json
@@ -82,8 +82,8 @@ answer's `next`, and `--limit N` for a smaller page.
 ## Pin a run
 
 ```sh
-flow retention pin r-2026-12-01 --reason "audit 2027-Q1" --profile team.json
-flow retention unpin r-2026-12-01 --profile team.json
+rflow retention pin r-2026-12-01 --reason "audit 2027-Q1" --profile team.json
+rflow retention unpin r-2026-12-01 --profile team.json
 ```
 
 A pinned run is kept until it is unpinned. A removed run cannot be pinned
@@ -115,7 +115,7 @@ finished, `keep-last` keeps the newest N revisions of its flow. Without
 
 ## A removed run
 
-`flow deploy inspect --run-id RUN` and `flow retention explain RUN` answer an
+`rflow deploy inspect --run-id RUN` and `rflow retention explain RUN` answer an
 expiring or removed run from its tombstone: its revision, flow, outcome, task
 count, created and finished times, the rule that removed it and when. Neither
 ever shows the rows that are left of a run being removed. Submitting a run
@@ -125,7 +125,7 @@ with a removed run id, or rerunning from a removed parent, is refused with
 ## Archive runs before they are removed
 
 Without a history destination a removed run keeps only its tombstone, and
-`flow project show` and `flow project plan` warn `HISTORY_NOT_ARCHIVED`
+`rflow project show` and `rflow project plan` warn `HISTORY_NOT_ARCHIVED`
 while a `retention.runs` rule is set. Declare one to keep every removed
 run's history:
 
@@ -141,9 +141,9 @@ runs on a SQLite target, and a worker exports its runs before it exits)
 writes every accepted outcome to Parquet batches and, once a run has
 finished and all its outcomes are written, the run's manifest to a
 `runs-<hex>.json` batch file in that directory. A run is removed only after
-a batch holding its manifest is in place; until then `flow retention
+a batch holding its manifest is in place; until then `rflow retention
 explain` shows `unexported_history`. The tombstone names the batch
-(`archive_batch`), and `flow deploy inspect --run-id RUN` of the removed run
+(`archive_batch`), and `rflow deploy inspect --run-id RUN` of the removed run
 adds `archive`: the run, each task's final state and each accepted outcome,
 read from that one file. Keep the directory: a removed run whose batch file
 is gone answers `archive: {error: "HISTORY_BATCH_UNAVAILABLE"}`. `flow
@@ -184,17 +184,17 @@ rerun that needs it is refused with `RERUN_INPUT_EXPIRED`, naming the
 predecessor and the policy generation that let it go:
 
 ```sh
-flow rerun dag.py --parent r-2026-12-01 --from report --profile team.json
+rflow rerun dag.py --parent r-2026-12-01 --from report --profile team.json
 # RERUN_INPUT_EXPIRED: the value of predecessor extract in run r-2026-12-01 is
 # expired (fault expired, value retention policy generation 4); include
 # upstream to run its producer again, or restore it
-flow rerun dag.py --parent r-2026-12-01 --from report --upstream --profile team.json
+rflow rerun dag.py --parent r-2026-12-01 --from report --upstream --profile team.json
 ```
 
 To put the value back, give the exact bytes:
 
 ```sh
-flow artifact-restore extract value.bin --run-id r-2026-12-01 --profile team.json \
+rflow artifact-restore extract value.bin --run-id r-2026-12-01 --profile team.json \
   --artifact-root /srv/rflow/artifacts
 ```
 
@@ -203,7 +203,7 @@ value goes back into its output row (no store option is needed); an external
 value's object is stored first. Either way the `expired` record is cleared and
 the answer shows `"found": "expired", "restored": true`. The next
 `retention.values` step expires the value again if the policy still lets it
-go: pin the run (`flow retention pin`) to keep it.
+go: pin the run (`rflow retention pin`) to keep it.
 
 ## Remove unreferenced artifacts
 
@@ -238,10 +238,10 @@ fails with `artifact_store` and its retry policy decides.
 
 Maintenance that deletes runs on its own only where the target's
 `auto-maintenance` is on. It is derived **off for a SQLite target** and on
-for a PostgreSQL target. On a SQLite target, `flow run --target` and `flow
+for a PostgreSQL target. On a SQLite target, `rflow run --target` and `flow
 worker` still run your tasks, export catalogs and emit lineage, but no
 worker removes a worker registration, a run, a value, an artifact or an
-older catalog generation, however long it runs. `flow run tasks.py` never
+older catalog generation, however long it runs. `rflow run tasks.py` never
 runs maintenance. A worker
 started with declared roles (`--role maintenance`, `--role
 maintenance:KIND` or a worker profile's `roles`) takes the jobs those roles
@@ -250,12 +250,12 @@ allow on either backend.
 Clean up when you choose:
 
 ```sh
-flow maintenance run --target local --dry-run   # what would go; writes nothing
-flow maintenance run --target local             # remove it now
-flow maintenance run --target local --job retention.runs --json
+rflow maintenance run --target local --dry-run   # what would go; writes nothing
+rflow maintenance run --target local             # remove it now
+rflow maintenance run --target local --job retention.runs --json
 ```
 
-`flow maintenance run` takes the jobs that delete now, whether or not they
+`rflow maintenance run` takes the jobs that delete now, whether or not they
 are due, under the same rules, guards and leases as a worker, and names what
 it removed per job:
 
@@ -287,5 +287,5 @@ targets:
 ```
 
 and apply the project. `auto-maintenance: false` turns automatic cleanup off
-for a PostgreSQL target. `flow project show` and `flow maintenance status`
+for a PostgreSQL target. `rflow project show` and `rflow maintenance status`
 report the value and whether it is derived or explicit.

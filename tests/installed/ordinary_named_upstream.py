@@ -1,6 +1,6 @@
 """Read exact supplied named-slot ancestry of engine runs from an installed SQLite wheel.
 
-`flow catalog upstream DB TASK ATTEMPT` reads the engine's accepted outcomes,
+`rflow catalog upstream DB TASK ATTEMPT` reads the engine's accepted outcomes,
 their data edges and a linked run's bindings without the source or the value
 store. Each edge names the producer slot the consumer reads; a node reused
 from the parent names the run it is bound from.

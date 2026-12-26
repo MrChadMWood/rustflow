@@ -4,7 +4,7 @@ The Linux preview runs one static Python DAG through the bundled native engine
 using either SQLite or local PostgreSQL. Save this example as `example.py`:
 
 ```python
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def flag():
@@ -26,9 +26,9 @@ def join(flag, *, absent):
 ```
 
 ```sh
-flow plan example.py
-flow run example.py --db example.sqlite --workers 2
-flow inspect --db example.sqlite
+rflow plan example.py
+rflow run example.py --db example.sqlite --workers 2
+rflow inspect --db example.sqlite
 ```
 
 For SQLite, use a new database path for `run`. The default is one worker; two
@@ -59,7 +59,7 @@ not resume tasks.
 The SDK accepts paths and returns the decoded report:
 
 ```python
-from flow_sdk.local import LocalRunIncomplete, inspect, run
+from rflow.local import LocalRunIncomplete, inspect, run
 
 try:
     report = run("example.py", "example.sqlite", workers=2)
@@ -85,9 +85,9 @@ diagnostic at the author's source: `Python line N` (the task's first decorator)
 or `YAML line L, column C` (the task key), then the code, message, task and hint.
 Assert on codes, not message text.
 
-`flow run|resume|resume-linked|rerun ... --check` prints the same
+`rflow run|resume|resume-linked|rerun ... --check` prints the same
 `{"version":1,"ok":...,"diagnostics":[...]}` report and exits `0` if admitted or
-`1` if refused, without running. `flow limits` and `flow_sdk.local.limits()`
+`1` if refused, without running. `rflow limits` and `rflow.local.limits()`
 return the native plan, wire and request limits; the SDK's own bounds are a
 generated copy that a flow-cli test keeps equal to that table.
 
@@ -98,7 +98,7 @@ it stays).
 
 ### The execution engine
 
-`run(...)` and `resume(...)` (CLI `flow run`, `flow resume`) send every scalar
+`run(...)` and `resume(...)` (CLI `rflow run`, `rflow resume`) send every scalar
 DAG without legacy facets to the execution engine; see the [native dispatch
 rules](local-preview-native.md#execution-engine-dispatch). Many runs share one
 deployment, and each report is the engine run report (`state` per task). `slots`
@@ -118,10 +118,10 @@ hooks keep their `after`-only shape. A data input of a join whose rule
 tolerates a failed predecessor must be declared `x: T | None = None` (or,
 with a [dependency default](../runbooks/local-python-tasks-details.md#declare-an-input-with-a-parameter-default),
 `x: T | None = producer.output`) and then receives None. `submit(source, db,
-run_id=None, new_run=False)` submits without executing. `runs(db)` (`flow runs list`),
-`inspect_run(run_id, db)` (`flow inspect --run-id`), `explain_run(run_id,
-task, db, worker=None)` (`flow explain --run-id R --task T`), `cancel(task,
-db, run_id=R)` and `cancel_run(db, run_id=R)` (`flow cancel --run-id R
+run_id=None, new_run=False)` submits without executing. `runs(db)` (`rflow runs list`),
+`inspect_run(run_id, db)` (`rflow inspect --run-id`), `explain_run(run_id,
+task, db, worker=None)` (`rflow explain --run-id R --task T`), `cancel(task,
+db, run_id=R)` and `cancel_run(db, run_id=R)` (`rflow cancel --run-id R
 [TASK]`) read and control engine runs. `resume(..., run_id=R, slots=N)`
 continues one run. Engine refusals raise `LocalCommandError` whose message
 starts with the stable `ENGINE_*` code. YAML authoring still takes joins
@@ -134,8 +134,8 @@ Once submitted, a DAG can be resumed after the runner exits, even if no task
 declares a retry policy:
 
 ```sh
-flow inspect --db example.sqlite
-flow resume example.py --db example.sqlite --workers 2
+rflow inspect --db example.sqlite
+rflow resume example.py --db example.sqlite --workers 2
 ```
 
 Use the same backend and database and **exactly the original complete source
@@ -152,11 +152,11 @@ predecessors; unrelated queued tasks can proceed. Only an already scheduled
 Resume is not code repair, task selection, or creation of a new revision.
 
 The SDK equivalent is `resume("example.py", "example.sqlite", workers=2)` from
-`flow_sdk.local`, with the same arguments and report handling as `run`.
+`rflow.local`, with the same arguments and report handling as `run`.
 
 ## Static plan inspection
 
-`flow plan SOURCE` and `flow_sdk.local.plan(source)` take a source file path
+`rflow plan SOURCE` and `rflow.local.plan(source)` take a source file path
 and validate the whole DAG. Neither runs the source or its imports, launches
 the native engine, opens a database, nor requires backend configuration. The
 CLI writes the plan as JSON; the SDK returns the same JSON-serializable object:
@@ -190,7 +190,7 @@ read-only task can try again if its input file is not yet present:
 
 ```python
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 @task(retry={"delay_ms": 250})
 def count_bytes():
@@ -212,15 +212,15 @@ The database retains retry eligibility after RustFlow exits. The runner does
 not sleep waiting for a future retry. Save the example as `retry.py` and run:
 
 ```sh
-flow run retry.py --db retry.sqlite
+rflow run retry.py --db retry.sqlite
 ```
 
 If `input.txt` was absent, inspect the report and use `resume` at or after
 `eligible_at_ms` (after placing the input file):
 
 ```sh
-flow inspect --db retry.sqlite
-flow resume retry.py --db retry.sqlite --workers 2
+rflow inspect --db retry.sqlite
+rflow resume retry.py --db retry.sqlite --workers 2
 ```
 
 A resume before eligibility does not dispatch the waiting task, but can still
@@ -233,12 +233,12 @@ of at most 64 characters). Cancellation needs neither the Python source nor
 a worker and does not initialize a new store.
 
 ```sh
-flow cancel count_bytes --db retry.sqlite
-flow inspect --db retry.sqlite
+rflow cancel count_bytes --db retry.sqlite
+rflow inspect --db retry.sqlite
 ```
 
 The SDK equivalent is `cancel("count_bytes", "retry.sqlite")` from
-`flow_sdk.local`. A successful command acknowledges the native decision as
+`rflow.local`. A successful command acknowledges the native decision as
 JSON, which the SDK returns as a dictionary, for example:
 
 ```json
@@ -255,7 +255,7 @@ JSON, which the SDK returns as a dictionary, for example:
 Tasks that depend on a cancelled or held task cannot proceed; independent
 work can continue. Cancellation does not physically stop a task body or its
 subprocesses, undo effects, release a hold, or authorize repeat.
-`flow cancel --run` (SDK `cancel_run`) records one durable run-wide intent and
+`rflow cancel --run` (SDK `cancel_run`) records one durable run-wide intent and
 applies the same per-task decision to every task; see
 [the runbook](../runbooks/cancel-details.md#cancel-the-whole-run). If the command fails or its
 acknowledgement is unusable, inspect the stored report rather than assuming
@@ -279,8 +279,8 @@ example, with a local role that does not require a password:
 
 ```sh
 export RUSTFLOW_POSTGRES_DSN='host=/run/postgresql dbname=rustflow_preview user=flow_preview'
-flow run example.py --postgres --workers 2
-flow inspect --postgres
+rflow run example.py --postgres --workers 2
+rflow inspect --postgres
 ```
 
 `--postgres` takes no value. On `run`, `resume`, `inspect`, and `cancel`, choose
@@ -298,16 +298,16 @@ sessions; inspection needs the database server, but not the source or an
 active RustFlow process.
 
 For unconfigured tasks with `output_codec="json"` (built-in v1), use
-`flow run dag.py --postgres --artifact-root /absolute/private/cas` with a
+`rflow run dag.py --postgres --artifact-root /absolute/private/cas` with a
 dedicated database and existing private directory. To continue pending work,
-use `flow resume dag.py --postgres --artifact-root /absolute/private/cas` with
+use `rflow resume dag.py --postgres --artifact-root /absolute/private/cas` with
 the original database, exact source and CAS. The SDK accepts the same root as
 `artifact_root=`. This route does not repeat uncertain work. Classified
 retries, cutoffs, `--max-attempts 1` and linked rerun (including retries
 inside the linked target) are described in the
 [PostgreSQL preview](../runbooks/postgres-preview.md) and
 [rerun](../runbooks/rerun-details.md) runbooks. Missing or corrupt retained bytes needed by pending consumers
-prevent continuation. `flow inspect --postgres` still reads the retained
+prevent continuation. `rflow inspect --postgres` still reads the retained
 report without source or CAS access.
 
 ## Static source rules
@@ -321,7 +321,7 @@ report without source or CAS access.
   source text, including original line endings, not a path to reopen.
 - Module scope allows one leading docstring, absolute imports rooted in the
   standard library, unaliased imports of `task` and `RetryTask` from
-  `flow_sdk.local`, synchronous function definitions, the literal
+  `rflow.local`, synchronous function definitions, the literal
   `infer_inputs` Boolean and one literal `budgets` dictionary (see
   [execution budgets](../runbooks/local-limits.md#graph-size-and-execution-budgets)).
   No relative or wildcard imports, other module assignments, classes, dynamic declarations, duplicate

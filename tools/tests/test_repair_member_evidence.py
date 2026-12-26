@@ -50,7 +50,7 @@ class RepairMemberEvidence(unittest.TestCase):
 
     def test_partitioned_accepted_producer_has_exact_observed_consumer(self):
         _, space = self.space(["a"])
-        self.source.write_text('''from flow_sdk import DAG, asset, AssetKey
+        self.source.write_text('''from rflow import DAG, asset, AssetKey
 @asset(key=AssetKey('demo',['covered']))
 def produce(): return 42
 @asset(key=AssetKey('demo',['consumer']))
@@ -118,7 +118,7 @@ with DAG('repair_fixture') as workflow:
         # integration it deliberately fails after proving a complete over-cap
         # success rather than passing at an unrelated earlier refusal.
         _, space = self.space(["a"])
-        self.source.write_text('''from flow_sdk import DAG, asset, AssetKey
+        self.source.write_text('''from rflow import DAG, asset, AssetKey
 @asset(key=AssetKey('demo',['covered']))
 def produce(): return 42
 @asset(key=AssetKey('demo',['consumer']))

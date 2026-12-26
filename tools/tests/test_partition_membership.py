@@ -117,7 +117,7 @@ class PartitionMembership(unittest.TestCase):
         refused = self.asset("register", write=invalid, expected=2)
         self.assertEqual(refused["error"]["code"], "RETIRED_PARTITION_AXIS_VALUE")
         self.assertEqual(self.application_state(), before)
-        self.source.write_text("""from flow_sdk import DAG,task,context_ref
+        self.source.write_text("""from rflow import DAG,task,context_ref
 @task
 def selected(key):
     return key
@@ -274,7 +274,7 @@ with DAG('membership') as workflow:
             "AMBIGUOUS",
         )
         self.source.write_text(
-            "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['typed']))\ndef produce(): return 42\n"
+            "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['typed']))\ndef produce(): return 42\n"
         )
         self.selected = (typed, 0)
         intent = "command:r128:" + f"{42100:032x}"
@@ -335,7 +335,7 @@ with DAG('membership') as workflow:
         new = self.register(self.sparse_space(second, [("day1", "a", "north")]))
         self.assertNotEqual(old, new)
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task(reuse=True)\ndef pure(): return 42\nwith DAG('typed-reuse') as workflow: pure()\n"
+            "from rflow import DAG,task\n@task(reuse=True)\ndef pure(): return 42\nwith DAG('typed-reuse') as workflow: pure()\n"
         )
         self.reuse = True
         results = []
@@ -456,7 +456,7 @@ with DAG('membership') as workflow:
         good = self.register(self.sparse_space(first, [("day1", "a", "north")]))
         self.selected = (good, 0)
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef normal(): return 7\nwith DAG('normal') as workflow: normal()\n"
+            "from rflow import DAG,task\n@task\ndef normal(): return 7\nwith DAG('normal') as workflow: normal()\n"
         )
         normal = self.call(intent="command:r128:" + f"{42300:032x}")
         self.assertEqual(normal.returncode, 0, normal.stdout + normal.stderr)

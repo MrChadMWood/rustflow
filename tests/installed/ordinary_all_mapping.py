@@ -29,7 +29,7 @@ def graph(path, producers, *, barrier=False):
     source = [
         "from pathlib import Path",
         "import time",
-        "from flow_sdk.local import task",
+        "from rflow.local import task",
     ]
     for key, value in producers.items():
         source += ["@task", f"def p_{key}():"]

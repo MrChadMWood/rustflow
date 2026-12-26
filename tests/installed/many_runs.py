@@ -1,6 +1,6 @@
 """Exercise several engine runs in one installed deployment (SQLite or PostgreSQL).
 
-Plain `flow run` submits a new run into the same deployment each time the
+Plain `rflow run` submits a new run into the same deployment each time the
 previous one has finished; the runs keep separate state, outputs and
 effects. Old command forms without `--run-id` refuse with ENGINE_RUN_REQUIRED
 once the choice is ambiguous, and name the run explicitly with it; a plain
@@ -32,7 +32,7 @@ from postgres_preview import ROOT, Journey, require
 
 DAG = '''from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def effect(name):
@@ -60,7 +60,7 @@ def fail(value):
     return value + 1
 '''
 
-WIDE = '''from flow_sdk.local import task
+WIDE = '''from rflow.local import task
 
 {tasks}
 '''

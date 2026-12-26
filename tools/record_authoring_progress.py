@@ -185,7 +185,7 @@ def main():
                 except ValueError:suite={}
                 if suite.get('status')!='PASS' or any(type(suite.get(k)) is not int or suite[k]!=0 for k in ('failures','errors','skips')):errors.append('DEVELOPER_SUITE_NOT_COMPLETE')
             rows.append(row)
-        for name,relative in [('trusted_builder','debug/examples/trusted_builder'),('flow','debug/flow'),('task_context','debug/examples/task_context')]:
+        for name,relative in [('trusted_builder','debug/examples/trusted_builder'),('flow','debug/rflow'),('task_context','debug/examples/task_context')]:
             binary=Path(env['CARGO_TARGET_DIR'])/relative
             if binary.is_file():binaries.append(dict(archive_binary(binary,name),name=name))
             else:errors.append('NATIVE_BINARY_MISSING:'+name)

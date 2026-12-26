@@ -103,10 +103,10 @@ class PreparedNative(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.entry.write_text(
-            "from flow_sdk import DAG\nfrom tasks import produce\nwith DAG('native') as workflow:\n    produce()\n"
+            "from rflow import DAG\nfrom tasks import produce\nwith DAG('native') as workflow:\n    produce()\n"
         )
         self.tasks.write_text("""import types
-from flow_sdk import task
+from rflow import task
 from markupsafe import escape
 from markupsafe import _speedups
 assert type(_speedups._escape_inner) is types.BuiltinFunctionType
@@ -224,7 +224,7 @@ def produce():
             "-I",
             "-S",
             "-c",
-            'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("flow_sdk.prepare",run_name="__main__")',
+            'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("rflow.prepare",run_name="__main__")',
             str(ROOT / "python"),
             "--yaml",
             str(yaml),
@@ -510,14 +510,14 @@ def produce():
         self.assertTrue((site / "markupsafe").is_dir())
         ambient_marker = self.root / "ambient-hook"
         sdk = self.root / "installed-sdk"
-        shutil.copytree(ROOT / "python/flow_sdk", sdk / "flow_sdk")
+        shutil.copytree(ROOT / "python/rflow", sdk / "rflow")
         self.source = self.root / "prepared-native.rfpy"
         argv = [
             str(env / "bin/python"),
             "-I",
             "-S",
             "-c",
-            'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("flow_sdk.prepare",run_name="__main__")',
+            'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("rflow.prepare",run_name="__main__")',
             str(sdk),
             "--entry",
             str(self.entry),
@@ -680,8 +680,8 @@ def produce():
         self.assertEqual(result.returncode, 0, result.stderr)
         script = r"""
 import copy,hashlib,json,struct
-from flow_sdk._prepared import _members
-from flow_sdk._native import validate_elf
+from rflow._prepared import _members
+from rflow._native import validate_elf
 manifest=json.loads(open(sys.argv[1]).read().splitlines()[1][2:])
 _members(manifest,'fixture')
 extension=manifest['extensions'][0]
@@ -745,7 +745,7 @@ print(json.dumps(dict(rejections=checks,v1_resource_compatibility=['.pyd','.dll'
         self.assertEqual(result.returncode, 0, result.stderr)
         script = r"""
 import hashlib,importlib.util,json,os,struct
-from flow_sdk import _native
+from rflow import _native
 manifest=json.loads(open(sys.argv[1]).read().splitlines()[1][2:])
 entry=manifest['extensions'][0]
 resource=next(item for item in manifest['resources'] if item['path']==entry['path'])
@@ -822,7 +822,7 @@ print(json.dumps(dict(pid=os.getpid(),errors=errors,backings=len(_native._BACKIN
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         old_source = self.root / "old.py"
         old_source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef leaf(): return 42\nwith DAG('old') as workflow: leaf()\n"
+            "from rflow import DAG,task\n@task\ndef leaf(): return 42\nwith DAG('old') as workflow: leaf()\n"
         )
         old_run = [
             str(executable),

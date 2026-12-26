@@ -726,7 +726,7 @@
         "reason": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["interrupted_protected_effect", "unknown_effects"]},
         "summary": {"type": ["string", "null"]},
         "pending_inputs": {"type": ["array", "null"], "items": {"type": "object", "required": ["asset"], "properties": {"asset": {"$ref": "#/$defs/ref"}, "partition_key": {"type": ["string", "null"]}}}},
-        "resolutions": {"type": ["array", "null"], "items": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["reconcile_once", "repeat_once", "release_without_repeat"], "description": "Native resolution verbs (flow recovery reconcile-once / repeat-once / release-without-repeat)."}},
+        "resolutions": {"type": ["array", "null"], "items": {"$ref": "#/$defs/snake", "x-open": true, "x-known": ["reconcile_once", "repeat_once", "release_without_repeat"], "description": "Native resolution verbs (rflow recovery reconcile-once / repeat-once / release-without-repeat)."}},
         "history": {"type": ["array", "null"], "items": {"type": "object", "properties": {"resolution": {"type": "string"}, "actor": {"type": ["string", "null"]}, "reason": {"type": ["string", "null"]}, "at": {"$ref": "#/$defs/instant"}}}}
       }
     },

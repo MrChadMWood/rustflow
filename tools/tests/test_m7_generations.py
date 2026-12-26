@@ -17,7 +17,7 @@ PRE_GENERATION_READER_SHA256 = None
 GEN = 'workflow-declared-expansion-generations'
 
 SOURCE = '''from pathlib import Path
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 
 def mark(value):
     with Path(TASK_MARKER).open('a') as stream:

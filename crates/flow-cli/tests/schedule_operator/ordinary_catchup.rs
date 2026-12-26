@@ -30,7 +30,7 @@ impl Operator {
             SqliteTaskStore::initialize(&db, "workspace:r128:f408e4db11eeed42cbbef7db64882fba")
                 .unwrap();
         let deployment = store.deployment();
-        let source = r#"from flow_sdk.local import task
+        let source = r#"from rflow.local import task
 
 @task
 def work():

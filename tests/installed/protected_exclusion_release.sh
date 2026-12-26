@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exclusion-only release without repeat (R32-P32) and a separately recorded
 # deliberate repeat with one explicit replacement run (R32-W20) through an exact
-# installed wheel: its `flow` console script and SDK, on owner-private SQLite
+# installed wheel: its `rflow` console script and SDK, on owner-private SQLite
 # and on a disposable PostgreSQL 16.4 server reached over an owner-private,
 # peer-authenticated Unix socket. Run from the repository root:
 #   CARGO_TARGET_DIR=/abs/private/target tests/installed/protected_exclusion_release.sh WHEEL
@@ -24,7 +24,7 @@ sha256sum "$wheel"
 "$work/venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
     install --no-index --quiet "$wheel"
 export RUSTFLOW_RELEASE_PYTHON=$work/venv/bin/python
-export RUSTFLOW_RELEASE_FLOW=$work/venv/bin/flow
+export RUSTFLOW_RELEASE_FLOW=$work/venv/bin/rflow
 "$RUSTFLOW_RELEASE_FLOW" --version
 cargo test --offline --locked -j2 -p flow-cli --test exclusion_release --no-run
 

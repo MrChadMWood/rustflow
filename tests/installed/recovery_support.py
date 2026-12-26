@@ -61,7 +61,7 @@ def read_cut(journey, db, postgres):
 SDK_VALIDATE = """\
 import json
 import sys
-from flow_sdk.local import recovery_validate
+from rflow.local import recovery_validate
 
 print(json.dumps(recovery_validate(sys.argv[1], postgres=True, artifact_root=sys.argv[2])))
 """

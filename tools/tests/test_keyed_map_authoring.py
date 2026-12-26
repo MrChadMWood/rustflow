@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import flow_sdk
-from flow_sdk import (
+import rflow
+from rflow import (
     AssetKey,
     DAG,
     Output,
@@ -15,7 +15,7 @@ from flow_sdk import (
     graph_asset,
     task,
 )
-from flow_sdk.authoring import (
+from rflow.authoring import (
     AuthoringError,
     OutputRef,
     Task,
@@ -102,8 +102,8 @@ def specification(template="a_template", source="z_rows", names=None):
 class KeyedMapAuthoringTests(unittest.TestCase):
     def setUp(self):
         self.assertEqual(
-            Path(flow_sdk.__file__).resolve().parent,
-            Path(__file__).resolve().parents[2] / "python/flow_sdk",
+            Path(rflow.__file__).resolve().parent,
+            Path(__file__).resolve().parents[2] / "python/rflow",
         )
         self.graph = DAG("keyed")
         self.source_task = Task(write_rows, codec="file", max_bytes=1024)

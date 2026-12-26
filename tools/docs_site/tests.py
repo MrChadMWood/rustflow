@@ -120,7 +120,7 @@ class SiteFixture(Fixture):
     def setUp(self):
         super().setUp()
         shutil.copytree(
-            public_docs.ROOT / "python/flow_sdk", self.root / "python/flow_sdk"
+            public_docs.ROOT / "python/rflow", self.root / "python/rflow"
         )
         (self.root / "tools").mkdir()
         shutil.copytree(
@@ -153,7 +153,7 @@ class Site(SiteFixture):
                 sys.executable,
                 "-B",
                 "-c",
-                "import flow_sdk.local as m; print(m.__all__)",
+                "import rflow.local as m; print(m.__all__)",
             ],
             cwd=public_docs.ROOT / "python",
             capture_output=True,
@@ -170,10 +170,10 @@ class Site(SiteFixture):
         self.assertIn("<table>", text)
         self.assertNotIn("compile_definition", text)
         cli = (site / "reference/cli/run.html").read_text()
-        self.assertIn("usage: flow run", unescape(cli))
+        self.assertIn("usage: rflow run", unescape(cli))
         rerun = unescape((site / "reference/cli/rerun.html").read_text())
         self.assertIn('id="flow-rerun-parent"', rerun)
-        self.assertIn("usage: flow rerun SOURCE --parent RUN", rerun)
+        self.assertIn("usage: rflow rerun SOURCE --parent RUN", rerun)
         self.assertNotIn("usage: usage:", rerun)
         index = (site / "reference/cli/index.html").read_text()
         for page in ("run.html", "deploy.html", "recovery.html", "restore.html"):

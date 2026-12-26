@@ -1,7 +1,7 @@
 //! Lineage emission over `lineage_batch` and `lineage_event`, written once
 //! for both SQL backends like [`crate::read`].
 //!
-//! The emitter (`lineage.emit`, `flow lineage emit`) derives OpenLineage
+//! The emitter (`lineage.emit`, `rflow lineage emit`) derives OpenLineage
 //! events from a reader snapshot; the store cannot. So the emitter offers
 //! its events as [`LineageMember`]s (an identity, the native run of a run
 //! event and whether it is the run's terminal event), and this module
@@ -363,7 +363,7 @@ pub fn acknowledge_lineage(
 }
 
 /// Acknowledged batches and their events, and the open batch: what
-/// `flow lineage emit` reports.
+/// `rflow lineage emit` reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineageCounts {
     pub acknowledged_batches: i64,

@@ -225,7 +225,7 @@ def main():
             cache_module=load('record_warm_cache',ROOT/'benchmarks/startup/warm_cache.py')
             cache_root=temporary/'actual-cache-probe';cache_root.mkdir(mode=0o700)
             (cache_root/'.localflow').symlink_to('.localflow');os.mkfifo(cache_root/'cloud.fifo',0o600)
-            native=Path(env['CARGO_TARGET_DIR'])/'debug/flow'
+            native=Path(env['CARGO_TARGET_DIR'])/'debug/rflow'
             trace=trace_module.observe([str(native),'--version'],cwd=cache_root,protected_root=cache_root,
                 env={'PATH':'/nonexistent','HOME':str(cache_root),'AWS_CONFIG_FILE':str(cache_root/'cloud.fifo')})
             if trace['status']=='OBSERVED' and trace['exit_code']==0:

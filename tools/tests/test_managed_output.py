@@ -28,10 +28,10 @@ PROFILE=ROOT/'profiles/candidates/builder-linux.json'
 class ManagedOutput(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','managed_output','-p','flow-cli','--bin','flow'],
+        result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','managed_output','-p','flow-cli','--bin', 'rflow'],
             cwd=ROOT,env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        target=ROOT/os.environ.get('CARGO_TARGET_DIR','target');cls.driver=target/'debug/examples/managed_output';cls.flow=target/'debug/flow'
+        target=ROOT/os.environ.get('CARGO_TARGET_DIR','target');cls.driver=target/'debug/examples/managed_output';cls.flow=target/'debug/rflow'
         cls.observations=[]
 
     @classmethod

@@ -7,26 +7,26 @@ A fresh venv installs only the wheel. The journey writes a project with two
 flows, ``daily`` and ``hourly``, whose target ``shared`` is a SQLite
 deployment or (``--postgres``) a disposable socket-only PostgreSQL 16.4
 deployment, and a second target ``fresh``, a SQLite file that does not exist.
-Through the installed ``flow``:
+Through the installed ``rflow``:
 
-1. (R32-PC15-1) before ``fresh`` exists, ``flow run --target fresh daily`` is
+1. (R32-PC15-1) before ``fresh`` exists, ``rflow run --target fresh daily`` is
    refused with ``PROJECT_NOT_APPLIED`` (exit 2) and creates no file; after
-   ``flow deploy init --target shared``, ``flow run --target shared daily``
-   and ``flow run --target shared`` (no flow) are refused the same way, the
-   message names ``flow project plan --target shared --out plan.json``,
-   ``flow project apply plan.json`` and ``--apply``, and the full deployment
+   ``rflow deploy init --target shared``, ``rflow run --target shared daily``
+   and ``rflow run --target shared`` (no flow) are refused the same way, the
+   message names ``rflow project plan --target shared --out plan.json``,
+   ``rflow project apply plan.json`` and ``--apply``, and the full deployment
    dump is unchanged;
-2. (R32-PC15-2) after ``flow project plan`` and ``flow project apply``, ``flow
+2. (R32-PC15-2) after ``rflow project plan`` and ``rflow project apply``, ``flow
    run --target shared daily`` starts a run that succeeds; after the flow
    file of ``daily`` is edited, and again after a retention setting is
    edited, the run is refused with ``PROJECT_NOT_APPLIED`` naming the applied
    generation and the changed entry (``update flow daily``, ``update
    retention_policy runs``), and the dump is unchanged;
-3. (R32-PC15-3) ``flow run --target shared daily --apply`` applies the plan
+3. (R32-PC15-3) ``rflow run --target shared daily --apply`` applies the plan
    (stderr names each applied entry and the new generation, which ``flow
    project status`` reports), then starts a run that succeeds; with nothing
    pending, ``--apply`` applies nothing and the generation stays;
-   ``flow run --target fresh daily --apply`` initializes the missing SQLite
+   ``rflow run --target fresh daily --apply`` initializes the missing SQLite
    file, applies and runs in one command;
 4. (R32-PC15-4) ``--apply`` never prunes or takes ownership: with
    ``flows.on-missing: retire`` and ``hourly.py`` deleted it is refused with
@@ -35,9 +35,9 @@ Through the installed ``flow``:
    same deployment is refused with ``RESOURCE_OWNED_ELSEWHERE``; the dump is
    unchanged each time;
 5. (R32-PC15-5) a routing policy published over the project's own with
-   ``flow policy publish --override-project`` (drifted) is not a pending
-   change: ``flow run --target shared daily`` runs;
-6. (R32-PC15-6) ``flow run flows/daily.py --db FILE`` in the project
+   ``rflow policy publish --override-project`` (drifted) is not a pending
+   change: ``rflow run --target shared daily`` runs;
+6. (R32-PC15-6) ``rflow run flows/daily.py --db FILE`` in the project
    directory, which names no target, runs while the target has not applied
    the edited project, and the target's dump is unchanged.
 """
@@ -70,7 +70,7 @@ targets:
     backend: {{sqlite: fresh.db}}
 {extra}"""
 DAILY = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -78,7 +78,7 @@ def load():
     return {value}
 """
 HOURLY = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -129,7 +129,7 @@ class Case:
                                     timeout=300)
 
     def run(self, label, *args, code=0, error=None, cwd=None):
-        """``flow run --target``: its JSON lines and stderr."""
+        """``rflow run --target``: its JSON lines and stderr."""
         result = subprocess.run(
             [self.journey.flow, "run", "--target", *args], cwd=cwd or self.project,
             env=self.journey.env, capture_output=True, timeout=300, check=False)
@@ -143,7 +143,7 @@ class Case:
         return lines, stderr
 
     def refused(self, label, *args, error=NOT_APPLIED, cwd=None):
-        """A refused ``flow run --target`` that writes nothing."""
+        """A refused ``rflow run --target`` that writes nothing."""
         before = self.dump()
         lines, stderr = self.run(label, *args, code=2, error=error, cwd=cwd)
         require(lines == [], f"{label}: printed a reply: {lines}")
@@ -151,7 +151,7 @@ class Case:
         return stderr
 
     def started(self, label, *args):
-        """A ``flow run --target`` that starts a run which succeeds."""
+        """A ``rflow run --target`` that starts a run which succeeds."""
         lines, stderr = self.run(label, *args)
         reply = next(line for line in lines if "action" in line)
         require(reply["action"] == "started", f"{label}: {reply}")
@@ -197,14 +197,14 @@ def never_applied(case):
     _, stderr = case.run("run --target fresh before init", "fresh", "daily", code=2,
                          error=NOT_APPLIED)
     require(not fresh.exists(), "a refused run created the SQLite target")
-    require("flow deploy init --target fresh" in stderr, f"fresh: {stderr}")
+    require("rflow deploy init --target fresh" in stderr, f"fresh: {stderr}")
     case.command("deploy init", "deploy", "init", "--target", "shared")
     for args in (("shared", "daily"), ("shared",)):
         stderr = case.refused(f"run --target {' '.join(args)} never applied", *args)
         named = " ".join(args)
         for text in ("has never applied this project",
-                     "flow project plan --target shared --out plan.json",
-                     "flow project apply plan.json", f"flow run --target {named} --apply",
+                     "rflow project plan --target shared --out plan.json",
+                     "rflow project apply plan.json", f"rflow run --target {named} --apply",
                      "nothing was written"):
             require(text in stderr, f"never applied: {text!r} not in {stderr}")
 
@@ -249,7 +249,7 @@ def apply_flag(case):
 
 def safety(case):
     # 4. --apply never retires a flow nor takes ownership, and keeps every
-    # refusal of flow project apply.
+    # refusal of rflow project apply.
     hourly = case.project / "flows" / "hourly.py"
     case.write_project("flows:\n  on-missing: retire\nretention:\n  runs:\n    keep-last: 5\n")
     hourly.unlink()

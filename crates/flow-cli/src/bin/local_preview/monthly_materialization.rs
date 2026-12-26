@@ -34,7 +34,7 @@ const HELD: Error = Error("MONTHLY_MATERIALIZATION_UNCONFIRMED");
 // The ordinary wrapper resolves the captured callable and enforces output
 // metadata. The same bounded JSON encoder used by ordinary object results
 // turns its proposed value into the materialization's bytes.
-const JSON_CODEC: &str = include_str!("../../../../../python/flow_sdk/_local_object.py");
+const JSON_CODEC: &str = include_str!("../../../../../python/rflow/_local_object.py");
 
 fn prepare(
     staged: &StagedMonthlyMaterialization,

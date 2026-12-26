@@ -1,4 +1,4 @@
-//! Ordinary `flow run` asset tasks in one fresh, unconfigured local graph.
+//! Ordinary `rflow run` asset tasks in one fresh, unconfigured local graph.
 //!
 //! Each asset task pins its own [`AssetOutputContract`] (required or subset
 //! outputs and named checks) with write reservations for every declared slot.

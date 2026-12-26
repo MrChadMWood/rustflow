@@ -2,8 +2,8 @@
 //! provider-specific physical configuration policy; descriptions are not grants.
 use flow_model::{Error, Limits, identity, provider_operation};
 use serde_json::{Value, json};
-pub const HTTP_SOURCE: &str = include_str!("../../../python/rustflow_worker/http_version.py");
-const TEXT_SOURCE: &str = include_str!("../../../python/rustflow_worker/text_summary.py");
+pub const HTTP_SOURCE: &str = include_str!("../../../python/rflow/_worker/http_version.py");
+const TEXT_SOURCE: &str = include_str!("../../../python/rflow/_worker/text_summary.py");
 pub const HTTP_ID: &str = "rustflow.http-version.v1";
 pub const TEXT_ID: &str = "rustflow.local-text.v1";
 pub const OPERATIONS: &[(&str, &str)] = &[(HTTP_ID, "read_version"), (TEXT_ID, "summarize")];
@@ -146,7 +146,7 @@ pub fn descriptor(id: &str, operation: &str) -> Result<Value, Error> {
     let (source, path, capability, fields, credentials, outputs) = match (id, operation) {
         (HTTP_ID, "read_version") => (
             HTTP_SOURCE,
-            "builtin:rustflow_worker/http_version.py",
+            "builtin:rflow/_worker/http_version.py",
             "EXTERNAL_OBSERVATION",
             json!(["endpoint", "account_scope", "resource_scope", "subject_id"]),
             json!(["credential"]),
@@ -154,7 +154,7 @@ pub fn descriptor(id: &str, operation: &str) -> Result<Value, Error> {
         ),
         (TEXT_ID, "summarize") => (
             TEXT_SOURCE,
-            "builtin:rustflow_worker/text_summary.py",
+            "builtin:rflow/_worker/text_summary.py",
             "BOUNDED_INVOKE",
             json!(["text", "account_scope", "resource_scope", "subject_id"]),
             json!([]),

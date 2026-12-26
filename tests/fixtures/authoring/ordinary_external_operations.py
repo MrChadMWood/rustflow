@@ -1,6 +1,6 @@
 """Ordinary prepared SDK/client calls; no RustFlow integration declarations."""
 
-from flow_sdk import task
+from rflow import task
 
 
 @task

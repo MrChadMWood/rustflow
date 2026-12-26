@@ -29,7 +29,7 @@ def main():
         flow, env = install_sqlite_venv(root, wheel)
         python = flow.with_name("python")
         native = subprocess.check_output(
-            [python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            [python, "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
             cwd=root, env=env, text=True, timeout=10,
         ).strip()
         require(Path(native).is_relative_to(root / "venv"), "native binary is not wheel installed")

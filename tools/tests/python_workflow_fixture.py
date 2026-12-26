@@ -28,7 +28,7 @@ class PythonWorkflowFixture(TrustedBuilderFixture):
 
     def construct(self,failed=False,control=False,source=None):
         self.authoring_source(source if source is not None else '''from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 @task
 def produce():
     Path(TASK_MARKER).open('a').write('produce\\n')
@@ -80,7 +80,7 @@ with DAG('native') as workflow:
         self.observations.append({'case':self.id(),'host_loopback_positive_control':'CONNECTED','port':port,'host_namespace':self.host_network})
         return f'''import errno,json,os,socket
 from pathlib import Path
-from flow_sdk import DAG,task
+from rflow import DAG,task
 def probe(phase):
     namespace=os.readlink('/proc/self/ns/net')
     with socket.socket() as channel:

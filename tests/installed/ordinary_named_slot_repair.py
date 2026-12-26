@@ -4,7 +4,7 @@ Each slot above the engine's inline limit is its own store object. A missing
 selected slot blocks its consumer (`input_unavailable`); `flow
 artifact-restore TASK FILE --slot SLOT` puts back an exact copy of that one
 object without the source, and the next `resume` verifies it and continues.
-A passive copy made with `flow restore copy` validates only when every slot
+A passive copy made with `rflow restore copy` validates only when every slot
 of every accepted output is present, and the same command repairs the
 unselected slot it names.
 """
@@ -22,7 +22,7 @@ from ordinary_rerun import EngineStore, check_effects, install
 SDK = """\
 import json
 import sys
-from flow_sdk.local import restore_artifact
+from rflow.local import restore_artifact
 backup, db, cas, slot = sys.argv[1:]
 print(json.dumps(restore_artifact("producer", backup, db, artifact_root=cas, slot=slot)))
 """

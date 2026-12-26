@@ -6,7 +6,7 @@ Lanes (select exactly one, optionally with ``--postgres``):
   on fresh stores. Every task has one defined winner, the cancel acknowledgement
   agrees with the durable state, and a dispatched task is never reported as a
   completed (``cancelled``) cancellation.
-* ``--run-cancel-race``: a run-wide ``flow cancel --run`` races the return and
+* ``--run-cancel-race``: a run-wide ``rflow cancel --run`` races the return and
   acceptance of a running body while an accepted root, a never-started
   dependent and a queued independent task exist. Each task keeps its defined
   per-task winner, never-started tasks never start, and neither the
@@ -52,7 +52,7 @@ from os import getcwd, getpid
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def mark(name):
@@ -202,7 +202,7 @@ class Sqlite:
              "--disable-pip-version-check", "install", "--no-index", wheel],
             root, self.env,
         )
-        self.flow = venv / "bin/flow"
+        self.flow = venv / "bin/rflow"
 
     def store(self, name):
         cwd = self.root / name
@@ -328,7 +328,7 @@ class Postgres:
 
 
 def coordinator(proc, flow):
-    """The installed flow CLI's single native child, pinned and checked."""
+    """The installed rflow CLI's single native child, pinned and checked."""
     children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
     pids = children.read_text().split()
     require(len(pids) == 1, "expected one coordinator child of flow")
@@ -647,7 +647,7 @@ def run_race_once(backend, index, offset):
     python = Path(flow).parent / "python"
     sdk = json.loads(store.invoke("sdk run cancel", [
         python, "-I", "-c",
-        "import json, sys; from flow_sdk.local import cancel_run; "
+        "import json, sys; from rflow.local import cancel_run; "
         "print(json.dumps(cancel_run(*sys.argv[1:2], postgres=sys.argv[1:] == [])))",
         *(store.storage[1:] if store.storage[0] == "--db" else []),
     ]))

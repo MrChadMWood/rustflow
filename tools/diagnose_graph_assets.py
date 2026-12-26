@@ -108,7 +108,7 @@ def main():
     if args.after_failure_ordinary and outcome != "PASSED":
         case.source = case.root / "ordinary-following.py"
         case.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('following') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('following') as workflow: ordinary()\n"
         )
         case.prepared = False
         case.targets = []

@@ -28,12 +28,12 @@ implicit Cartesian product:
 }
 ```
 
-Use `flow asset seal ...` then `flow asset register ...` with the selected profile
+Use `rflow asset seal ...` then `rflow asset register ...` with the selected profile
 and workspace. Pass the returned immutable revision ID and a member index to
 normal source execution:
 
 ```sh
-flow run workflow.py --partition-space partition_space:sha256:... \
+rflow run workflow.py --partition-space partition_space:sha256:... \
   --partition-index 0 --workspace ... --profile ... --interpreter ... \
   --trust-project --intent command:r128:... --json
 ```

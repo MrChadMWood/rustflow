@@ -37,16 +37,16 @@ This `dag.py` stands in for a pipeline whose `load` writes to another system:
 Suppose the runner was killed while `load` ran. Read the database:
 
 ```sh
-flow inspect --db run.sqlite
+rflow inspect --db run.sqlite
 ```
 
 Right after a crash, `load` can still show `running`. RustFlow decides that
 the attempt was lost only when its lease ends, about 15 seconds after the
-runner last renewed it. `flow resume` waits for that, then reports the task
+runner last renewed it. `rflow resume` waits for that, then reports the task
 as `held` and exits `1`:
 
 ```sh
-flow resume dag.py --db run.sqlite
+rflow resume dag.py --db run.sqlite
 ```
 
 ```json
@@ -56,12 +56,12 @@ flow resume dag.py --db run.sqlite
 `report` needs the result of `load`, so it keeps `waiting`, and the run's
 `state` is `blocked`. Tasks that do not depend on the held task, such as
 `independent`, still run. Resuming again does not change a hold, and
-[`flow rerun`](rerun.md) refuses a run that still has one.
+[`rflow rerun`](rerun.md) refuses a run that still has one.
 
-`flow recovery list` shows the open holds of the database:
+`rflow recovery list` shows the open holds of the database:
 
 ```sh
-flow recovery list --db run.sqlite
+rflow recovery list --db run.sqlite
 ```
 
 ```json
@@ -77,20 +77,20 @@ RUN=run-1bb1c5813e2b4d150cba63f9fa211c17   # run from list
 EPOCH=1                                    # epoch from list
 ```
 
-`flow recovery inspect` shows one hold in detail, with any decisions already
+`rflow recovery inspect` shows one hold in detail, with any decisions already
 recorded:
 
 ```sh
-flow recovery inspect --db run.sqlite --run "$RUN" --task load
+rflow recovery inspect --db run.sqlite --run "$RUN" --task load
 ```
 
 On PostgreSQL, use `--postgres` in place of `--db run.sqlite` on every
-`flow recovery` command in this section.
+`rflow recovery` command in this section.
 
 ## Decide what to do
 
 Check the system the task writes to, then record one decision with
-`flow recovery resolve`. `--actor` is your name, without spaces (for example
+`rflow recovery resolve`. `--actor` is your name, without spaces (for example
 `alice` or `ops@example.com`). `--explanation` is a sentence on one line that
 says why the decision is safe. Both are stored with the decision so that
 others can see who resolved the hold and why.
@@ -104,15 +104,15 @@ others can see who resolved the hold and why.
 ### Run the task again
 
 ```sh
-flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
   --action authorise-repeat --risk possible_overlap_and_duplicate_effects \
   --actor alice --explanation "Checked the target table: the first load wrote nothing."
-flow resume dag.py --db run.sqlite
+rflow resume dag.py --db run.sqlite
 ```
 
 `--risk possible_overlap_and_duplicate_effects` states the risk you accept:
 the first attempt may still be running or may already have written. Recording
-the decision runs nothing and closes the hold. The next `flow resume` runs
+the decision runs nothing and closes the hold. The next `rflow resume` runs
 `load` again on its original inputs, then the tasks that were waiting for it,
 and exits `0` once every task has succeeded.
 
@@ -121,12 +121,12 @@ A hold that comes from a cancellation cannot be repeated; abandon it instead.
 ### Give up on the task
 
 ```sh
-flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
+rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
   --action abandon --actor alice --explanation "The report no longer needs this load."
-flow resume dag.py --db run.sqlite
+rflow resume dag.py --db run.sqlite
 ```
 
-The task becomes `cancelled` and never runs again. The next `flow resume`
+The task becomes `cancelled` and never runs again. The next `rflow resume`
 marks the tasks that needed it `upstream_failed` and finishes the run.
 
 Running the same `resolve` command again returns the same record with
@@ -144,7 +144,7 @@ def load(value):
     ...
 ```
 
-After a lost attempt, the next `flow resume` runs the task again and its
+After a lost attempt, the next `rflow resume` runs the task again and its
 consumers continue. In YAML, write `loss_policy: retry_safe` under the task.
 A task that declares `loss_policy` cannot also declare `retry` or
 `deadline_at_ms`.
@@ -166,7 +166,7 @@ def load(value):
 RustFlow never starts this task again on its own once it may have acted: not
 on resume, not on retry and not through rerun. A run with a `once=` task keeps
 its holds in a separate record, so you resolve them with the three
-`flow recovery` commands below instead of `flow recovery resolve`.
+`rflow recovery` commands below instead of `rflow recovery resolve`.
 
 ### Read the hold
 
@@ -174,8 +174,8 @@ Use the absolute path of the database:
 
 ```sh
 DB="$PWD/run.sqlite"
-flow recovery list "$DB" --limit 10 --json
-flow recovery authority "$DB" --json
+rflow recovery list "$DB" --limit 10 --json
+rflow recovery authority "$DB" --json
 ```
 
 `list` gives each hold's `invocation.revision`, `attempt` and `generation`.
@@ -201,10 +201,10 @@ task would have returned. It must be `null`, `true`, `false` or an integer.
 The task does not run again:
 
 ```sh
-flow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
+rflow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" \
   local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" 42 \
   alice load-confirmed --json
-flow resume dag.py --db run.sqlite
+rflow resume dag.py --db run.sqlite
 ```
 
 The task is now `succeeded` with that value, and `resume` runs the tasks that
@@ -217,14 +217,14 @@ deliberate repeat. The replacement is named after the original, with run
 `local-preview-repeat-v1`, and the last argument states the risk you accept:
 
 ```sh
-flow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" \
+rflow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" \
   local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" \
   local-preview-repeat-v1 "$REVISION" load \
   alice rerun-load possible_overlap_and_duplicate_effects --json
-flow resume dag.py --db run.sqlite
+rflow resume dag.py --db run.sqlite
 ```
 
-Recording the decision runs nothing. The next `flow resume` runs the task body
+Recording the decision runs nothing. The next `rflow resume` runs the task body
 once more on the original inputs. When it succeeds, its result becomes the
 task's result. Only one repeat is allowed. If the repeat is lost too, record
 its result with `reconcile-once`.
@@ -235,17 +235,17 @@ its result with `reconcile-once`.
 while this task stays held and its consumers stay blocked:
 
 ```sh
-flow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
+rflow recovery release-without-repeat "$DB" "$NAMESPACE" "$INCARNATION" \
   local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" alice not-needed --json
 ```
 
-After a release, the hold no longer appears in `flow recovery list`, and it
+After a release, the hold no longer appears in `rflow recovery list`, and it
 can no longer be reconciled or repeated.
 
 ### Read what was decided
 
 ```sh
-flow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" load --json
+rflow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" load --json
 ```
 
 The record names the action (`reconcile_completed` or
@@ -255,8 +255,8 @@ value, a stale attempt or generation, or a hold that was released is refused
 with `ONCE_RECONCILE_DENIED`.
 
 From Python, the same operations are `reconcile_once`, `repeat_once`,
-`release_without_repeat` and their history readers in `flow_sdk`. On
-PostgreSQL, see the [`flow recovery` reference](../reference/cli/recovery.md)
+`release_without_repeat` and their history readers in `rflow`. On
+PostgreSQL, see the [`rflow recovery` reference](../reference/cli/recovery.md)
 for the `--postgres-socket` form.
 
 ## Limits

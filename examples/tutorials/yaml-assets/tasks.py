@@ -1,6 +1,6 @@
 import csv
 
-from flow_sdk.local import AssetResult
+from rflow.local import AssetResult
 
 
 def read_sales():

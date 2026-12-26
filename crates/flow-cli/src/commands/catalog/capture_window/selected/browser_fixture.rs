@@ -94,7 +94,7 @@ fn capture_window_static_browser_fixture() {
         .canonicalize()
         .unwrap();
     let engine = PathBuf::from(std::env::var_os("CATALOG_TEST_CAPTURE_WINDOW_ENGINE").unwrap());
-    assert!(engine.is_absolute() && engine.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(engine.is_absolute() && engine.ends_with("rflow/_bin/flow-local"));
     assert!(fs::symlink_metadata(&engine).unwrap().is_file());
     assert!(fs::read_dir(&work).unwrap().next().is_none());
     let source = work.join("sources");
@@ -291,7 +291,7 @@ fn capture_window_static_browser_fixture() {
     let selected = destination("selected");
     let cli_path = std::env::var_os("CATALOG_TEST_CAPTURE_WINDOW_FLOW").map(PathBuf::from);
     if let Some(path) = &cli_path {
-        assert!(path.is_absolute() && path.file_name().unwrap() == "flow");
+        assert!(path.is_absolute() && path.file_name().unwrap() == "rflow");
     }
     let config = source.join("selection.json");
     let invoke = |dest: &Path, args: &[&Path]| {

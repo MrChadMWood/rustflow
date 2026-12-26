@@ -5,7 +5,7 @@
 A fresh venv installs only the wheel. The journey writes a project with two
 Python flows, a worker group with a pool route and settings, and targets a
 SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
-16.4 deployment, through the installed ``flow``:
+16.4 deployment, through the installed ``rflow``:
 
 1. a plan against the empty deployment lists ``create`` for every flow, the
    routing policy and each settings resource, every value with its origin
@@ -17,7 +17,7 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
    value shows ``before`` and ``after``;
 4. plan A, edit, plan B, apply B, apply A: ``PROJECT_PLAN_STALE``, nothing
    written;
-5. ``flow policy publish --override-project`` between plan and apply:
+5. ``rflow policy publish --override-project`` between plan and apply:
    ``PROJECT_PLAN_STALE`` (without the flag the publication is refused with
    ``RESOURCE_MANAGED_BY_PROJECT``), and the next plan shows the policy
    ``drifted``;
@@ -28,11 +28,11 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
 8. a run stopped unfinished (a worker that excludes its second task)
    completes on its original revision after the flow is edited and applied,
    and a new run uses the new revision;
-9. ``flow deploy submit --flow NAME`` works from an empty directory;
+9. ``rflow deploy submit --flow NAME`` works from an empty directory;
 10. no plan file holds a password or an environment value;
 11. after ``maintenance.strict`` and a worker profile are applied, a worker
     with the default roles claims no maintenance job and ``workers inspect``
-    says why; ``flow worker --profile-name`` starts from the applied
+    says why; ``rflow worker --profile-name`` starts from the applied
     profile, an unknown name is refused and a flag that would widen the
     profile is refused with ``WORKER_PROFILE_WIDENED``.
 """
@@ -83,7 +83,7 @@ workers:
       loaders: {{pools: [etl]}}
 """
 ORDERS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 MARKS = {marks!r}
 
@@ -100,7 +100,7 @@ def load(rows):
     return len(rows)
 """
 REPORT = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task

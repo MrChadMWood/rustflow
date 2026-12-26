@@ -15,7 +15,7 @@ from ordinary_retry import install_sqlite_venv
 
 SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a_open():
@@ -471,7 +471,7 @@ def exercise(root, flow, environment, *, baseline=False, publication=None):
             print("baseline bound the exact registered week and monthly v3 separately; weekly v3 refused", flush=True)
             return
         native = subprocess.check_output(
-            [flow.with_name("python"), "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            [flow.with_name("python"), "-I", "-c", "from rflow.local import _NATIVE; print(_NATIVE)"],
             cwd=root, env=environment, text=True,
         ).strip()
         more = [*original["members"], {

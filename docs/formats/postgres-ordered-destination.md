@@ -1,7 +1,7 @@
 # PostgreSQL ordered destination, format 1
 
 The stock PostgreSQL destination for strict ordered capture delivery
-(`flow capture ordered-* --destination-postgres`). It is an external
+(`rflow capture ordered-* --destination-postgres`). It is an external
 destination database, separate from the native PostgreSQL control store. It
 does not change the native `flow_native_v1` schema, its check requirements or
 the stock SQLite format. Operator steps are in the

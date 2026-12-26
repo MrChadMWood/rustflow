@@ -77,7 +77,7 @@ producers:
   zz_independent: {callable: tasks.zz_independent}
 """
 
-PYTHON = ("from flow_sdk.local import task\n" + SOURCE).replace(
+PYTHON = ("from rflow.local import task\n" + SOURCE).replace(
     "def a_producer(", '@task(output_codec={"id":"json","version":1,"max_bytes":1048576})\ndef a_producer(',
 ).replace("def b_held(", '@task(after=["a_producer"])\ndef b_held(').replace(
     "def z_consumer(", '@task(inputs={"data":"a_producer"})\ndef z_consumer(',
@@ -276,7 +276,7 @@ def check_fresh_sdk(case):
     (case.cwd / "release").touch()
     sdk = """
 import json, sys
-from flow_sdk import local
+from rflow import local
 source, yaml, cas, *storage = sys.argv[1:]
 backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
 print(json.dumps(local.run(source, yaml=yaml, artifact_root=cas, **backend)))
@@ -398,7 +398,7 @@ def check_dependency_authoring(case, *, yaml):
     case.manifest.write_text(DEPENDENCY_YAML, encoding="utf-8")
     decorated = case.cwd / "decorated.py"
     functions = ("consume", "a_object", "alternate", "empty", "flag", "nothing", "defaulted", "gate")
-    python_source = "from flow_sdk.local import task\ninfer_inputs = True\n" + DEPENDENCY_SOURCE
+    python_source = "from rflow.local import task\ninfer_inputs = True\n" + DEPENDENCY_SOURCE
     for name in functions:
         options = DEPENDENCY_OPTIONS.get(name)
         decorator = "@task" if options is None else f"@task({options})"
@@ -444,7 +444,7 @@ def check_dependency_authoring(case, *, yaml):
     case.payload.write_text("wrong if recomputed", encoding="utf-8")
     sdk = """
 import json, sys
-from flow_sdk.local import resume
+from rflow.local import resume
 source, manifest, cas, *storage = sys.argv[1:]
 backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
 print(json.dumps(resume(source, yaml=manifest or None, artifact_root=cas, **backend)))

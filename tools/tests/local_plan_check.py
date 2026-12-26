@@ -21,7 +21,7 @@ import tempfile
 from unittest.mock import patch
 
 from current_cli import build_current_binary
-from flow_sdk import local
+from rflow import local
 
 # Tests may admit every check (``admit_checks``) or fake the subprocess
 # boundary; refusal checks use the real check against the real engine.
@@ -51,10 +51,10 @@ def admit_checks(test):
 
 @functools.cache
 def body_python():
-    """An interpreter that imports this checkout's ``flow_sdk`` in isolated
+    """An interpreter that imports this checkout's ``rflow`` in isolated
     mode, as the engine starts task bodies: this one, or a private venv of
     it whose site-packages names the checkout's ``python`` directory."""
-    probe = subprocess.run([sys.executable, "-I", "-c", "import flow_sdk.local"],
+    probe = subprocess.run([sys.executable, "-I", "-c", "import rflow.local"],
                            capture_output=True, check=False)
     if probe.returncode == 0:
         return Path(sys.executable)
@@ -70,7 +70,7 @@ def body_python():
 
 def use_engine(test):
     """Run the test's SDK calls on the built engine, with task bodies in an
-    interpreter that imports this checkout's ``flow_sdk``."""
+    interpreter that imports this checkout's ``rflow``."""
     test.enterContext(patch.object(local, "_NATIVE", engine()))
     test.enterContext(patch.object(sys, "executable", str(body_python())))
 
@@ -164,10 +164,10 @@ def assert_refused_or_raises(test, message, codes, operation, *args, other=None,
 
 
 def assert_cli_refused(test, codes, argv, other=None):
-    """The ``flow`` CLI builds an execution request for ``argv`` that the
+    """The ``rflow`` CLI builds an execution request for ``argv`` that the
     table refuses with ``codes``: exit 2 with the codes on stderr, no launch.
     Returns stderr."""
-    from flow_sdk import _local_cli
+    from rflow import _local_cli
 
     requests = []
     stderr = io.StringIO()

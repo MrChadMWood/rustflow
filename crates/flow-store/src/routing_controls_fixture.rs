@@ -66,20 +66,20 @@ pub(super) fn with_construction(
         p.limits,
     )
     .unwrap();
-    let bootstrap = include_bytes!("../../../python/rustflow_worker/bootstrap.py");
+    let bootstrap = include_bytes!("../../../python/rflow/_worker/bootstrap.py");
     let executor = [
-        include_bytes!("../../../python/rustflow_worker/values.py").as_slice(),
+        include_bytes!("../../../python/rflow/_worker/values.py").as_slice(),
         b"\n",
-        include_bytes!("../../../python/rustflow_worker/task.py").as_slice(),
+        include_bytes!("../../../python/rflow/_worker/task.py").as_slice(),
     ]
     .concat();
     let sdk = b"native fixture SDK observation";
     let environment = record(
         "environment",
         object!({"interpreter_identity":interpreter,"interpreter_digest":identity::blob_digest(b"native fixture interpreter"),"abi":"fixture-abi","platform_profile_id":p.profile_id,
-        "dependency_files":[{"path":"builtin:flow_sdk/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
+        "dependency_files":[{"path":"builtin:rflow/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
         "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"}),
         p,
     );

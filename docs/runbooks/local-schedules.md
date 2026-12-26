@@ -13,23 +13,23 @@ producer names, or `{}` for a task with no inputs. See the complete profile
 example in the repository's `docs/development/trigger-launch-binding.md`.
 
 ```sh
-flow schedule provision-task "$profile"
-flow schedule wake-once "$profile"
-flow schedule launch-task "$profile" "$evaluation_id" "$request_key"
-flow schedule resolve-task "$profile" "$evaluation_id" "$request_key"
+rflow schedule provision-task "$profile"
+rflow schedule wake-once "$profile"
+rflow schedule launch-task "$profile" "$evaluation_id" "$request_key"
+rflow schedule resolve-task "$profile" "$evaluation_id" "$request_key"
 ```
 
 Use the evaluation ID and request key from the admitted wake or recover them
-with `flow schedule resolve`. Wake does not start the task body. Launch uses the
+with `rflow schedule resolve`. Wake does not start the task body. Launch uses the
 CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
 
 The root task can declare `once=` scopes whose partition references the
 occurrence period. A lost launch then holds that occurrence's scope across
-relaunches, new schedules and backfills until an explicit `flow recovery`
+relaunches, new schedules and backfills until an explicit `rflow recovery`
 resolution. `wake-once` does not admit an occurrence whose scope another root
-already holds or retains. `flow schedule cancel-task` settles an admitted
+already holds or retains. `rflow schedule cancel-task` settles an admitted
 occurrence that lost its scope to another root before it was claimed. See
 [once scopes on a scheduled root](recovery.md#once-scopes-on-a-scheduled-root).
 
@@ -44,21 +44,21 @@ empty, mode-0700 `commands_dir`. Set `wake.after_revision` to `0` and
 more than the registration limit for that cadence. Set `wake.page_days`
 between 1 and 64. One wake examines at most one evaluation page and admits
 at most one root.
-After a lost wake reply, `flow schedule pending "$profile" --limit 1` lists
+After a lost wake reply, `rflow schedule pending "$profile" --limit 1` lists
 retained queued occurrences without starting a wake. Entries include the
 original evaluation ID, request key and civil epoch day. Pass each `next`
 as `--after "$next"` until it is `null`, even if a page is empty. The limit
 counts evaluation revisions; admitted or skipped occurrences are excluded.
 This works with timers and workers stopped, using the active SQLite database.
 
-`flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` reads the
+`rflow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` reads the
 retained decision for one day, including whether an eligible occurrence
 is queued, admitted, or explicitly skipped. To permanently skip a queued
 occurrence before any admission, use its original evaluation ID and request key:
 
 ```sh
-flow schedule skip-task "$profile" "$evaluation_id" "$request_key" --reason "Upstream maintenance"
-flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"
+rflow schedule skip-task "$profile" "$evaluation_id" "$request_key" --reason "Upstream maintenance"
+rflow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"
 ```
 
 Inspection retains the exact reason and original request key. If the reply
@@ -71,12 +71,12 @@ before starting a fresh wake.
 ## Wake a schedule from an external timer
 
 On Linux with SQLite, an external timer can signal a trusted local owner
-process that imports the installed `flow_sdk.schedule_timer`. Provision the
+process that imports the installed `rflow.schedule_timer`. Provision the
 schedule normally, then create one fresh mode-0700 owner directory and a
 separate empty mode-0700 handoff directory for the planned wake. In the owner
 directory, durably write mode-0600 `designation.json` with:
 
-- `flow`: the absolute path to the trusted wheel installation's `bin/flow`.
+- `flow`: the absolute path to the trusted wheel installation's `bin/rflow`.
 - `not_before_utc`, `not_after_utc`: inclusive UTC epoch seconds for taking
   the wake.
 - `profile`: the existing exact `wake-once` profile, including the separate
@@ -89,7 +89,7 @@ handler to the original directory and the deployment's trusted clock provider
 before arming the timer:
 
 ```python
-from flow_sdk.schedule_timer import wake_on_notification
+from rflow.schedule_timer import wake_on_notification
 
 # Both arguments are fixed by the trusted owner, independently of the timer.
 result = wake_on_notification(owner_dir, sample_utc_ns)
@@ -100,12 +100,12 @@ epoch nanoseconds or return `None` when health or continuity is unknown.
 A monotonic timer expiration just calls the handler; its timestamp or expiration
 count does not enter the schedule. There is no default wall clock.
 
-The SDK takes one eligible wake and returns the `flow schedule wake-once`
+The SDK takes one eligible wake and returns the `rflow schedule wake-once`
 process result; the usual JSON and diagnostics go to the owner's streams.
 `Refused` means this call did not start the command. Use `revoke(owner_dir)`
 to close an unused designation; `busy` or `spent` does not confirm revocation.
 Once the SDK writes `wake.json`, keep both directories. On a lost or failed
-reply, run `flow schedule resolve "$owner_dir/wake.json"` against the original
+reply, run `rflow schedule resolve "$owner_dir/wake.json"` against the original
 handoff. An inconclusive result does not authorize a retry. A stale cursor,
 inactive deployment, or overlapping root cannot be bypassed by a timer. Use
 the regular queue and `launch-task` commands for accepted work. An
@@ -132,7 +132,7 @@ capacity. The installed route has no campaign-level parallelism option.
 The first beta plans lazy paging and a declared maximum of active work for
 backfill campaigns.
 
-Use `flow schedule wake-once "$profile" --evaluate-only` to retain the
+Use `rflow schedule wake-once "$profile" --evaluate-only` to retain the
 next evaluation without admitting a run. Use a fresh private `commands_dir`
 and the exact provisioned target pins. The evaluation and its `resolve`
 readback use the retained schedule even with the plan and inputs offline.
@@ -159,10 +159,10 @@ offset for that day.
 
 ```sh
 umask 077
-flow schedule backfill-select "$profile" "$evaluation_a:$day_a" "$evaluation_b:$day_b" > "$selection"
+rflow schedule backfill-select "$profile" "$evaluation_a:$day_a" "$evaluation_b:$day_b" > "$selection"
 # Save the top-level `pin` independently as SELECTION_PIN.
-flow schedule backfill-inspect "$profile" "$selection" "$SELECTION_PIN"
-flow schedule backfill-launch "$profile" "$selection" "$SELECTION_PIN" "$day_a"
+rflow schedule backfill-inspect "$profile" "$selection" "$SELECTION_PIN"
+rflow schedule backfill-launch "$profile" "$selection" "$SELECTION_PIN" "$day_a"
 ```
 
 Keep the selection file and its original pin. RustFlow validates the pin, the
@@ -182,7 +182,7 @@ To settle one selected day permanently before admission, give its day and an
 explicit reason:
 
 ```sh
-flow schedule backfill-skip "$profile" "$selection" "$SELECTION_PIN" "$day_a" --reason "Upstream maintenance"
+rflow schedule backfill-skip "$profile" "$selection" "$SELECTION_PIN" "$day_a" --reason "Upstream maintenance"
 ```
 
 The skip uses the original evaluation and request in the selection. It records
@@ -197,7 +197,7 @@ queued day by its original evaluation ID and request key.
 To settle every still-pending member of a sealed selection together:
 
 ```sh
-flow schedule backfill-cancel "$profile" "$selection" "$SELECTION_PIN" --reason "Upstream maintenance"
+rflow schedule backfill-cancel "$profile" "$selection" "$SELECTION_PIN" --reason "Upstream maintenance"
 ```
 
 This works for day and hour cadences. The command records the same
@@ -221,7 +221,7 @@ with both offline.
 ## Schedule one weekday for a SQLite task
 
 Add `cadence` to the scalar `ordinary_root` profile before
-`flow schedule provision-task "$profile"`:
+`rflow schedule provision-task "$profile"`:
 
 ```json
 "cadence": {"kind":"weekly", "weekday":"sunday"}
@@ -249,7 +249,7 @@ native claim. Inspecting or reopening evidence never wakes work.
 
 ## Schedule one calendar day per month for a SQLite task
 
-Before `flow schedule provision-task "$profile"`, set the `cadence` field
+Before `rflow schedule provision-task "$profile"`, set the `cadence` field
 of the scalar `ordinary_root` profile:
 
 ```json
@@ -355,13 +355,13 @@ To retain a new evaluation without admitting the capture, use an unused
 handoff directory and run:
 
 ```sh
-flow schedule wake-once "$capture_profile" --evaluate-only
+rflow schedule wake-once "$capture_profile" --evaluate-only
 # Use the original `evaluation.id` as EVALUATION_ID and the profile's epoch day as DAY.
 umask 077
-flow schedule backfill-select "$capture_profile" "$EVALUATION_ID:$DAY" > "$selection"
+rflow schedule backfill-select "$capture_profile" "$EVALUATION_ID:$DAY" > "$selection"
 # Save the top-level `pin` independently as SELECTION_PIN.
-flow schedule backfill-inspect "$capture_profile" "$selection" "$SELECTION_PIN"
-flow schedule backfill-launch "$capture_profile" "$selection" "$SELECTION_PIN" "$DAY"
+rflow schedule backfill-inspect "$capture_profile" "$selection" "$SELECTION_PIN"
+rflow schedule backfill-launch "$capture_profile" "$selection" "$SELECTION_PIN" "$DAY"
 ```
 
 `--evaluate-only` uses the same bounded daily evaluation and cutoff. If its
@@ -383,7 +383,7 @@ consumer replay or check coverage.
 To cancel one exact stock batch or completed-empty selection before admission:
 
 ```sh
-flow schedule backfill-cancel "$capture_profile" "$selection" "$SELECTION_PIN" --reason "Window deferred"
+rflow schedule backfill-cancel "$capture_profile" "$selection" "$SELECTION_PIN" --reason "Window deferred"
 ```
 
 The original evaluation and request remain inspectable as `cancelled` with the
@@ -401,7 +401,7 @@ verifies the source normally at launch.
 
 ## Restore a settled scheduled capture workspace
 
-The same `flow recovery-*` commands used for SQLite workflows also
+The same `rflow recovery-*` commands used for SQLite workflows also
 support a workspace containing accepted stock scheduled orders captures and
 validated terminal pre-admission cancellations.
 Stop orchestrating the source and keep its database inactive after the copy.
@@ -409,20 +409,20 @@ Use a fresh, owner-private directory for the restored workspace and the
 incarnation returned by `recovery-status` for `old`:
 
 ```sh
-flow recovery-status --db "$workspace/native.sqlite"
-flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
-flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+rflow recovery-status --db "$workspace/native.sqlite"
+rflow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+rflow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
   --target-db "$restored/native.sqlite" --artifact-root "$workspace/cas"
-flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$old" \
+rflow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$old" \
   --artifact-root "$workspace/cas"
-flow recovery-activate --db "$restored/native.sqlite" --expect-incarnation "$old" \
+rflow recovery-activate --db "$restored/native.sqlite" --expect-incarnation "$old" \
   --artifact-root "$workspace/cas"
 ```
 
 Copy, validation, and activation check retained landing bytes against their
 original references. The metadata copy leaves the CAS in place; when deploying
 the restored workspace, provision those exact bytes under `$restored/cas`
-for `flow capture fetch` and future polls. No original source export is required
+for `rflow capture fetch` and future polls. No original source export is required
 for restore. The restored database retains the workspace namespace, receipts,
 checkpoint, and fixed-cut backlog. Use the returned fresh incarnation for new
 schedule profiles; pre-restore profiles carry stale write authority.
@@ -441,7 +441,7 @@ This activation route refuses other unadmitted or unresolved schedules, manual
 captures mixed into the workspace, and destination consumption history.
 
 A source-only workspace with one landing check approved through the owner-private
-`flow check evaluate NAME` route also uses the commands through
+`rflow check evaluate NAME` route also uses the commands through
 `recovery-validate`. The copy retains the
 original evaluation receipt and verifies its diagnostic artifact if accepted.
 If execution was unresolved, deactivation fences the attempt and the copy
@@ -449,7 +449,7 @@ retains its hold without a verdict. The checked copy stays inactive.
 After accepting a check, an owner may separately bind the supported
 strict ordered sensor on the same source. For that combined workspace,
 both the check and the ordered loads must be settled before inactive
-recovery. Inspect the verdict with `flow catalog check-sqlite` and use
+recovery. Inspect the verdict with `rflow catalog check-sqlite` and use
 `recovery-status` to verify the retained histories without opening the CAS.
 
 For a workspace that also contains confirmed loads from the supported
@@ -467,7 +467,7 @@ be attached to one scope, or shared by two scopes that both require the same
 exact owner-approved PASS. Bind both PASS-required scopes before either admits
 a load. To deliver the next nonempty correction, provision a distinct
 `required_correction_pass` for the exact successor in each target manifest.
-After both original deliveries settle, run `flow check evaluate NAME` against
+After both original deliveries settle, run `rflow check evaluate NAME` against
 the owner-private reference for the correction's materialization. The original
 PASS cannot authorize the correction, and an accepted `FAIL` leaves it pending.
 The correction advances independently in each destination once its exact PASS
@@ -489,7 +489,7 @@ reconcile it. A live attempt, a second unresolved hold, later work in
 the held scope, or missing or crossed evidence refuses recovery.
 
 For stopped inspection of the copied hold and independent confirmation, use
-`flow catalog export-capture "$restored/native.sqlite" "$catalog" "$consumer_run" --pins "$profile"`.
+`rflow catalog export-capture "$restored/native.sqlite" "$catalog" "$consumer_run" --pins "$profile"`.
 Supply the original exact independent delivery pins and the confirmed
 consumer's run. Publication reads the copy; it does not need the original
 database, source exports, CAS, or destinations. Serve only the sealed static
@@ -504,7 +504,7 @@ Keep the original wake profile: `sensor-resolve` reads its admitted request,
 confirmation, or hold without opening a destination connection.
 
 To browse the result with RustFlow stopped, use the stock
-`flow catalog export-capture` command with the exact producer and consumer run
+`rflow catalog export-capture` command with the exact producer and consumer run
 pins documented in the repository's `web/catalog/README.md`. The sealed
 generation can show a later empty poll alongside a prior confirmed load and
 a distinct held successor.

@@ -208,8 +208,8 @@ def cargo_executable(root: Path, *, harness: str, flags: list[str]) -> Path:
         command = ['test', '-p', 'flow-inspect', '--test', 'archive', '--no-run']
         kind, name, source = 'test', 'archive', 'crates/flow-inspect/tests/archive.rs'
     elif harness == 'flow':
-        command = ['build', '-p', 'flow-cli', '--bin', 'flow']
-        kind, name, source = 'bin', 'flow', 'crates/flow-cli/src/main.rs'
+        command = ['build', '-p', 'flow-cli', '--bin', 'rflow']
+        kind, name, source = 'bin', 'rflow', 'crates/flow-cli/src/main.rs'
     else:
         raise ValueError(f'Unknown native Cargo target: {harness}')
     build = subprocess.run(['cargo', *command, '--locked', '--message-format=json-render-diagnostics', *flags],

@@ -1,9 +1,9 @@
 """A parameter default ``producer.output`` declares a data binding.
 
-The same declaration on both SDK surfaces: ``flow_sdk.local`` (static
-planning for ``flow run``) and ``flow_sdk.task``/``DAG`` (authoring). It
+The same declaration on both SDK surfaces: ``rflow.local`` (static
+planning for ``rflow run``) and ``rflow.task``/``DAG`` (authoring). It
 lowers exactly as ``inputs={...}``. On a built ``flow-local``
-(``RUSTFLOW_LOCAL_ENGINE``, or the current debug build), a marker-wired DAG runs on SQLite through ``flow run``
+(``RUSTFLOW_LOCAL_ENGINE``, or the current debug build), a marker-wired DAG runs on SQLite through ``rflow run``
 (the old ordinary object route) and through the engine (``--slots``), including a
 tolerant join whose optional marker input receives None (D6).
 """
@@ -14,9 +14,9 @@ import tempfile
 import typing
 import unittest
 
-from flow_sdk import _local_worker, local
-from flow_sdk._dependency import DependencyMarker, DependencyMarkerError
-from flow_sdk.authoring import DAG, AuthoringError, Output, Task, task
+from rflow import _local_worker, local
+from rflow._dependency import DependencyMarker, DependencyMarkerError
+from rflow.authoring import DAG, AuthoringError, Output, Task, task
 from local_plan_check import use_engine
 
 CONTEXT = {
@@ -26,7 +26,7 @@ CONTEXT = {
 
 # The user's example, verbatim apart from the import.
 EXAMPLE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured() -> list[dict]:
@@ -38,7 +38,7 @@ def count_orders(rows: list[dict] = captured.output) -> int:
 """
 
 EXPLICIT = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured():
@@ -50,7 +50,7 @@ def count_orders(rows):
 """
 
 NAMED = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(outputs={"left": "json", "right": "json"})
 def pair(): return {"left": False, "right": None}
@@ -60,7 +60,7 @@ def consume(value=pair.named_output("left")): return value
 """
 
 JOIN = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a(): return 1
@@ -289,7 +289,7 @@ class NativeRun(unittest.TestCase):
     def test_flow_run_passes_the_upstream_value(self):
         # The user's shape: a JSON object producer and a marker-wired consumer.
         source = _write(self, """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured() -> list[dict]:
@@ -302,7 +302,7 @@ def count_orders(rows: list[dict] = captured.output) -> int:
 """)
         artifacts = Path(self.tmp) / "cas"
         artifacts.mkdir(mode=0o700)
-        # The SDK form of `flow run dag.py --db run.db --artifact-root cas`
+        # The SDK form of `rflow run dag.py --db run.db --artifact-root cas`
         # (the CLI streams the engine report to the process's stdout).
         report = local.run(source, Path(self.tmp) / "run.db", artifact_root=artifacts)
         self.assertEqual(report["route"], "engine", report)

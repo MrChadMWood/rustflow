@@ -1,10 +1,10 @@
 """Restore an object or scalar cut inactive, verify it, activate a fresh incarnation and run new work.
 
 Each lane leaves a never-dispatched consumer queued behind an accepted
-producer on the execution engine, fences the source (`flow restore
+producer on the execution engine, fences the source (`rflow restore
 deactivate`), restores an inactive copy without authoring files (`flow
 restore copy`, or an offline dump and load on PostgreSQL), and verifies
-retained receipts, history and exact object bytes by digest (`flow restore
+retained receipts, history and exact object bytes by digest (`rflow restore
 validate`). Missing or corrupt bytes, or no store, are validation problems
 and refuse activation. A deliberate activation installs a fresh incarnation;
 new attempts belong to fresh workers under it. Resume then runs only the
@@ -38,7 +38,7 @@ from preview_matrix import POSTGRES_IMAGE
 
 HEADER = """\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 def record(name):
     with Path(name + ".effect").open("a", encoding="utf-8") as log:

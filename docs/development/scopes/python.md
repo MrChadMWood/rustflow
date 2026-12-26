@@ -2,7 +2,7 @@
 
 Read [scope](../../architecture/initial-release.md) and [workflow](../WORKFLOW.md).
 
-Implementation entry points: `python/flow_sdk; crates/flow-frontends; crates/flow-cli`.
+Implementation entry points: `python/rflow; crates/flow-frontends; crates/flow-cli`.
 
 For the opt-in local OpenLineage CLI and producer helper, see
 [standard observation ingest and inspection](../openlineage-observation.md).
@@ -25,7 +25,7 @@ checked before launch through `flow-local plan check --json` and rendered as
 [SDK protocol](../../formats/local-preview-python.md#plan-admission-diagnostics)).
 Add a new combination refusal as a table row with its removing stage, which
 regenerates `docs/reference/refusals.tsv`. `tools/tests/test_local_sdk_route_rules.py`
-fails when `python/flow_sdk` gains a raise naming a backend, storage kind or route;
+fails when `python/rflow` gains a raise naming a backend, storage kind or route;
 its allowance for the remaining sites only falls. Tests assert diagnostic codes;
 with `RUSTFLOW_LOCAL_ENGINE` set to a built `flow-local`, the SDK refusal tests and
 `test_local_plan_request_rules` ask the engine itself.
@@ -53,14 +53,14 @@ ordinary result without manufacturing asset or check evidence.
 
 ### Exact-key expansion discovery (S18 development boundary)
 
-The source fixture uses a private `flow_sdk.authoring._encode_keyed_rows` helper
+The source fixture uses a private `rflow.authoring._encode_keyed_rows` helper
 for a trusted `DAG.keyed_map` managed-file producer. It serializes a finite
 iterable of `(stable_key, {input_name: literal_value})` pairs. Use logical keys,
 not enumeration indexes, and pass the same `input_names` as the declaration.
 In the fixture's producer:
 
 ```python
-from flow_sdk.authoring import _encode_keyed_rows
+from rflow.authoring import _encode_keyed_rows
 
 data = _encode_keyed_rows(
     discovered, input_names=["label"], max_rows=128, max_bytes=4096
@@ -108,7 +108,7 @@ journey, run `python3.14 -E -s -B tests/installed/ordinary_keyed_children.py
 
 ### Dependency authoring
 
-`flow_sdk.local` discovers a flat source graph without executing it. Strings
+`rflow.local` discovers a flat source graph without executing it. Strings
 and bare task references in `inputs` and `after` resolve to the same task or
 explicit output names. A module's literal `infer_inputs = True` setting can
 be overridden by each `@task(infer_inputs=...)`. Ordinary YAML can set the same
@@ -131,7 +131,7 @@ On both surfaces a parameter default can declare the data input instead of
 `inputs`: `def consumer(rows: list[dict] = producer.output)` is
 `inputs={"rows": producer}`, and `producer.named_output("slot")` selects one
 declared output. A graph `Task` is `Task[P, R]` and `producer.output` is typed
-`R`; on `flow_sdk.local` the decorated function is typed as a `TaskFunction`
+`R`; on `rflow.local` the decorated function is typed as a `TaskFunction`
 protocol with the same `output`. At runtime the default is a dependency marker
 that refuses any use as a value. A default with an `inputs` entry for the same
 parameter is refused. Define the producer first, or use `inputs` for a forward
@@ -145,10 +145,10 @@ null and empty collections, keep the existing handoff and codec semantics.
 
 ### Generated asset fragments through native Definition construction (S19)
 
-Source-built `flow_sdk.prepare.prepare_yaml` uses the shared native
+Source-built `rflow.prepare.prepare_yaml` uses the shared native
 AssetWorkflow fragment parser before reading task modules or writing a
 prepared project. On a YAML refusal, `YamlPreparationError` is a `ValueError`
-with `code` and a structured `diagnostic`. `python -m flow_sdk.prepare --yaml`
+with `code` and a structured `diagnostic`. `python -m rflow.prepare --yaml`
 prints the native refusal as JSON on stderr. Duplicate task keys and asset
 producers retain both original key locations. Conflicting predecessor-group
 pins retain both original value locations and both exact IDs, in declaration
@@ -157,7 +157,7 @@ before returning locations. If an empty fragment has no lexical span, the
 diagnostic gives the fragment's pointer and labels the enclosing `fragments`
 key as the anchor.
 
-`test_prepared_yaml_fragments.py` uses the source-built `flow` and the reviewed
+`test_prepared_yaml_fragments.py` uses the source-built `rflow` and the reviewed
 builder interpreter to compile a generated bundle after removing its original
 YAML and Python files. It checks the committed native Definition ID, producer
 ports, mapped DATA edge, predecessor-group pin and original YAML task-key
@@ -182,7 +182,7 @@ TMPDIR=/absolute/private/btrfs/scratch CARGO_BUILD_JOBS=2 \
 ```
 
 The stock wheel's [`validate-asset-yaml`](../../runbooks/yaml-dag-details.md#validate-generated-asset-declarations)
-remains passive. [`flow materialize --yaml`](../../runbooks/yaml-dag-details.md#materialize-one-required-asset-from-yaml-on-sqlite)
+remains passive. [`rflow materialize --yaml`](../../runbooks/yaml-dag-details.md#materialize-one-required-asset-from-yaml-on-sqlite)
 joins AssetWorkflow authoring to the stock SQLite materializer for one required
 unpartitioned bytes output. Before opening a writer, the native materializer
 reparses the exact YAML frame, checks the Definition and verifies its port and
@@ -241,9 +241,9 @@ The local PostgreSQL route supports **ordinary Python runs and exact source
 resume** with built-in JSON v1 and inline scalars. For unconfigured execution:
 
 ```sh
-flow run dag.py --postgres --artifact-root /absolute/private/cas --workers 2
-flow inspect --postgres
-flow resume dag.py --postgres --artifact-root /absolute/private/cas --workers 2
+rflow run dag.py --postgres --artifact-root /absolute/private/cas --workers 2
+rflow inspect --postgres
+rflow resume dag.py --postgres --artifact-root /absolute/private/cas --workers 2
 ```
 
 Set `RUSTFLOW_POSTGRES_DSN` to the trusted Unix socket and a dedicated empty
@@ -404,7 +404,7 @@ slots and bind one exact slot to a consumer keyword. This example is for
 Definition construction:
 
 ```python
-from flow_sdk import DAG, Output, task
+from rflow import DAG, Output, task
 
 @task(outputs={"right": Output(codec="json"), "left": Output(codec="json")})
 def producer():
@@ -473,7 +473,7 @@ matches both ports against the lowered Definition and verifies the original
 compile-approval record, retained source capture and environment through the
 existing construction readers. It returns both `rustflow_captured.*.__wrapped__`
 selections, the `NamedPlan` (including the managed consumer codec), the
-captured bytes, and the `builtin:flow_sdk/bundle-v1` digest and size pinned
+captured bytes, and the `builtin:rflow/bundle-v1` digest and size pinned
 by the environment. Its scope is a single Python capture, with the plain
 `PYTHON_AST_V1` construction fingerprint, on an active workspace. The
 original cut is a workspace construction sequence; it says nothing about
@@ -654,7 +654,7 @@ Run with a private target and the exact
 scratch=$(mktemp -d /tmp/opencode/named-yaml.XXXXXX)
 CARGO_TARGET_DIR="$scratch/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
   cargo build --offline --locked -j 2 -p flow-cli -p flow-runtime -p flow-store \
-  --bin flow --example trusted_builder --example execution_policy
+  --bin rflow --example trusted_builder --example execution_policy
 RF_NAMED_YAML_TARGET="$scratch/target" \
   RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python TMPDIR="$scratch" \
   python3 -B tools/project.py test-tools --case \
@@ -688,15 +688,15 @@ separate checks.
 
 ### Local preview deployment recovery
 
-Use `flow recovery-status --db PATH` to read the current deployment, then
-`flow recovery-deactivate --db PATH --expect-incarnation ID` to fence its
+Use `rflow recovery-status --db PATH` to read the current deployment, then
+`rflow recovery-deactivate --db PATH --expect-incarnation ID` to fence its
 metadata. Deactivation does not physically stop a running task body or fence
 an independently writable copy.
 
-For SQLite, `flow recovery-copy --db PATH --target-db FRESH --expect-incarnation
+For SQLite, `rflow recovery-copy --db PATH --target-db FRESH --expect-incarnation
 ID` takes an inactive source and leaves the target inactive. Use
-`flow recovery-validate --db FRESH --expect-incarnation ID` to verify the
-inactive target and `flow recovery-activate --db FRESH --expect-incarnation ID`
+`rflow recovery-validate --db FRESH --expect-incarnation ID` to verify the
+inactive target and `rflow recovery-activate --db FRESH --expect-incarnation ID`
 to activate it deliberately under a fresh incarnation. Copy, validation and
 activation accept `--artifact-root ABS` to verify retained local artifact
 references; copying the database does not copy artifact bytes. For PostgreSQL,
@@ -704,7 +704,7 @@ use `--postgres` instead of `--db PATH`, with the trusted local
 `RUSTFLOW_POSTGRES_DSN` configuration. `recovery-copy` is SQLite-only.
 
 The matching SDK functions are `recovery_status`, `recovery_deactivate`,
-`recovery_copy`, `recovery_validate` and `recovery_activate` in `flow_sdk.local`.
+`recovery_copy`, `recovery_validate` and `recovery_activate` in `rflow.local`.
 They return the same version-1 report as the CLI: `version`, `namespace`,
 `incarnation` and `active`. Status can show either active state; successful
 deactivation, copy and validation report inactive, while activation reports the
@@ -714,14 +714,14 @@ taking further action. Neither the CLI nor the SDK automatically retries.
 
 ### Inbox reconciliation
 
-On Linux, the Python SDK calls the installed `flow` executable to reach the
+On Linux, the Python SDK calls the installed `rflow` executable to reach the
 [one-request inbox service](runtime.md#sqlite-materialization-inbox-destination).
 It sends only the exact hold selector, never a receipt, actor, or database path.
 The service derives authority from the authenticated session and verifies the
 original delivery before resolving the hold.
 
 ```python
-from flow_sdk import (
+from rflow import (
     InboxHoldSelector, ReconciliationUnknown,
     inbox_reconciliation_history, reconcile_inbox,
 )
@@ -740,7 +740,7 @@ except ReconciliationUnknown:
 Both functions accept an optional `native_executable` path. Use only a trusted
 installation. The stock local preview wheel ships `reconcile_inbox`,
 `seal_non_start`, `inbox_reconciliation_history`, `dispatch_seal_history` and
-`InboxHoldSelector` from `flow_sdk`; its `flow` console provides the matching
+`InboxHoldSelector` from `rflow`; its `rflow` console provides the matching
 SQLite services and reads (see
 [settling a held inbox delivery](../../runbooks/local-captures.md#settle-a-held-inbox-delivery)). A definitive service refusal raises `NativeCommandError`.
 Transport failures after possible submission, timeouts, and unusable mutation
@@ -772,7 +772,7 @@ through an authorized SQLite read path and compare the retained authority and
 original hold. Neither an absent audit nor an ambiguous response justifies an
 automatic retry. A committed seal leaves exclusion and repeat eligibility unchanged.
 
-The SDK has no separate ordered-delivery helper. `flow capture ordered-deliver`
+The SDK has no separate ordered-delivery helper. `rflow capture ordered-deliver`
 and `append-inbox-record --grouped` pass the bundled engine's status and
 diagnostic through unchanged. A definite native order refusal exits 7 with
 `flow-local: ORDERED_<REASON>: ordered delivery refused before any write`,
@@ -786,7 +786,7 @@ On Linux with SQLite, use the separately provisioned
 The SDK sends only the selector. The service supplies and checks the full grant.
 
 ```python
-from flow_sdk import (
+from rflow import (
     EligibilityUnknown, NonStartEligibilitySelector,
     non_start_eligibility_history, record_non_start_eligibility,
 )
@@ -817,7 +817,7 @@ The SDK sends only the exact selector; the server-owned grant supplies the
 explicit acceptance of possible overlap and duplicate effects.
 
 ```python
-from flow_sdk import (
+from rflow import (
     DeliberateRepeatSelector, DeliberateRepeatUnknown,
     deliberate_repeat_history, record_deliberate_repeat,
 )
@@ -839,13 +839,13 @@ Success acknowledges a new or retained audit, not a permit. The SDK does not
 retry or read history automatically; a missing audit does not authorize retry.
 
 ```python
-from flow_sdk import deliberate_repeat_history
+from rflow import deliberate_repeat_history
 
 record = deliberate_repeat_history(native_db, original_run, original_revision, original_task)
 ```
 
 Supply an authorized SQLite database path and the **original** invocation, not
-the replacement. The SDK calls the trusted `flow recovery deliberate-repeat`
+the replacement. The SDK calls the trusted `rflow recovery deliberate-repeat`
 read path (`native_executable` can select a specific installation). It returns
 the retained record, including the original hold, the operator and reason, the
 named replacement, and the explicit acknowledgment of possible overlap and
@@ -873,7 +873,7 @@ The private grant supplies the action, actor, reason, full scopes, and the
 retained non-start seal or explicit repeat-risk acceptance.
 
 ```python
-from flow_sdk import OnceRecoverySelector, OnceRecoveryUnknown, once_recovery_history, record_once_recovery
+from rflow import OnceRecoverySelector, OnceRecoveryUnknown, once_recovery_history, record_once_recovery
 
 # original_hold is an InboxHoldSelector identifying the original attempt.
 selector = OnceRecoverySelector(original_hold, replacement_run, replacement_revision, replacement_task)
@@ -919,7 +919,7 @@ only when `next` is `None`. Start without `after` for a fresh sweep: the cursor
 is neither a snapshot across calls nor a change watermark.
 
 ```python
-from flow_sdk import inspect_recovery_hold, list_recovery_holds
+from rflow import inspect_recovery_hold, list_recovery_holds
 
 after = None
 while True:
@@ -948,7 +948,7 @@ The SDK sends one exact `InboxHoldSelector`; the endpoint's grant, not the
 selector, chooses the action and supplies the actor, reason, and full scopes.
 
 ```python
-from flow_sdk import HeldResolutionUnknown, held_resolution_history, record_held_resolution
+from rflow import HeldResolutionUnknown, held_resolution_history, record_held_resolution
 
 try:
     record_held_resolution(socket_path, server_uid, selector)
@@ -962,13 +962,13 @@ exclusion or grants dispatch authority. The SDK does not automatically retry
 or read history, and a missing audit is not permission to retry.
 
 ```python
-from flow_sdk import held_resolution_history
+from rflow import held_resolution_history
 
 audits = held_resolution_history(native_db, original_run, original_revision, original_task)
 ```
 
 Supply an authorized SQLite database path and the **original** invocation.
-The SDK calls the trusted `flow recovery held-resolutions` read path; use
+The SDK calls the trusted `rflow recovery held-resolutions` read path; use
 `native_executable` to select a specific installation. It returns at most two
 records, in audit generation order: `keep_held`, `abandon`, or both. Neither
 action releases exclusion; `abandon` also blocks replacement for that hold.

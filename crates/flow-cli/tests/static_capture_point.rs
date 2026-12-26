@@ -102,7 +102,7 @@ fn installed_capture_point_for_static_browser() {
         .unwrap();
     assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
     let engine = PathBuf::from(std::env::var_os("CAPTURE_POINT_INSTALLED_ENGINE").unwrap());
-    assert!(engine.is_absolute() && engine.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(engine.is_absolute() && engine.ends_with("rflow/_bin/flow-local"));
     let engine = engine.canonicalize().unwrap();
 
     let native = work.join("source");

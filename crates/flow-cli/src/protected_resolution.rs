@@ -529,7 +529,7 @@ pub(crate) fn once_recovery_record(
 
 #[allow(
     dead_code,
-    reason = "the native flow binary reads through its recovery reader"
+    reason = "the native rflow binary reads through its recovery reader"
 )]
 pub(crate) fn exclusion_history(path: &Path, id: &InvocationId) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
@@ -611,31 +611,31 @@ pub(crate) fn details(hold: &HoldDetails) -> Value {
     json!({"summary":summary(&hold.summary),"namespace":hold.writes.namespace().as_str(),"scopes":scopes})
 }
 
-/// `flow recovery --help`. `docs/reference/recovery-help.txt` is a copy that the
+/// `rflow recovery --help`. `docs/reference/recovery-help.txt` is a copy that the
 /// test below keeps current for the command-line reference.
 #[allow(dead_code, reason = "used by the installed adapter and a test")]
 pub(crate) const RECOVERY_HELP: &str = concat!(
-    "flow recovery list --db PATH|--postgres|--backend NAME|--profile FILE [--limit N] [--after RUN/TASK/EPOCH]\n",
-    "flow recovery inspect --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK [--epoch N]\n",
-    "flow recovery resolve --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]\n",
-    "flow recovery authority NATIVE_DB [--json]\n",
-    "flow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
-    "flow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]\n",
-    "flow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
-    "flow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
-    "flow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
-    "flow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
-    "flow recovery repeat-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
-    "flow recovery repeat-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
-    "flow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
-    "flow recovery reconcile-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
-    "flow recovery once-reconciliation NATIVE_DB RUN REVISION TASK [--json]\n",
-    "flow recovery reconcile-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
-    "flow recovery once-reconciliation --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
-    "flow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
-    "flow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
-    "flow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
-    "flow recovery reconcile-inbox|seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION [--json]"
+    "rflow recovery list --db PATH|--postgres|--backend NAME|--profile FILE [--limit N] [--after RUN/TASK/EPOCH]\n",
+    "rflow recovery inspect --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK [--epoch N]\n",
+    "rflow recovery resolve --db PATH|--postgres|--backend NAME|--profile FILE --run RUN --task TASK --epoch N --action reconcile-completion|established-non-start|release-exclusion|authorise-repeat|abandon --actor NAME --explanation TEXT [--evidence sha256:HEX] [--risk possible_overlap_and_duplicate_effects] [--result PATH]\n",
+    "rflow recovery authority NATIVE_DB [--json]\n",
+    "rflow recovery list NATIVE_DB --limit N [--after GENERATION] [--json]\n",
+    "rflow recovery list --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION --limit N [--after GENERATION] [--json]\n",
+    "rflow recovery hold|exclusion-release NATIVE_DB RUN REVISION TASK [--json]\n",
+    "rflow recovery hold|exclusion-release --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+    "rflow recovery release-without-repeat NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+    "rflow recovery release-without-repeat --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION ACTOR REASON [--json]\n",
+    "rflow recovery repeat-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
+    "rflow recovery repeat-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION REPLACEMENT_RUN REPLACEMENT_REVISION REPLACEMENT_TASK ACTOR REASON possible_overlap_and_duplicate_effects [--json]\n",
+    "rflow recovery once-recovery NATIVE_DB RUN REVISION TASK [--json]\n",
+    "rflow recovery reconcile-once NATIVE_DB NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
+    "rflow recovery once-reconciliation NATIVE_DB RUN REVISION TASK [--json]\n",
+    "rflow recovery reconcile-once --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION VALUE ACTOR REASON [--json]\n",
+    "rflow recovery once-reconciliation --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+    "rflow recovery once-recovery --postgres-socket DIR PORT DB ROLE NAMESPACE INCARNATION RUN REVISION TASK [--json]\n",
+    "rflow recovery reconciliation|seal NATIVE_DB RUN REVISION TASK [--json]\n",
+    "rflow recovery serve-inbox-once|serve-seal-once CONFIG [--json]\n",
+    "rflow recovery reconcile-inbox|seal-non-start SOCKET SERVER_UID NAMESPACE INCARNATION RUN REVISION TASK ATTEMPT GENERATION [--json]"
 );
 
 #[cfg(all(target_os = "linux", not(test)))]

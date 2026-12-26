@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import patch
 
-from flow_sdk import schedule_timer as timer
+from rflow import schedule_timer as timer
 
 
 class ScheduleTimerOwnerTest(unittest.TestCase):
@@ -24,7 +24,7 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
         handoff = self.owner.parent / "handoff"
         for path in (self.owner, handoff):
             path.mkdir(mode=0o700)
-        self.flow = self.owner.parent / "flow"
+        self.flow = self.owner.parent / "rflow"
         self.flow.touch(mode=0o700)
         self.designation = {
             "flow": str(self.flow),

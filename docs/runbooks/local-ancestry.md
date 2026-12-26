@@ -11,9 +11,9 @@ the run detail in a stock SQLite catalog lists it as
 `accepted success (task TASK)`.
 
 ```sh
-flow catalog upstream "$DB" "$TASK" "$ATTEMPT"
+rflow catalog upstream "$DB" "$TASK" "$ATTEMPT"
 # Dedicated PostgreSQL preview, using the usual Unix-socket RUSTFLOW_POSTGRES_DSN:
-flow catalog upstream --postgres "$TASK" "$ATTEMPT"
+rflow catalog upstream --postgres "$TASK" "$ATTEMPT"
 ```
 
 ### Runs on the execution engine
@@ -21,7 +21,7 @@ flow catalog upstream --postgres "$TASK" "$ATTEMPT"
 For an execution-engine deployment the command reads the engine's accepted
 outcomes, DATA edges and linked-run bindings in one read-only snapshot,
 without the source, the value store or a worker, also from a deactivated
-deployment or a `flow restore copy`. The reply has `"route": "engine"`.
+deployment or a `rflow restore copy`. The reply has `"route": "engine"`.
 From the selected attempt it follows every DATA edge from a succeeded
 predecessor in the same run: nodes (sorted by task) give each task's
 `attempt`, `commit`, `outcome` and `control_only` predecessors, and each
@@ -85,13 +85,13 @@ prove a task read the value or establish asset or OpenLineage relationships.
 
 ### Publish exact ancestry from a SQLite capture-linked DAG
 
-After [`flow capture run-linked`](local-capture-freshness.md#supply-an-accepted-landing-to-a-dag)
-and any `flow resume-linked` have accepted the downstream result you want to
+After [`rflow capture run-linked`](local-capture-freshness.md#supply-an-accepted-landing-to-a-dag)
+and any `rflow resume-linked` have accepted the downstream result you want to
 inspect, obtain the exact target revision, task and accepted attempt:
 
 ```sh
-flow catalog upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
-flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
+rflow catalog upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+rflow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
   --ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 
@@ -125,7 +125,7 @@ Use the SHA-256 of the exact root bytes, prefixed with `sha256:`, and the
 byte count. For the downstream accepted attempt, add:
 
 ```sh
-flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
+rflow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
   --ancestry "$REVISION" "$TASK" "$ATTEMPT" \
   --retained-upstream "$INPUT_PARAMETER" "$ROOT_PIN"
 ```
@@ -149,12 +149,12 @@ task receipts.
 ### Publish one exact SQLite named-output consumer's ancestry
 
 From the original stock SQLite named pair or fanout, use
-`flow catalog upstream` to obtain the selected consumer's
+`rflow catalog upstream` to obtain the selected consumer's
 `ancestry.root.revision`, `ancestry.root.task` and `ancestry.nodes[0].attempt`.
 Pass all three pins with the exact run:
 
 ```sh
-flow catalog export-sqlite "$DB" "$SNAPSHOT" local-preview-v1 \
+rflow catalog export-sqlite "$DB" "$SNAPSHOT" local-preview-v1 \
   --ancestry "$REVISION" "$TASK" "$ATTEMPT"
 ```
 

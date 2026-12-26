@@ -282,7 +282,7 @@ class LocalProducer:
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-c",
              "import json, sys; from pathlib import Path; sys.path.insert(0, '.'); "
-             "from flow_sdk.observations import publish_openlineage_segment; "
+             "from rflow.observations import publish_openlineage_segment; "
              "p = Path(sys.argv[1]); r = json.loads((p / 'registration.json').read_bytes()); "
              "h = json.loads(sys.argv[3]); raw = sys.stdin.buffer.read(); "
              "print(json.dumps(publish_openlineage_segment(p, r, raw, locator=sys.argv[2], "
@@ -330,7 +330,7 @@ def require_capture(turn, raw, catalog, source, source_id, locator, version):
 def inspect_offline(initialized, selection, singleton_catalog, local, local_applied,
                     local_poison, local_version, view_before, frame, fresh, raw,
                     artifact, managed_key, newer_version):
-    from flow_sdk.observations import _canonical
+    from rflow.observations import _canonical
 
     catalog = selection["catalog_intent"]
     s3_source, s3_turn = selection["source_intent"], selection["turn_intent"]
@@ -480,8 +480,8 @@ def stage_inputs(scratch, deps, raw):
     scratch.chmod(0o755)
     digests = stage_artifacts(scratch)
     (scratch / "payload").write_bytes(raw)
-    (scratch / "flow_sdk").mkdir()
-    shutil.copyfile(ROOT / "python/flow_sdk/observations.py", scratch / "flow_sdk/observations.py")
+    (scratch / "rflow").mkdir()
+    shutil.copyfile(ROOT / "python/rflow/observations.py", scratch / "rflow/observations.py")
     # Only staged fixture inputs are used by the mapped roles.
     shutil.copytree(deps, scratch / "deps")
     for item in ("provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",

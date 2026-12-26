@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import source_journey as fixture
-from flow_sdk.prepare import YamlPreparationError, prepare_yaml
+from rflow.prepare import YamlPreparationError, prepare_yaml
 from store_fixtures import database
 from test_environment_store import content_id
 
@@ -81,7 +81,7 @@ class PreparedYamlFragments(unittest.TestCase):
         self.workspace = self.root / "workspace"
         self.marker = self.root / "body-started"
         self.module.write_text(
-            "from pathlib import Path\nfrom flow_sdk import task\n"
+            "from pathlib import Path\nfrom rflow import task\n"
             f"marker = Path({str(self.marker)!r})\n"
             "@task\ndef seed():\n    marker.touch()\n    return 7\n"
             "@task\ndef advance(previous):\n    marker.touch()\n    return previous + 1\n"
@@ -230,7 +230,7 @@ class PreparedYamlFragments(unittest.TestCase):
         command = subprocess.run(
             [sys.executable, "-IBS", "-c",
              "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
-             "runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+             "runpy.run_module('rflow.prepare',run_name='__main__')",
              str(fixture.ROOT / "python"), "--yaml", self.source, "--out", self.bundle,
              "--native-executable", self.flow, "--profile", self.profile, "--candidate-profile"],
             capture_output=True, text=True,
@@ -267,7 +267,7 @@ class PreparedYamlFragments(unittest.TestCase):
         self.assertEqual(
             json.loads(other.stdout)["error"]["code"], "CONFLICTING_PREDECESSOR_MAPPING"
         )
-        with patch("flow_sdk.prepare.subprocess.run", return_value=other):
+        with patch("rflow.prepare.subprocess.run", return_value=other):
             with self.assertRaisesRegex(ValueError, "^YAML_PREPARATION_BINDING_MISMATCH$"):
                 self.prepare(SOURCE)
         self.assertFalse(self.bundle.exists())

@@ -55,7 +55,7 @@ permission to resume the rejected construction. Passive terminal reads revalidat
 the retained root, module membership/bytes, labels and geometry at the rejection
 cut. Old stored single-source rejections keep their original validation contract.
 
-`flow inspect --workspace DIR --intent ID --profile PROFILE --candidate-profile
+`rflow inspect --workspace DIR --intent ID --profile PROFILE --candidate-profile
 --source-locations --json` also supports duplicate and native cycle rejections. Its rejection view
 contains `root_source_snapshot_id`, `diagnostic`, `sources` (verified snapshot,
 relative `module_paths`, captured `source_utf8`), `retained_bytes_verified: true`
@@ -150,8 +150,8 @@ failure as failure of the read operation.
 ## Code-free logical history smoke
 
 ```sh
-target/debug/flow capabilities --json
-target/debug/flow history tests/fixtures/history/failed.lfr --profile profiles/candidates/native-read.json --candidate-profile --limit 2 --json
+target/debug/rflow capabilities --json
+target/debug/rflow history tests/fixtures/history/failed.lfr --profile profiles/candidates/native-read.json --candidate-profile --limit 2 --json
 ```
 
 The fixture is explicitly synthetic; it is not a retained real workflow or

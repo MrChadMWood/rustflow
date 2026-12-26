@@ -19,7 +19,7 @@ class StartupTraceBoundary(unittest.TestCase):
         result=subprocess.run(['cargo','build','--locked','--offline','-p','flow-cli'],cwd=ROOT,
             env=dict(os.environ),capture_output=True,text=True)
         if result.returncode:raise AssertionError(result.stderr)
-        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'
+        cls.binary=ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/rflow'
         spec=importlib.util.spec_from_file_location('rustflow_linux_startup_observer',ROOT/'benchmarks/startup/linux_trace.py')
         module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         cls.observe=staticmethod(module.observe)

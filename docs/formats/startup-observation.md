@@ -7,7 +7,7 @@
 
 # Native startup observations — LF-T053 development slice
 
-`flow help`, `flow --help`, `flow version` and `flow --version` dispatch through
+`rflow help`, `rflow --help`, `rflow version` and `rflow --version` dispatch through
 `crates/flow-cli/src/bootstrap.rs`: constant native text, no workspace/config
 resolver, Python worker, cloud-client or pool construction. Other commands retain
 their existing dispatch. This does not implement cloud support or workflow CLI
@@ -15,8 +15,8 @@ execution.
 
 ```sh
 CARGO_HOME="$PWD/.cargo-home" cargo build --locked --offline -p flow-cli
-target/debug/flow version --json --startup-observation
-target/debug/flow version --json --startup-observation --no-startup-timing
+target/debug/rflow version --json --startup-observation
+target/debug/rflow version --json --startup-observation --no-startup-timing
 ```
 
 The optional observation appears under the ordinary terminal CommandResult's

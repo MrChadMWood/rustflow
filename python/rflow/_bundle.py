@@ -62,14 +62,14 @@ def _budget(value):
 
 def _module(path, maximum):
     _require(type(path) is str and path.isascii() and len(path) <= maximum)
-    _require(path.startswith("flow_sdk/") and path.endswith(".py"))
-    parts = path[len("flow_sdk/") : -3].split("/")
+    _require(path.startswith("rflow/") and path.endswith(".py"))
+    parts = path[len("rflow/") : -3].split("/")
     _require(all(part and part.isidentifier() for part in parts))
     package = parts[-1] == "__init__"
     if package:
         parts.pop()
     _require("__init__" not in parts)
-    return "flow_sdk" + ("." + ".".join(parts) if parts else ""), package
+    return "rflow" + ("." + ".".join(parts) if parts else ""), package
 
 
 def verify(manifest, sources, budget, python_paths=None):
@@ -126,14 +126,14 @@ def verify(manifest, sources, budget, python_paths=None):
         if package:
             packages.add(name)
         checked.append((name, text))
-    _require("flow_sdk" in packages)
+    _require("rflow" in packages)
     _require(
         all(
-            name == "flow_sdk" or name.rsplit(".", 1)[0] in packages for name in modules
+            name == "rflow" or name.rsplit(".", 1)[0] in packages for name in modules
         )
     )
     entrypoints = manifest["entrypoints"]
-    _require(entrypoints["installed"] == "flow_sdk")
+    _require(entrypoints["installed"] == "rflow")
     _require(
         all(type(name) is str and name in modules for name in entrypoints.values())
     )
@@ -271,7 +271,7 @@ class _Installed(importlib.abc.MetaPathFinder, importlib.abc.Loader):
                 )
         _require(
             not any(
-                name == "flow_sdk" or name.startswith("flow_sdk.")
+                name == "rflow" or name.startswith("rflow.")
                 for name in sys.modules
             )
         )
@@ -290,7 +290,7 @@ class _Installed(importlib.abc.MetaPathFinder, importlib.abc.Loader):
                 del sys.modules[name]
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == "flow_sdk" or fullname.startswith("flow_sdk."):
+        if fullname == "rflow" or fullname.startswith("rflow."):
             if fullname not in self.bundle._modules:
                 raise ModuleNotFoundError("UNDECLARED_SDK_MODULE")
             return importlib.util.spec_from_loader(
@@ -331,7 +331,7 @@ class _Installed(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             else name
         )
         root = absolute.split(".", 1)[0]
-        if root != "flow_sdk":
+        if root != "rflow":
             if (
                 root not in sys.stdlib_module_names
                 and root not in sys.builtin_module_names

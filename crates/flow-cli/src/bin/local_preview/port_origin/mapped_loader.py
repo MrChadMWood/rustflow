@@ -52,7 +52,7 @@ def resolve(request):
     authoring = request["authoring"].encode()
     if request["authoring_digest"] != "sha256:" + hashlib.sha256(authoring).hexdigest():
         raise ValueError("SDK identity")
-    sdk = types.ModuleType("flow_sdk.authoring")
+    sdk = types.ModuleType("rflow.authoring")
     exec(compile(authoring, sdk.__name__, "exec", dont_inherit=True), sdk.__dict__)
     namespace = {"__name__": module, "__builtins__": {}, "task": sdk.task}
     exec(compile(tree, filename, "exec", dont_inherit=True), namespace)

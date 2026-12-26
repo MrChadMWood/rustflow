@@ -36,8 +36,8 @@ def main():
     assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
     mode, checkout = sys.argv[1:]
     checkout = Path(checkout).resolve(strict=True)
-    worker = checkout / "rustflow_worker"
-    sdk = checkout / "flow_sdk"
+    sdk = checkout / "rflow"
+    worker = sdk / "_worker"
     framing = (worker / "framing.py").read_bytes()
     bootstrap = (worker / "bootstrap.py").read_bytes()
     values = (worker / "values.py").read_bytes()
@@ -45,7 +45,7 @@ def main():
     # Bind this trusted checkout inventory independently of import resolution.
     # This digest is not a shipped SDK bundle or sealed-handle proof.
     inventory = []
-    for module in sorted(sdk.rglob("*.py")):
+    for module in sorted(p for p in sdk.rglob("*.py") if p.parent != worker):
         raw = module.read_bytes()
         inventory.append([module.relative_to(sdk).as_posix(), len(raw), digest(raw)])
     sdk_bytes = json.dumps(inventory, separators=(",", ":"), ensure_ascii=True).encode()
@@ -61,7 +61,7 @@ def main():
     raw = sys.stdin.buffer.read(16385)
     assert 0 < len(raw) <= 16384
     scope = {"__name__": "backfill_executor_fixture"}
-    exec(compile(values, "builtin:rustflow_worker/values.py", "exec"), scope)
+    exec(compile(values, "builtin:rflow/_worker/values.py", "exec"), scope)
     if mode == "observe":
         source = raw.decode()
         _, observed["ast"] = scope["code_digest"](ast.parse(source), source)
@@ -87,9 +87,9 @@ def main():
     files = {entry["path"]: entry for entry in environment["dependency_files"]}
     for path, data in [
         ("private-backfill/checkout-sdk", sdk_bytes),
-        ("rustflow_worker/framing.py", framing),
-        ("rustflow_worker/bootstrap.py", bootstrap),
-        ("rustflow_worker/task.py", executor),
+        ("rflow/_worker/framing.py", framing),
+        ("rflow/_worker/bootstrap.py", bootstrap),
+        ("rflow/_worker/task.py", executor),
     ]:
         entry = files["builtin:" + path]
         assert entry["size_bytes"] == str(len(data)) and entry["digest"] == digest(data)
@@ -97,7 +97,7 @@ def main():
     for name, code in [
         ("framing.py", framing), ("bootstrap.py", bootstrap), ("task.py", executor)
     ]:
-        exec(compile(code, "builtin:rustflow_worker/" + name, "exec"), scope)
+        exec(compile(code, "builtin:rflow/_worker/" + name, "exec"), scope)
 
     class CheckoutSdk:
         def __init__(self, pinned):
@@ -106,7 +106,7 @@ def main():
         def install(self, role):
             assert role == "worker"
             sys.path.insert(0, str(checkout))
-            from flow_sdk import authoring
+            from rflow import authoring
 
             assert Path(authoring.__file__).resolve() == sdk / "authoring.py"
             return nullcontext(authoring)

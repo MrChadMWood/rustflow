@@ -72,7 +72,7 @@ fn wheel_installed_ordered_capture_and_stopped_catalog() {
         std::env::var_os("RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW")
             .expect("verified wheel-installed flow console script required"),
     );
-    assert!(flow.is_absolute() && flow.ends_with("bin/flow"));
+    assert!(flow.is_absolute() && flow.ends_with("bin/rflow"));
     assert!(fs::symlink_metadata(&flow).unwrap().is_file());
     assert_eq!(flow.ancestors().nth(2), engine.ancestors().nth(6));
     for (executable, pin) in [
@@ -92,7 +92,7 @@ fn installed_engine() -> PathBuf {
         std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
             .expect("exact wheel-installed executable required"),
     );
-    assert!(engine.is_absolute() && engine.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(engine.is_absolute() && engine.ends_with("rflow/_bin/flow-local"));
     assert!(fs::symlink_metadata(&engine).unwrap().is_file());
     assert_ne!(
         engine.canonicalize().unwrap(),

@@ -107,7 +107,7 @@ class ExactOutputSchema(unittest.TestCase):
         helper = project / "helper.py"
         marker = self.root / "producer-count"
         entry.write_text(
-            "from pathlib import Path\nfrom flow_sdk import DAG, task\nfrom helper import value\n"
+            "from pathlib import Path\nfrom rflow import DAG, task\nfrom helper import value\n"
             f"@task\ndef produce():\n    Path({str(marker)!r}).open('a').write('run\\n')\n"
             "    return value()\nwith DAG('schema') as workflow:\n    produce()\n"
         )
@@ -115,7 +115,7 @@ class ExactOutputSchema(unittest.TestCase):
         archive = project / "project.rfpy"
         prepared = self.execute([
             sys.executable, "-I", "-S", "-c",
-            "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+            "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('rflow.prepare',run_name='__main__')",
             ROOT / "python", "--entry", entry, "--module", "helper", helper, "--out", archive,
         ])
         self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)

@@ -1,6 +1,6 @@
 """The project file reference lists exactly the settings the SDK resolves.
 
-`flow_sdk._project` holds the defaults table and the field tables in one
+`rflow._project` holds the defaults table and the field tables in one
 place; `docs/formats/project-file.md` must contain each table as that module
 renders it, so a changed default or a new setting fails here until the page
 is updated.
@@ -12,7 +12,7 @@ import unittest
 from tools import public_docs
 
 sys.path.insert(0, str(public_docs.ROOT / "python"))
-from flow_sdk import _project  # noqa: E402
+from rflow import _project  # noqa: E402
 
 PAGE = public_docs.ROOT / "docs" / "formats" / "project-file.md"
 

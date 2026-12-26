@@ -19,14 +19,14 @@ from wall_clock_profile import write_wall_clock_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
-ORDINARY = """from flow_sdk import DAG, task
+ORDINARY = """from rflow import DAG, task
 @task
 def ordinary():
     return 7
 with DAG('isolation') as workflow:
     ordinary()
 """
-MIXED = """from flow_sdk import DAG, task, provider_operation
+MIXED = """from rflow import DAG, task, provider_operation
 @task
 def ordinary():
     return 7
@@ -88,7 +88,7 @@ class SelectedProviderDependencies(unittest.TestCase):
             CARGO_INCREMENTAL="1",
         )
         files = {
-            name: source / f"python/rustflow_worker/{name}.py"
+            name: source / f"python/rflow/_worker/{name}.py"
             for name in ("http_version", "text_summary", "provider_task")
         }
         originals = {name: path.read_bytes() for name, path in files.items()}
@@ -133,7 +133,7 @@ class SelectedProviderDependencies(unittest.TestCase):
                     "-p",
                     "flow-cli",
                     "--bin",
-                    "flow",
+                    "rflow",
                 ],
                 cwd=source,
                 env=environment,
@@ -141,7 +141,7 @@ class SelectedProviderDependencies(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            binary = build / "debug/flow"
+            binary = build / "debug/rflow"
             binary_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
             builds.append(
                 dict(
@@ -266,7 +266,7 @@ class SelectedProviderDependencies(unittest.TestCase):
                     descriptor = authorization["descriptor"]
                     implementation = descriptor["implementation"]
                     executor = (
-                        (source / "python/rustflow_worker/values.py").read_bytes()
+                        (source / "python/rflow/_worker/values.py").read_bytes()
                         + b"\n"
                         + files["provider_task"].read_bytes()
                     )
@@ -432,7 +432,7 @@ class ProviderWorkspaceRevision(unittest.TestCase):
 
     def test_asset_authoring_and_populated_pre_authoring_stores_require_matched_readers(self):
         self.matched_readers('parallel-execution-development-v3', 'UNSUPPORTED_STORE_CONTRACT',
-                             "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['value']))\ndef value(): return 7\n")
+                             "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['value']))\ndef value(): return 7\n")
 
     def test_partition_and_populated_pre_partition_stores_require_matched_readers(self):
         self.matched_readers('asset-authoring-development-v2','UNSUPPORTED_STORE_CONTRACT')
@@ -450,7 +450,7 @@ class ProviderWorkspaceRevision(unittest.TestCase):
         self.matched_readers('selection-correction-development-v1', 'UNSUPPORTED_STORE_CONTRACT', current_source=ORDINARY.replace('@task\n','@task(reuse=True)\n'), current_flags=('--reuse-eligible',), current_reuse=True)
 
     def test_builder_rejection_and_populated_pre_rejection_stores_require_matched_readers(self):
-        source="from flow_sdk import DAG,task\n@task(task_id='same')\ndef node(): return 7\nwith DAG('invalid') as workflow:\n    node()\n    node()\n"
+        source="from rflow import DAG,task\n@task(task_id='same')\ndef node(): return 7\nwith DAG('invalid') as workflow:\n    node()\n    node()\n"
         self.matched_readers('graph-assets-development-v1','UNSUPPORTED_STORE_CONTRACT',current_source=source,current_rejection='INVALID_AUTHORING_DEFINITION')
 
     def matched_readers(self, packet, refusal='UNSUPPORTED_STORE_SCHEMA', current_source=ORDINARY, current_flags=(), current_reuse=False, current_rejection=None):

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from flow_sdk import AssetKey, DAG, graph_asset, task
+from rflow import AssetKey, DAG, graph_asset, task
 
 
 @task(outputs={})

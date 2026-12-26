@@ -10,8 +10,8 @@
 The delivered development CLI accepts:
 
 ```sh
-target/debug/flow validate-yaml FILE --profile profiles/candidates/builder-linux.json --candidate-profile --json
-target/debug/flow validate-schema FILE --profile profiles/candidates/builder-linux.json --candidate-profile --json
+target/debug/rflow validate-yaml FILE --profile profiles/candidates/builder-linux.json --candidate-profile --json
+target/debug/rflow validate-schema FILE --profile profiles/candidates/builder-linux.json --candidate-profile --json
 ```
 
 Both are static operations: no workspace, metadata writer, Python interpreter,

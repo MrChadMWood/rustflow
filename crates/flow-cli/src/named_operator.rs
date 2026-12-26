@@ -185,7 +185,7 @@ fn execute_configured(path: &Path, selection: Option<&launch::Selection>) -> Res
     // The installed native binary owns the embedded bootstrap and decorator
     // bundle. Use only the exact wheel-installed JSON codec beside it.
     let executable = std::env::current_exe().map_err(|_| CONFIG)?;
-    if !executable.ends_with("flow_sdk/_bin/flow-local") {
+    if !executable.ends_with("rflow/_bin/flow-local") {
         return Err(CONFIG);
     }
     let installed = executable.ancestors().nth(3).ok_or(CONFIG)?;

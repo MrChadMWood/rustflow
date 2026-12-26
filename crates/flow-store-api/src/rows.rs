@@ -484,9 +484,9 @@ pub struct RunRow {
     /// Claimable only once every page of the submission has committed.
     pub sealed: bool,
     pub cancel_requested_at_ms: Option<i64>,
-    /// The registered flow this run was submitted as (`flow deploy submit
+    /// The registered flow this run was submitted as (`rflow deploy submit
     /// --flow`), or `None` for a run of a plan submitted directly. The
-    /// stable flow identity: the name a project derives for the flow.
+    /// stable rflow identity: the name a project derives for the flow.
     pub flow: Option<String>,
 }
 

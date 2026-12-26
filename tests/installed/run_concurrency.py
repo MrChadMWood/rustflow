@@ -8,23 +8,23 @@ target is a SQLite deployment or (``--postgres``) a disposable socket-only
 PostgreSQL 16.4 deployment, with three flows: ``free`` (no limit),
 ``guarded`` (``max-active-runs: 1``, ``on-limit: skip``) and ``serial``
 (``max-active-runs: 1``, ``on-limit`` defaulted to ``wait``). Through the
-installed ``flow``:
+installed ``rflow``:
 
-1. (R32-PC04-7) ``flow project show`` reports ``max-active-runs`` as
+1. (R32-PC04-7) ``rflow project show`` reports ``max-active-runs`` as
    ``null`` and ``on-limit`` as ``wait`` (default) for ``free``, and the
-   explicit values for the others; ``flow project plan`` carries them;
-2. (R32-PC04-9) before the project and its limit are applied, ``flow run
+   explicit values for the others; ``rflow project plan`` carries them;
+2. (R32-PC04-9) before the project and its limit are applied, ``rflow run
    --target T guarded`` is refused with ``PROJECT_NOT_APPLIED`` and writes
-   nothing; then ``flow project apply``;
-3. (R32-PC04-8) two ``flow run --target T free`` processes started at
+   nothing; then ``rflow project apply``;
+3. (R32-PC04-8) two ``rflow run --target T free`` processes started at
    once both start a run, with distinct generated run ids, and both finish;
    the two runs' tasks run at the same time (each waits for the other to
    start);
 4. (R32-PC04-9) with one unfinished run of
-   ``guarded`` (``deploy submit --flow``), ``flow run --target T guarded``
+   ``guarded`` (``deploy submit --flow``), ``rflow run --target T guarded``
    prints ``RUN_LIMIT_REACHED``, exits 3 and writes nothing (the full
    deployment dump is unchanged); once that run finished, it starts a run;
-5. (R32-PC04-10) while the first ``flow run --target T serial`` process
+5. (R32-PC04-10) while the first ``rflow run --target T serial`` process
    runs its task, a second process creates its run, reports it waiting
    (``run_limit.waiting``; ``tasks explain`` gives the wait ``RunLimit``)
    and starts none of its tasks; once the first finishes the second run
@@ -72,7 +72,7 @@ FREE = """\
 import time
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 MARKS = Path({marks!r})
 
@@ -86,7 +86,7 @@ def meet():
     return 1
 """
 GUARDED = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -98,7 +98,7 @@ SERIAL = """\
 import time
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 MARKS = Path({marks!r})
 GATE = Path({gate!r})
@@ -117,7 +117,7 @@ def step():
 
 
 class Invocation:
-    """One ``flow run --target`` process; its output goes to its own file."""
+    """One ``rflow run --target`` process; its output goes to its own file."""
 
     def __init__(self, case, name, *args):
         directory = case.root / "invocations" / name

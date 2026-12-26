@@ -22,7 +22,7 @@ CHECKPOINT = b'{"cursor":7}'
 SOURCE = """
 from pathlib import Path
 from time import sleep
-from flow_sdk.local import defer, task
+from rflow.local import defer, task
 
 def lose():
     # Held until the journey has killed the runner; no time budget of its own.

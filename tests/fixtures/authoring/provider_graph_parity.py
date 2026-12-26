@@ -1,6 +1,6 @@
 """A construction-only graph exposes an explicit, existing optional operation."""
 
-from flow_sdk import AssetKey, graph_asset, provider_operation
+from rflow import AssetKey, graph_asset, provider_operation
 
 
 @graph_asset(

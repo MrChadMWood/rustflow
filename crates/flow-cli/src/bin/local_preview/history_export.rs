@@ -1,4 +1,4 @@
-//! History export of an execution-engine deployment (`flow history
+//! History export of an execution-engine deployment (`rflow history
 //! export-engine`, the `history.export` maintenance job): accepted outcomes
 //! as Parquet batches with their manifests ([`HistoryArchive`]), then the
 //! manifests of finished runs ([`flow_store_api::history`]), one file per

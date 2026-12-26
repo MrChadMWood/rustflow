@@ -145,7 +145,7 @@ class TerminalHandlers(files.FileWorkflow):
 
     def construct_handlers(self, failed=True, capability=True, data_handler=False):
         source = """from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 def mark(text):
     with Path(TASK_MARKER).open('a') as stream:
         stream.write(text+'\\n')
@@ -262,7 +262,7 @@ with DAG('terminal_handlers') as workflow:
     def check_root_refusal(self, data_only, rule="all_failed"):
         self.authoring_source(
             """from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def alpha():
     Path(TASK_MARKER).write_text('must not launch')
@@ -436,7 +436,7 @@ producers:
         capability=True, canceled_parent=False, required_data=False,
     ):
         source = """from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 def mark(text):
     with Path(TASK_MARKER).open('a') as stream:
         stream.write(text+'\\n')
@@ -683,7 +683,7 @@ with DAG('success_join') as workflow:
                                     "early-worker prerequisite: original profile needs two CPU units")
         source = """from pathlib import Path
 import time
-from flow_sdk import DAG, task
+from rflow import DAG, task
 gate_root = Path(TASK_MARKER).parent
 deadline = time.monotonic() + GATE_SECONDS
 def gate(name):
@@ -944,7 +944,7 @@ with DAG('one_failed_workers') as workflow:
             historical_executable(predecessor / name, digest)
         def inspect():
             return subprocess.run(
-                [str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
+                [str(predecessor / "rflow"), "inspect", "--workspace", str(self.workspace),
                  "--profile", str(files.fixtures.PROFILE), "--candidate-profile", "--json"],
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
                 capture_output=True, text=True,
@@ -1079,7 +1079,7 @@ with DAG('one_failed_workers') as workflow:
 
         def inspect():
             return subprocess.run(
-                [str(predecessor / "flow"), "inspect", "--workspace", str(self.workspace),
+                [str(predecessor / "rflow"), "inspect", "--workspace", str(self.workspace),
                  "--profile", str(files.fixtures.PROFILE), "--candidate-profile", "--json"],
                 env={"PATH": "/nonexistent", "HOME": str(self.root)},
                 capture_output=True, text=True,

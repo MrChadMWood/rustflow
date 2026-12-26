@@ -21,7 +21,7 @@ from zipfile import BadZipFile, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 MIB = 1024 * 1024
 CODEC = {"id": "json", "version": 1, "max_bytes": 16 * MIB}
-NATIVE = "flow_sdk/_bin/flow-local"
+NATIVE = "rflow/_bin/flow-local"
 TRACE_DIR = "task-body-trace"
 TRACE_MAX_BYTES = 128
 LOSS_DIR = "task-body-events"
@@ -31,7 +31,7 @@ ACCEPTED_SQL = ("SELECT run, revision, task, epoch, succeeded, commit_id, digest
 CALL = """
 import json
 import sys
-from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect, resume, run
+from rflow.local import LocalCommandError, LocalRunIncomplete, inspect, resume, run
 
 operation, db, *args = sys.argv[1:]
 if operation in ('run', 'stop_after_one', 'resume', 'loss_run', 'loss_resume'):
@@ -68,12 +68,12 @@ import json
 import sys
 from pathlib import Path
 
-dist = metadata.distribution('rustflow-local-preview')
-spec = importlib.util.find_spec('flow_sdk')
+dist = metadata.distribution('rflow')
+spec = importlib.util.find_spec('rflow')
 root = Path(dist.locate_file('')).resolve()
 assert sys.implementation.name == 'cpython' and sys.version_info >= (3, 13)
 assert sys.prefix != sys.base_prefix and root.is_relative_to(Path(sys.prefix).resolve())
-assert spec.origin and Path(spec.origin).resolve() == root / 'flow_sdk/__init__.py'
+assert spec.origin and Path(spec.origin).resolve() == root / 'rflow/__init__.py'
 print(json.dumps({'site': str(root), 'prefix': sys.prefix, 'python': sys.version,
                   'distributions': sorted((d.metadata['Name'], d.version)
                                           for d in metadata.distributions()),
@@ -83,7 +83,7 @@ print(json.dumps({'site': str(root), 'prefix': sys.prefix, 'python': sys.version
 DAG_HEADER = '''\
 import hashlib
 import time
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def check_input(value, name, digest):
@@ -275,13 +275,13 @@ def verify_install(wheel, venv, runtime):
     require(Path(runtime["prefix"]).resolve() == venv, "interpreter is not from the supplied venv")
     site = Path(runtime["site"])
     with ZipFile(wheel) as archive:
-        prefix = f"rustflow_local_preview-{runtime['distribution']}.dist-info/"
+        prefix = f"rflow-{runtime['distribution']}.dist-info/"
         provenance = prefix + "local-preview-source.json"
         names = archive.namelist()
-        sdk = {name for name in names if name.startswith("flow_sdk/") and not name.endswith("/")}
-        installed = {path.relative_to(site).as_posix() for path in (site / "flow_sdk").rglob("*")
+        sdk = {name for name in names if name.startswith("rflow/") and not name.endswith("/")}
+        installed = {path.relative_to(site).as_posix() for path in (site / "rflow").rglob("*")
                      if path.is_file() and "__pycache__" not in path.parts}
-        require(NATIVE in sdk and "flow_sdk/local.py" in sdk and sdk == installed
+        require(NATIVE in sdk and "rflow/local.py" in sdk and sdk == installed
                 and provenance in names, "wheel and installed SDK inventory differ")
         for name in sorted(sdk | {provenance, prefix + "METADATA", prefix + "WHEEL"}):
             path = site / name
@@ -677,7 +677,7 @@ def collect(args):
             with tempfile.TemporaryDirectory(prefix="process-loss-", dir=root) as case:
                 fault = process_loss_case(Path(case), python, env, args, source, graph, expected)
             return {**identity_fields(), "purpose": "fault_evidence_not_performance", "fault": fault}
-        import_args = ("-I", "-B", "-c", "from flow_sdk.local import task")
+        import_args = ("-I", "-B", "-c", "from rflow.local import task")
         _, first_import_ns = command(python, import_args, root, env, args.timeout_seconds, "first import")
         samples = []
         for index in range(args.warm_runs + 1):

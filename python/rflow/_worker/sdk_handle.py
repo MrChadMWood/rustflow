@@ -190,7 +190,7 @@ def load_sdk_handle(verified):
         raise ValueError("SDK_LOADER_REFUSED")
     scope: dict[str, Any] = {"__name__": "rustflow_verified_sdk_loader"}
     exec(
-        compile(source, "builtin:flow_sdk/_bundle.py", "exec", dont_inherit=True), scope
+        compile(source, "builtin:rflow/_bundle.py", "exec", dont_inherit=True), scope
     )
     return scope["decode"](
         raw,

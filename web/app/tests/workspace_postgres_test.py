@@ -3,10 +3,10 @@
 Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_postgres_test.py WHEEL [--evidence DIR]
 
 The exact wheel, in a fresh virtual environment, runs two operator-approved
-four-task DAG runs (old route) and then one plain `flow run` of the same DAG
+four-task DAG runs (old route) and then one plain `rflow run` of the same DAG
 (execution engine) in one PostgreSQL 16.4 database, a plain engine run in a
 second database and a dependent scalar materialization chain (old route) in a
-third. `flow catalog export-workspace-postgres` reads four deployments, one
+third. `rflow catalog export-workspace-postgres` reads four deployments, one
 profile each (the mixed database has an old-route and an engine deployment),
 through SELECT-only Unix-socket logins, each in one read-only snapshot, and
 seals one generation of packs with the web app as its index.html. Refusals

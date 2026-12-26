@@ -4,7 +4,7 @@ A plain value plan with an artifact root runs on the execution engine: a
 value above its inline limit is a store object in that root. A missing or
 corrupt object never runs its consumer: a resume leaves it waiting with
 input_unavailable, and a linked rerun that would reuse it is refused before
-it writes. `flow artifact-restore` (and the SDK) accepts only an exact copy:
+it writes. `rflow artifact-restore` (and the SDK) accepts only an exact copy:
 it writes a missing object, replaces a corrupt one and leaves an intact one,
 without source, dispatch or a database write. Linked reruns of the gate and
 consumer reuse the producer's receipt; an explicit recomputation installs

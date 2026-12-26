@@ -1,8 +1,8 @@
 # SQLite ordinary cooperative deferral
 
 The stock Linux wheel supports one authored checkpoint root in an unconfigured
-scalar Python SQLite DAG. Use ordinary `flow run`, `flow inspect`, `flow resume`
-and `flow cancel`, or their `flow_sdk.local` equivalents. See the
+scalar Python SQLite DAG. Use ordinary `rflow run`, `rflow inspect`, `rflow resume`
+and `rflow cancel`, or their `rflow.local` equivalents. See the
 [authored checkpoint example](../runbooks/resume-details.md#resume-an-authored-checkpoint).
 The declaration selects the contract, and task bodies use the installation's
 compatible Python.
@@ -28,7 +28,7 @@ external effects or capture a Python stack.
 This route uses one or two workers with the existing bounded scalar exchange.
 It excludes managed objects/artifacts, named and asset work, non-default
 trigger rules, loss-policy opt-ins and linked rerun.
-`flow cancel poll --db poll.sqlite` cancels a waiting continuation without
+`rflow cancel poll --db poll.sqlite` cancels a waiting continuation without
 rewriting its ended attempt; cancellation during a dispatch follows the ordinary
 hold path. [Recovery](../runbooks/recovery.md#copy-and-activate-a-scalar-checkpoint-cut)
 checks the original closed prefix, and the continuation receipt of a settled

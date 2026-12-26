@@ -109,19 +109,19 @@ fn fixture(label: &str, visit: impl FnOnce(&mut Store<'_>, &Fixture)) {
     let interpreter =
         identity::content_id("fingerprint", &object!({"native_control":"v17"}), p.limits).unwrap();
     let digest = identity::blob_digest(b"native controlled interpreter, not actual Python");
-    let bootstrap = include_bytes!("../../../python/rustflow_worker/bootstrap.py");
+    let bootstrap = include_bytes!("../../../python/rflow/_worker/bootstrap.py");
     let executor = [
-        include_bytes!("../../../python/rustflow_worker/values.py").as_slice(),
+        include_bytes!("../../../python/rflow/_worker/values.py").as_slice(),
         b"\n",
-        include_bytes!("../../../python/rustflow_worker/task.py").as_slice(),
+        include_bytes!("../../../python/rflow/_worker/task.py").as_slice(),
     ]
     .concat();
     let environment = record(
         "environment",
         object!({"interpreter_identity":interpreter,"interpreter_digest":digest,"abi":"fixture-abi","platform_profile_id":p.profile_id,
-        "dependency_files":[{"path":"builtin:flow_sdk/bundle-v1","digest":identity::blob_digest(b"native SDK testimony"),"size_bytes":"20","role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
-        {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
+        "dependency_files":[{"path":"builtin:rflow/bundle-v1","digest":identity::blob_digest(b"native SDK testimony"),"size_bytes":"20","role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
+        {"path":"builtin:rflow/_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
         "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"}),
         &p,
     );
@@ -226,7 +226,7 @@ fn registered(
     let reviewed = store
         .review_construction_task(&owner, command, &f.interpreter, &f.digest, "fixture-abi")
         .unwrap();
-    let spawn = object!({"argv":["/fixture/python","-I","-S","-c","@rustflow:python-worker/1"],"cwd":reviewed["execution_cwd"],"environment":{},"bootstrap":{"interpreter_digest":f.digest,"source_digest":identity::blob_digest(include_bytes!("../../../python/rustflow_worker/bootstrap.py")),"binding":{"channel_id":binding.channel_id,"incarnation":binding.incarnation,"owner_generation":binding.owner_generation.to_string(),"run_id":binding.run_id,"attempt_id":binding.attempt_id,"segment_id":binding.segment_id,"task_path":binding.task_path},"profile_id":store.profile.profile_id}});
+    let spawn = object!({"argv":["/fixture/python","-I","-S","-c","@rustflow:python-worker/1"],"cwd":reviewed["execution_cwd"],"environment":{},"bootstrap":{"interpreter_digest":f.digest,"source_digest":identity::blob_digest(include_bytes!("../../../python/rflow/_worker/bootstrap.py")),"binding":{"channel_id":binding.channel_id,"incarnation":binding.incarnation,"owner_generation":binding.owner_generation.to_string(),"run_id":binding.run_id,"attempt_id":binding.attempt_id,"segment_id":binding.segment_id,"task_path":binding.task_path},"profile_id":store.profile.profile_id}});
     let spawn = store.file_task_spawn_request(&reviewed, spawn).unwrap();
     let admitted = store
         .admit_construction_task(

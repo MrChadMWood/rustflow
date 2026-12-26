@@ -19,7 +19,7 @@ from read_model import Export  # noqa: E402
 
 
 ASSET = "sales:totals"
-HEADER = "from flow_sdk.local import task\n\n"
+HEADER = "from rflow.local import task\n\n"
 MATERIALIZER = """\
 @task(inputs={"value": "prepare"}, assets=["sales:totals"])
 def totals(value):

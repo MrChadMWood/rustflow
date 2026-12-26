@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
+from rflow import local
 from local_plan_check import admit_checks
 
 
@@ -19,7 +19,7 @@ class LocalHooksSDK(unittest.TestCase):
 
     def write(self, options):
         self.source.write_text(
-            "from flow_sdk.local import task\n"
+            "from rflow.local import task\n"
             "@task\ndef parent(): return False\n"
             "@task\ndef another(): return None\n"
             f"@task({options})\ndef notify(): return None\n",

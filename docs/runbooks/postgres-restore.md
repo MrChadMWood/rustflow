@@ -1,6 +1,6 @@
 # Restore a private PostgreSQL copy under a new incarnation
 
-`flow restore-postgres` is a Linux operator command for a trusted logical
+`rflow restore-postgres` is a Linux operator command for a trusted logical
 dump loaded into a **separately initialized, private, disposable PostgreSQL
 cluster on the same host**. It manages RustFlow's retained state, not the
 server or the dump. Do not use it on the original, on a shared service,
@@ -78,14 +78,14 @@ service users must not have access to the quarantine.
 ## Stage, verify, activate
 
 ```sh
-flow restore-postgres stage "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION"
-flow restore-postgres verify "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION"
-flow restore-postgres status "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION"
+rflow restore-postgres stage "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION"
+rflow restore-postgres verify "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION"
+rflow restore-postgres status "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION"
 
 # After separately establishing that the old source cannot dispatch or write:
 FRESH_INCARNATION=$(uuidgen -r)  # Save this lowercase UUIDv4 for exact readback.
-flow restore-postgres activate "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION" "$FRESH_INCARNATION"
-flow restore-postgres status "$PROFILE" "$NAMESPACE" "$FRESH_INCARNATION"
+rflow restore-postgres activate "$PROFILE" "$NAMESPACE" "$COPIED_INCARNATION" "$FRESH_INCARNATION"
+rflow restore-postgres status "$PROFILE" "$NAMESPACE" "$FRESH_INCARNATION"
 ```
 
 `stage` validates the cut and atomically marks the exact copy inactive.

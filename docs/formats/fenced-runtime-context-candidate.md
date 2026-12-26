@@ -8,7 +8,7 @@
 # Fenced runtime context references — LF-T009 candidate
 
 ```python
-from flow_sdk import DAG, TaskContext, context_ref, task
+from rflow import DAG, TaskContext, context_ref, task
 
 @task
 def consume(run, kind, *, context: TaskContext):

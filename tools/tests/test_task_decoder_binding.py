@@ -23,15 +23,15 @@ class TaskDecoderBinding(unittest.TestCase):
         self.python.parent.mkdir(parents=True)
         self.python.symlink_to(sys.executable)
         (self.root / "runtime/pyvenv.cfg").write_text("include-system-site-packages = false\n")
-        self.package = self.root / "runtime/lib/python3.14/site-packages/flow_sdk"
+        self.package = self.root / "runtime/lib/python3.14/site-packages/rflow"
         self.package.mkdir(parents=True)
-        self.components = {name: (Path(__file__).resolve().parents[2] / "python/flow_sdk" / name).read_bytes()
+        self.components = {name: (Path(__file__).resolve().parents[2] / "python/rflow" / name).read_bytes()
                            for name in DECODER_MODULES if name != "__init__.py"}
         self.components["__init__.py"] = b'"""Isolated preview package."""\n'
         self.wheel = self.root / "reviewed.whl"
         with zipfile.ZipFile(self.wheel, "w") as archive:
             for name, code in self.components.items():
-                archive.writestr(f"flow_sdk/{name}", code)
+                archive.writestr(f"rflow/{name}", code)
         # In the local test the approval fixture is the reviewed source
         # archive, chosen before populating or mutating the candidate venv.
         self.expected = hashlib.sha256(self.wheel.read_bytes()).hexdigest()
@@ -85,9 +85,9 @@ class TaskDecoderBinding(unittest.TestCase):
         EnvBuilder(with_pip=False, symlinks=True).create(runtime)
         python = runtime / "bin/python"
         [site] = runtime.glob("lib/python*/site-packages")
-        package = site / "flow_sdk"
+        package = site / "rflow"
         package.mkdir()
-        source = Path(__file__).resolve().parents[2] / "python/flow_sdk"
+        source = Path(__file__).resolve().parents[2] / "python/rflow"
         (package / "__init__.py").write_text('"""Isolated preview package."""\n')
         for name in PYTHON_MODULES:
             shutil.copyfile(source / name, package / name)
@@ -96,7 +96,7 @@ class TaskDecoderBinding(unittest.TestCase):
         _, _, reported = task_launch_packet(python, self.selection, self.wheel, self.expected)
         output = subprocess.check_output([python, "-I", "-B", "-c",
             "from io import BytesIO; "
-            "from flow_sdk import _local_worker, _local_object; "
+            "from rflow import _local_worker, _local_object; "
             "codec = _local_object.descriptor({'id': 'json', 'version': 1, 'max_bytes': 128}); "
             "assert _local_object.decode({'codec': codec}, BytesIO(b'{\"count\":41}')) == {'count': 41}; "
             "print(_local_worker.__file__); print(_local_object.__file__)"],

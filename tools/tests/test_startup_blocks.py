@@ -26,8 +26,8 @@ class BlockLogic(unittest.TestCase):
             for command in slot['commands']:
                 raw = (b'RustFlow 0.0.1-alpha.1 (identity lf/1)\n'
                        if command == '--version' else
-                       b'Rustflow development build\nflow init --workspace DIR\nflow run|compile SOURCE\n'
-                       b'flow help|version --json --startup-observation\ncurrent health NOT_EVALUATED.\n')
+                       b'Rustflow development build\nrflow init --workspace DIR\nrflow run|compile SOURCE\n'
+                       b'rflow help|version --json --startup-observation\ncurrent health NOT_EVALUATED.\n')
                 samples.append({'sequence': len(samples), 'iteration': index, 'operation': command,
                                 'mode': 'plain', 'argv': ['/synthetic/flow', command],
                                 'status': 'OBSERVED', 'exit_code': 0, 'stdout_hex': raw.hex(),

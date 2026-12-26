@@ -1,11 +1,11 @@
 # Run workers on a shared deployment
 
 A shared deployment is one PostgreSQL database that several machines use to
-run the same workflows, each through a `flow worker` process. You submit runs
+run the same workflows, each through a `rflow worker` process. You submit runs
 to the deployment, and any eligible worker takes the next ready task.
 
 You describe the deployment once in a **backend profile**, create it with
-`flow deploy init`, submit runs to it, and start a `flow worker` on every node
+`rflow deploy init`, submit runs to it, and start a `rflow worker` on every node
 that should run tasks. Workers can be drained and replaced while runs
 continue. This page also covers which worker runs which task
 ([below](#which-worker-runs-which-task)).
@@ -53,7 +53,7 @@ Rules:
   deployment's group roles; see [group roles](#group-roles-owner-and-runtime-logins).
   A SQLite profile ignores them with a warning.
 - The profile and password files must be regular files owned by the user
-  running `flow`, with no group or other permissions.
+  running `rflow`, with no group or other permissions.
 
 ### Connection URL and TLS
 
@@ -79,9 +79,9 @@ Unless the URL sets them, sessions use `connect_timeout=10`,
 ## Create and inspect a deployment
 
 ```console
-$ flow deploy init --backend team
+$ rflow deploy init --backend team
 {"created":true,"deployment":{"backend":"postgres","endpoint":"tls(verify-full) db.internal:5432 database rustflow as rf_team","schema":"rf_team","tls":"verify-full"},"incarnation":"…","namespace":"team","version":1}
-$ flow deploy status --backend team
+$ rflow deploy status --backend team
 ```
 
 `deploy init` creates the schema and never adopts an existing one: a second
@@ -92,8 +92,8 @@ $ flow deploy status --backend team
 ## Submit runs
 
 ```console
-$ flow deploy submit pipeline.py --run-id nightly-2026-12-20 --backend team
-$ flow deploy inspect --run-id nightly-2026-12-20 --backend team
+$ rflow deploy submit pipeline.py --run-id nightly-2026-12-20 --backend team
+$ rflow deploy inspect --run-id nightly-2026-12-20 --backend team
 ```
 
 `deploy submit` compiles the Python (or `--yaml`) DAG locally and submits it
@@ -107,7 +107,7 @@ its worker is lost; otherwise a lost attempt is held for an operator.
 ## Run workers
 
 ```console
-$ cd /srv/node-a && flow worker --backend team --slots 4 --logical-id node-a
+$ cd /srv/node-a && rflow worker --backend team --slots 4 --logical-id node-a
 {"event":"registered","incarnation":"…","logical_id":"node-a","capability":{"arch":"x86_64","cpus":16,…},…}
 ```
 
@@ -152,13 +152,13 @@ needed.
   it holds and exits `drained` (status 0). A second signal stops it at once
   (`interrupted`, status 3); what it held follows each task's loss policy once
   the lease ends.
-- **`flow workers drain INCARNATION --backend team`** drains a worker from
+- **`rflow workers drain INCARNATION --backend team`** drains a worker from
   any node. The drain is recorded in the deployment, so it applies even if the
   worker restarts its session; a draining incarnation is refused new claims by
   RustFlow itself.
-- **`flow worker … --replace OLD`** starts the replacement, then drains `OLD`:
+- **`rflow worker … --replace OLD`** starts the replacement, then drains `OLD`:
   there is no window in which neither admits work.
-- **`flow workers list --backend team`** lists incarnations with their
+- **`rflow workers list --backend team`** lists incarnations with their
   capability, revision, drain state and `last_seen_at_ms` (database clock).
 
 ### Lost workers and late returns
@@ -215,18 +215,18 @@ profile is the default, every role and no bound.
 
 ### The single scheduled-job command
 
-`flow run --target T [FLOW]` reads target `T` of the project at or above the
+`rflow run --target T [FLOW]` reads target `T` of the project at or above the
 current directory (or `--project DIR`) and does everything its roles allow
 within its bounds, then exits:
 
 1. checks that the target applied the project as it is now, and otherwise
    refuses with `PROJECT_NOT_APPLIED` (exit 2) and writes nothing; with
-   `--apply` it applies the pending plan first, as `flow project apply`
+   `--apply` it applies the pending plan first, as `rflow project apply`
    would, and prints what it applied;
 2. with `FLOW`, starts a new run of the flow under a generated run id, also
    while other runs of it are unfinished (`--run-id RUN` submits that run,
    or replays it with nothing written);
-3. runs one `flow worker --once`, which works on every unfinished run of the
+3. runs one `rflow worker --once`, which works on every unfinished run of the
    deployment, does due maintenance, and exits once nothing it may do is
    left, or when a bound is reached.
 
@@ -234,7 +234,7 @@ Worker options (`--role`, `--max-wall`, `--max-items`, `--slots`, …) pass
 through. A SQLite target that does not exist yet is refused like any
 target that never applied the project; `--apply` initializes it, applies
 and runs. Without `FLOW`, run again with nothing left to do, it registers no worker and
-writes nothing. It uses the same worker loop as `flow worker`; there is no
+writes nothing. It uses the same worker loop as `rflow worker`; there is no
 second scheduler.
 
 Two invocations at the same moment, on one machine or two, start two runs
@@ -245,7 +245,7 @@ limit.
 #### Flows that must not run concurrently
 
 A flow that must not overlap with itself sets a limit in its project entry,
-and the project is applied (`flow project plan` and `flow project apply`):
+and the project is applied (`rflow project plan` and `rflow project apply`):
 
 ```yaml
 flows:
@@ -258,15 +258,15 @@ flows:
 - `wait`: the new run is created, but none of its tasks starts until fewer
   than `max-active-runs` of the flow's earlier runs are active; runs start
   first come, in creation order. The command waits like any worker, until
-  its idle exit (1 s for `flow run --target`, or `--idle-exit`) or
+  its idle exit (1 s for `rflow run --target`, or `--idle-exit`) or
   `--max-wall`; whichever worker is running then takes the waiting run's
-  tasks once it may start. `flow tasks explain` shows such a task with the
+  tasks once it may start. `rflow tasks explain` shows such a task with the
   wait `RunLimit`, and the submission's reply carries `run_limit` with
   `"waiting": true`.
 - `skip`: the new run is not started. The command prints the code
   `RUN_LIMIT_REACHED`, writes nothing (it registers no worker either) and
   exits **3**, which a scheduler can tell apart from a failure (exit 1 or
-  2). `flow deploy submit --flow NAME` is refused the same way.
+  2). `rflow deploy submit --flow NAME` is refused the same way.
 
 A run is **active** while its submission is unfinished, or while any of its
 tasks is waiting, ready, running, deferred, waiting to retry or held: a run
@@ -281,33 +281,33 @@ Replaying an existing `--run-id` is never refused.
 
 The limit is deployment state: the target must have applied it. When the
 project file sets a limit that the target's deployment has not applied (or
-applied with other values), `flow run --target T FLOW` is refused with
+applied with other values), `rflow run --target T FLOW` is refused with
 `PROJECT_NOT_APPLIED`, naming `update flow FLOW`, and writes nothing, as for
 any other unapplied change; see
 [Runs need an applied project](projects.md#runs-need-an-applied-project).
 
-Apply the project from CI or by hand (`flow project plan` and `flow project
+Apply the project from CI or by hand (`rflow project plan` and `rflow project
 apply`) before the schedule picks up a change; a scheduled job without
 `--apply` never applies a file on its own. From cron, every 15 minutes,
 bounded below the interval:
 
 ```console
-*/15 * * * *  cd /srv/sales && flow run --target prod orders --max-wall 14m
+*/15 * * * *  cd /srv/sales && rflow run --target prod orders --max-wall 14m
 ```
 
 As a Kubernetes CronJob container command:
 
 ```yaml
-command: ["flow", "run", "--target", "prod", "orders", "--max-wall", "14m", "--project", "/srv/sales"]
+command: ["rflow", "run", "--target", "prod", "orders", "--max-wall", "14m", "--project", "/srv/sales"]
 ```
 
 A maintenance-only job on a separate schedule:
-`flow run --target prod --role maintenance --max-wall 5m --max-items 5000`.
+`rflow run --target prod --role maintenance --max-wall 5m --max-items 5000`.
 
 ## Maintenance
 
 A deployment keeps its own records tidy through **maintenance jobs**. They
-need no extra process and no scheduler: any `flow worker` that is idle claims
+need no extra process and no scheduler: any `rflow worker` that is idle claims
 at most one due job at a time, performs one bounded step and completes it. A
 worker about to exit with `--idle-exit` first takes each due job it may claim,
 one step at a time, until each has no work left. With no worker running, nothing is done and
@@ -351,7 +351,7 @@ claimed.
 **`catalog.export`** publishes the deployment's catalog to the project's
 catalog destinations (`destinations.NAME.kind: catalog`, a local directory)
 with the applied `generate.catalog.window` and
-`retention.catalog.keep-generations`, as `flow catalog export-engine` would.
+`retention.catalog.keep-generations`, as `rflow catalog export-engine` would.
 Without a catalog destination it is never due. A worker probes read-only
 before it claims, so an unchanged store is no work and writes nothing; an
 idle resident worker probes at most once a minute, and a worker about to exit
@@ -365,7 +365,7 @@ name once the lease ends.
 
 **`lineage.emit`** writes the deployment's OpenLineage events to the
 project's lineage destinations (`destinations.NAME.kind: lineage`, a local
-directory) as `flow lineage emit --to DIR` would. It is off by default: it
+directory) as `rflow lineage emit --to DIR` would. It is off by default: it
 is due only while a lineage destination is applied and
 `generate.lineage.emit` resolves true (`auto`, the default, is true exactly
 when a lineage destination is declared). `generate.lineage.events` chooses
@@ -424,7 +424,7 @@ remove those you have loaded.
 
 **`history.export`** archives the deployment's history to the project's
 history destination (`destinations.NAME.kind: history`, a local directory;
-at most one) as `flow history export-engine DIR` would: every accepted
+at most one) as `rflow history export-engine DIR` would: every accepted
 outcome as Parquet batches, then, for each finished run whose outcomes are
 all written, the run's manifest in a `runs-<hex>.json` batch file. Like
 `lineage.emit` it is due only while the destination is applied and
@@ -435,11 +435,11 @@ and exports its runs before it exits, and only a worker holding the
 file is in place, and a worker stopped in between leaves it reserved: the
 next export writes the same bytes. Run retention removes a run only once a
 batch holding its manifest is acknowledged (reason `unexported_history`),
-and the removed run's tombstone names the batch, which `flow deploy inspect`
+and the removed run's tombstone names the batch, which `rflow deploy inspect`
 reads the run back from. Its `items` are the batches acknowledged.
 
 ```console
-$ flow maintenance status --backend team --json
+$ rflow maintenance status --backend team --json
 {"version":1,"now_ms":…,"jobs":[{"kind":"workers.reap","scope":"deployment","state":"idle","epoch":12,
   "lease":null,"next_due_at_ms":…,"due":false,"last_success_at_ms":…,"last_items_removed":3,
   "items_removed":41,"last_error":null,"cursor":null,…}]}
@@ -462,7 +462,7 @@ worker of the deployment should take maintenance. With the setting
 `maintenance.strict`, only a worker that declares a maintenance role claims a
 job; a worker with the default roles takes none. Until project settings carry
 it, `maintenance.strict` is the test option `--maintenance-strict` of `flow
-worker` and `flow workers inspect`.
+worker` and `rflow workers inspect`.
 
 ## Which worker runs which task
 
@@ -486,7 +486,7 @@ A worker is eligible for a task when all of these hold:
 - it serves the task's queue.
 
 Tasks join groups in the plan (`@task(groups=["etl"])`) or in the policy.
-Declarations go with `flow deploy submit` (not with `--yaml`); other routes
+Declarations go with `rflow deploy submit` (not with `--yaml`); other routes
 refuse `requires` and `groups` rather than ignore them.
 
 ### The deployment policy
@@ -505,9 +505,9 @@ refuse `requires` and `groups` rather than ignore them.
 ```
 
 ```console
-$ flow policy publish policy.json --backend team --expect-generation 0
+$ rflow policy publish policy.json --backend team --expect-generation 0
 {"generation":1,"revision":"sha256:…","replayed":false,"undefined_groups":[],…}
-$ flow policy show --backend team
+$ rflow policy show --backend team
 ```
 
 Each publication is a new **generation**; publishing the same document again
@@ -534,10 +534,10 @@ admitted it (`capability` revision, `policy` generation and revision,
 A domain's tasks are admitted only by its owner incarnation:
 
 ```console
-$ flow domains assign ledger --owner INCARNATION --backend team
+$ rflow domains assign ledger --owner INCARNATION --backend team
 {"name":"ledger","generation":1,"owner":"…",…}
-$ flow domains release ledger --backend team
-$ flow domains list --backend team
+$ rflow domains release ledger --backend team
+$ rflow domains list --backend team
 ```
 
 Until a domain is assigned its tasks wait. Each assignment is a new
@@ -550,8 +550,8 @@ otherwise). When you replace an owner, assign the domain to the replacement.
 ### Explain and inspect
 
 ```console
-$ flow tasks explain --run-id nightly --task train --backend team
-$ flow workers inspect INCARNATION --run-id nightly --backend team
+$ rflow tasks explain --run-id nightly --task train --backend team
+$ rflow workers inspect INCARNATION --run-id nightly --backend team
 ```
 
 `tasks explain` lists every worker of the deployment with `eligible`,
@@ -571,7 +571,7 @@ admitted them.
 
 ## Group roles: owner and runtime logins
 
-The login that runs `flow deploy init` owns the deployment's schema. The
+The login that runs `rflow deploy init` owns the deployment's schema. The
 owner can change or drop the schema and its guards (the triggers that keep
 accepted results from being deleted), so a worker that connects as the owner
 is trusted with all of that. On a single developer machine that is fine. When
@@ -596,35 +596,35 @@ creates a login, sets a password or grants a role to a login.
 
 | Command | With `roles` on |
 | --- | --- |
-| `flow deploy init` | creates the deployment, then the missing roles, and grants them |
-| `flow restore activate` (with `--backend`, `--profile` or `--target`) | grants the roles again: a restored schema has no grants |
-| `flow deploy grants [--apply] [--role-prefix P]` | prints the SQL that creates the missing roles and grants them; with `--apply`, runs it as the owner. Repeating it changes nothing. This is how an existing deployment opts in |
-| `flow deploy check` | reports whether this login is the schema owner (`OWNER_CREDENTIAL`), and roles that are missing or out of date (`ROLES_MISSING`, `ROLES_OUT_OF_DATE`, exit 1) |
-| `flow project plan` | adds `ROLES_MISSING` or `ROLES_OUT_OF_DATE` to the plan's warnings |
-| `flow project apply`, `flow worker`, `flow run --target` | never touch grants |
+| `rflow deploy init` | creates the deployment, then the missing roles, and grants them |
+| `rflow restore activate` (with `--backend`, `--profile` or `--target`) | grants the roles again: a restored schema has no grants |
+| `rflow deploy grants [--apply] [--role-prefix P]` | prints the SQL that creates the missing roles and grants them; with `--apply`, runs it as the owner. Repeating it changes nothing. This is how an existing deployment opts in |
+| `rflow deploy check` | reports whether this login is the schema owner (`OWNER_CREDENTIAL`), and roles that are missing or out of date (`ROLES_MISSING`, `ROLES_OUT_OF_DATE`, exit 1) |
+| `rflow project plan` | adds `ROLES_MISSING` or `ROLES_OUT_OF_DATE` to the plan's warnings |
+| `rflow project apply`, `rflow worker`, `rflow run --target` | never touch grants |
 
 If the owner may not create roles (it lacks `CREATEROLE`), `deploy init`
 still creates the deployment, reports `"roles": {"finished": false, ...}`
 with the SQL, and prints it on stderr as `ROLES_UNFINISHED`. Someone who may
-create roles runs that SQL; the owner then runs `flow deploy grants --apply`.
+create roles runs that SQL; the owner then runs `rflow deploy grants --apply`.
 A login that is not the owner gets `DEPLOY_NOT_OWNER` from `--apply`.
 
 A command that its login may not run is refused with `DEPLOY_PERMISSION`,
 which names the table and the role to grant; nothing is written. A read
 member can plan a project, inspect runs and export the catalog; submitting,
 claiming and `project apply` need the runtime role. A worker that connects
-as the owner runs without a warning; `flow deploy check` reports it.
+as the owner runs without a warning; `rflow deploy check` reports it.
 
 ### Who does what
 
 | Situation | What to do |
 | --- | --- |
 | One developer, local SQLite or a private PostgreSQL | nothing; the setting is off by default |
-| A shared PostgreSQL deployment | an administrator creates the owner login with `CREATE` on the database (and `CREATEROLE`, or creates the roles from the printed SQL); the owner runs `flow deploy init` with `roles` on |
+| A shared PostgreSQL deployment | an administrator creates the owner login with `CREATE` on the database (and `CREATEROLE`, or creates the roles from the printed SQL); the owner runs `rflow deploy init` with `roles` on |
 | Adding task nodes, CI or dashboards | one login per kind of credential, created however you like; then `GRANT <prefix>_runtime TO login` (task nodes, CI) or `GRANT <prefix>_read TO login` (dashboards) |
-| An existing deployment opts in | the owner sets `roles` and runs `flow deploy grants --apply`, then grants the roles to logins |
-| `deploy check` or `project plan` reports the roles out of date | the owner runs `flow deploy grants --apply` |
-| Restore into the same or a different server | restore the dump as the owner without its privileges (`pg_dump --no-owner --no-privileges`), then `flow restore activate` with the owner's profile grants the roles again (and creates them if the owner may). On a different server, also create the logins and grant them the roles: a dump of one schema carries neither |
+| An existing deployment opts in | the owner sets `roles` and runs `rflow deploy grants --apply`, then grants the roles to logins |
+| `deploy check` or `project plan` reports the roles out of date | the owner runs `rflow deploy grants --apply` |
+| Restore into the same or a different server | restore the dump as the owner without its privileges (`pg_dump --no-owner --no-privileges`), then `rflow restore activate` with the owner's profile grants the roles again (and creates them if the owner may). On a different server, also create the logins and grant them the roles: a dump of one schema carries neither |
 | Turning the setting off | maintenance stops; the roles and grants stay until you remove them |
 
 We recommend that CI also uses a runtime member rather than the owner; it is
@@ -640,7 +640,7 @@ GRANT CONNECT, CREATE ON DATABASE rustflow TO rf_team_owner;
 ```
 
 ```console
-$ flow deploy init --backend team-owner      # the profile has "roles": true
+$ rflow deploy init --backend team-owner      # the profile has "roles": true
 ```
 
 ```sql
@@ -690,10 +690,10 @@ authority over the whole deployment.
   or recovers; worker clocks are never compared. Keep the database host's
   clock monotonic and NTP-disciplined; worker clock skew does not move a
   lease.
-- **Connections:** each worker holds one session (plus one per `flow`
+- **Connections:** each worker holds one session (plus one per `rflow`
   command while it runs); size `max_connections` for your workers.
 - **Secrets:** password files are owner-private; profiles never contain
-  passwords; `flow` never prints a password or the full URL (endpoints are
+  passwords; `rflow` never prints a password or the full URL (endpoints are
   described as `tls(verify-full) HOST:PORT database DB as ROLE`).
 
 ## What is not here yet
@@ -707,14 +707,14 @@ authority over the whole deployment.
   removes it a day later (only if it never ran a task); its attempts are
   recovered when their leases end.
 - Maintenance settings: the idle age of `workers.reap` is fixed at one day,
-  and `maintenance.strict` is a per-process test option; plain `flow run`
+  and `maintenance.strict` is a per-process test option; plain `rflow run`
   (without `--target`) takes no maintenance.
-- Synced worker profiles (`flow worker --profile-name P`) and the
+- Synced worker profiles (`rflow worker --profile-name P`) and the
   `automation` role's work.
 - `requires` and `groups` with `--yaml` plans, and an operator command to
   change a running worker's capability (restart it with new flags instead).
-- `flow run --backend` on a profile: use `flow run --target T` on a project
-  target, or submit with `flow deploy submit` and execute with workers.
+- `rflow run --backend` on a profile: use `rflow run --target T` on a project
+  target, or submit with `rflow deploy submit` and execute with workers.
 - Deployments created by earlier Alpha Preview builds, before worker capabilities
   were recorded, are refused; create a new deployment. Alpha Preview builds do
   not upgrade existing deployments.

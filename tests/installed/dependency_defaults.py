@@ -1,4 +1,4 @@
-"""Run marker-wired DAGs (``rows = producer.output``) through an installed ``flow run``.
+"""Run marker-wired DAGs (``rows = producer.output``) through an installed ``rflow run``.
 
 Usage: python3.14 -E -s -B tests/installed/dependency_defaults.py /abs/path/to/preview.whl
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from local_preview import command, require
 
 OBJECTS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def captured() -> list[dict]:
@@ -36,7 +36,7 @@ def count_orders(rows: list[dict] = captured.output) -> int:
 """
 
 JOIN = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def a() -> int:
@@ -60,13 +60,13 @@ def journey(root, wheel, env):
     command("install wheel", [venv / "bin/python", "-I", "-m", "pip", "--isolated",
                               "--disable-pip-version-check", "install", "--no-index", wheel],
             root, env)
-    flow = venv / "bin/flow"
+    flow = venv / "bin/rflow"
 
     (root / "objects.py").write_text(OBJECTS, encoding="utf-8")
     artifacts = root / "cas"
     artifacts.mkdir(mode=0o700)
     report = json.loads(command(
-        "flow run (objects, old route)",
+        "rflow run (objects, old route)",
         [flow, "run", "objects.py", "--db", root / "objects.sqlite", "--artifact-root", artifacts],
         root, env,
     ))
@@ -78,7 +78,7 @@ def journey(root, wheel, env):
 
     (root / "join.py").write_text(JOIN, encoding="utf-8")
     report = json.loads(command(
-        "flow run (engine join)",
+        "rflow run (engine join)",
         [flow, "run", "join.py", "--db", root / "engine.sqlite", "--slots", "2", "--run-id", "r"],
         root, env, code=1,
     ))
@@ -91,7 +91,7 @@ def journey(root, wheel, env):
 
     (root / "required.py").write_text(JOIN.replace("b: int | None", "b: int"), encoding="utf-8")
     command(
-        "flow run (required tolerant input)",
+        "rflow run (required tolerant input)",
         [flow, "run", "required.py", "--db", root / "refused.sqlite", "--slots", "2"],
         root, env, code=2, error="REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
     )

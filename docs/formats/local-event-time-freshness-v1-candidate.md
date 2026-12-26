@@ -37,7 +37,7 @@ revision, typed tuple), those producer pins, the intended public *source command
 intent* for the actual production, and the SHA-256 of the immutable data snapshot.
 Select `PINNED_SOURCE_PREFIX_V1`, one absolute `required_complete_before` boundary
 and one absolute `expires_at`. Pass the reviewed grant explicitly to
-`flow init --workspace WORKSPACE --profile PROFILE --candidate-profile --intent INIT --event-time-freshness-grant GRANT.json --json`.
+`rflow init --workspace WORKSPACE --profile PROFILE --candidate-profile --intent INIT --event-time-freshness-grant GRANT.json --json`.
 This uses the existing local workspace initializer authority, not a project trust
 flag or a new access-control mechanism. Grant data is bounded to 1536 canonical
 bytes. Do not include secrets.
@@ -86,7 +86,7 @@ normal publication commands. No assertion or freshness outcome affects acceptanc
 
 ## Passive assessment
 
-`flow asset freshness READ.json --workspace WORKSPACE --profile PROFILE --candidate-profile --json`
+`rflow asset freshness READ.json --workspace WORKSPACE --profile PROFILE --candidate-profile --json`
 takes the existing completeness request nested as `coverage`, zero-based
 `member_index` of that exact space, and integer `evaluated_at`. All clocks are
 non-negative whole Unix seconds through `9999-12-31T23:59:59Z`. The evaluation
@@ -121,7 +121,7 @@ integrity and resource refusals propagate. Historical acceptance is selected
 explicitly by `coverage.acceptance_event_id`. Its `evidence_cut` stays fixed
 while `read_cut` reflects the workspace version opened by each read. Neither
 is the Unix-second `evaluated_at`. Availability is not separately
-assessed and refresh is not selected by this command. Use `flow inspect` with an
+assessed and refresh is not selected by this command. Use `rflow inspect` with an
 explicit source intent to examine a selected refresh, independently of this
 read. Inactive restores do not assess a grant. No provider, second scheduler,
 historical wall-clock cut lookup or rolling multi-source policy is introduced.
@@ -223,8 +223,8 @@ CPython interpreter (with `jsonschema` available), a private Cargo target and
 an empty `FRESHNESS_RUN` directory:
 
 ```sh
-cargo build --offline --locked -j1 -p flow-cli --bin flow
-# FRESHNESS_FLOW is the absolute path to the flow binary built above.
+cargo build --offline --locked -j1 -p flow-cli --bin rflow
+# FRESHNESS_FLOW is the absolute path to the rflow binary built above.
 "$REVIEWED_PYTHON" -B tools/tests/event_time_freshness_journey.py
 cargo test --offline --locked -j1 -p flow-store --lib \
   native_point_reopens_authenticated_workspace_source_prefix -- --ignored

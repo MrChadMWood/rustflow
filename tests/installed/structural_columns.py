@@ -1,7 +1,7 @@
 """Verify asset roles, bound parameters and their refusals in an installed wheel.
 
 Python and YAML declarations run on the execution engine; each body reads its
-column names from the delivered view. `flow inspect` and the stopped catalog
+column names from the delivered view. `rflow inspect` and the stopped catalog
 show the roles from the stored plan. A missing role, a repeated declaration and
 conflicting uses are refused before the store is opened, and a linked rerun
 recomputes only the tasks whose bound asset changed. One function bound to two
@@ -33,7 +33,7 @@ PYTHON_DAG = f'''\
 """{SOURCE_SENTINEL}"""
 from pathlib import Path
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses, asset, task
+from rflow.local import AssetView, Uses, asset, task
 
 customers = asset(
     "dw:dim_customer",
@@ -65,7 +65,7 @@ def side():
 YAML_TASKS = '''\
 from pathlib import Path
 from typing import Annotated
-from flow_sdk.local import AssetView, Uses
+from rflow.local import AssetView, Uses
 
 
 def extract():
@@ -160,7 +160,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 from typing import Annotated
-from flow_sdk.local import AssetView, RetryTask, Uses, asset, task
+from rflow.local import AssetView, RetryTask, Uses, asset, task
 """
 
 REUSE_DAG = REUSE_HEADER + """

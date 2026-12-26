@@ -388,7 +388,7 @@ class RegisteredTargets(unittest.TestCase):
     def pin_program(self, binding, key="outside", account="local"):
         return (
             """from pathlib import Path
-from flow_sdk import AssetKey, registered_asset, asset
+from rflow import AssetKey, registered_asset, asset
 pin = registered_asset(key=AssetKey("demo", ["pin"]), target_binding_id=BINDING, target_key=AssetKey("demo", [TARGET]), scope={"name":["local"],"account_scope":ACCOUNT,"resource_scope":"local"})
 @asset(key=AssetKey("demo", ["consumer"]), inputs={"metadata":pin})
 def consumer(metadata):
@@ -535,8 +535,8 @@ def consumer(metadata):
     def test_sdk_pin_snapshot_and_late_argument_admission_are_atomic(self):
         sys.path.insert(0, str(ROOT / "python"))
         try:
-            from flow_sdk import AssetKey, DAG, registered_asset, virtual_asset, task
-            from flow_sdk.authoring import AuthoringError
+            from rflow import AssetKey, DAG, registered_asset, virtual_asset, task
+            from rflow.authoring import AuthoringError
         finally:
             sys.path.pop(0)
         target = "asset_binding:sha256:" + "1" * 64
@@ -745,7 +745,7 @@ def consumer(metadata):
     ):
         marker = self.root / "historic-executions"
         self.source.write_text(
-            'from pathlib import Path\nfrom flow_sdk import asset,AssetKey\n@asset(key=AssetKey("demo",["historic"]))\ndef historic():\n    Path('
+            'from pathlib import Path\nfrom rflow import asset,AssetKey\n@asset(key=AssetKey("demo",["historic"]))\ndef historic():\n    Path('
             + repr(str(marker))
             + ').write_text("once")\n    return 41\n'
         )

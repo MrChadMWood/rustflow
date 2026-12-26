@@ -2,7 +2,7 @@
 
 import json
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task

@@ -3,19 +3,19 @@
   "generator": "tools/prepare_authorization_fixture.py",
   "profile": "profiles/candidates/builder-linux.json",
   "profile_sha256": "46e3944a5cf3022ae5ee7e41696d17d345b59c32945cdb2168359ee94685b80a",
-  "executed_binary_sha256": "0d8773f49a926029ba9843b9495d16046fb1c977678919e5680a1acf81b468b1",
+  "executed_binary_sha256": "5e84c5f7f98c51d79f79a7c1575a2750562c19f63cd635bf360ab4f315e74711",
   "files": {
     "format.json": {
-      "sha256": "186c05a7a8e43d6e53a4f3c3733ad8a5793a491e5c101c8aa05bc8fa23c04e70",
+      "sha256": "36e88ad8294dae513f38c2bc6370f9c667f9cf56ce866af1adb071e46c3f5111",
       "size_bytes": 1405
     },
     "init-request.json": {
-      "sha256": "0e72d527feb77c873f0e3824db530295af34dbac0d4bfda89680c1edb1bacbb4",
+      "sha256": "3887c000e17c572d4f81d92c4ad95233aa1c059504eabdd1e752b29aef60be0c",
       "size_bytes": 1387
     },
     "metadata.sqlite": {
-      "sha256": "851c3eb79ad85509094f898d0675833737403462afe747a0c0487dcf65836474",
-      "size_bytes": 704512
+      "sha256": "6e5446cb08fd2caf6339c2c4a30df7af2cfaf0a3af9f65e6de0991711b71b4a0",
+      "size_bytes": 696320
     },
     "owner.lock": {
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -25,13 +25,13 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "size_bytes": 0
     },
-    "source-334452684d1eff10238506e6dcb5a6ea9107d58a4191f15d815a09bdb9f1a137.utf8": {
-      "sha256": "334452684d1eff10238506e6dcb5a6ea9107d58a4191f15d815a09bdb9f1a137",
-      "size_bytes": 284
+    "source-72b23eb1980e40525d4fac7e30bf4a5163003c89b41da0f2c210875f7933a832.utf8": {
+      "sha256": "72b23eb1980e40525d4fac7e30bf4a5163003c89b41da0f2c210875f7933a832",
+      "size_bytes": 263
     },
-    "source-da1e9310570ecfdf00ccdcae2f22b8d7bd342b59cc89da7915c848f2e57e3f49.utf8": {
-      "sha256": "da1e9310570ecfdf00ccdcae2f22b8d7bd342b59cc89da7915c848f2e57e3f49",
-      "size_bytes": 165
+    "source-cf3408156945647d77b050e6ffe7d14399788b637f5df2bcfe791008e0e91324.utf8": {
+      "sha256": "cf3408156945647d77b050e6ffe7d14399788b637f5df2bcfe791008e0e91324",
+      "size_bytes": 162
     }
   },
   "scenarios": {
@@ -42,18 +42,18 @@
         "data": {
           "command": {
             "arguments": {
-              "cwd": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey",
-              "interpreter": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/runtime/bin/python3.13",
-              "source": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey/compile.py",
+              "cwd": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey",
+              "interpreter": "/home/cwood/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13",
+              "source": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey/compile.py",
               "trust_project": true
             },
             "command_id": "command:r128:000000000000000000000000000008fc",
-            "expected_incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+            "expected_incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
             "operation": "compile_source",
             "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
             "schema_version": 1,
             "trust_grants": [],
-            "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+            "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
           },
           "committed_sequence": "17",
           "contract_validation": {
@@ -65,7 +65,7 @@
               "required_validator_references": 0,
               "unchecked_bindings": 0
             },
-            "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
+            "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
             "detail_status": "AVAILABLE",
             "dimensions": {
               "custom_validators": "NOT_APPLICABLE",
@@ -77,16 +77,16 @@
             "scope": "DECLARED_SHAPE_AND_LINKS_ONLY"
           },
           "definition_ref": {
-            "construction_id": "command:r128:91cf2cc86425e6022cbf1ff14501fccf",
-            "construction_request_digest": "sha256:87dd6570d0fef98585cf68a4e9f319d9c245aa0737d401b71e2c288a612fbe2a",
-            "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
-            "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
-            "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+            "construction_id": "command:r128:dbe79f3b06683b56bc484b5bcaceffcb",
+            "construction_request_digest": "sha256:9b762f39a3ae22ef61a2883f0b5d2789f81c3cf1fc1d7d2f981c8e77ed041a34",
+            "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
+            "environment_id": "environment:sha256:4f7f0ce351df5636a3980a4f3737d33a9187cb87472049d7573e3ff2aeec9deb",
+            "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
             "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-            "source_id": "source_snapshot:sha256:f02b4c146adde740c77e64078685bfc357c18a22334ddb9282ccfb32d2971614",
-            "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+            "source_id": "source_snapshot:sha256:387fe70675d30fd7f4a0975c9079fb19158b0d1e2d642495502c0361e1fbc7e4",
+            "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
           },
-          "request_digest": "sha256:181b9ce6a410a89aa9c6e4ee0c34f4a87c60b793603fc3062c83bee5d1368dc9",
+          "request_digest": "sha256:121f1b29d5f9d62580dbdf682122700768cc2d8b4bcb822fd7c6af020dccce43",
           "task_contracts": {
             "unit": {
               "dependency_mode": "OPAQUE_NONCACHEABLE",
@@ -108,7 +108,7 @@
         },
         "schema_version": 1
       },
-      "construction_id": "command:r128:91cf2cc86425e6022cbf1ff14501fccf",
+      "construction_id": "command:r128:dbe79f3b06683b56bc484b5bcaceffcb",
       "intended_sequence": 4,
       "terminal_sequence": 17,
       "terminal_body": {
@@ -116,19 +116,19 @@
         "committed_sequence": "17",
         "construction_sequence": "16",
         "definition_ref": {
-          "construction_id": "command:r128:91cf2cc86425e6022cbf1ff14501fccf",
-          "construction_request_digest": "sha256:87dd6570d0fef98585cf68a4e9f319d9c245aa0737d401b71e2c288a612fbe2a",
-          "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
-          "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
-          "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+          "construction_id": "command:r128:dbe79f3b06683b56bc484b5bcaceffcb",
+          "construction_request_digest": "sha256:9b762f39a3ae22ef61a2883f0b5d2789f81c3cf1fc1d7d2f981c8e77ed041a34",
+          "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
+          "environment_id": "environment:sha256:4f7f0ce351df5636a3980a4f3737d33a9187cb87472049d7573e3ff2aeec9deb",
+          "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
           "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-          "source_id": "source_snapshot:sha256:f02b4c146adde740c77e64078685bfc357c18a22334ddb9282ccfb32d2971614",
-          "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+          "source_id": "source_snapshot:sha256:387fe70675d30fd7f4a0975c9079fb19158b0d1e2d642495502c0361e1fbc7e4",
+          "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
         },
-        "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+        "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
         "owner_generation": "2",
         "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-        "request_digest": "sha256:181b9ce6a410a89aa9c6e4ee0c34f4a87c60b793603fc3062c83bee5d1368dc9",
+        "request_digest": "sha256:121f1b29d5f9d62580dbdf682122700768cc2d8b4bcb822fd7c6af020dccce43",
         "workflow_id": null,
         "workflow_sequence": null
       }
@@ -144,10 +144,10 @@
           "code": "INVALID_AUTHORING_DEFINITION",
           "details": {
             "diagnostic_status": "AVAILABLE",
-            "source_id": "source_snapshot:sha256:a5ab77cd3d34f81616f9044a7fe919e2c826ae8bf69d102b4dfe8a7d1f64260b",
+            "source_id": "source_snapshot:sha256:e4737b93fa8c5dc8eb0d5ec71c4a4005e8c4d895c96f2c54d2f60b97af98a58b",
             "source_location_status": "PRESENT",
-            "source_path": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey/rejected.py",
-            "source_sha256": "sha256:da1e9310570ecfdf00ccdcae2f22b8d7bd342b59cc89da7915c848f2e57e3f49",
+            "source_path": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey/rejected.py",
+            "source_sha256": "sha256:cf3408156945647d77b050e6ffe7d14399788b637f5df2bcfe791008e0e91324",
             "task_path": "same"
           },
           "entity_ids": [],
@@ -158,18 +158,18 @@
             {
               "column": 5,
               "coverage": "CANDIDATE_RANGE",
-              "end_byte": 164,
+              "end_byte": 161,
               "line": 6,
               "role": "ERROR",
-              "start_byte": 158
+              "start_byte": 155
             },
             {
               "column": 5,
               "coverage": "CANDIDATE_RANGE",
-              "end_byte": 153,
+              "end_byte": 150,
               "line": 5,
               "role": "FIRST_DEFINITION",
-              "start_byte": 147
+              "start_byte": 144
             }
           ]
         },
@@ -184,97 +184,97 @@
         },
         "schema_version": 1
       },
-      "construction_id": "command:r128:51447154e465c21eb625461c10a1c149",
+      "construction_id": "command:r128:d3c7803405273da7638fec050b5ac07c",
       "intended_sequence": 19,
       "terminal_sequence": 31,
       "terminal_body": {
         "builder_execution": "EXITED",
         "command": {
           "arguments": {
-            "cwd": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey",
-            "interpreter": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/runtime/bin/python3.13",
-            "source": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey/rejected.py",
+            "cwd": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey",
+            "interpreter": "/home/cwood/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13",
+            "source": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey/rejected.py",
             "trust_project": true
           },
           "command_id": "command:r128:000000000000000000000000000008fd",
-          "expected_incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+          "expected_incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
           "operation": "run_source",
           "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
           "schema_version": 1,
           "trust_grants": [],
-          "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+          "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
         },
         "committed_sequence": "31",
         "construction_disposition": "REJECTED_NO_DEFINITION",
-        "construction_id": "command:r128:51447154e465c21eb625461c10a1c149",
+        "construction_id": "command:r128:d3c7803405273da7638fec050b5ac07c",
         "construction_intended_sequence": "26",
-        "construction_request_digest": "sha256:76566d633e3030493cc7d106ed70701f29181f1d31f47898d43e7eb979017bbb",
+        "construction_request_digest": "sha256:76d01e93d5d6a59f22db7cedf821fdac9cf2099f18b1b1cc6be41a9ccca290f1",
         "diagnostic": {
           "cause_codes": [],
           "code": "INVALID_AUTHORING_DEFINITION",
           "details": {
             "diagnostic_status": "AVAILABLE",
-            "source_id": "source_snapshot:sha256:a5ab77cd3d34f81616f9044a7fe919e2c826ae8bf69d102b4dfe8a7d1f64260b",
+            "source_id": "source_snapshot:sha256:e4737b93fa8c5dc8eb0d5ec71c4a4005e8c4d895c96f2c54d2f60b97af98a58b",
             "source_location_status": "PRESENT",
-            "source_path": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey/rejected.py",
-            "source_sha256": "sha256:da1e9310570ecfdf00ccdcae2f22b8d7bd342b59cc89da7915c848f2e57e3f49",
+            "source_path": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey/rejected.py",
+            "source_sha256": "sha256:cf3408156945647d77b050e6ffe7d14399788b637f5df2bcfe791008e0e91324",
             "task_path": "same"
           },
           "source_spans": [
             {
               "column": 5,
               "coverage": "CANDIDATE_RANGE",
-              "end_byte": 164,
+              "end_byte": 161,
               "line": 6,
               "role": "ERROR",
-              "start_byte": 158
+              "start_byte": 155
             },
             {
               "column": 5,
               "coverage": "CANDIDATE_RANGE",
-              "end_byte": 153,
+              "end_byte": 150,
               "line": 5,
               "role": "FIRST_DEFINITION",
-              "start_byte": 147
+              "start_byte": 144
             }
           ]
         },
         "diagnostic_validation": "NATIVE_AT_REJECTION",
         "external_effects": "NOT_RECONCILED",
-        "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+        "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
         "owner_generation": "3",
         "process_receipt": {
           "committed_sequence": "30",
-          "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
-          "launch_id": "command:r128:452bc051c6abd80c8f6f171701429834",
+          "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
+          "launch_id": "command:r128:502d66c979e6e4ddd9e5a79a08d95343",
           "observed_exit": {
             "exit_code": 0,
             "process": {
-              "boot_id": "98ee29e9-ab15-4035-8e52-bd890eec706e",
-              "channel_id": "channel:r128:41b1c654d4ab0f246cd6933ec1932b81",
-              "containment": "pid:[4026533063]",
-              "pid": "2432273",
-              "start_ticks": "94924688"
+              "boot_id": "39f5b236-2cb3-4784-b8a1-f77e6004b91f",
+              "channel_id": "channel:r128:39705dbe38cd45312b031bc1276b7bff",
+              "containment": "pid:[4026533270]",
+              "pid": "3775273",
+              "start_ticks": "50829680"
             },
             "signal": null
           },
           "owner_generation": "3",
           "process": {
-            "boot_id": "98ee29e9-ab15-4035-8e52-bd890eec706e",
-            "channel_id": "channel:r128:41b1c654d4ab0f246cd6933ec1932b81",
-            "containment": "pid:[4026533063]",
-            "pid": "2432273",
-            "start_ticks": "94924688"
+            "boot_id": "39f5b236-2cb3-4784-b8a1-f77e6004b91f",
+            "channel_id": "channel:r128:39705dbe38cd45312b031bc1276b7bff",
+            "containment": "pid:[4026533270]",
+            "pid": "3775273",
+            "start_ticks": "50829680"
           },
           "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-          "request_digest": "sha256:a9bc3463a49883e2c8548a2a15a6a02b52925f80060668248adb7d214e112598",
+          "request_digest": "sha256:1089ee018e1fa29dc08fff69fa84dee92d37ad6614f1aa1b48b1e0ce08819568",
           "state": "QUIESCENT"
         },
         "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
         "rejection_code": "INVALID_AUTHORING_DEFINITION",
         "rejection_origin": "AUTHORING_DECLARATION",
         "rejection_stage": "BUILDER_VALIDATION",
-        "request_digest": "sha256:f1dc8e6804d8420f799e0601db77a6e87d350202f239b59174728927202c4068",
+        "request_digest": "sha256:50eb2bcaeb526f7127288a04d1599d3378d55f0b7ca6161f2d8d055cdd2aca2a",
         "shutdown": "QUIESCENT",
         "source_status": "REJECTED",
         "task_execution": "NOT_STARTED"
@@ -287,18 +287,18 @@
         "data": {
           "command": {
             "arguments": {
-              "cwd": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey",
-              "interpreter": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/runtime/bin/python3.13",
-              "source": "/tmp/opencode/rustflow-fixtures/rs22/source-authorization-v2.MdkTzioE/source/target/generation/journey/run.py",
+              "cwd": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey",
+              "interpreter": "/home/cwood/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13",
+              "source": "/home/cwood/Projects/RustFlow/worktrees/r32-rflow-rename/target/r32-auth-out/journey/run.py",
               "trust_project": true
             },
             "command_id": "command:r128:000000000000000000000000000008fe",
-            "expected_incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+            "expected_incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
             "operation": "run_source",
             "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
             "schema_version": 1,
             "trust_grants": [],
-            "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+            "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
           },
           "committed_sequence": "57",
           "contract_validation": {
@@ -310,7 +310,7 @@
               "required_validator_references": 0,
               "unchecked_bindings": 0
             },
-            "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
+            "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
             "detail_status": "AVAILABLE",
             "dimensions": {
               "custom_validators": "NOT_APPLICABLE",
@@ -322,16 +322,16 @@
             "scope": "DECLARED_SHAPE_AND_LINKS_ONLY"
           },
           "definition_ref": {
-            "construction_id": "command:r128:0123350045d21871ae04be70ba8e6c06",
-            "construction_request_digest": "sha256:59842d1a781758cfe64b2720c4e784900021f10b73e050e2656ff44d7fce59ad",
-            "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
-            "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
-            "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+            "construction_id": "command:r128:6f08cbef49cc170b60ea4330b6081c4c",
+            "construction_request_digest": "sha256:a8dcc0b3c138b136efafe2d7e9037805ba945017fe53d7c74cff12bda9407d56",
+            "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
+            "environment_id": "environment:sha256:4f7f0ce351df5636a3980a4f3737d33a9187cb87472049d7573e3ff2aeec9deb",
+            "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
             "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-            "source_id": "source_snapshot:sha256:f02b4c146adde740c77e64078685bfc357c18a22334ddb9282ccfb32d2971614",
-            "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+            "source_id": "source_snapshot:sha256:387fe70675d30fd7f4a0975c9079fb19158b0d1e2d642495502c0361e1fbc7e4",
+            "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
           },
-          "request_digest": "sha256:256efd42d6de8fae7d9fd50661d81c3a132a5ffde4b0cb16dae834e231168fac",
+          "request_digest": "sha256:57dda0cdaee89b7c670c5db1501f1e995b7072731a1e325777b37b042fed0ab7",
           "task_contracts": {
             "unit": {
               "dependency_mode": "OPAQUE_NONCACHEABLE",
@@ -344,36 +344,36 @@
             "checks": "NOT_RUN",
             "command": {
               "arguments": {
-                "construction_id": "command:r128:0123350045d21871ae04be70ba8e6c06",
-                "construction_request_digest": "sha256:59842d1a781758cfe64b2720c4e784900021f10b73e050e2656ff44d7fce59ad"
+                "construction_id": "command:r128:6f08cbef49cc170b60ea4330b6081c4c",
+                "construction_request_digest": "sha256:a8dcc0b3c138b136efafe2d7e9037805ba945017fe53d7c74cff12bda9407d56"
               },
-              "command_id": "command:r128:d03cd6cd724c8187aa9fb0621461d7f6",
-              "expected_incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+              "command_id": "command:r128:92db48539c7f84597a5cc7e38920a2a0",
+              "expected_incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
               "operation": "run_workflow",
               "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
               "schema_version": 1,
               "trust_grants": [],
-              "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+              "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
             },
             "committed_sequence": "56",
             "execution": "SUCCEEDED",
             "external_effects": "NOT_RECONCILED",
-            "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+            "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
             "intended_sequence": "46",
             "owner_generation": "4",
             "plan": {
               "payload": {
                 "approval_ids": [],
-                "baseline_acceptance_event": "acceptance:r128:27224c32baa61459aeb0e4eba6fc1437",
-                "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
+                "baseline_acceptance_event": "acceptance:r128:e93fa8d0685ee9fb4132734eabbfb087",
+                "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
                 "effect_scope_ids": [],
-                "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
+                "environment_id": "environment:sha256:4f7f0ce351df5636a3980a4f3737d33a9187cb87472049d7573e3ff2aeec9deb",
                 "expansion_contract_ids": [],
-                "expires_policy_id": "policy:sha256:ed5379098f6d0c78f8ed5ba1e04b997ee00142f5582445b54456d5dd0b73fd91",
-                "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+                "expires_policy_id": "policy:sha256:bf190148ab89bdf3564a719990f93fb33ab5c6902e081869ee43765164edcecc",
+                "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
                 "observation_ids": [],
                 "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-                "request_id": "command:r128:d03cd6cd724c8187aa9fb0621461d7f6",
+                "request_id": "command:r128:92db48539c7f84597a5cc7e38920a2a0",
                 "selected_units": [
                   {
                     "mapped_key": null,
@@ -382,7 +382,7 @@
                     "task_path": "unit"
                   }
                 ],
-                "source_map_id": "source_map:sha256:d341a1b9092d8287fb6318a059e5486224d26f32e105d245bbad4b033636cc55",
+                "source_map_id": "source_map:sha256:263df23954b495f4a98bbf85f93a546b4872a7c30a9df55cff05b15a57dbc17a",
                 "units": [
                   {
                     "action": "EXECUTE",
@@ -402,29 +402,29 @@
                     }
                   }
                 ],
-                "workspace_id": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+                "workspace_id": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
               },
-              "record_id": "plan:sha256:72786499ee2b4bd412ffedcd2c7be08d1a972406eecea4ef5c7ac6680dff696f",
+              "record_id": "plan:sha256:7e7f5d4d3ac1fcdf7a818fd9738467d555e2aa7e891472a7635392785f2eba43",
               "record_type": "plan",
               "schema_version": 1
             },
             "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
             "publication": "NOT_PUBLISHED",
-            "request_digest": "sha256:9fab5d26be58b759d1fd98269d7566290064634f686c855f4a2635d18922e5a0",
+            "request_digest": "sha256:f7b80f15191915a50e4c0cee399d227c078c52bd62189a11294c3c475707e8db",
             "required_outputs": "COMPLETE",
             "run": {
               "payload": {
-                "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
-                "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
+                "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
+                "environment_id": "environment:sha256:4f7f0ce351df5636a3980a4f3737d33a9187cb87472049d7573e3ff2aeec9deb",
                 "expansion_ids": [],
-                "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+                "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
                 "mode": "RUN",
                 "parent_run_id": null,
-                "plan_id": "plan:sha256:72786499ee2b4bd412ffedcd2c7be08d1a972406eecea4ef5c7ac6680dff696f",
-                "request_id": "command:r128:d03cd6cd724c8187aa9fb0621461d7f6",
-                "workspace_id": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+                "plan_id": "plan:sha256:7e7f5d4d3ac1fcdf7a818fd9738467d555e2aa7e891472a7635392785f2eba43",
+                "request_id": "command:r128:92db48539c7f84597a5cc7e38920a2a0",
+                "workspace_id": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
               },
-              "record_id": "run:r128:174ddc613f8db42170d8369d37511291",
+              "record_id": "run:r128:76dec9a2dc8810cde746f3cf2ad618e4",
               "record_type": "run",
               "schema_version": 1
             },
@@ -432,35 +432,35 @@
             "tasks": {
               "unit": {
                 "admission_sequence": "47",
-                "attempt_id": "attempt:r128:b66ab485d1a3afcea0816906df98d9fb",
+                "attempt_id": "attempt:r128:77ad824354cd13b35ae1532a6b1c2360",
                 "checks": "NOT_RUN",
                 "command": {
                   "arguments": {
-                    "construction_id": "command:r128:0123350045d21871ae04be70ba8e6c06",
-                    "construction_request_digest": "sha256:59842d1a781758cfe64b2720c4e784900021f10b73e050e2656ff44d7fce59ad",
+                    "construction_id": "command:r128:6f08cbef49cc170b60ea4330b6081c4c",
+                    "construction_request_digest": "sha256:a8dcc0b3c138b136efafe2d7e9037805ba945017fe53d7c74cff12bda9407d56",
                     "input_results": {},
                     "task_path": "unit",
-                    "workflow_id": "command:r128:d03cd6cd724c8187aa9fb0621461d7f6"
+                    "workflow_id": "command:r128:92db48539c7f84597a5cc7e38920a2a0"
                   },
-                  "command_id": "command:r128:ecbde3a8da47715dc641fd370084a7d6",
-                  "expected_incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+                  "command_id": "command:r128:8b5946287c697c70706a12b2589678af",
+                  "expected_incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
                   "operation": "run",
                   "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
                   "schema_version": 1,
                   "trust_grants": [],
-                  "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+                  "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
                 },
-                "command_id": "command:r128:ecbde3a8da47715dc641fd370084a7d6",
+                "command_id": "command:r128:8b5946287c697c70706a12b2589678af",
                 "committed_sequence": "55",
                 "completion_committed": true,
-                "completion_digest": "sha256:21e9e5ffae1f2ce2f43dfeb74931b0a711b60723e0909f5d8e3087a3733e32d7",
-                "completion_message_id": "message:sha256:7f718ec0fcbccb6191a0108bc23ddb5d713732fe0c78aec7552609aa43d88f89",
+                "completion_digest": "sha256:a459bda533ef10c8a5d7a786513a099809ddb2f53c15496708a68807d9267c45",
+                "completion_message_id": "message:sha256:cc75eb49580578d3a2aa15f95f8c1a04d4ffabb3f25a3dff1dbfdab4cbd6331d",
                 "completion_proposal": {
-                  "attempt_id": "attempt:r128:b66ab485d1a3afcea0816906df98d9fb",
-                  "channel_id": "channel:r128:6d24f73417634c62a69fcc37753a8da3",
-                  "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+                  "attempt_id": "attempt:r128:77ad824354cd13b35ae1532a6b1c2360",
+                  "channel_id": "channel:r128:990c45d79030c861112d966859625d36",
+                  "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
                   "major": 1,
-                  "message_id": "message:sha256:7f718ec0fcbccb6191a0108bc23ddb5d713732fe0c78aec7552609aa43d88f89",
+                  "message_id": "message:sha256:cc75eb49580578d3a2aa15f95f8c1a04d4ffabb3f25a3dff1dbfdab4cbd6331d",
                   "minor": 0,
                   "owner_generation": "4",
                   "payload": {
@@ -512,8 +512,8 @@
                     },
                     "tag": "map"
                   },
-                  "run_id": "run:r128:174ddc613f8db42170d8369d37511291",
-                  "segment_id": "segment:r128:b0f5d50ccdb24c7badd97718701b684a",
+                  "run_id": "run:r128:76dec9a2dc8810cde746f3cf2ad618e4",
+                  "segment_id": "segment:r128:3a79b612c37a1261ce86c9792609d352",
                   "sequence": "1",
                   "task_path": "unit",
                   "type": "COMPLETION_PROPOSED"
@@ -521,7 +521,7 @@
                 "execution": "SUCCEEDED",
                 "external_effects": "NOT_RECONCILED",
                 "file_stages": {},
-                "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+                "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
                 "output_commit": "COMMITTED",
                 "outputs": {
                   "result": {
@@ -547,46 +547,46 @@
                 },
                 "owner_generation": "4",
                 "process_receipt": {
-                  "admission_command_id": "command:r128:ecbde3a8da47715dc641fd370084a7d6",
+                  "admission_command_id": "command:r128:8b5946287c697c70706a12b2589678af",
                   "committed_sequence": "53",
-                  "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
-                  "launch_id": "command:r128:330993aa5c2dc90db0b1d2be969cda77",
+                  "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
+                  "launch_id": "command:r128:1f1fe6041200cc8bfcbd9aee6993255d",
                   "observed_exit": {
                     "exit_code": 0,
                     "process": {
-                      "boot_id": "98ee29e9-ab15-4035-8e52-bd890eec706e",
-                      "channel_id": "channel:r128:6d24f73417634c62a69fcc37753a8da3",
-                      "containment": "pid:[4026533064]",
-                      "pid": "2432396",
-                      "start_ticks": "94924837"
+                      "boot_id": "39f5b236-2cb3-4784-b8a1-f77e6004b91f",
+                      "channel_id": "channel:r128:990c45d79030c861112d966859625d36",
+                      "containment": "pid:[4026533270]",
+                      "pid": "3775301",
+                      "start_ticks": "50830000"
                     },
                     "signal": null
                   },
                   "owner_generation": "4",
                   "process": {
-                    "boot_id": "98ee29e9-ab15-4035-8e52-bd890eec706e",
-                    "channel_id": "channel:r128:6d24f73417634c62a69fcc37753a8da3",
-                    "containment": "pid:[4026533064]",
-                    "pid": "2432396",
-                    "start_ticks": "94924837"
+                    "boot_id": "39f5b236-2cb3-4784-b8a1-f77e6004b91f",
+                    "channel_id": "channel:r128:990c45d79030c861112d966859625d36",
+                    "containment": "pid:[4026533270]",
+                    "pid": "3775301",
+                    "start_ticks": "50830000"
                   },
                   "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-                  "request_digest": "sha256:6105530fda21fb00a8be0d5d79af1d0f7d547e337cb05aa6a47b30519e7a2967",
+                  "request_digest": "sha256:10d9808c7885803b36134d90ec07ff46eec2509b14e735a5cb1d2eaa8959f996",
                   "state": "QUIESCENT"
                 },
                 "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
                 "provider_observation": null,
                 "publication": "NOT_PUBLISHED",
                 "release_scope": "LOCAL_RUNTIME_RESERVATION",
-                "request_digest": "sha256:3a0461e54449c126f7768a8c900c975dc7d190c35c8a61b16725941acb287ec1",
+                "request_digest": "sha256:f3340f7a25a4f9e9a329e5fe8114a5ecd3130440720c16578007ec3d9af8ae29",
                 "required_outputs": "COMPLETE",
                 "resources_released": true,
-                "run_id": "run:r128:174ddc613f8db42170d8369d37511291",
-                "segment_id": "segment:r128:b0f5d50ccdb24c7badd97718701b684a",
+                "run_id": "run:r128:76dec9a2dc8810cde746f3cf2ad618e4",
+                "segment_id": "segment:r128:3a79b612c37a1261ce86c9792609d352",
                 "shutdown": "QUIESCENT"
               }
             },
-            "workflow_id": "command:r128:d03cd6cd724c8187aa9fb0621461d7f6"
+            "workflow_id": "command:r128:92db48539c7f84597a5cc7e38920a2a0"
           }
         },
         "error": null,
@@ -601,7 +601,7 @@
         },
         "schema_version": 1
       },
-      "construction_id": "command:r128:0123350045d21871ae04be70ba8e6c06",
+      "construction_id": "command:r128:6f08cbef49cc170b60ea4330b6081c4c",
       "intended_sequence": 33,
       "terminal_sequence": 57,
       "terminal_body": {
@@ -609,31 +609,31 @@
         "committed_sequence": "57",
         "construction_sequence": "45",
         "definition_ref": {
-          "construction_id": "command:r128:0123350045d21871ae04be70ba8e6c06",
-          "construction_request_digest": "sha256:59842d1a781758cfe64b2720c4e784900021f10b73e050e2656ff44d7fce59ad",
-          "definition_id": "definition:sha256:37b85c31860a2c03e5c44872ffd6f159fb10b57a5330cb3b279f7dd2a4246f0d",
-          "environment_id": "environment:sha256:ae0b546724bfced5decc6bebef738144c8748ed80e3599ccdfd3e7a68bbfbfad",
-          "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+          "construction_id": "command:r128:6f08cbef49cc170b60ea4330b6081c4c",
+          "construction_request_digest": "sha256:a8dcc0b3c138b136efafe2d7e9037805ba945017fe53d7c74cff12bda9407d56",
+          "definition_id": "definition:sha256:cb05f2e50611e031613ad5d878f11ce01d5365144280d34f22d6c802397a2530",
+          "environment_id": "environment:sha256:4f7f0ce351df5636a3980a4f3737d33a9187cb87472049d7573e3ff2aeec9deb",
+          "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
           "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-          "source_id": "source_snapshot:sha256:f02b4c146adde740c77e64078685bfc357c18a22334ddb9282ccfb32d2971614",
-          "workspace": "workspace:r128:ea7282540a35b104e7437f5d08818d2f"
+          "source_id": "source_snapshot:sha256:387fe70675d30fd7f4a0975c9079fb19158b0d1e2d642495502c0361e1fbc7e4",
+          "workspace": "workspace:r128:0ced358b84f653fdac12e6f98192cd36"
         },
-        "incarnation": "incarnation:r128:2ae60923d3ad1358a4e97fcdf1d9a076",
+        "incarnation": "incarnation:r128:e7ba25e3b7aead7378fda24dd2315855",
         "owner_generation": "4",
         "profile_id": "profile:sha256:6f6bbdd8e52dd58f4611ed3ae3a904083b8fef9b27691b33573c3cc8a0bca8b9",
-        "request_digest": "sha256:256efd42d6de8fae7d9fd50661d81c3a132a5ffde4b0cb16dae834e231168fac",
-        "workflow_id": "command:r128:d03cd6cd724c8187aa9fb0621461d7f6",
+        "request_digest": "sha256:57dda0cdaee89b7c670c5db1501f1e995b7072731a1e325777b37b042fed0ab7",
+        "workflow_id": "command:r128:92db48539c7f84597a5cc7e38920a2a0",
         "workflow_sequence": "56"
       }
     }
   },
-  "source_head": "cfa2fedbae048b859b19a6ef55b22356f5be4c2d",
+  "source_head": "f0f333f1c06ada35acf49be777d7636979b5fe1b",
   "source_scope": "HEAD plus preserved mixed tree; selected input hashes, not full qualification closure",
   "selected_input_sha256": {
-    "tools/prepare_authorization_fixture.py": "abdb8ed3d768c51bc4d64b649486ff2002f6eb65702ebb1a09242c01aed9e1ec",
-    "Cargo.lock": "e9d92d340bade05f73b2da6f1f04d5a159792fc4bb0dcdffb3f8f1006d553426",
-    "crates/flow-store/src/source_commands.rs": "ee543b1e286f183bcb65b21afdda1b3d9d75acc8aa2d58b2f58c8b5ff9f0e179",
-    "crates/flow-store/src/builder_rejections.rs": "a21caa2db76a44b4eabf9bbb38e046d9aada37c4bf511c2c8c38003f33af02ac",
+    "tools/prepare_authorization_fixture.py": "eb2e6d9d9c3c120a01f1c07a21e3c1b03744b03df6ec06fa8bc7ab81376f6994",
+    "Cargo.lock": "92868286ac20ae56dd428e0fd6f56128ea99b766eb1815441db1fa70f426a30d",
+    "crates/flow-store/src/source_commands.rs": "6c67b3fef97e4aeb0897eb611691cf1761df35f873df416da776805cdac030df",
+    "crates/flow-store/src/builder_rejections.rs": "8faf030bff35b1ecfd96f6266de9e796510b5b5929306153093156a725420ea4",
     "crates/flow-store/src/launch_record.rs": "0f47a61aac1f552c4559b8ac1736fba084bb50e0f6ccf3971f1f17fafb739276"
   }
 }

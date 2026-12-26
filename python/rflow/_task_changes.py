@@ -23,7 +23,7 @@ retained source with the new one without importing or executing either:
   backs; an edit to one task's statement changes that task (and the tasks
   whose code names it);
 - a module lowered from a YAML manifest (it holds the generated ``# RustFlow
-  YAML source <digest>`` comment and ``from flow_sdk.local import task``
+  YAML source <digest>`` comment and ``from rflow.local import task``
   lines) is compared as its implementation file plus generated options.
   The two generated lines are not shared bytes: the digest pins the exact
   manifest for a resume, but a manifest edit reaches a task only through
@@ -97,7 +97,7 @@ def _own_lines(node, lines):
 
 
 _YAML_HEADER = re.compile(rb"# RustFlow YAML source sha256:[0-9a-f]{64}(?:\r\n|\r|\n)?")
-_YAML_IMPORT = re.compile(rb"from flow_sdk\.local import task(?:\r\n|\r|\n)?")
+_YAML_IMPORT = re.compile(rb"from rflow\.local import task(?:\r\n|\r|\n)?")
 
 
 def _generated_task(node):

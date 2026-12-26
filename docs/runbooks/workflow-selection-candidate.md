@@ -8,7 +8,7 @@
 # Run an explicit native workflow subset
 
 ```sh
-flow run project.py --workspace workspace --profile profiles/candidates/builder-linux.json \
+rflow run project.py --workspace workspace --profile profiles/candidates/builder-linux.json \
   --candidate-profile --interpreter /path/to/python --trust-project \
   --select-output stage/produce right --intent command:r128:00000000000000000000000000000001 --json
 ```
@@ -45,7 +45,7 @@ different subset.
 The thin SDK forwards the same native request:
 
 ```python
-from flow_sdk import run
+from rflow import run
 
 result = run({
     "source": "project.py",

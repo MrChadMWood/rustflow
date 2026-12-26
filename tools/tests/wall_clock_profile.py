@@ -3,7 +3,7 @@
 The builder candidate bounds a reader at `reader_lifetime_ms` (1024 ms), a
 task at `task_deadline_ms` (3 s) and an owner at `invocation_deadline_ms`
 (10 s), all on the wall clock. These are that candidate's settings, not
-product semantics. A test that runs real `flow` commands and Python children to
+product semantics. A test that runs real `rflow` commands and Python children to
 prove retention, replay, identity, refusal or rollback can spend them on a
 loaded host before its oracle is reached, and then fails with a false
 `ARTIFACT_DEADLINE`, `TASK_DEADLINE` or `INVOCATION_DEADLINE`.

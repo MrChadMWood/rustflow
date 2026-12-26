@@ -7,13 +7,13 @@ user reference is [docs/formats/project-file.md](../formats/project-file.md).
 
 ## PC-01 project file and effective configuration
 
-`flow project show [--target T] [--json]` and `flow project flows` read
+`rflow project show [--target T] [--json]` and `rflow project flows` read
 `rflow_project.yml`, its `config-paths` fragments and an optional
 `targets-file`, discover flows under `flow-paths` with the static planner
 (Python and YAML) without importing or running flow files, and print every
 setting with `origin` (`explicit`, `default` or `derived`) and `source`
 (`FILE:LINE` or `builtin`). The work is offline: no backend is opened and no
-setting is applied. The defaults table is `flow_sdk._project.SETTINGS`; the
+setting is applied. The defaults table is `rflow._project.SETTINGS`; the
 reference page renders it and `tools/tests/test_docs_project_file.py` keeps
 the two equal.
 
@@ -29,18 +29,18 @@ worker without `tasks` is refused every task with `role_not_held` (guard 5),
 and `claim_maintenance` considers only the kinds a worker's roles hold
 (`flow_engine::maintenance::refusal`); with `maintenance.strict` a worker
 with the default roles holds no job. A worker that reaches a bound claims
-nothing more, drains and exits 0 with `exit: bounded`. `flow worker --role`,
+nothing more, drains and exits 0 with `exit: bounded`. `rflow worker --role`,
 `--max-wall` and `--max-items` narrow the worker's profile and are refused
 with `WORKER_PROFILE_WIDENED` if they would widen it.
 
-`flow run --target T [FLOW]` is the single scheduled-job command: it reads
+`rflow run --target T [FLOW]` is the single scheduled-job command: it reads
 target `T` of the project (`sqlite`, `postgres` or a named `profile`
 backend), refuses a target that has not applied the project
 (`PROJECT_NOT_APPLIED`, PC-15; `--apply` applies it first and initializes a
 missing SQLite target), starts a new run of `FLOW`
 under a generated run id that records the flow's name (`run.flow`), also
 while other runs of it are unfinished (`--run-id` submits or replays that
-run), then runs one `flow worker --once` of the same worker loop: it works
+run), then runs one `rflow worker --once` of the same worker loop: it works
 on every unfinished run, does due maintenance within its roles and bounds
 and exits; without `FLOW` and with nothing to do it registers no worker and
 writes nothing.
@@ -53,7 +53,7 @@ flow row (no column or table). A run is active while its submission is
 unfinished and not cancelled, or while any invocation is not terminal, so
 held, deferred, retry-waiting and limit-waiting runs count. With `skip`,
 `Engine::submit_as` and `submit_flow` refuse a new run at the limit with
-`RUN_LIMIT_REACHED` and write nothing; `flow run --target` and `deploy
+`RUN_LIMIT_REACHED` and write nothing; `rflow run --target` and `deploy
 submit` then exit 3 with a `skipped` reply and start no worker. With `wait`,
 the run is admitted and guard 7 admits none of its tasks (`Wait::RunLimit`)
 until fewer than `N` of the flow's active runs have started or were created
@@ -63,12 +63,12 @@ exit and `--max-wall` like any worker. The decision is taken in the store
 transaction that admits the run or claims its task: SQLite's single writer,
 and on PostgreSQL a per-flow transaction advisory anchor (`run_limit/FLOW`,
 waited for on submission, tried on claim). When the project file sets a
-limit the target has not applied, `flow run --target` is refused with
+limit the target has not applied, `rflow run --target` is refused with
 `PROJECT_NOT_APPLIED` (PC-15; this replaces the earlier
 `RUN_LIMIT_NOT_APPLIED`, which no longer exists). Replaying an existing run
 id is never refused.
 
-`flow worker --profile-name P` starts from worker profile `P` of the
+`rflow worker --profile-name P` starts from worker profile `P` of the
 applied project (PC-03), and the applied `maintenance.strict` holds for
 every worker and for `workers inspect`; `--profile-document FILE` and
 `--maintenance-strict` remain test options. Not yet: the `automation` role
@@ -76,7 +76,7 @@ is recorded but no automation is evaluated on workers.
 
 ## PC-03 project state, flow registry, plan and apply
 
-`flow project plan --target T --out FILE [--json] [--detailed-exitcode]`
+`rflow project plan --target T --out FILE [--json] [--detailed-exitcode]`
 compares the project with the target's deployment and writes a deterministic
 `rflow.project-plan/1` document ([format](../formats/project-plan.md)):
 every flow and resource with its action (`create`, `update` or `none`),
@@ -84,21 +84,21 @@ every effective value with its origin and source, `before` and `after` for a
 changed value, the backend base (incarnation, project generation, policy
 generation, state digest) and a `plan_digest` over all of it. The flows'
 plans and the routing policy travel in the document's `documents`, so
-`flow project apply FILE` needs no flow source. With `--detailed-exitcode` a
+`rflow project apply FILE` needs no flow source. With `--detailed-exitcode` a
 plan exits 0 without changes, 2 with changes and 1 on an error.
 
-`flow project apply FILE` verifies the digest (`PROJECT_PLAN_DIGEST`),
+`rflow project apply FILE` verifies the digest (`PROJECT_PLAN_DIGEST`),
 replays an applied plan (`replayed: true`, nothing written), compares the
 base under the deployment lock (`PROJECT_PLAN_STALE`, also after a direct
-`flow policy publish`) and writes, in one transaction, the flows and
+`rflow policy publish`) and writes, in one transaction, the flows and
 resources whose action is not `none`, a new routing policy generation when
-the policy changed, and one `project_revision` row. `flow project status`
+the policy changed, and one `project_revision` row. `rflow project status`
 shows what was applied.
 
 The engine owns the comparison (`flow_engine::project`); the Python loader
 turns the PC-01 document into a desired-state frame and the target's backend
 into a temporary owner-private profile, and lowers each flow exactly as
-`flow deploy submit` does. Store format 208 adds `project_revision`
+`rflow deploy submit` does. Store format 208 adds `project_revision`
 (append-only), `flow` (name, current revision, state, owner, values) and
 `resource` (natural key `(kind, name)`, owner `project:<name>` or `direct`,
 values) and the immutable nullable `run.flow`. A resource another project
@@ -112,7 +112,7 @@ the applied `retention.workers.idle` (the `workers.reap` idle age; the
 compiled default when no project applied one, `--reap-idle-ms` overrides
 it), `maintenance.strict` and `maintenance.max-items` (the rows one
 maintenance step examines or deletes); `retention.runs` reads the applied
-`retention.runs.*` at every step (PC-05). `flow worker --profile-name P` reads the
+`retention.runs.*` at every step (PC-05). `rflow worker --profile-name P` reads the
 applied worker profile `P` (roles, bounds `max-wall`, `max-items` and
 `idle-exit`, pools, queues, capabilities, allow and exclude lists, slots):
 an absent flag takes the profile's value and a given flag may only narrow
@@ -120,7 +120,7 @@ it (`WORKER_PROFILE_WIDENED`); an unknown name is refused
 (`WORKER_PROFILE`). `bounds.max-bytes` and `destinations` are stored, not
 yet used.
 
-A flow's name (PC-01 section 6.1) is its stable identity: `flow deploy
+A flow's name (PC-01 section 6.1) is its stable identity: `rflow deploy
 submit --flow NAME --run-id R` admits a run of the registered flow's current
 revision without any source on the node and records the name on the run
 (`run.flow`); later lineage and catalog jobs (G-02) name the same flow. A run
@@ -148,7 +148,7 @@ runs continue on the revision they pinned, its `max-active-runs` and
 `on-limit` keep governing them (a waiting run still waits for an earlier one
 to finish), and prune never cancels a run or resolves a hold. A new run of a
 retired flow is refused with `FLOW_RETIRED` and nothing is written:
-`deploy submit --flow`, `flow run --target` and `Engine::submit_as` alike,
+`deploy submit --flow`, `rflow run --target` and `Engine::submit_as` alike,
 checked in the transaction that would admit it and before the `skip` limit;
 replaying an admitted run is not refused. A retired flow is no longer
 missing, so later plans have nothing for it; declaring it again plans
@@ -162,13 +162,13 @@ or `on-missing: retire` asked; apply `protect: false` first, then remove the
 flow.
 
 A flow or resource row no project applied (`managed_by` `direct`), and a
-routing policy published with `flow policy publish` before any project
+routing policy published with `rflow policy publish` before any project
 managed it, is planned as `adopt` with `managed_by: "direct"`, showing the
 values it will set; apply takes ownership. A row another project applied is
-refused with `RESOURCE_OWNED_ELSEWHERE`; with `flow project plan
+refused with `RESOURCE_OWNED_ELSEWHERE`; with `rflow project plan
 --take-ownership` it is `adopt` with the previous owner instead.
 
-Once a project manages the routing policy, `flow policy publish` is refused
+Once a project manages the routing policy, `rflow policy publish` is refused
 with `RESOURCE_MANAGED_BY_PROJECT` and writes nothing (publishing the current
 policy again still replays). `--override-project` publishes anyway; the new
 policy generation is the record of the override. The project's next plan
@@ -187,7 +187,7 @@ from the project is only warned about (`RESOURCE_MISSING`), never retired.
 
 ## PC-08 catalog generations
 
-`flow catalog export-workspace`, `export-workspace-postgres` and
+`rflow catalog export-workspace`, `export-workspace-postgres` and
 `export-engine` name a generation by its content: `native-` and the first 32
 hex digits of SHA-256 over the read schema, the read-model format version,
 the exporter version, the selected cut digest and the effective options
@@ -212,9 +212,9 @@ name. `RUSTFLOW_CATALOG_CRASH=before-root-move` (or `before-prune`) stops
 the command at that point (exit 86), for tests.
 
 The maintenance job `catalog.export` (role family `catalog`; the code is
-`flow_engine::catalog` and the worker's step in `flow worker`) publishes the
+`flow_engine::catalog` and the worker's step in `rflow worker`) publishes the
 same export of the deployment's own store to every applied catalog
-destination. `flow project apply` stores `destinations` as values of the
+destination. `rflow project apply` stores `destinations` as values of the
 `generation` resource: each destination's `kind` and `location` and, for a
 `catalog` destination, `directory`, the location resolved against the
 project root (a catalog destination is a local directory; a URL location is
@@ -252,10 +252,10 @@ a missing destination directory owner-private (its parent must exist).
 
 The maintenance job `lineage.emit` (role family `lineage`; the code is
 `flow_engine::lineage`, `flow_store_api::lineage` and the worker's step in
-`flow worker`) writes the deployment's OpenLineage events (the export of
-`flow catalog openlineage-engine`, every run) to every applied lineage
-destination, exactly as `flow lineage emit --to DIR (--db PATH |
---postgres)` does. `flow project apply` stores a `lineage` destination's
+`rflow worker`) writes the deployment's OpenLineage events (the export of
+`rflow catalog openlineage-engine`, every run) to every applied lineage
+destination, exactly as `rflow lineage emit --to DIR (--db PATH |
+--postgres)` does. `rflow project apply` stores a `lineage` destination's
 absolute `directory` as for a catalog destination (a URL location is
 refused at plan). The job reads `generate.lineage.emit`,
 `generate.lineage.events` (passed as `--events`) and
@@ -349,14 +349,14 @@ came from, as its `generate` member: `generation` (the project generation
 that last changed the `generation` resource, 0 when none is applied),
 `flow_generation` (the generation of the flow row whose overrides were read,
 `null` for a run without one), `failure_text`, `resources` and
-`observed_schema` (a record without it reads as true). `flow inspect
+`observed_schema` (a record without it reads as true). `rflow inspect
 --run-id R --attempts` shows it for every attempt, and a later apply never
 changes the record of an attempt that already ran. No store format change:
 the record is part of the existing canonical `attempt.placement` document.
 
 Exports read what is stored: with `store: class` a catalog or lineage
 export carries the class alone even with `--failure-messages`
-(`failure-text.export: message`). `flow project show` lists every
+(`failure-text.export: message`). `rflow project show` lists every
 `generate` setting with its origin and source, and a flow's entry lists the
 overrides that apply to it; the plan shows each as a value of the
 `generation` resource or of the flow, with `before` and `after` when it
@@ -385,10 +385,10 @@ keeps it. A run that no explicit rule applies to stays forever, so a
 deployment without a policy removes nothing. These are the documented
 retention rules R32-I refers to.
 
-Guards keep a run whatever the policy says, and `flow retention explain`
+Guards keep a run whatever the policy says, and `rflow retention explain`
 names each: `unfinished_task`, `held_task`, `deferred_task`, `open_hold`,
-`active_reservation`, `pinned` (`flow retention pin RUN_ID [--reason
-TEXT]`, removed with `flow retention unpin RUN_ID`), `linked_rerun` (a
+`active_reservation`, `pinned` (`rflow retention pin RUN_ID [--reason
+TEXT]`, removed with `rflow retention unpin RUN_ID`), `linked_rerun` (a
 retained linked rerun names the run as parent or binds one of its
 acceptances), while history is exported to a history destination,
 `unexported_history` (no acknowledged history batch holds the run's
@@ -408,7 +408,7 @@ summary a removed run leaves; it is never deleted), `retention_pin`, and
 delete guards on every per-run table (`Deletion::OfExpiringRun`): a row of
 a run can only be deleted while its tombstone is `expiring`. A worker that
 stops mid-removal leaves the tombstone `expiring` and the next step
-finishes it. `flow deploy inspect` and `retention explain` answer an
+finishes it. `rflow deploy inspect` and `retention explain` answer an
 expiring or removed run from its tombstone, never from what is left of its
 rows, and a submission with a tombstoned run id, or a rerun of a tombstoned
 parent, is refused with `RUN_EXPIRED` and writes nothing. A policy
@@ -464,7 +464,7 @@ and `policy_generation`, the project generation of the applied
 on the record like any unavailable input; a linked rerun whose unselected
 predecessor's value is expired is refused with `RERUN_INPUT_EXPIRED`
 naming the generation, and `--upstream` runs the producer again.
-`flow artifact-restore` takes the exact bytes (size and digest checked),
+`rflow artifact-restore` takes the exact bytes (size and digest checked),
 puts an inline value back in its row or stores an external object, and
 clears the record in the same transaction (`Engine::restore_value`).
 
@@ -526,15 +526,15 @@ Format 209 also gives every maintenance kind of section 6.7 its job row
 (`artifacts.sweep`, `catalog.export`, `contracts.generate`,
 `history.compact`, `history.export`, `lineage.emit`, `retention.runs`,
 `retention.values`, `workers.reap`); a kind without a step in this build
-(`MaintenanceKind::implemented`) is listed by `flow maintenance status`
+(`MaintenanceKind::implemented`) is listed by `rflow maintenance status`
 and never claimed.
 
 ## PC-07 history export
 
 The maintenance job `history.export` (role family `history`; the code is
 `flow_engine::history`, `flow_store_api::history` and the worker's step in
-`flow worker`) exports the deployment's history to the applied history
-destination, exactly as `flow history export-engine DIR (--db PATH |
+`rflow worker`) exports the deployment's history to the applied history
+destination, exactly as `rflow history export-engine DIR (--db PATH |
 --postgres)` does, and run retention removes a run only once its history
 is exported. A project declares at most one `history` destination; `flow
 project apply` stores its absolute `directory` as for a catalog
@@ -543,7 +543,7 @@ destination (a URL location is refused at plan). The job follows
 
 - It is due only while `generate.history.export` resolves true and a
   history destination is applied (`auto` resolves true only when one is
-  declared). With history export off, `flow project show` and the plan carry
+  declared). With history export off, `rflow project show` and the plan carry
   the warning `HISTORY_NOT_ARCHIVED` while `retention.runs` has an explicit
   rule: a run it removes keeps only its tombstone.
 - A worker probes read-only whether an outcome is unreserved, a batch is
@@ -594,7 +594,7 @@ While history is exported, run retention keeps a finished run until an
 acknowledged batch holds its manifest (`unexported_history`), and the
 tombstone it leaves records that batch as `archive_batch`.
 `history_run_batch` is never deleted; `history_run` rows go with their run.
-`flow deploy inspect` of a removed run answers from its tombstone and adds
+`rflow deploy inspect` of a removed run answers from its tombstone and adds
 `archive`: the run's manifest read from the one file its batch names in the
 applied history destination, checked against the batch's pin, or the
 `error` (`HISTORY_BATCH_UNAVAILABLE`, `HISTORY_BATCH_DIVERGED`,
@@ -614,15 +614,15 @@ unseen for `retention.workers.idle`, default `1d`, with no attempt),
 `retention.orphans.sweep`); `catalog.export` also prunes generations beyond
 `retention.catalog.keep-generations` (default 2). `lineage.emit` and
 `history.export` delete nothing; `contracts.generate` and `history.compact`
-have no step. Before the decision every `flow worker` and `flow run --target` worker
+have no step. Before the decision every `rflow worker` and `rflow run --target` worker
 on SQLite took all of them when due (`workers.reap` at once, the others only
-under a rule); plain `flow run SOURCE` never ran maintenance.
+under a rule); plain `rflow run SOURCE` never ran maintenance.
 
 The target field `auto-maintenance` (derived: `false` for SQLite, `true` for
 PostgreSQL, `null` for a `{profile: NAME}` target until it is opened) is
-shown by `flow project show`. Set explicitly, it is applied as the
+shown by `rflow project show`. Set explicitly, it is applied as the
 `automatic` value of the `maintenance` resource; otherwise each worker takes
-the default of the backend it opens, and `flow maintenance status` reports
+the default of the backend it opens, and `rflow maintenance status` reports
 the value and origin. While it is off, a worker with the default roles takes
 only the kinds that delete nothing, and `catalog.export` publishes without
 pruning (it still removes a generation it staged and never served); `workers
@@ -630,7 +630,7 @@ inspect` reports the others with `not_automatic`. A worker that declares its
 roles takes what they hold, as under `maintenance.strict`. No store format
 changes.
 
-`flow maintenance run (--target T | --backend NAME | --profile FILE)
+`rflow maintenance run (--target T | --backend NAME | --profile FILE)
 [--job KIND]... [--dry-run] [--json]` takes the selected kinds that delete
 (default all, and `catalog.export` pruning) now, due or not
 (`Engine::due_now`), through one `--once` worker with the roles
@@ -644,25 +644,25 @@ catalog's removable list) and writes nothing.
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
-its own, on any backend, SQLite included. By default `flow run --target T
+its own, on any backend, SQLite included. By default `rflow run --target T
 [FLOW]` is refused when the target has not applied the project as it is;
 the opt-in `--apply` applies it as part of the run. The `auto-apply` target
 setting of the research design (derived on for SQLite) is removed; a project
 file that sets it is refused as an unknown key.
 
 Before anything is written (before `deploy init` of a missing SQLite file,
-the submission or the worker), `flow run --target` builds the same desired
-state as `flow project plan` (`flow_sdk._project._desired`, lowering every
+the submission or the worker), `rflow run --target` builds the same desired
+state as `rflow project plan` (`rflow._project._desired`, lowering every
 flow once; the submitted plan of `FLOW` is that lowering) and asks the
 engine for the plan (`flow-local project plan`, one read transaction). The
 target is applied when no action is `create`, `update`, `adopt`,
-`reactivate` or `retire`; a `drifted` routing policy (`flow policy publish
+`reactivate` or `retire`; a `drifted` routing policy (`rflow policy publish
 --override-project`) is a deliberate override and is not pending. Otherwise
 the command prints `PROJECT_NOT_APPLIED` and exits 2. The message says
 whether the target never applied the project (project generation 0, or a
 SQLite file that does not exist) or which entries changed since the applied
-generation (`update flow daily`), names `flow project plan --target T --out
-plan.json` and `flow project apply plan.json`, and names the same command
+generation (`update flow daily`), names `rflow project plan --target T --out
+plan.json` and `rflow project apply plan.json`, and names the same command
 with `--apply`. A plan refusal (`RESOURCE_OWNED_ELSEWHERE`, `FLOW_PROTECTED`)
 is printed as itself. An unapplied `max-active-runs` is one such change, so
 `RUN_LIMIT_NOT_APPLIED` and `deploy submit --expect-limit` are gone.
@@ -676,8 +676,8 @@ implies `--prune` or `--take-ownership`: a plan with a `retire` action, from
 `flows.on-missing: retire`, is refused with `PROJECT_NOT_APPLIED`, and a row
 another project owns stays `RESOURCE_OWNED_ELSEWHERE`.
 
-What the project does not govern: `flow run tasks.py` (a local run of one
-file names no target and reads no project file), `flow worker` and `flow
+What the project does not govern: `rflow run tasks.py` (a local run of one
+file names no target and reads no project file), `rflow worker` and `flow
 deploy submit` (a backend profile; they read only applied state).
 
 Cost: the check adds one static lowering of each flow beyond `FLOW` and one
@@ -685,8 +685,8 @@ read-only engine call; there is no store format change and no stored digest.
 On the installed cp314 wheel against an applied SQLite target, the whole
 check (lowering and engine plan) took a median of 5 ms with one three-task
 flow, 9 ms with five and 20 ms with twenty, against about 1.5 s for the
-whole `flow run --target T FLOW` (most of it the worker's idle exit) and
-80 to 135 ms for `flow run --target T` with nothing to do.
+whole `rflow run --target T FLOW` (most of it the worker's idle exit) and
+80 to 135 ms for `rflow run --target T` with nothing to do.
 
 ## AZ-01 owner and runtime logins (replaces PC-13)
 
@@ -701,7 +701,7 @@ logins".
 The setting is per target, because a SQLite development target would
 otherwise warn on every run: `targets.NAME.roles` (default `false`) and
 `targets.NAME.role-prefix` (derived: the PostgreSQL schema), shown by
-`flow project show`. A backend profile carries the same as `roles` and
+`rflow project show`. A backend profile carries the same as `roles` and
 `role_prefix`; a `{profile: NAME}` target takes them from the profile and
 refuses them in the project file. On SQLite the setting is the warning
 `ROLES_IGNORED` and is otherwise ignored.
@@ -721,11 +721,11 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
   upgrade command exists in this build, so there is none to extend. If the
   owner may not create roles, the command still completes, reports
   `roles.finished: false` with the SQL and prints `ROLES_UNFINISHED`.
-- `flow deploy grants [--apply] [--role-prefix P] (--backend|--profile|
+- `rflow deploy grants [--apply] [--role-prefix P] (--backend|--profile|
   --target)` prints the idempotent SQL, or applies it in one transaction as
   the owner (`DEPLOY_NOT_OWNER` otherwise, checked before any statement,
   since PostgreSQL only warns on an ungrantable `GRANT`).
-- `flow deploy check` reports `OWNER_CREDENTIAL` ("workers connect as the
+- `rflow deploy check` reports `OWNER_CREDENTIAL` ("workers connect as the
   schema owner"; no warning is printed by a worker) and, with the setting
   on, `ROLES_MISSING` or `ROLES_OUT_OF_DATE` (exit 1). `project plan` adds
   the latter as a plan warning. `project apply` and workers never touch
@@ -750,26 +750,26 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC04-2 maintenance-only worker | A worker with only the `maintenance` role never claims a task, and `tasks explain` lists it with reason `role_not_held` |
 | PC04-3 strict maintenance | With `maintenance.strict`, a worker with the default roles claims no job |
 | PC04-4 bounded exit | `--max-wall` (and `--max-items`) makes a worker stop claiming and drain while work remains ready, exiting 0 with `exit: bounded` |
-| PC04-5 single command | `flow run --target T FLOW --run-id R` twice on a finished run, and `flow run --target T` with no flow and nothing to do, write no rows (superseded wording: without `--run-id` each invocation starts a new run, PC04-8) |
+| PC04-5 single command | `rflow run --target T FLOW --run-id R` twice on a finished run, and `rflow run --target T` with no flow and nothing to do, write no rows (superseded wording: without `--run-id` each invocation starts a new run, PC04-8) |
 | PC04-6 no widening | Command-line flags cannot widen a worker profile |
-| PC04-7 limit reported | `flow project show` and `flow project plan` report `max-active-runs` (default `null`, unlimited) and `on-limit` (default `wait`) for every flow; `on-limit` alone is refused |
-| PC04-8 concurrent runs | Two `flow run --target T FLOW` invocations at once, without a limit, start two runs with distinct ids whose tasks run at the same time, and both finish |
-| PC04-9 skip at the limit | With `max-active-runs: 1, on-limit: skip` and one active run, `flow run --target T FLOW` prints `RUN_LIMIT_REACHED`, exits 3 and writes nothing; a limit the target has not applied is refused with `PROJECT_NOT_APPLIED` |
+| PC04-7 limit reported | `rflow project show` and `rflow project plan` report `max-active-runs` (default `null`, unlimited) and `on-limit` (default `wait`) for every flow; `on-limit` alone is refused |
+| PC04-8 concurrent runs | Two `rflow run --target T FLOW` invocations at once, without a limit, start two runs with distinct ids whose tasks run at the same time, and both finish |
+| PC04-9 skip at the limit | With `max-active-runs: 1, on-limit: skip` and one active run, `rflow run --target T FLOW` prints `RUN_LIMIT_REACHED`, exits 3 and writes nothing; a limit the target has not applied is refused with `PROJECT_NOT_APPLIED` |
 | PC04-10 wait at the limit | With `max-active-runs: 1` (`on-limit: wait`), a second invocation creates its run, which starts none of its tasks until the first run finishes, then completes; the two never overlap |
 | PC04-11 admission on every store | Engine conformance on the memory, SQLite and PostgreSQL stores: concurrent runs without a limit, skip refusal and replay, first-come admission by creation, a waiting run never hiding an admitted run's work, held runs counting and a started run unaffected by a lowered limit; the installed PostgreSQL lane repeats PC04-8 to PC04-10 across separate worker processes |
 | PC03-1 plan an empty deployment | A plan against an empty deployment lists `create` for every flow, the policy and each settings resource, every value with its origin. Planning twice gives identical bytes |
 | PC03-2 apply and replay | Apply gives generation 1. Applying the same file again answers `replayed: true` and row counts are unchanged |
 | PC03-3 detailed exit code | Re-plan with no edits: zero actions, exit 0 with `--detailed-exitcode`; after an edit, exit 2 and exactly the edited values show `before` and `after` |
 | PC03-4 stale plan | Plan A, edit, plan B, apply B, apply A: `PROJECT_PLAN_STALE`, nothing written |
-| PC03-5 policy publish between | `flow policy publish` between plan and apply: `PROJECT_PLAN_STALE` (since PC-12 a policy the project manages needs `--override-project` to be published) |
+| PC03-5 policy publish between | `rflow policy publish` between plan and apply: `PROJECT_PLAN_STALE` (since PC-12 a policy the project manages needs `--override-project` to be published) |
 | PC03-6 edited plan | A plan file with one value edited by hand: `PROJECT_PLAN_DIGEST` |
 | PC03-7 missing flow | Delete a flow file: plan carries `FLOW_MISSING` with its unfinished-run count and no action; after apply the flow still accepts a submission |
 | PC03-8 revision of a running run | Start a run, stop it unfinished, edit the flow, apply: the unfinished run completes on its original revision and a new run uses the new one |
 | PC03-9 submit by name | `deploy submit --flow NAME` works from an empty directory |
 | PC03-10 no secrets | The plan file contains no password and no environment value |
-| PC12-1 retire with an unfinished run | `flow project plan --prune` (or `flows.on-missing: retire`) after a flow file is deleted plans `retire` with the flow's unfinished runs, open holds and once admissions; after the apply the unfinished run finishes on its original revision, and a new `deploy submit --flow` is refused with `FLOW_RETIRED` and writes nothing |
+| PC12-1 retire with an unfinished run | `rflow project plan --prune` (or `flows.on-missing: retire`) after a flow file is deleted plans `retire` with the flow's unfinished runs, open holds and once admissions; after the apply the unfinished run finishes on its original revision, and a new `deploy submit --flow` is refused with `FLOW_RETIRED` and writes nothing |
 | PC12-2 protected flow | With `protect: true` applied, a plan that would retire the flow fails with `FLOW_PROTECTED`, with `--prune` and with `on-missing: retire` |
-| PC12-3 drift | A hand `flow policy publish` on a project-managed policy is refused with `RESOURCE_MANAGED_BY_PROJECT`; with `--override-project` it publishes, the next plan shows the policy `drifted` with the revision it restores, and the apply restores it |
+| PC12-3 drift | A hand `rflow policy publish` on a project-managed policy is refused with `RESOURCE_MANAGED_BY_PROJECT`; with `--override-project` it publishes, the next plan shows the policy `drifted` with the revision it restores, and the apply restores it |
 | PC12-4 adopt | A routing policy published before any project is applied is planned as `adopt` from `direct`, and the apply replaces it with the project's |
 | PC12-5 owned elsewhere | A plan of a second project that declares a flow the first applied is refused with `RESOURCE_OWNED_ELSEWHERE`; with `--take-ownership` it is `adopt` and the apply records the new owner |
 | PC12-6 limits and reactivation | A retired flow keeps its `max-active-runs` for its unfinished runs (a waiting run waits until the earlier one finishes) and a new run is refused with `FLOW_RETIRED`, not `RUN_LIMIT_REACHED`; declaring the flow again plans `reactivate` with the changed limit's `before` and `after`, and the flow accepts runs |
@@ -780,7 +780,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC08-5 no destination | Without a declared catalog destination, no `catalog.export` job is due or claimed |
 | PC08-6 catalog role | A worker without the `catalog` role (tasks only) never claims a `catalog.export` job |
 | PC05-1 keep-last | With `keep-last: 2`, five finished runs leave two runs and three `removed` tombstones, and a plan revision used only by removed runs survives |
-| PC05-2 guards | A run with a held task, a deferred task, an open hold, a reservation or a pin is never removed, and `flow retention explain` names the reason |
+| PC05-2 guards | A run with a held task, a deferred task, an open hold, a reservation or a pin is never removed, and `rflow retention explain` names the reason |
 | PC05-3 linked parent | A parent run bound by a retained linked rerun is kept |
 | PC05-4 interrupted removal | A worker killed mid-removal leaves `expiring` tombstones that the next worker finishes; `inspect` never returns a partially removed run |
 | PC05-5 expired id | Resubmitting a removed run id answers `RUN_EXPIRED` and creates nothing |
@@ -793,31 +793,31 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC06-5 grace | An unreferenced object older than the grace is removed; a younger one is kept |
 | PC06-6 store again | A completion naming a condemned object is told to store it again, then succeeds with the object present |
 | PC06-7 plan revision | A plan revision used only by removed runs is removed under `retention.plans`; one a retained run uses stays |
-| PC06-8 defaults | `flow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |
+| PC06-8 defaults | `rflow project show` lists `retention.values.*`, `retention.orphans.grace` (`7d`) and `retention.orphans.sweep` (`false`); without rules nothing expires and no object is removed |
 | PC09-1 class only | With `failure-text.store: class`, a failing task's stored report has the class and none of the message: the message's marker is in no database file (SQLite) and nowhere in the PostgreSQL data directory, nor in a catalog or lineage export with `--failure-messages` |
 | PC09-2 overrides reduce | An override applies to matching flows only, and cannot enable what the deployment disables: with `attempt-report.resources: false` no flow keeps a measurement, an `hr.*` override keeps only the class for `hr.payroll`, and an override that would widen is refused |
-| PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `flow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and an explicit setting this build does not apply carries `GENERATION_NOT_APPLIED` |
-| PC07-1 export off | Without a history destination no `history.export` job is due or claimed and nothing is written; with `retention.runs` set and export off, `flow project show` and the plan carry `HISTORY_NOT_ARCHIVED`, and a removed run's tombstone names no batch |
-| PC07-2 export before delete | With a history destination, a finished run is kept (`unexported_history`) and `flow maintenance run` removes nothing until a batch holding its manifest is acknowledged; then it is removed and its tombstone names that batch |
-| PC07-3 inspect from the archive | After removal, `flow deploy inspect` of the run answers from its tombstone and its batch's one file, with every task's final state and outcome, while every other batch file is absent |
+| PC09-3 recorded settings | Every attempt records the settings it ran under and their project generations, shown by `rflow inspect --attempts`; `project show` and the plan list every `generate` setting with its origin, and an explicit setting this build does not apply carries `GENERATION_NOT_APPLIED` |
+| PC07-1 export off | Without a history destination no `history.export` job is due or claimed and nothing is written; with `retention.runs` set and export off, `rflow project show` and the plan carry `HISTORY_NOT_ARCHIVED`, and a removed run's tombstone names no batch |
+| PC07-2 export before delete | With a history destination, a finished run is kept (`unexported_history`) and `rflow maintenance run` removes nothing until a batch holding its manifest is acknowledged; then it is removed and its tombstone names that batch |
+| PC07-3 inspect from the archive | After removal, `rflow deploy inspect` of the run answers from its tombstone and its batch's one file, with every task's final state and outcome, while every other batch file is absent |
 | PC07-4 replayed batch | An export stopped between writing a run batch and acknowledging it (`RUSTFLOW_HISTORY_CRASH=after-write`) leaves the batch open and the run kept; the next export writes the same file byte for byte and acknowledges it |
-| PC07-5 history role | A tasks-only worker, or one whose declared destinations omit the history destination, never claims `history.export`; a default worker that exits after its tasks exports them, also with `auto-maintenance` off; `flow maintenance run --job history.export` is refused with `MAINTENANCE_JOB` |
+| PC07-5 history role | A tasks-only worker, or one whose declared destinations omit the history destination, never claims `history.export`; a default worker that exits after its tasks exports them, also with `auto-maintenance` off; `rflow maintenance run --job history.export` is refused with `MAINTENANCE_JOB` |
 | PC07-6 every store | Engine conformance on the memory, SQLite and PostgreSQL stores: due only with a destination, claimed only by the `history` family, the `unexported_history` guard; on SQLite and PostgreSQL run batches resume, acknowledge once, release their runs and survive them in the tombstone |
-| PC15-1 never applied | `flow run --target T FLOW` and `flow run --target T` on a target that never applied the project are refused with `PROJECT_NOT_APPLIED`, exit 2, naming `flow project plan --target T --out plan.json`, `flow project apply plan.json` and `--apply`; the deployment dump is unchanged, and a SQLite target that does not exist is not created |
-| PC15-2 changed since | After an apply, editing a flow file or a setting makes the next `flow run --target T FLOW` refuse with `PROJECT_NOT_APPLIED`, naming the applied generation and the changed entry (`update flow FLOW`, `update retention_policy runs`); the dump is unchanged |
-| PC15-3 apply as part of the run | `flow run --target T FLOW --apply` applies the pending plan, names each applied entry and the new generation (which `flow project status` reports), then runs the flow; with nothing pending it applies nothing; on a SQLite target that does not exist it initializes, applies and runs in one command |
+| PC15-1 never applied | `rflow run --target T FLOW` and `rflow run --target T` on a target that never applied the project are refused with `PROJECT_NOT_APPLIED`, exit 2, naming `rflow project plan --target T --out plan.json`, `rflow project apply plan.json` and `--apply`; the deployment dump is unchanged, and a SQLite target that does not exist is not created |
+| PC15-2 changed since | After an apply, editing a flow file or a setting makes the next `rflow run --target T FLOW` refuse with `PROJECT_NOT_APPLIED`, naming the applied generation and the changed entry (`update flow FLOW`, `update retention_policy runs`); the dump is unchanged |
+| PC15-3 apply as part of the run | `rflow run --target T FLOW --apply` applies the pending plan, names each applied entry and the new generation (which `rflow project status` reports), then runs the flow; with nothing pending it applies nothing; on a SQLite target that does not exist it initializes, applies and runs in one command |
 | PC15-4 no implied prune or ownership | `--apply` refuses a plan that retires a flow (`flows.on-missing: retire`) with `PROJECT_NOT_APPLIED`, a protected flow with `FLOW_PROTECTED`, and another project's flow with `RESOURCE_OWNED_ELSEWHERE`; the dump is unchanged each time |
-| PC15-5 drift is not pending | After `flow policy publish --override-project` over the project's policy, `flow run --target T FLOW` runs |
-| PC15-6 file runs ungoverned | `flow run tasks.py` in the project directory runs while the target has not applied the project |
-| LC01-1 derived default | `flow project show` lists `targets.T.auto-maintenance` derived `false` for SQLite and `true` for PostgreSQL; `flow maintenance status` reports the same |
-| LC01-2 nothing by default | On SQLite, repeated `flow run --target`, an idle `flow worker` and `flow run tasks.py` past every rule's age and interval delete no run, registration, object or catalog generation; on PostgreSQL workers take the kinds that delete on their own |
-| LC01-3 dry run | `flow maintenance run --target T --dry-run` names what would be removed and the deployment, artifact and catalog directories are unchanged |
-| LC01-4 run on demand | `flow maintenance run --target T` removes what the rules allow and names it per job; a removed run answers from its tombstone; a `--job` that deletes nothing is refused with `MAINTENANCE_JOB` |
+| PC15-5 drift is not pending | After `rflow policy publish --override-project` over the project's policy, `rflow run --target T FLOW` runs |
+| PC15-6 file runs ungoverned | `rflow run tasks.py` in the project directory runs while the target has not applied the project |
+| LC01-1 derived default | `rflow project show` lists `targets.T.auto-maintenance` derived `false` for SQLite and `true` for PostgreSQL; `rflow maintenance status` reports the same |
+| LC01-2 nothing by default | On SQLite, repeated `rflow run --target`, an idle `rflow worker` and `rflow run tasks.py` past every rule's age and interval delete no run, registration, object or catalog generation; on PostgreSQL workers take the kinds that delete on their own |
+| LC01-3 dry run | `rflow maintenance run --target T --dry-run` names what would be removed and the deployment, artifact and catalog directories are unchanged |
+| LC01-4 run on demand | `rflow maintenance run --target T` removes what the rules allow and names it per job; a removed run answers from its tombstone; a `--job` that deletes nothing is refused with `MAINTENANCE_JOB` |
 | LC01-5 explicit automatic | `auto-maintenance: true` applied to a SQLite target makes its workers reap and prune on their own |
 | AZ01-1 conformance as runtime | The engine conformance suite passes on PostgreSQL as a non-owner member of `<prefix>_runtime`; the owner creates, restores and grants each schema |
 | AZ01-2 runtime limits | As a runtime member, `TRUNCATE`, disabling or dropping a trigger, and creating or dropping a table are refused by PostgreSQL; deleting an attempt is refused by its trigger |
 | AZ01-3 read member | As a read member, `project plan`, run inspection and a catalog export succeed; submit, a worker's registration and `project apply` get `DEPLOY_PERMISSION`, nothing written |
-| AZ01-4 scheduled job as runtime | `flow run --target T FLOW` as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member |
+| AZ01-4 scheduled job as runtime | `rflow run --target T FLOW` as a runtime member completes the flow and the due maintenance (retention, catalog export); the orphan sweep runs as a runtime member |
 | AZ01-5 owner credential | A worker connecting as the owner runs with no warning, and `deploy check` reports `OWNER_CREDENTIAL` |
 | AZ01-6 owner maintenance | `deploy init` with the setting creates the roles; `deploy grants --apply` is idempotent; after a restore, `restore activate` grants them again |
 | AZ01-7 SQLite | The setting on a SQLite target is the warning `ROLES_IGNORED` and the command succeeds |

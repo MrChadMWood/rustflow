@@ -1685,7 +1685,7 @@ impl Store<'_> {
             .as_array()
             .ok_or(Error("CORRUPT_STORE"))?
             .iter()
-            .find(|file| file["path"] == "builtin:rustflow_worker/bootstrap.py")
+            .find(|file| file["path"] == "builtin:rflow/_worker/bootstrap.py")
             .ok_or(Error("INVALID_SPAWN_REQUEST"))?;
         if bootstrap != "@rustflow:python-worker/1"
             || expected["role"] != "TRUSTED_BOOTSTRAP"

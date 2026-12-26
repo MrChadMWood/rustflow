@@ -24,11 +24,11 @@ class SdkHandle(unittest.TestCase):
         if os.environ.get('RUSTFLOW_SDK_SENDER'):
             cls.sender = Path(os.environ['RUSTFLOW_SDK_SENDER']).resolve(strict=True)
         else:
-            result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle','-p','flow-cli','--bin','flow'],
+            result = subprocess.run(['cargo','build','--locked','--offline','-p','flow-runtime','--example','sdk_bundle','-p','flow-cli','--bin', 'rflow'],
                 cwd=ROOT, env=dict(os.environ),capture_output=True,text=True)
             if result.returncode: raise AssertionError(result.stderr)
             cls.sender = ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/examples/sdk_bundle'
-        cls.receiver = (ROOT/'python/rustflow_worker/sdk_handle.py').read_text()
+        cls.receiver = (ROOT/'python/rflow/_worker/sdk_handle.py').read_text()
 
     @classmethod
     def tearDownClass(cls):
@@ -57,7 +57,7 @@ surfaces={'observations':['publish_completed_event','publish_empty_list'],
           'blueprint':['prepared_permission','validate_requests','Registry']}
 result={}
 for module,names in surfaces.items():
-    loaded=importlib.import_module('flow_sdk.'+module)
+    loaded=importlib.import_module('rflow.'+module)
     result[module]={name:str(inspect.signature(getattr(loaded,name))) for name in names}
 print(json.dumps(result,sort_keys=True))
 '''
@@ -79,7 +79,7 @@ print(json.dumps(result,sort_keys=True))
         (self.root/'module-signatures.json').write_bytes(output)
 
     def test_prepared_multimodule_blueprint_runs_through_shipped_prepare_and_client(self):
-        flow = Path(os.environ.get('RUSTFLOW_SDK_FLOW', str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/flow'))).resolve(strict=True)
+        flow = Path(os.environ.get('RUSTFLOW_SDK_FLOW', str(ROOT/os.environ.get('CARGO_TARGET_DIR','target')/'debug/rflow'))).resolve(strict=True)
         profile = ROOT/'profiles/candidates/prepared-python-linux-dx008.json'
         workspace = self.root/'workspace'
         initialized = subprocess.run([str(flow), 'init', '--workspace', str(workspace),
@@ -88,13 +88,13 @@ print(json.dumps(result,sort_keys=True))
         (self.root/'init.json').write_bytes(initialized.stdout)
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
         tasks = self.root/'tasks.py'
-        tasks.write_text('from flow_sdk import task\nfrom helpers import bump\n'
-                         'from flow_sdk.observations import publish_empty_list\n'
+        tasks.write_text('from rflow import task\nfrom helpers import bump\n'
+                         'from rflow.observations import publish_empty_list\n'
                          '@task\ndef inc(x):\n    assert callable(publish_empty_list)\n    return bump(x)\n')
         helper = self.root/'helpers.py'
         helper.write_text('def bump(x):\n    return x+1\n')
         entry = self.root/'entry.py'
-        entry.write_text('from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\n'
+        entry.write_text('from rflow import DAG\nfrom rflow.blueprint import Registry\n'
                          'def build_definition(context):\n'
                          '    with DAG("prepared_sdk") as workflow:\n'
                          '        Registry.captured().instantiate("local.one@v1", instance_id="one", '
@@ -117,9 +117,9 @@ print(json.dumps(result,sort_keys=True))
         body = '''
 verified=receive_sdk_handle(connection,description)
 with load_sdk_handle(verified).install('builder'):
-    from flow_sdk.prepare import prepare
-    from flow_sdk.client import run
-    from flow_sdk.blueprint import Registry
+    from rflow.prepare import prepare
+    from rflow.client import run
+    from rflow.blueprint import Registry
     from pathlib import Path
     registry=Registry(json.loads(Path(REGISTRY).read_text()))
     assert registry.inspect('local.one@v1')['builder']=='NOT_RUN'
@@ -184,18 +184,18 @@ verified=receive_sdk_handle(connection,description)
 import sys
 assert description['python_paths']==sys.path,(description['python_paths'],sys.path)
 with load_sdk_handle(verified).install('builder') as sdk:
-    import flow_sdk
+    import rflow
     import inspect
-    assert flow_sdk.DAG is sdk.DAG
-    assert callable(flow_sdk.compile_definition) and callable(flow_sdk.run)
-    assert flow_sdk.__path__==[] and flow_sdk.__file__.startswith('bundle:')
-    signatures={name:str(inspect.signature(getattr(flow_sdk,name))) for name in ('task','dag','Output','secret_ref','asset','multi_asset','AssetKey','AssetRef','definition_from_manifest','external_asset','virtual_asset','view_asset','registered_asset')}
-    assert not any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in inspect.signature(flow_sdk.task).parameters.values())
+    assert rflow.DAG is sdk.DAG
+    assert callable(rflow.compile_definition) and callable(rflow.run)
+    assert rflow.__path__==[] and rflow.__file__.startswith('bundle:')
+    signatures={name:str(inspect.signature(getattr(rflow,name))) for name in ('task','dag','Output','secret_ref','asset','multi_asset','AssetKey','AssetRef','definition_from_manifest','external_asset','virtual_asset','view_asset','registered_asset')}
+    assert not any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in inspect.signature(rflow.task).parameters.values())
     print(json.dumps({'bundle_id':description['bundle_id'],'size_bytes':description['size_bytes'],'sdk_loaded':True,
         'public_signatures':signatures,
         'receive_verify_compile_install_elapsed_ns':time.monotonic_ns()-started,
         'own_high_water_rss_kib_before':rss_before,'own_high_water_rss_kib_after':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}))
-assert not any(name=='flow_sdk' or name.startswith('flow_sdk.') for name in __import__('sys').modules)
+assert not any(name=='rflow' or name.startswith('rflow.') for name in __import__('sys').modules)
 ''')
         sender = subprocess.run([str(self.sender),self.interpreter],stdin=parent,capture_output=True,timeout=10,cwd=self.root,env={'PATH':'/nonexistent','HOME':str(self.root)})
         self.assertEqual(sender.returncode,0,sender.stderr)
@@ -203,7 +203,7 @@ assert not any(name=='flow_sdk' or name.startswith('flow_sdk.') for name in __im
         self.assertEqual(worker.returncode,0,error.decode())
         observed=json.loads(output);self.assertTrue(observed['sdk_loaded']);self.assertGreater(observed['size_bytes'],16384)
         installed = subprocess.run([self.interpreter, '-I', '-S', '-c',
-            "import sys,json,inspect;sys.path.insert(0,sys.argv[1]);import flow_sdk;print(json.dumps({name:str(inspect.signature(getattr(flow_sdk,name))) for name in ('task','dag','Output','secret_ref','asset','multi_asset','AssetKey','AssetRef','definition_from_manifest','external_asset','virtual_asset','view_asset','registered_asset')}))", str(ROOT/'python')],
+            "import sys,json,inspect;sys.path.insert(0,sys.argv[1]);import rflow;print(json.dumps({name:str(inspect.signature(getattr(rflow,name))) for name in ('task','dag','Output','secret_ref','asset','multi_asset','AssetKey','AssetRef','definition_from_manifest','external_asset','virtual_asset','view_asset','registered_asset')}))", str(ROOT/'python')],
             capture_output=True, text=True, timeout=10)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertEqual(observed['public_signatures'], json.loads(installed.stdout))
@@ -234,13 +234,13 @@ print(json.dumps({'digits':4096,'both_signs':True,'one_over_refused':True}))
     def test_worker_partition_context_requires_the_matching_native_permission_value(self):
         from worker_source import worker_source
         bootstrap = worker_source('framing.py', 'bootstrap.py')
-        values = (ROOT/'python/rustflow_worker/values.py').read_text()
-        executor = (ROOT/'python/rustflow_worker/task.py').read_text()
+        values = (ROOT/'python/rflow/_worker/values.py').read_text()
+        executor = (ROOT/'python/rflow/_worker/task.py').read_text()
         for mode in ('matching','omitted','substituted','typed_matching','typed_binding_substituted','typed_calendar_substituted'):
             parent,child = socket.socketpair()
             self.addCleanup(parent.close); self.addCleanup(child.close)
             marker = self.root/('partition-body-'+mode)
-            source = 'from pathlib import Path\nfrom flow_sdk import task\n@task\ndef consume():\n    Path('+repr(str(marker))+').write_text("body")\n    return 7\n'
+            source = 'from pathlib import Path\nfrom rflow import task\n@task\ndef consume():\n    Path('+repr(str(marker))+').write_text("body")\n    return 7\n'
             body = 'verified=receive_sdk_handle(connection,description)\nnamespace={"__name__":"partition_worker_control","load_sdk_handle":load_sdk_handle}\n'
             for code in (bootstrap,values,executor): body += 'exec('+repr(code)+',namespace)\n'
             body += '''
@@ -302,8 +302,8 @@ else:
         # workflows; this isolated broker cannot itself accept a completion.
         from worker_source import worker_source
         bootstrap = worker_source('framing.py', 'bootstrap.py')
-        values = (ROOT / 'python/rustflow_worker/values.py').read_text()
-        provider = (ROOT / 'python/rustflow_worker/provider_task.py').read_text()
+        values = (ROOT / 'python/rflow/_worker/values.py').read_text()
+        provider = (ROOT / 'python/rflow/_worker/provider_task.py').read_text()
         marker = self.root / 'substituted-artifact-executed'
         original = 'def observe(request, credential):\n    return {"metrics": {"rows": "1"}}\n'
         expected_digest = 'sha256:' + hashlib.sha256(original.encode()).hexdigest()

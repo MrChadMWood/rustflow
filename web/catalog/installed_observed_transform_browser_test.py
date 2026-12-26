@@ -303,7 +303,7 @@ def main():
             artifacts.mkdir(mode=0o700)
             db = native / "run.sqlite"
             source = native / "dag.py"
-            source.write_text('from flow_sdk.local import task\n\n'
+            source.write_text('from rflow.local import task\n\n'
                               '@task(assets=["warehouse:target"])\ndef independent():\n    return b"native-only"\n')
             env = {key: val for key, val in os.environ.items() if key != "PYTHONPATH"}
             accepted = subprocess.run([flow, "materialize", source, "--db", db, "--artifact-root", artifacts],

@@ -7,7 +7,7 @@
 
 # Duplicate Python task-path diagnostics — LF-T011 candidate
 
-Public `flow compile SOURCE` and `flow run SOURCE` now report a duplicate resolved
+Public `rflow compile SOURCE` and `rflow run SOURCE` now report a duplicate resolved
 task path with two original-byte expression ranges: `ERROR` for the rejected call
 and `FIRST_DEFINITION` for the first admitted construction call. The established
 `INVALID_AUTHORING_DEFINITION` code, INVALID category, exit 2, data:null and one

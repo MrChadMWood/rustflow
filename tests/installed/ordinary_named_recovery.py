@@ -1,10 +1,10 @@
 """Passive SQLite restore of the installed Python and YAML named pair.
 
 A named pair with an artifact root is an execution-engine plan: its
-deployment is checked, deactivated, copied and validated with `flow restore
+deployment is checked, deactivated, copied and validated with `rflow restore
 status|deactivate|copy|validate`, and validation verifies every accepted
 slot's stored bytes (the selected one and its unselected sibling) in the
-given store. The older `recovery-*` verbs run the matching `flow restore`
+given store. The older `recovery-*` verbs run the matching `rflow restore`
 verb on an engine deployment. ordinary_restore_activation.py
 covers deliberate activation under a fresh incarnation.
 """
@@ -45,7 +45,7 @@ def consumer(value):
     return sum(value["numbers"])
 """
 
-DAG = ("from flow_sdk.local import task\n" + SOURCE).replace(
+DAG = ("from rflow.local import task\n" + SOURCE).replace(
     "def producer(",
     '@task(outputs={"left": {"id": "json", "max_bytes": 65536},'
     ' "right": {"id": "json", "max_bytes": 65536}})\ndef producer(',
@@ -127,7 +127,7 @@ def check(root, flow, env, *, yaml):
     require(active.keys() == STATUS and active["active"], f"wrong source status: {active}")
     expect = ["--expect-incarnation", active["incarnation"]]
     inactive = {**active, "active": False}
-    # The older recovery verbs run the matching `flow restore` verb on an
+    # The older recovery verbs run the matching `rflow restore` verb on an
     # engine deployment: the same report, and the same refusals.
     before = db_snapshot(original, ignore_empty_wal=True)
     require(invoke("recovery-status", *original_args) == active, "older status differs")

@@ -171,7 +171,7 @@ def wake_on_notification(
             or executable.st_mode & 0o022
             or not os.access(flow, os.X_OK)
         ):
-            raise Refused("expected a trusted flow executable")
+            raise Refused("expected a trusted rflow executable")
         if commands == directory:
             raise Refused("expected a separate native handoff directory")
         with _private_directory(commands) as handoff, os.scandir(handoff) as entries:

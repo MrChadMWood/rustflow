@@ -38,13 +38,13 @@ fails closed, without republishing an Unknown or borrowed point.
 
 ### Export using the separate native operator
 
-Install native `flow` in a separate operator prefix as described in
+Install native `rflow` in a separate operator prefix as described in
 [native installation](README.md#export-one-exact-native-consumption-point).
 Use a trusted SQLite database, an existing snapshot directory, and a file from
 the trusted owner of the exact selectors:
 
 ```sh
-"$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
+"$OPERATOR_INSTALL/bin/rflow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
   --exact-capture-window /absolute/private/selection.json --json
 ```
 
@@ -99,7 +99,7 @@ without the point still displays **Unknown**.
 
 Use the exact-cut build and separate Cargo install procedure in
 [installed exact-consumption inspection](installed-consumption-fixture.md#reproduce-offline),
-through creation of the installed `flow` and `seed-test` helper. Install the
+through creation of the installed `rflow` and `seed-test` helper. Install the
 matching stock wheel offline in a fresh prefix outside the source tree, verify
 its installed `flow-local` against the wheel provenance, and confirm the stock
 console refuses `catalog export-sqlite … --exact-capture-window …` with no
@@ -108,9 +108,9 @@ the browser fixture from an unrelated working directory with the source
 archive's script, the installed producer and the separately installed exporter:
 
 ```sh
-export CATALOG_TEST_CAPTURE_WINDOW_ENGINE=/absolute/venv/lib/python3.14/site-packages/flow_sdk/_bin/flow-local
+export CATALOG_TEST_CAPTURE_WINDOW_ENGINE=/absolute/venv/lib/python3.14/site-packages/rflow/_bin/flow-local
 python3 -B /absolute/build-source/web/catalog/capture_window_browser_test.py \
-  "$OPERATOR_INSTALL/seed-test" --operator-flow "$OPERATOR_INSTALL/bin/flow"
+  "$OPERATOR_INSTALL/seed-test" --operator-flow "$OPERATOR_INSTALL/bin/rflow"
 ```
 
 Check the source, wheel, installed command and helper hashes before and after.
@@ -158,7 +158,7 @@ claim that the reader checkout packages the producer. Use prepared Playwright
 and Chromium, cached Cargo inputs, and an absolute private target directory.
 
 ```sh
-export CAPTURE_POINT_INSTALLED_ENGINE=/absolute/venv/lib/python3.14/site-packages/flow_sdk/_bin/flow-local
+export CAPTURE_POINT_INSTALLED_ENGINE=/absolute/venv/lib/python3.14/site-packages/rflow/_bin/flow-local
 export CARGO_TARGET_DIR=/absolute/private/cargo-target
 scratch=$(mktemp -d)
 mkdir "$scratch/fixture"

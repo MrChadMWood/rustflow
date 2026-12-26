@@ -2,8 +2,8 @@
 
 import unittest
 
-from flow_sdk import _local_repair, _local_worker, local
-from flow_sdk.authoring import DAG, AuthoringError, Output, TaskContext, TaskGroup, parameter, task
+from rflow import _local_repair, _local_worker, local
+from rflow.authoring import DAG, AuthoringError, Output, TaskContext, TaskGroup, parameter, task
 
 
 CONTEXT = {
@@ -78,7 +78,7 @@ def missing_slot(value):
 
 
 LOCAL = """\
-from flow_sdk.local import task
+from rflow.local import task
 infer_inputs = True
 
 @task(inputs={"flag": alternate}, after=[gate])
@@ -165,7 +165,7 @@ class DependencyAuthoring(unittest.TestCase):
 
     def test_local_inference_never_selects_a_named_output(self):
         source = """\
-from flow_sdk.local import task
+from rflow.local import task
 @task(infer_inputs=True)
 def consume(pair): return pair
 @task(outputs={"left": "json", "right": "json"})

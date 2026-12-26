@@ -91,7 +91,7 @@ def predicates(flow, env):
     """Current-poll task success versus materialization, from this installation."""
     engine = subprocess.run(
         [flow.with_name("python"), "-I", "-c",
-         "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+         "from rflow.local import _NATIVE; print(_NATIVE)"],
         env=env, stdout=subprocess.PIPE, text=True, check=True,
     ).stdout.strip()
     require(Path(engine).is_relative_to(flow.parent.parent), "flow-local is not this installation's")

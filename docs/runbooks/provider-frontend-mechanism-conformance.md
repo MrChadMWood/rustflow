@@ -16,7 +16,7 @@ The [retained factory](../../tests/fixtures/authoring/provider_graph_parity.py)
 uses public `graph_asset` and `provider_operation`. Equivalent callers are:
 
 ```python
-from flow_sdk import DAG
+from rflow import DAG
 from bridge import observe
 
 with DAG("mechanism") as workflow:
@@ -38,7 +38,7 @@ producers:
 ```
 
 Prepare each with the same explicitly retained `bridge` module using existing
-`flow_sdk.prepare --entry ...` or `--yaml ...`, then run through the public native
+`rflow.prepare --entry ...` or `--yaml ...`, then run through the public native
 prepared-project command with independently supplied operator resources, resource
 grant and private credential grant. Only `observe/driver` executes: the `observe`
 graph factory is construction-only. All three actual provider ports remain in the
@@ -47,7 +47,7 @@ contract even though the graph exports only `metrics`.
 ## Public inspection and implementation artifacts
 
 ```sh
-flow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile \
+rflow inspect --workspace WORKSPACE --profile PROFILE --candidate-profile \
   --intent ORIGINAL_ID --json
 ```
 

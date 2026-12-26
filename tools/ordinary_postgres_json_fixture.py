@@ -33,7 +33,7 @@ finally:
 PAYLOAD = 20000
 
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id": "json", "version": 1, "max_bytes": 64})
 def producer():
@@ -49,7 +49,7 @@ RESUME_SOURCE = """\
 from pathlib import Path
 from time import monotonic, sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -176,7 +176,7 @@ def read_only_inspect(journey, db, python, report):
     require(json.loads(journey.command(
         f"{db}: CLI stopped-engine read", [journey.flow, "inspect", "--postgres"], env=env,
     )) == report, "CLI inspection changed retained report")
-    sdk_inspect = ("import json; from flow_sdk import local; "
+    sdk_inspect = ("import json; from rflow import local; "
                    "print(json.dumps(local.inspect(postgres=True)))")
     require(json.loads(journey.command(
         f"{db}: SDK stopped-engine read", [python, "-I", "-c", sdk_inspect], env=env,
@@ -221,7 +221,7 @@ def public_journey(journey, native, python):
 
     sdk_run = """
 import json, sys
-from flow_sdk import local
+from rflow import local
 print(json.dumps(local.run(sys.argv[1], postgres=True, workers=2, artifact_root=sys.argv[2])))
 """
     sdk_cas = cas.with_name("cas-sdk")
@@ -341,7 +341,7 @@ def public_resume(journey, python, *, sdk):
 
     sdk_resume = """
 import json, sys
-from flow_sdk import local
+from rflow import local
 try:
     local.resume(sys.argv[1], postgres=True, artifact_root=sys.argv[2])
 except local.LocalRunIncomplete as error:
@@ -447,15 +447,15 @@ def main():
         )
         # Stage the normal console entry point and package-local native binary;
         # the worker also uses this SDK with -I and a scrubbed environment.
-        sdk = site / "flow_sdk"
-        shutil.copytree(ROOT / "python" / "flow_sdk", sdk,
+        sdk = site / "rflow"
+        shutil.copytree(ROOT / "python" / "rflow", sdk,
                         ignore=shutil.ignore_patterns("__pycache__", "_bin"))
         if args.source_native:
             (sdk / "_bin").mkdir()
             native = sdk / "_bin" / "flow-local"
             shutil.copy2(args.source_native.resolve(strict=True), native)
             journey.flow.write_text(
-                f"#!{python} -I\nfrom flow_sdk._local_cli import main\nraise SystemExit(main())\n",
+                f"#!{python} -I\nfrom rflow._local_cli import main\nraise SystemExit(main())\n",
                 encoding="utf-8",
             )
             journey.flow.chmod(0o700)

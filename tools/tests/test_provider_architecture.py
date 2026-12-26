@@ -10,6 +10,6 @@ class ProviderArchitecture(unittest.TestCase):
                 text=path.read_text()
                 for literal in forbidden:self.assertNotIn(literal,text,str(path.relative_to(ROOT)))
     def test_ordinary_executor_does_not_carry_provider_branches(self):
-        text=(ROOT/'python/rustflow_worker/task.py').read_text()
+        text=(ROOT/'python/rflow/_worker/task.py').read_text()
         self.assertNotIn('DRIVER_CODE',text)
         self.assertNotIn('driver_authorization',text)

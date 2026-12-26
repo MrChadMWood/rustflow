@@ -49,7 +49,7 @@ class Journey:
         self.sentinels = (*SENTINELS, self.secret)
         self.socket = root / "sock"
         self.name = root.name
-        self.flow = root / "venv/bin/flow"
+        self.flow = root / "venv/bin/rflow"
 
     @property
     def socket_file(self):
@@ -119,7 +119,7 @@ class Journey:
         # The server user can create the socket; the host's 0700 parent keeps it
         # private. Trust authentication is confined to this throwaway cluster.
         # With owner_private the server runs as the invoking Unix user and its
-        # socket directory and endpoint are 0700, as `flow recovery
+        # socket directory and endpoint are 0700, as `rflow recovery
         # --postgres-socket` owner commands require.
         self.socket.mkdir()
         self.socket.chmod(0o700 if owner_private else 0o777)

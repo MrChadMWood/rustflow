@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
 import loopback as native
 
 
-ENTRY = '''from flow_sdk import DAG, task
+ENTRY = '''from rflow import DAG, task
 from helper import reading
 
 @task
@@ -77,7 +77,7 @@ class Fixture:
         helper.write_text("def reading(value):\n    return value\n")
         args = [str(native.PYTHON), "-I", "-S", "-c",
                 "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
-                "runpy.run_module('flow_sdk.prepare',run_name='__main__')",
+                "runpy.run_module('rflow.prepare',run_name='__main__')",
                 str(native.ROOT / "python"), "--entry", str(entry), "--module", "helper",
                 str(helper), "--out", str(bundle)]
         prepared = subprocess.run(args, capture_output=True, text=True, timeout=20)

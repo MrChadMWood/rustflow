@@ -2,7 +2,7 @@
 
 ## First installed shared deployment
 
-A shared deployment is now the engine's own: `flow deploy init`, `flow worker`
+A shared deployment is now the engine's own: `rflow deploy init`, `rflow worker`
 and the deployment policy, documented in the
 [shared deployments runbook](../runbooks/shared-deployments.md). The earlier
 operator-preselected `flow-shared-worker`, DB-host registration, launch

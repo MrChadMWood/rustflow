@@ -1,5 +1,5 @@
 """The SDK side of native plan admission: report validation, source-line
-rendering, `flow ... --check` and native limits."""
+rendering, `rflow ... --check` and native limits."""
 
 import contextlib
 import io
@@ -10,10 +10,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 
 SOURCE = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def root():
@@ -54,7 +54,7 @@ class PlanDiagnostics(unittest.TestCase):
         return local._run_request(self.source, self.db, 1, **kwargs)
 
     def test_refusal_renders_codes_at_the_decorator_line(self):
-        with patch("flow_sdk.local.subprocess.run", return_value=_reply(REFUSED)) as native:
+        with patch("rflow.local.subprocess.run", return_value=_reply(REFUSED)) as native:
             with self.assertRaises(local.PlanRefused) as refused:
                 local._check_plan("engine", self.request(artifact_root=self.db.parent / "cas"))
         command = native.call_args.args[0]
@@ -80,7 +80,7 @@ class PlanDiagnostics(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
 
         with (
-            patch("flow_sdk.local.subprocess.run", side_effect=engine),
+            patch("rflow.local.subprocess.run", side_effect=engine),
             patch.object(local, "environment", return_value={"version": 1}) as observed,
             patch.object(local, "_valid_environment", return_value=True),
         ):
@@ -92,7 +92,7 @@ class PlanDiagnostics(unittest.TestCase):
 
     def test_refused_request_neither_observes_nor_launches(self):
         with (
-            patch("flow_sdk.local.subprocess.run", return_value=_reply(REFUSED)) as native,
+            patch("rflow.local.subprocess.run", return_value=_reply(REFUSED)) as native,
             patch.object(local, "environment", side_effect=AssertionError),
             self.assertRaises(local.PlanRefused),
         ):
@@ -114,7 +114,7 @@ class PlanDiagnostics(unittest.TestCase):
             subprocess.CompletedProcess([], 2, stdout=b"", stderr=b"usage"),
             subprocess.CompletedProcess([], 0, stdout=b"not json", stderr=b""),
         ):
-            with self.subTest(reply=reply), patch("flow_sdk.local.subprocess.run", return_value=reply):
+            with self.subTest(reply=reply), patch("rflow.local.subprocess.run", return_value=reply):
                 with self.assertRaisesRegex(local.LocalCommandError, "could not check the plan") as raised:
                     local._check_plan("engine", self.request())
                 self.assertNotIsInstance(raised.exception, local.PlanRefused)
@@ -123,7 +123,7 @@ class PlanDiagnostics(unittest.TestCase):
         request = local._ExecutionRequest(
             ["run"], b"{}", ["--yaml"], {"join": "YAML line 9, column 3"},
         )
-        with patch("flow_sdk.local.subprocess.run", return_value=_reply(REFUSED)) as native:
+        with patch("rflow.local.subprocess.run", return_value=_reply(REFUSED)) as native:
             with self.assertRaises(local.PlanRefused) as refused:
                 local._check_plan("engine", request)
         self.assertEqual(native.call_args.args[0][4:], ["--yaml", "run"])
@@ -133,7 +133,7 @@ class PlanDiagnostics(unittest.TestCase):
         for report, status in ((REFUSED, 1), ({"version": 1, "ok": True, "diagnostics": []}, 0)):
             stdout = io.StringIO()
             with (
-                patch("flow_sdk.local.subprocess.run", return_value=_reply(report)) as native,
+                patch("rflow.local.subprocess.run", return_value=_reply(report)) as native,
                 contextlib.redirect_stdout(stdout),
             ):
                 self.assertEqual(
@@ -147,7 +147,7 @@ class PlanDiagnostics(unittest.TestCase):
 
     def test_limits_come_from_the_engine(self):
         limits = {"version": 1, **local._LIMITS, "max_plan_tasks": 10000}
-        with patch("flow_sdk.local.subprocess.run", return_value=_reply(limits, code=0)) as native:
+        with patch("rflow.local.subprocess.run", return_value=_reply(limits, code=0)) as native:
             self.assertEqual(local.limits(), limits)
         self.assertEqual(native.call_args.args[0][1:], ["limits", "--json"])
         for invalid in (
@@ -156,12 +156,12 @@ class PlanDiagnostics(unittest.TestCase):
             {**limits, "version": 2},
         ):
             with self.subTest(invalid=invalid), patch(
-                "flow_sdk.local.subprocess.run", return_value=_reply(invalid, code=0),
+                "rflow.local.subprocess.run", return_value=_reply(invalid, code=0),
             ), self.assertRaises(local.LocalCommandError):
                 local.limits()
         stdout = io.StringIO()
         with (
-            patch("flow_sdk.local.subprocess.run", return_value=_reply(limits, code=0)),
+            patch("rflow.local.subprocess.run", return_value=_reply(limits, code=0)),
             contextlib.redirect_stdout(stdout),
         ):
             self.assertEqual(_local_cli.main(["limits"]), 0)

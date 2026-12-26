@@ -63,7 +63,7 @@ class NativeOutputImpactCli(files.FileWorkflow):
 
     def test_source_free_cli_derives_exact_native_output_without_registered_assets(self):
         self.construct(source="""from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def emit(label):
     with Path(TASK_MARKER).open('a') as stream:

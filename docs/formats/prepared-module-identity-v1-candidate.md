@@ -46,7 +46,7 @@ native rederivation; environment interpreter binding is checked separately.
 
 Only prepared v1 without distributions/resources/extensions or package modules
 qualifies. Flat modules may have a single-line docstring/comments, then exactly
-`from flow_sdk import task`, and distinct `@task` functions. Functions have simple
+`from rflow import task`, and distinct `@task` functions. Functions have simple
 parameters, optional literal defaults, and one indented return expression of
 parameters/literals joined by `+`, `-`, or `*`. Attribute/subscript/global access,
 calls in bodies/defaults, annotations, custom decorators and other imports are
@@ -65,7 +65,7 @@ retains existing dynamic Python behavior rather than introducing a rejection.
 
 `Initializer::prepare_module_identity_v1(...).finish()` explicitly creates a new
 candidate store declaring required contract `prepared-module-identity:1`.
-Ordinary `Initializer::prepare`, `initialize` and CLI `flow init` keep the prior
+Ordinary `Initializer::prepare`, `initialize` and CLI `rflow init` keep the prior
 manifest. There is no default activation. The new initializer uses the same
 durable initialization/intent-collision pipeline; it cannot upgrade an existing
 store. Preparation opt-in is also required and never enables caching. Legacy

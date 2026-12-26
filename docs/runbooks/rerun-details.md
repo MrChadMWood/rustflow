@@ -1,16 +1,16 @@
 # Rerun selected tasks in a fresh SQLite revision
 
-This page describes the older `flow rerun --from-db` form. It applies only to
+This page describes the older `rflow rerun --from-db` form. It applies only to
 runs that the execution engine does not run yet: runs with budgets,
 checkpoint deferral, once-only tasks, body repair, keyed children, partition
 mappings, assets or resources. Rerun every other run, including one with an
-artifact store, with `flow rerun --parent` as [Rerun selected tasks](rerun.md)
+artifact store, with `rflow rerun --parent` as [Rerun selected tasks](rerun.md)
 shows. The artifact, managed JSON, pickle and restore sections below apply
 only to such older runs: on the execution engine, values live in the
 content-addressed store of [Task values and storage](values-and-storage.md),
-where `flow artifact-restore` puts back a stored value of any output slot.
-On an execution-engine database, `flow rerun --from-db` is refused with
-`ENGINE_RERUN_FORM`, which names the equivalent `flow rerun --parent`
+where `rflow artifact-restore` puts back a stored value of any output slot.
+On an execution-engine database, `rflow rerun --from-db` is refused with
+`ENGINE_RERUN_FORM`, which names the equivalent `rflow rerun --parent`
 command.
 
 Use the composed Linux CPython preview wheel with selected-rerun
@@ -20,13 +20,13 @@ a separate, fresh SQLite file; it does not repair or resume the original run.
 
 ## Plan the selection
 
-Suppose `flow run dag.py --db original.sqlite` left `A` succeeded, `B` failed,
+Suppose `rflow run dag.py --db original.sqlite` left `A` succeeded, `B` failed,
 `C` blocked, and independent `D` succeeded, with the dependency chain
 `A → B → C`. Inspect the original, then name exactly the tasks you want to run:
 
 ```sh
-flow inspect --db original.sqlite
-flow rerun dag.py --from-db original.sqlite --task B --task C --dry-run
+rflow inspect --db original.sqlite
+rflow rerun dag.py --from-db original.sqlite --task B --task C --dry-run
 ```
 
 Dry-run reads the retained state and checks the source bytes without importing
@@ -56,8 +56,8 @@ value and control-only edges participate. For the example above, either command
 selects `B` and `C` and reuses `A`:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --include-downstream --dry-run
-flow rerun dag.py --from-db original.sqlite --task C --include-upstream --dry-run
+rflow rerun dag.py --from-db original.sqlite --task B --include-downstream --dry-run
+rflow rerun dag.py --from-db original.sqlite --task C --include-upstream --dry-run
 ```
 
 When both flags are set, downstream expansion starts only from the explicit
@@ -92,10 +92,10 @@ start a fresh target using the unchanged Python source (and `--yaml` manifest
 when applicable):
 
 ```sh
-flow artifact-restore producer left.backup --slot left --db original.sqlite --artifact-root "$CAS"
-flow rerun dag.py --from-db original.sqlite --db selected.sqlite \
+rflow artifact-restore producer left.backup --slot left --db original.sqlite --artifact-root "$CAS"
+rflow rerun dag.py --from-db original.sqlite --db selected.sqlite \
   --task a_left --artifact-root "$CAS"
-flow resume-linked dag.py --db selected.sqlite --artifact-root "$CAS"
+rflow resume-linked dag.py --db selected.sqlite --artifact-root "$CAS"
 ```
 
 This keeps the original failure and both other accepted receipts. Only the
@@ -115,9 +115,9 @@ Resolve the external condition that caused `B` to fail without editing
 `B` succeed; the marker is not part of the source. Execute with a new path:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --task C --db rerun.sqlite --workers 2
-flow inspect --db original.sqlite
-flow inspect --db rerun.sqlite
+rflow rerun dag.py --from-db original.sqlite --task B --task C --db rerun.sqlite --workers 2
+rflow inspect --db original.sqlite
+rflow inspect --db rerun.sqlite
 ```
 
 Use `--dry-run` **or** `--db`, not both. `--workers` is `1` (the default) or
@@ -130,7 +130,7 @@ file or a running coordinator.
 The equivalent SDK calls are:
 
 ```python
-from flow_sdk import local
+from rflow import local
 
 plan = local.rerun("dag.py", "original.sqlite", ["B", "C"], dry_run=True)
 report = local.rerun("dag.py", "original.sqlite", ["B", "C"],
@@ -154,7 +154,7 @@ selection and expansion work as above. YAML does not support repair, asset seeds
 an unconfigured SQLite or dedicated PostgreSQL parent and its original
 `--artifact-root`.
 
-A linked rerun on the execution engine (`flow rerun --parent RUN`) accepts an
+A linked rerun on the execution engine (`rflow rerun --parent RUN`) accepts an
 edited manifest or implementation instead. It compares each task with the
 parent: a task runs again when its own producer entry, its function, the
 roles of an asset it binds or the shared code of the implementation file
@@ -169,7 +169,7 @@ For an unconfigured SQLite linked rerun with sealed input evidence, including
 a Python body repair, select the exact accepted target task and attempt:
 
 ```sh
-flow catalog upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+rflow catalog upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
 ```
 
 For an unconfigured built-in JSON linked target on dedicated PostgreSQL,
@@ -177,7 +177,7 @@ including a Python body repair, point the usual Unix-socket
 `RUSTFLOW_POSTGRES_DSN` at the target:
 
 ```sh
-flow catalog upstream --postgres "$TASK" "$ATTEMPT"
+rflow catalog upstream --postgres "$TASK" "$ATTEMPT"
 ```
 
 PostgreSQL requires the active target incarnation and its sealed input map
@@ -229,7 +229,7 @@ For a Python-authored DAG on either backend, if `B` needs a code fix, keep
 explicitly, including when selecting its descendants:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
+rflow rerun dag.py --from-db original.sqlite --task B --include-downstream \
   --repair-task B --repair-source fixed.py --artifact-root /abs/private/cas --dry-run
 ```
 
@@ -291,7 +291,7 @@ target cover first-attempt histories only and refuse a retried attempt.
 An unconfigured Python or YAML SQLite parent can declare `output_codec="pickle"`
 (`output_codec: pickle` in YAML) and use the same `rerun` and `resume-linked`
 commands with the original private artifact root. For example, select only
-the consumer with `flow rerun dag.py --from-db original.sqlite --db rerun.sqlite
+the consumer with `rflow rerun dag.py --from-db original.sqlite --db rerun.sqlite
 --task B --artifact-root /abs/private/cas`. RustFlow retains the original DATA
 bindings, acceptance fences, codec descriptors, and exact bytes for omitted
 producers. It refuses a plan or codec change and never recomputes an omitted
@@ -318,7 +318,7 @@ def aggregate():
 On a run made from those exact declarations, select a producer by key:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --asset sales:daily/totals --dry-run
+rflow rerun dag.py --from-db original.sqlite --asset sales:daily/totals --dry-run
 ```
 
 Use `--postgres` instead of `--from-db` for a local PostgreSQL source. Repeat
@@ -351,7 +351,7 @@ the combined JSON request, including declarations and escaping, must fit in
 512 KiB. Use both repair options together:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
+rflow rerun dag.py --from-db original.sqlite --task B --include-downstream \
   --repair-task B --repair-source fixed.py --dry-run
 ```
 
@@ -401,7 +401,7 @@ has a `rerun.repair` pin, also supply the exact edited file; otherwise omit
 `--repair-source`. The parent database is not needed.
 
 ```sh
-flow resume-linked dag.py --db rerun.sqlite --repair-source fixed.py
+rflow resume-linked dag.py --db rerun.sqlite --repair-source fixed.py
 ```
 
 The SDK equivalent is `local.resume_linked("dag.py", "rerun.sqlite",
@@ -434,7 +434,7 @@ If an accepted artifact is missing and you have an independent copy of its
 bytes, restore it explicitly before retrying the rerun:
 
 ```sh
-flow artifact-restore A /private/backup/a.bin --db original.sqlite \
+rflow artifact-restore A /private/backup/a.bin --db original.sqlite \
   --artifact-root /absolute/private/cas
 ```
 
@@ -470,7 +470,7 @@ For an [Python or YAML named pair](local-python-tasks-details.md#pass-one-slot-f
 name the accepted producer and pass its exact slot:
 
 ```sh
-flow artifact-restore producer /private/backup/values.bytes --slot values \
+rflow artifact-restore producer /private/backup/values.bytes --slot values \
   --db original.sqlite --artifact-root /absolute/private/cas
 ```
 
@@ -501,7 +501,7 @@ If no exact backup exists and repeating the producer is safe, explicitly
 select both the producer and the consumer for a fresh linked revision:
 
 ```sh
-flow rerun dag.py --from-db original.sqlite --task A --task B \
+rflow rerun dag.py --from-db original.sqlite --task A --task B \
   --artifact-root /absolute/private/cas --dry-run
 ```
 

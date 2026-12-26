@@ -3,7 +3,7 @@
 import json
 import sys
 
-from flow_sdk.local import inspect_run, rerun, restore_artifact
+from rflow.local import inspect_run, rerun, restore_artifact
 
 verb, *args = sys.argv[1:]
 if verb == "inspect":

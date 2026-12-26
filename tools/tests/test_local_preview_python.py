@@ -12,17 +12,17 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 from local_plan_check import admit_checks, assert_refused
 
 _PYTHON = Path(__file__).resolve().parents[2] / "python"
-_IMPORT = "from flow_sdk.local import task\n"
+_IMPORT = "from rflow.local import task\n"
 _VALID = _IMPORT + "@task\ndef source():\n    return False\n"
 
 
 class LocalPlanning(unittest.TestCase):
     def test_private_semantic_yield_requires_literal_and_actual_generator(self):
-        from flow_sdk import _local_worker
+        from rflow import _local_worker
 
         source = _IMPORT + textwrap.dedent('''\
             @task(assets=["ns:b", "ns:a"], semantic_yield="bytes_v1")
@@ -67,7 +67,7 @@ class LocalPlanning(unittest.TestCase):
             local._plan(source)
 
     def test_ordinary_generator_return_is_never_iterated(self):
-        from flow_sdk import _local_worker
+        from rflow import _local_worker
 
         source = _IMPORT + textwrap.dedent('''\
             def helper():
@@ -87,7 +87,7 @@ class LocalPlanning(unittest.TestCase):
     def test_forward_bindings_and_source_bytes_are_pinned(self):
         source = textwrap.dedent('''\
             """Données."""
-            from flow_sdk.local import task
+            from rflow.local import task
             from math import floor
 
             @task(inputs={"flag": "flag", "absent": "absent"})
@@ -124,7 +124,7 @@ class LocalPlanning(unittest.TestCase):
 
     def test_retry_is_optional_and_combines_with_inputs(self):
         source = _VALID + textwrap.dedent("""\
-            from flow_sdk.local import RetryTask
+            from rflow.local import RetryTask
             @task(retry={"delay_ms": 1})
             def early():
                 raise RetryTask
@@ -157,9 +157,9 @@ class LocalPlanning(unittest.TestCase):
             effect = f"open({str(marker)!r}, 'w').close()"
             invalid = {
                 "unsupported option": "@task(retries=2)\ndef bad(): pass\n",
-                "aliased RetryTask": "from flow_sdk.local import RetryTask as retry\n",
-                "unsupported local import": "from flow_sdk.local import _native\n",
-                "unguarded entry point": "from flow_sdk.local import resume\nresume(__file__, 'db')\n",
+                "aliased RetryTask": "from rflow.local import RetryTask as retry\n",
+                "unsupported local import": "from rflow.local import _native\n",
+                "unguarded entry point": "from rflow.local import resume\nresume(__file__, 'db')\n",
                 "default": f"def helper(arg={effect}): pass\n",
                 "annotation": f"def helper(arg: {effect}): pass\n",
                 "nested decorator": "def helper():\n    @task\n    def bad(): pass\n",
@@ -167,7 +167,7 @@ class LocalPlanning(unittest.TestCase):
                 "nested task": "if True:\n    @task\n    def bad(): pass\n",
                 "task in a class": "class Box:\n    @task\n    def bad(self): pass\n",
                 "rebound task": "source = 1\n",
-                "rebound task name": "from flow_sdk.local import resume as task\n",
+                "rebound task name": "from rflow.local import resume as task\n",
                 "rebind": "import math as task\n",
                 "duplicate": "def source(): pass\n",
                 "async": "@task\nasync def bad(): pass\n",
@@ -218,7 +218,7 @@ class LocalPlanning(unittest.TestCase):
                 '{"delay_ms": 1}, retry={"delay_ms": 2}',
             ):
                 invalid[f"retry={policy}"] = f"@task(retry={policy})\ndef bad(): pass\n"
-            with patch("flow_sdk.local.subprocess.run") as native:
+            with patch("rflow.local.subprocess.run") as native:
                 for reason, suffix in invalid.items():
                     with self.subTest(reason=reason):
                         path.write_text(_VALID + suffix, encoding="utf-8")
@@ -259,7 +259,7 @@ class LocalPlanning(unittest.TestCase):
             factory = Path(folder) / "factory.py"
             factory.write_text((
                 "from contextlib import nullcontext\n"
-                "from flow_sdk.local import resource, task\n\n\n"
+                "from rflow.local import resource, task\n\n\n"
                 "@resource\ndef buffer():\n    return nullcontext([])\n\n\n"
                 '@task(resources={"stream": "buffer"})\ndef use(stream):\n    return len(stream)\n'
             ), encoding="utf-8")
@@ -268,7 +268,7 @@ class LocalPlanning(unittest.TestCase):
             self.assertEqual(plan["code"], {"module": "factory"})
             self.assertEqual(plan["tasks"][0]["resources"], {"stream": "buffer"})
             # A file name that is not a usable module name keeps the default.
-            for name in ("my-plan.py", "json.py", "class.py", "flow_sdk.py"):
+            for name in ("my-plan.py", "json.py", "class.py", "rflow.py"):
                 with self.subTest(name=name):
                     other = Path(folder) / name
                     other.write_text(_VALID, encoding="utf-8")
@@ -291,7 +291,7 @@ class LocalPlanning(unittest.TestCase):
                 local.run(path, db)
             with self.assertRaisesRegex(ValueError, "workers"):
                 local.run(path, db, workers=True)
-            with patch("flow_sdk.local._read_source", side_effect=AssertionError):
+            with patch("rflow.local._read_source", side_effect=AssertionError):
                 self.assertEqual(
                     local._inspect_request(db), (["inspect", "--db", str(db)], None)
                 )
@@ -329,8 +329,8 @@ class LocalCommands(unittest.TestCase):
     def test_postgres_rerun_refuses_invalid_options_before_source_or_native(self):
         secret = "postgres://host/do-not-echo-secret"
         with (
-            patch("flow_sdk.local._read_source") as read_source,
-            patch("flow_sdk.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
             contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
             for kwargs in (
@@ -423,7 +423,7 @@ class LocalCommands(unittest.TestCase):
                 with (
                     self.subTest(flags=flags),
                     patch(
-                        "flow_sdk.local.subprocess.run",
+                        "rflow.local.subprocess.run",
                         return_value=subprocess.CompletedProcess(
                             [], 0, json.dumps(report).encode()
                         ),
@@ -467,8 +467,8 @@ class LocalCommands(unittest.TestCase):
             ["--db"],
         ]
         with (
-            patch("flow_sdk.local.subprocess.run") as native,
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
         ):
             for command in (["run", "unread.py"], ["resume", "unread.py"], ["inspect"]):
                 for selector in invalid_selectors:
@@ -493,8 +493,8 @@ class LocalCommands(unittest.TestCase):
             ({"db": "wrong\0path"}, "nonempty SQLite path"),
         ]
         with (
-            patch("flow_sdk.local.subprocess.run") as native,
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
         ):
             for command, args in [
                 (local.run, ("unread.py",)),
@@ -534,7 +534,7 @@ class LocalCommands(unittest.TestCase):
             with (
                 patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN="do-not-copy-this-dsn"),
                 patch(
-                    "flow_sdk.local.subprocess.run",
+                    "rflow.local.subprocess.run",
                     return_value=subprocess.CompletedProcess(
                         [], 0, json.dumps(report).encode()
                     ),
@@ -598,7 +598,7 @@ class LocalCommands(unittest.TestCase):
         )
         with (
             contextlib.redirect_stderr(io.StringIO()),
-            patch("flow_sdk.local.subprocess.run") as native,
+            patch("rflow.local.subprocess.run") as native,
         ):
             with self.assertRaises(SystemExit) as bad_flag:
                 _local_cli.main(["run", "unread.py", "--db", "db", "--workers", "two"])
@@ -608,12 +608,12 @@ class LocalCommands(unittest.TestCase):
             source = Path(folder) / "dag.py"
             source.write_text(_VALID, encoding="utf-8")
             with patch(
-                "flow_sdk.local.subprocess.run",
+                "rflow.local.subprocess.run",
                 return_value=subprocess.CompletedProcess([], 1),
             ) as native:
                 self.assertEqual(_local_cli.main(["run", str(source), "--db", "db"]), 1)
                 args, options = native.call_args
-                self.assertEqual(args[0][0], _PYTHON / "flow_sdk/_bin/flow-local")
+                self.assertEqual(args[0][0], _PYTHON / "rflow/_bin/flow-local")
                 self.assertIsNone(options["stdout"])
                 self.assertIsNone(options["stderr"])
                 self.assertEqual(json.loads(options["input"])["source"], _VALID)
@@ -631,7 +631,7 @@ class LocalCommands(unittest.TestCase):
             source = Path(folder) / "dag.py"
             source.write_text(_VALID, encoding="utf-8")
             with patch(
-                "flow_sdk.local.subprocess.run",
+                "rflow.local.subprocess.run",
                 return_value=subprocess.CompletedProcess(
                     [], 0, json.dumps(good).encode()
                 ),
@@ -640,7 +640,7 @@ class LocalCommands(unittest.TestCase):
                     local.run(source, "db")["tasks"]["source"]["value"], False
                 )
             with patch(
-                "flow_sdk.local.subprocess.run",
+                "rflow.local.subprocess.run",
                 return_value=subprocess.CompletedProcess(
                     [], 1, json.dumps(bad).encode()
                 ),
@@ -650,7 +650,7 @@ class LocalCommands(unittest.TestCase):
                         local.run(source, **selector)
                     self.assertEqual(failure.exception.report, bad)
             with patch(
-                "flow_sdk.local.subprocess.run",
+                "rflow.local.subprocess.run",
                 return_value=subprocess.CompletedProcess(
                     [], 0, json.dumps(bad).encode()
                 ),
@@ -659,7 +659,7 @@ class LocalCommands(unittest.TestCase):
                 with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
                     local.run(source, "db")
             with patch(
-                "flow_sdk.local.subprocess.run",
+                "rflow.local.subprocess.run",
                 return_value=subprocess.CompletedProcess([], 2, b"secret"),
             ):
                 for selector in ({"db": "db"}, {"postgres": True}):
@@ -682,7 +682,7 @@ class LocalCommands(unittest.TestCase):
                 with (
                     self.subTest(flags=flags),
                     patch(
-                        "flow_sdk.local.subprocess.run",
+                        "rflow.local.subprocess.run",
                         return_value=subprocess.CompletedProcess(
                             [], 1, json.dumps(waiting).encode()
                         ),
@@ -837,7 +837,7 @@ class LocalArtifacts(unittest.TestCase):
             with (
                 self.subTest(verb=verb, flags=flags),
                 patch(
-                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                    "rflow.local.subprocess.run", return_value=self.result(report)
                 ) as native,
             ):
                 self.assertEqual(
@@ -879,8 +879,8 @@ class LocalArtifacts(unittest.TestCase):
 
     def test_postgres_rejects_malformed_root_before_source_reads(self):
         with (
-            patch("flow_sdk.local._read_source") as read_source,
-            patch("flow_sdk.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
             contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
             for method, kwargs, flags in (
@@ -910,8 +910,8 @@ class LocalArtifacts(unittest.TestCase):
 
     def test_root_is_an_explicit_execution_argument_only(self):
         with (
-            patch("flow_sdk.local._read_source") as read_source,
-            patch("flow_sdk.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
             contextlib.redirect_stderr(io.StringIO()),
         ):
             for root in ("", "\0", b"cas", False):
@@ -928,9 +928,9 @@ class LocalArtifacts(unittest.TestCase):
 
     def test_passive_inspection_but_not_execution_without_opt_in_accepts_refs(self):
         with (
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local._read_source") as read_source,
             patch(
-                "flow_sdk.local.subprocess.run", return_value=self.result(self.report)
+                "rflow.local.subprocess.run", return_value=self.result(self.report)
             ) as native,
         ):
             self.assertEqual(local.inspect("db"), self.report)
@@ -943,7 +943,7 @@ class LocalArtifacts(unittest.TestCase):
             self.assertEqual(native.call_args.args[0], [local._NATIVE, "inspect", "--postgres"])
             self.assertIsNone(native.call_args.kwargs["input"])
             read_source.assert_not_called()
-        with patch("flow_sdk.local.subprocess.run", return_value=self.result(self.report)):
+        with patch("rflow.local.subprocess.run", return_value=self.result(self.report)):
             for method in (local.run, local.resume):
                 for kwargs in ({"db": "db"}, {"postgres": True}):
                     with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
@@ -954,7 +954,7 @@ class LocalArtifacts(unittest.TestCase):
         scalar = {"version": 1, "tasks": {"source": {"status": "succeeded", "value": False}}}
         repair = {"task": "source", "source_digest": "sha256:" + "a" * 64}
         repaired = {**scalar, "rerun": {**lineage, "repair": repair}}
-        with patch("flow_sdk.local.subprocess.run") as native:
+        with patch("rflow.local.subprocess.run") as native:
             native.return_value = self.result(repaired)
             self.assertEqual(local.inspect(postgres=True), repaired)
             recomputed = {**repaired["rerun"], "recomputed": {"source": self.historical}}
@@ -978,7 +978,7 @@ class LocalArtifacts(unittest.TestCase):
             lineage = {**self.linked["rerun"], "repair": malformed}
             with (
                 self.subTest(repair=malformed),
-                patch("flow_sdk.local.subprocess.run") as native,
+                patch("rflow.local.subprocess.run") as native,
             ):
                 native.return_value = self.result({**self.linked, "rerun": lineage})
                 with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
@@ -1008,7 +1008,7 @@ class LocalArtifacts(unittest.TestCase):
         }
         dry = {"version": 1, "rerun": lineage}
         linked = {**self.linked, "rerun": lineage}
-        with patch("flow_sdk.local.subprocess.run", return_value=self.result(dry)):
+        with patch("rflow.local.subprocess.run", return_value=self.result(dry)):
             self.assertEqual(
                 local.rerun(
                     self.source,
@@ -1020,9 +1020,9 @@ class LocalArtifacts(unittest.TestCase):
                 dry,
             )
         with (
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local._read_source") as read_source,
             patch(
-                "flow_sdk.local.subprocess.run", return_value=self.result(linked)
+                "rflow.local.subprocess.run", return_value=self.result(linked)
             ) as native,
         ):
             actual = local.inspect("db")
@@ -1082,7 +1082,7 @@ class LocalArtifacts(unittest.TestCase):
         for change in invalid:
             with (
                 self.subTest(change=change),
-                patch("flow_sdk.local.subprocess.run") as native,
+                patch("rflow.local.subprocess.run") as native,
             ):
                 dry = {"version": 1, "rerun": {**lineage, **change}}
                 native.return_value = self.result(dry)
@@ -1103,7 +1103,7 @@ class LocalArtifacts(unittest.TestCase):
         for count in ("0", "2048"):
             ref = {**self.ref, "byte_count": count}
             report = {"version": 1, "tasks": {"source": {**self.row, "artifact": ref}}}
-            with patch("flow_sdk.local.subprocess.run", return_value=self.result(report)):
+            with patch("rflow.local.subprocess.run", return_value=self.result(report)):
                 self.assertEqual(local.inspect("db"), report)
                 self.assertEqual(local.inspect(postgres=True), report)
 
@@ -1130,7 +1130,7 @@ class LocalArtifacts(unittest.TestCase):
             with (
                 self.subTest(row=row),
                 patch(
-                    "flow_sdk.local.subprocess.run",
+                    "rflow.local.subprocess.run",
                     return_value=self.result({"version": 1, "tasks": {"source": row}}),
                 ),
             ):
@@ -1190,7 +1190,7 @@ class LocalRerun(unittest.TestCase):
             with (
                 self.subTest(flags=flags),
                 patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN="do-not-copy-this-dsn"),
-                patch("flow_sdk.local.subprocess.run", return_value=self.result(report)) as native,
+                patch("rflow.local.subprocess.run", return_value=self.result(report)) as native,
             ):
                 actual = local.rerun(
                     self.source, tasks=iter(("c", "b")), postgres=True, workers=2, **kwargs
@@ -1211,7 +1211,7 @@ class LocalRerun(unittest.TestCase):
 
         self.source.unlink()
         with patch(
-            "flow_sdk.local.subprocess.run", return_value=self.result(self.executed)
+            "rflow.local.subprocess.run", return_value=self.result(self.executed)
         ) as native:
             self.assertEqual(local.inspect(postgres=True), self.executed)
             self.assertEqual(native.call_args.args[0], [local._NATIVE, "inspect", "--postgres"])
@@ -1229,7 +1229,7 @@ class LocalRerun(unittest.TestCase):
                     sys.modules, {"calendar": None}
                 ),  # source cannot be imported
                 patch(
-                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                    "rflow.local.subprocess.run", return_value=self.result(report)
                 ) as native,
             ):
                 actual = local.rerun(
@@ -1297,7 +1297,7 @@ class LocalRerun(unittest.TestCase):
                 with (
                     self.subTest(dry_run=dry, flags=flags),
                     patch(
-                        "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                        "rflow.local.subprocess.run", return_value=self.result(report)
                     ) as native,
                 ):
                     self.assertEqual(
@@ -1371,7 +1371,7 @@ class LocalRerun(unittest.TestCase):
             with (
                 self.subTest(postgres=postgres, dry_run=dry, multi=multi),
                 patch(
-                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                    "rflow.local.subprocess.run", return_value=self.result(report)
                 ) as native,
             ):
                 self.assertEqual(
@@ -1430,8 +1430,8 @@ class LocalRerun(unittest.TestCase):
         ):
             with (
                 self.subTest(task=task, error=error),
-                patch("flow_sdk.local.subprocess.run") as native,
-                patch("flow_sdk.local._read_source") as read_source,
+                patch("rflow.local.subprocess.run") as native,
+                patch("rflow.local._read_source") as read_source,
                 contextlib.redirect_stderr(io.StringIO()) as stderr,
             ):
                 with self.assertRaisesRegex(ValueError, error):
@@ -1474,8 +1474,8 @@ class LocalRerun(unittest.TestCase):
             self.fail("repair_tasks consumed more than 65 entries")
 
         with (
-            patch("flow_sdk.local.subprocess.run") as native,
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
         ):
             for kwargs, error in (
                 ({"repair_tasks": ["b", "c"], "repair_source": None}, "supplied together"),
@@ -1537,7 +1537,7 @@ class LocalRerun(unittest.TestCase):
                 repair_task="b",
             )
 
-        with patch("flow_sdk.local.subprocess.run") as native:
+        with patch("rflow.local.subprocess.run") as native:
             os.mkfifo(self.repair_source)
             with self.assertRaisesRegex(ValueError, "regular file"):
                 rerun()
@@ -1551,7 +1551,7 @@ class LocalRerun(unittest.TestCase):
         # Invalid Python is still sent as text; the trusted preflight decides.
         self.repair_source.write_bytes(b"def ???")
         with patch(
-            "flow_sdk.local.subprocess.run", return_value=self.result(None, 2)
+            "rflow.local.subprocess.run", return_value=self.result(None, 2)
         ) as native:
             with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
                 rerun()
@@ -1563,7 +1563,7 @@ class LocalRerun(unittest.TestCase):
         self.source.unlink()
         repair = {"task": "b", "source_digest": "sha256:" + "d" * 64}
         multi = {"tasks": ["b", "c"], "source_digest": repair["source_digest"]}
-        with patch("flow_sdk.local.subprocess.run") as native:
+        with patch("rflow.local.subprocess.run") as native:
             for value in (
                 None,
                 [],
@@ -1612,14 +1612,14 @@ class LocalRerun(unittest.TestCase):
             "rerun": lineage,
             "tasks": {name: {"status": "pending"} for name in names},
         }
-        with patch("flow_sdk.local.subprocess.run", return_value=self.result(report)):
+        with patch("rflow.local.subprocess.run", return_value=self.result(report)):
             self.assertEqual(local.inspect(self.target), report)
 
     def test_expansion_options_are_rerun_only_and_require_bools(self):
         sentinel = "do-not-echo-this-value"
         with (
-            patch("flow_sdk.local.subprocess.run") as native,
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
         ):
             for option in ("include_downstream", "include_upstream"):
                 for destination in ({"dry_run": True}, {"db": self.target}):
@@ -1665,8 +1665,8 @@ class LocalRerun(unittest.TestCase):
         sentinel = "do-not-echo-this-credential"
         valid = self.selection + ["--db", str(self.target)]
         with (
-            patch("flow_sdk.local.subprocess.run") as native,
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
         ):
             for extra in (
                 self.selection,
@@ -1714,7 +1714,7 @@ class LocalRerun(unittest.TestCase):
             "tasks": {"b": {"status": "failed"}, "c": {"status": "blocked"}},
         }
         with patch(
-            "flow_sdk.local.subprocess.run", return_value=self.result(incomplete, 1)
+            "rflow.local.subprocess.run", return_value=self.result(incomplete, 1)
         ) as native:
             with self.assertRaises(local.LocalRunIncomplete) as failure:
                 local.rerun(self.source, self.parent, ["b", "c"], self.target)
@@ -1726,18 +1726,18 @@ class LocalRerun(unittest.TestCase):
                 1,
             )
         with patch(
-            "flow_sdk.local.subprocess.run", return_value=self.result(self.dry, 2)
+            "rflow.local.subprocess.run", return_value=self.result(self.dry, 2)
         ) as native:
             with self.assertRaisesRegex(local.LocalCommandError, "status 2"):
                 local.rerun(self.source, self.parent, ["b", "c"], dry_run=True)
             native.assert_called_once()
         ordinary = {"version": 1, "tasks": self.executed["tasks"]}
-        with patch("flow_sdk.local.subprocess.run", return_value=self.result(ordinary)):
+        with patch("rflow.local.subprocess.run", return_value=self.result(ordinary)):
             with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
                 local.rerun(self.source, self.parent, ["b", "c"], self.target)
         self.source.unlink()
         with patch(
-            "flow_sdk.local.subprocess.run", return_value=self.result(incomplete)
+            "rflow.local.subprocess.run", return_value=self.result(incomplete)
         ) as native:
             self.assertEqual(local.inspect(self.target), incomplete)
             self.assertIsNone(native.call_args.kwargs["input"])
@@ -1787,7 +1787,7 @@ class LocalRerun(unittest.TestCase):
                 patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN="do-not-copy-this-dsn"),
                 patch.dict(sys.modules, {"calendar": None}),
                 patch(
-                    "flow_sdk.local.subprocess.run", return_value=self.result(report)
+                    "rflow.local.subprocess.run", return_value=self.result(report)
                 ) as native,
             ):
                 self.assertEqual(
@@ -1826,8 +1826,8 @@ class LocalRerun(unittest.TestCase):
         target = ["--db", str(self.target)]
         sentinel = "do-not-echo-this-dsn"
         with (
-            patch("flow_sdk.local.subprocess.run") as native,
-            patch("flow_sdk.local._read_source") as read_source,
+            patch("rflow.local.subprocess.run") as native,
+            patch("rflow.local._read_source") as read_source,
         ):
             for flags in (
                 [],
@@ -1871,7 +1871,7 @@ class LocalRerun(unittest.TestCase):
             )
             native.assert_not_called()
 
-        with patch("flow_sdk.local.subprocess.run") as native:
+        with patch("rflow.local.subprocess.run") as native:
             with self.assertRaises(FileNotFoundError):
                 local.resume_linked(
                     self.source, self.target, repair_source=self.repair_source
@@ -1892,7 +1892,7 @@ class LocalRerun(unittest.TestCase):
             "tasks": {"b": {"status": "held"}, "c": {"status": "cancelled"}},
         }
         ordinary = {"version": 1, "tasks": incomplete["tasks"]}
-        with patch("flow_sdk.local.subprocess.run") as native:
+        with patch("rflow.local.subprocess.run") as native:
             native.return_value = self.result(incomplete, 1)
             with self.assertRaises(local.LocalRunIncomplete) as failure:
                 local.resume_linked(self.source, self.target)
@@ -1953,7 +1953,7 @@ class LocalRerun(unittest.TestCase):
         for result in invalid:
             with (
                 self.subTest(reply=result.stdout[:96]),
-                patch("flow_sdk.local.subprocess.run", return_value=result) as native,
+                patch("rflow.local.subprocess.run", return_value=result) as native,
                 self.assertRaisesRegex(
                     local.LocalCommandError, "invalid report"
                 ) as failure,
@@ -1966,7 +1966,7 @@ class LocalRerun(unittest.TestCase):
             "tasks": {"b": {"status": "succeeded", "value": None}},
         }
         with patch(
-            "flow_sdk.local.subprocess.run", return_value=self.result(wrong_tasks)
+            "rflow.local.subprocess.run", return_value=self.result(wrong_tasks)
         ):
             with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
                 local.inspect(self.target)
@@ -1982,7 +1982,7 @@ class LocalWorker(unittest.TestCase):
         # command uses -I -m with the wheel, without path injection.
         bootstrap = (
             f"import runpy, sys; sys.path.insert(0, {str(_PYTHON)!r})\n"
-            f"{setup}\nrunpy.run_module('flow_sdk._local_worker', run_name='__main__')"
+            f"{setup}\nrunpy.run_module('rflow._local_worker', run_name='__main__')"
         )
         return subprocess.run(
             [sys.executable, "-I", "-B", "-c", bootstrap],
@@ -1992,7 +1992,7 @@ class LocalWorker(unittest.TestCase):
 
     def test_completed_empty_requires_the_marker_by_identity_and_an_explicit_request(self):
         prefix = (
-            "from flow_sdk.local import task, COMPLETED_EMPTY, RetryTask\n"
+            "from rflow.local import task, COMPLETED_EMPTY, RetryTask\n"
             "@task(assets=['warehouse:daily'])\ndef source():\n"
         )
         frame = {"version": 1, "task": "source", "inputs": {}}
@@ -2023,7 +2023,7 @@ class LocalWorker(unittest.TestCase):
 
     def test_invalid_completed_empty_worker_frames_run_no_task_body(self):
         source = (
-            "from flow_sdk.local import task, COMPLETED_EMPTY\n"
+            "from rflow.local import task, COMPLETED_EMPTY\n"
             "import os\n@task(assets=['warehouse:daily'])\ndef source():\n"
             "    os._exit(37)\n"
         )
@@ -2103,7 +2103,7 @@ class LocalWorker(unittest.TestCase):
                 )
 
     def test_worker_retries_only_exact_explicit_opted_in_task_failure(self):
-        imported = "from flow_sdk.local import task, RetryTask\n"
+        imported = "from rflow.local import task, RetryTask\n"
         policy = '@task(retry={"delay_ms": 250})\n'
         extended = '@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})\n'
         for decorator, statement, status in (
@@ -2136,11 +2136,11 @@ class LocalWorker(unittest.TestCase):
 
     def test_explicit_class_during_module_import_does_not_retry(self):
         result = self.worker(
-            "from flow_sdk.local import task, RetryTask\nimport calendar\n"
+            "from rflow.local import task, RetryTask\nimport calendar\n"
             '@task(retry={"delay_ms": 250})\ndef source(): return 42\n',
             setup=textwrap.dedent("""\
                 import builtins
-                from flow_sdk.local import RetryTask
+                from rflow.local import RetryTask
                 original = builtins.__import__
                 def load(name, *args, **kwargs):
                     if name == "calendar":

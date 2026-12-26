@@ -43,10 +43,10 @@ fn stage_venv(root: &Path) -> PathBuf {
             .unwrap()
             .success()
     );
-    let installed = venv.join("lib/python3.14/site-packages/flow_sdk");
+    let installed = venv.join("lib/python3.14/site-packages/rflow");
     fs::create_dir(&installed).unwrap();
     for entry in
-        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/flow_sdk")).unwrap()
+        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/rflow")).unwrap()
     {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "py") {
@@ -128,7 +128,7 @@ fn admitted_daily_root_executes_once_with_pinned_ordinary_input() {
     let python = stage_venv(&scratch.0);
     let marker = scratch.0.join("entered");
     let source = format!(
-        r#"from flow_sdk.local import task
+        r#"from rflow.local import task
 
 @task
 def prior():
@@ -387,7 +387,7 @@ fn once_scoped_daily_root_holds_a_lost_acknowledgement_until_one_deliberate_repe
     let python = stage_venv(&scratch.0);
     let marker = scratch.0.join("loaded");
     let source = format!(
-        r#"from flow_sdk.local import task
+        r#"from rflow.local import task
 
 @task(once={{"asset": "wh:orders", "partition": "day-occurrence.period"}})
 def work():

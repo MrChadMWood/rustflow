@@ -28,7 +28,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):
@@ -90,7 +90,7 @@ def independent(value):
 RETRIES = f"""\
 from pathlib import Path
 
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def attempt(name):
@@ -115,7 +115,7 @@ SDK_READ = """\
 import json
 import sys
 
-from flow_sdk.local import cancel, inspect
+from rflow.local import cancel, inspect
 
 task, *storage = sys.argv[1:]
 backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
@@ -430,7 +430,7 @@ def check_sqlite(root, wheel):
 
         return ["--db", db], invoke, snapshot, env, SENTINELS
 
-    check_cases(root, bin_dir / "flow", configure)
+    check_cases(root, bin_dir / "rflow", configure)
 
 
 def check_postgres(root, wheel, image):

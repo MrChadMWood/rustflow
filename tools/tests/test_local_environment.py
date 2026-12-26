@@ -14,10 +14,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_cli, local
+from rflow import _local_cli, local
 
 
-_NAME = "rustflow-local-preview"
+_NAME = "rflow"
 _VERSION = "0.1.0.dev0+g0123456789abcdef0123456789abcdef01234567"
 _PRIVATE = "postgresql://private-password@private-host/db"
 _HEADERS = f"Metadata-Version: 2.4\nName: {_NAME}\n".encode()
@@ -64,7 +64,7 @@ class LocalEnvironment(unittest.TestCase):
             "oversize": (b"Version: 1+" + b"a" * 129 + b"\n", "unknown"),
         }
         with tempfile.TemporaryDirectory() as folder, patch.object(sys, "path", [folder, *sys.path]):
-            info = Path(folder) / "rustflow_local_preview-0.1.0.dist-info"
+            info = Path(folder) / "rflow-0.1.0.dist-info"
             info.mkdir()
             for name, (header, expected) in cases.items():
                 with self.subTest(case=name):
@@ -240,5 +240,5 @@ class LocalEnvironment(unittest.TestCase):
         ):
             _local_cli.main(["environment", "--help"])
         self.assertEqual(exit_status.exception.code, 0)
-        self.assertIn("flow environment", stdout.getvalue())
+        self.assertIn("rflow environment", stdout.getvalue())
         self.assertIn("--db PATH", stdout.getvalue())

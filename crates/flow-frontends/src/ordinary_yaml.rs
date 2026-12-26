@@ -294,7 +294,7 @@ pub(crate) fn once_scopes(node: &Node) -> Result<Value, Error> {
     ))
 }
 
-/// Recorded `flow run` asset outputs: a list of one to sixteen distinct
+/// Recorded `rflow run` asset outputs: a list of one to sixteen distinct
 /// native asset keys (canonically sorted) and optional named checks mapping
 /// an identifier to a declared key or to `{asset, severity}` with severity
 /// `error` (the omitted default) or `warn`.

@@ -36,7 +36,7 @@ class PythonContext(PythonWorkflowFixture, unittest.TestCase):
     return value+1'''
         self.authoring_source('''import json
 from pathlib import Path
-from flow_sdk import DAG,task,TaskContext
+from rflow import DAG,task,TaskContext
 @task
 def execute('''+signature+'''):
     '''+body+'''
@@ -125,7 +125,7 @@ with DAG('context') as workflow:
     def test_two_task_workflow_context_shares_run_and_keeps_distinct_attempts(self):
         super().construct(source='''import json
 from pathlib import Path
-from flow_sdk import DAG,task,TaskContext
+from rflow import DAG,task,TaskContext
 @task
 def produce(*,context: TaskContext):
     Path(TASK_MARKER).open('a').write(json.dumps([context.run_id,context.attempt_id,context.task_path])+'\\n')
@@ -170,18 +170,18 @@ with DAG('typed') as workflow:
         sdk_marker=self.root/'sdk-ran'
         # Explicitly synthetic SDK package: a marker initializer establishes the
         # loading/permission order, not real graph validation or native authority.
-        code='from pathlib import Path\nPath('+repr(str(sdk_marker))+').write_text("loaded")\n'+(ROOT/'python/flow_sdk/authoring.py').read_text()
-        sources=[('flow_sdk/__init__.py',b'from .authoring import Task,DAG,AuthoringError\n'),
-            ('flow_sdk/_bundle.py',(ROOT/'python/flow_sdk/_bundle.py').read_bytes()),
-            ('flow_sdk/_locations.py',(ROOT/'python/flow_sdk/_locations.py').read_bytes()),
-            ('flow_sdk/authoring.py',code.encode()),
-            ('flow_sdk/blueprint.py',(ROOT/'python/flow_sdk/blueprint.py').read_bytes()),
-            ('flow_sdk/_prepared.py',(ROOT/'python/flow_sdk/_prepared.py').read_bytes())]
+        code='from pathlib import Path\nPath('+repr(str(sdk_marker))+').write_text("loaded")\n'+(ROOT/'python/rflow/authoring.py').read_text()
+        sources=[('rflow/__init__.py',b'from .authoring import Task,DAG,AuthoringError\n'),
+            ('rflow/_bundle.py',(ROOT/'python/rflow/_bundle.py').read_bytes()),
+            ('rflow/_locations.py',(ROOT/'python/rflow/_locations.py').read_bytes()),
+            ('rflow/authoring.py',code.encode()),
+            ('rflow/blueprint.py',(ROOT/'python/rflow/blueprint.py').read_bytes()),
+            ('rflow/_prepared.py',(ROOT/'python/rflow/_prepared.py').read_bytes())]
         sources.sort()
         manifest=sdk_fixtures.manifest(sources)
         encoded=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode()
         raw=b'RFSKD001'+struct.pack('>I',len(encoded))+encoded+b''.join(data for _,data in sources)
-        loader_index=next(i for i,(path,_) in enumerate(sources) if path=='flow_sdk/_bundle.py')
+        loader_index=next(i for i,(path,_) in enumerate(sources) if path=='rflow/_bundle.py')
         loader=sources[loader_index][1]
         package=dict(format=1,bundle_id=manifest['bundle_id'],sha256='sha256:'+hashlib.sha256(raw).hexdigest(),size_bytes=len(raw),
              loader_offset=12+len(encoded)+sum(len(data) for _,data in sources[:loader_index]),loader_bytes=len(loader),loader_digest='sha256:'+hashlib.sha256(loader).hexdigest(),

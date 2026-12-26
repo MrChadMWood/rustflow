@@ -48,16 +48,16 @@ python -m pip --isolated install --no-index "$wheel"
 cp "$repo/examples/local_preview/scalars.py" ./scalars.py
 
 export RUSTFLOW_POSTGRES_DSN='host=/run/postgresql dbname=flow_preview user=flow_preview'
-flow run scalars.py --postgres --workers 2
+rflow run scalars.py --postgres --workers 2
 mv scalars.py saved-scalars.py
-flow inspect --postgres
+rflow inspect --postgres
 unset RUSTFLOW_POSTGRES_DSN
 ```
 
 The example accepts `false`, `null`, and then `42`: the dependent Python task
 receives the exact `False` and `None` values. Supported scalars are booleans,
 null, and signed 64-bit integers. Report shape and task semantics match the
-SQLite preview. `flow run` exits `0` on success, `1` for an incomplete run, and `2`
+SQLite preview. `rflow run` exits `0` on success, `1` for an incomplete run, and `2`
 on refusal. A task exception fails the task without accepting a value; its
 required dependents are blocked, but independent tasks can still succeed.
 Effects already made by a failing task are not rolled back.
@@ -66,17 +66,17 @@ An unconfigured scalar Python task can use
 [`@task(after=[...], trigger_rule="all_done")`](local-python-tasks-details.md#run-a-control-join-after-a-known-failure)
 to run once every named parent has committed a scalar success or a definitive
 failure. The join takes no inputs. An unfinished retry, a hold, a
-cancellation, or a blocked parent cannot satisfy it. Use `flow resume
+cancellation, or a blocked parent cannot satisfy it. Use `rflow resume
 dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
 original source and database. Success-only consumers stay blocked by failed
 parents, and the run still reports incomplete if any task failed. This route
 excludes YAML, linked execution, ancestry projection
-and passive restore. An unconfigured `flow run --artifact-root DIR` DAG of
+and passive restore. An unconfigured `rflow run --artifact-root DIR` DAG of
 `output_codec` tasks (built-in JSON, trusted pickle or a packaged custom
 codec) can also declare such a join, beside cutoffs and classified retries:
 an accepted object or a definitive body or object stage failure settles each
-parent, and `flow run` installs the plan and its rules in the same fresh
-installation transaction. Exact `flow resume`, including after bounded
+parent, and `rflow run` installs the plan and its rules in the same fresh
+installation transaction. Exact `rflow resume`, including after bounded
 `--max-attempts 1` commands, keeps the rules and accepted receipts.
 
 The native store pins `all_done` during the schema owner's fresh local
@@ -89,10 +89,10 @@ database owner remains trusted to administer the schema;
 changing native records or disabling its guards outside RustFlow bypasses
 these guarantees.
 
-After `flow run` has exited, leave PostgreSQL running. A fresh `flow inspect`
+After `rflow run` has exited, leave PostgreSQL running. A fresh `rflow inspect`
 reads retained state without the DAG source, starting any workers, or rerunning
 tasks. It returns `0` on a successful read even if a task failed. A second
-`flow run` against the same database is refused; inspect it instead. To start
+`rflow run` against the same database is refused; inspect it instead. To start
 another run, provision another empty dedicated database.
 
 To verify this control-join route against a composed wheel:
@@ -122,9 +122,9 @@ cutoffs and `--max-attempts 1`; a pre-provisioned first launch takes the same
 budget but no joins or cutoffs:
 
 ```sh
-flow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
-flow inspect --postgres
-flow resume dag.py --postgres --artifact-root /absolute/private/cas
+rflow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
+rflow inspect --postgres
+rflow resume dag.py --postgres --artifact-root /absolute/private/cas
 ```
 
 An incomplete bounded run prints its report and exits 1. The SDK equivalents
@@ -144,16 +144,16 @@ artifact root and use the same root throughout:
 
 ```sh
 mkdir -m 700 /absolute/private/cas
-flow provision-postgres --artifact-root /absolute/private/cas
+rflow provision-postgres --artifact-root /absolute/private/cas
 # Save the incarnation from the JSON report, then explicitly use it at launch.
-flow run dag.py --postgres --artifact-root /absolute/private/cas \
+rflow run dag.py --postgres --artifact-root /absolute/private/cas \
   --expect-incarnation "$incarnation"
-flow inspect --postgres
-flow resume dag.py --postgres --artifact-root /absolute/private/cas
+rflow inspect --postgres
+rflow resume dag.py --postgres --artifact-root /absolute/private/cas
 ```
 
-The SDK equivalents are `flow_sdk.local.provision_postgres(artifact_root)`
-and `flow_sdk.local.run(..., postgres=True, artifact_root=artifact_root,
+The SDK equivalents are `rflow.local.provision_postgres(artifact_root)`
+and `rflow.local.run(..., postgres=True, artifact_root=artifact_root,
 expected_incarnation=incarnation)`. Provisioning initializes the durable
 native schema and active deployment but submits no tasks and registers no
 workers. The version-1 report gives the deployment `namespace`, `incarnation`
@@ -162,14 +162,14 @@ built-in JSON v1 graph; inline scalar tasks can participate in
 that graph, and tasks can declare the bounded classified retry of the
 unconfigured route. The local worker, graph and result restrictions
 still apply. Before any state, the launch refuses `all_done` joins, cutoffs and a shared artifact provider or object store;
-run such a graph with a normal fresh `flow run`.
+run such a graph with a normal fresh `rflow run`.
 
 The exact active incarnation must still be pristine in the original database
 when the native transaction admits the graph. Competing launches can commit
-at most one plan. Normal `flow run` without the pin still requires a fresh database.
+at most one plan. Normal `rflow run` without the pin still requires a fresh database.
 After admission, inspect and resume use the normal retained-plan path;
 resume takes the exact original source (and manifest for YAML), without the
-first-run pin. If an acknowledgement is lost, check `flow recovery-status
+first-run pin. If an acknowledgement is lost, check `rflow recovery-status
 --postgres` against the intended deployment and inspect the retained graph
 before resuming. On this route `recovery-status` reads identity only, before
 or after admission. A missing report alone does not establish that the
@@ -183,7 +183,7 @@ the DDL earlier.
 
 On the `da8c477c` wheel (CPython 3.14.7, Linux x86-64, stock PostgreSQL 16.4),
 three alternating pairs ran the same six-task JSON DAG with one worker.
-Median time from `flow run` to the first task body was 898 ms with
+Median time from `rflow run` to the first task body was 898 ms with
 fresh initialization and 202 ms with explicit pre-provisioning. Provisioning
 itself took a median of 824 ms. Counting both commands, the pre-provisioned
 median was 1,016 ms to the first body and 1,456 ms to the report, versus
@@ -237,8 +237,8 @@ the runner does not send final acceptance.
 If acceptance's reply is lost, the worker may confirm the exact original
 receipt and result from its readback connection. It retires after that attempt.
 Other workers may continue; if queued work remains after the cohort exits, use
-`flow resume dag.py --postgres` with the original source, and keep the same artifact root for JSON. If exact readback
-cannot confirm the reply, the runner exits with an error. Use `flow inspect
+`rflow resume dag.py --postgres` with the original source, and keep the same artifact root for JSON. If exact readback
+cannot confirm the reply, the runner exits with an error. Use `rflow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
 unresolved dispatch after its last lease expires. A durable prepared
@@ -249,7 +249,7 @@ artifact payload. It cannot resend the completion or authorize another attempt.
 
 After an abrupt child exit, `inspect` can show the task and its dependents as
 pending while the original lease is still live. Inspection leaves that state
-unchanged. `flow resume dag.py --postgres` with the exact original source can
+unchanged. `rflow resume dag.py --postgres` with the exact original source can
 settle the expired attempt into a hold. Its dependents remain blocked, and
 independent work that was still queued can run. A scalar task can explicitly
 opt into [retry-safe loss recovery](recovery.md#resume-after-runner-loss),
@@ -258,7 +258,7 @@ which admits a fresh attempt of the same invocation after expiry. A selected
 
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
-`flow cancel --run` and `flow cancel TASK` wait for rows that the run's own
+`rflow cancel --run` and `rflow cancel TASK` wait for rows that the run's own
 workers or another session hold: a lock wait that exceeds the server-side
 limit, a deadlock victim or a lost session repeats the command instead of
 failing it, and a repeated run cancellation reports the same per-task
@@ -271,9 +271,9 @@ no further work, prints no report and exits `2` within about one renewal
 interval. A body that returns while the server is unresponsive is not
 published: the runner exits `2` with "completion not confirmed" because it
 received no acknowledgement. Neither exit is evidence of rollback or of
-success. Once the server is back, `flow inspect --postgres` shows the original
+success. Once the server is back, `rflow inspect --postgres` shows the original
 attempt as pending (or, if an already sent completion was applied, the exact
-original result). `flow resume dag.py --postgres` with the original source
+original result). `rflow resume dag.py --postgres` with the original source
 waits out the original lease. Under the default policy it then holds that
 attempt, while independent work runs. A dispatched body is never repeated
 merely because the backend was unavailable.
@@ -311,15 +311,15 @@ exact plan; workers claim its tasks only while its approval is current.
 
 ```sh
 export RUSTFLOW_POSTGRES_DSN="host=/run/rustflow dbname=flow_runs user=flow"
-flow runs approve nightly.py --run nightly --postgres   # submit + approve
-flow runs submit adhoc.py --run adhoc --postgres        # submitted, not approved
-flow runs status --postgres
-flow runs work --plan nightly nightly.py --plan adhoc adhoc.py --postgres --workers 2
-flow runs revoke --run nightly --revision sha256:... --postgres
+rflow runs approve nightly.py --run nightly --postgres   # submit + approve
+rflow runs submit adhoc.py --run adhoc --postgres        # submitted, not approved
+rflow runs status --postgres
+rflow runs work --plan nightly nightly.py --plan adhoc adhoc.py --postgres --workers 2
+rflow runs revoke --run nightly --revision sha256:... --postgres
 ```
 
 The first command on a fresh database initializes it for approved runs;
-such a database cannot also hold a `flow run` plan. `work` needs each run's
+such a database cannot also hold a `rflow run` plan. `work` needs each run's
 exact original source; a changed source does not match the approval. A run
 without a current approval is refused at claim, reported as `refused`, and
 gets no attempt. Revocation is final for that plan revision and does not
@@ -327,14 +327,14 @@ stop an attempt admitted before it. Plans may use Hold or `retry_safe` loss
 policy and task inputs or `after` edges; retry, deadlines, checkpoints,
 hooks, assets and objects are not supported here. The exit status
 is 0 only when every supplied run has succeeded. The SDK offers
-`flow_sdk.local.approve_run`, `submit_run`, `revoke_run`, `approved_runs`
+`rflow.local.approve_run`, `submit_run`, `revoke_run`, `approved_runs`
 and `work_approved_runs`.
 
 ## Own fixed scheduling domains
 
 Owned task domains are a [shared deployment](shared-deployments.md#owned-domains)
 feature: publish the domain in the deployment policy and assign its owner with
-`flow domains assign`. A `flow run --postgres` database has no domains.
+`rflow domains assign`. A `rflow run --postgres` database has no domains.
 
 ## Keep managed objects on the same host
 
@@ -373,8 +373,8 @@ user, mode `0600`, at most 16 KiB, no unknown fields):
 system trust roots for an `https` endpoint. Then pass the file's path:
 
 ```sh
-flow run dag.py --postgres --object-store /etc/flow/object-store.json
-flow resume dag.py --postgres --object-store /other/host/object-store.json
+rflow run dag.py --postgres --object-store /etc/flow/object-store.json
+rflow resume dag.py --postgres --object-store /other/host/object-store.json
 ```
 
 From Python use `run(..., postgres=True, object_store=PATH)` or
@@ -394,7 +394,7 @@ verifies every input needed by pending consumers before starting workers, and
 dispatch reads and verifies each input version again before decoding. The run
 records the storage choice in its object plan, so resuming with
 `--artifact-root` (or a run started with a local root with `--object-store`)
-is refused. Passive `flow inspect --postgres` and `inspect(postgres=True)` need
+is refused. Passive `rflow inspect --postgres` and `inspect(postgres=True)` need
 neither the store configuration nor the bucket: they report the retained S3
 references (all objects of one run use the same storage) without importing
 the source or codec packages.
@@ -455,13 +455,13 @@ Use the same slot repair command below for configured named JSON, with the
 Linked rerun and named-only rekey remain for unconfigured runs.
 
 `inspect` needs only PostgreSQL and reports the retained references and codecs.
-Use `flow catalog upstream --postgres CONSUMER ATTEMPT` for the
+Use `rflow catalog upstream --postgres CONSUMER ATTEMPT` for the
 successful consumer's supplied argument, exact slot and original producer
 receipt. Each successful consumer can be inspected separately with the source
 and CAS offline.
 
 If a local CAS entry is missing, use
-[`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](rerun-details.md#restore-one-named-output-slot)
+[`rflow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](rerun-details.md#restore-one-named-output-slot)
 to reinstall the exact accepted bytes with the source offline. An occupied
 corrupt entry is refused. Repair before resuming to let a pending consumer use
 the repaired slot without repeating the producer. Once the producer and all
@@ -481,11 +481,11 @@ consumer into a precreated empty dedicated database on the same socket:
 
 ```sh
 # RUSTFLOW_POSTGRES_DSN points at the original database.
-flow artifact-restore producer left.backup --postgres --slot left --artifact-root "$CAS"
-flow rerun dag.py --postgres --task a_left --target-database flow_repair --artifact-root "$CAS"
+rflow artifact-restore producer left.backup --postgres --slot left --artifact-root "$CAS"
+rflow rerun dag.py --postgres --task a_left --target-database flow_repair --artifact-root "$CAS"
 
 # Point RUSTFLOW_POSTGRES_DSN at flow_repair.
-flow resume-linked dag.py --postgres --artifact-root "$CAS"
+rflow resume-linked dag.py --postgres --artifact-root "$CAS"
 ```
 
 Use the unchanged source and, for YAML, the same `--yaml dag.yaml` on both
@@ -510,8 +510,8 @@ original DAG source. For example, if `A` succeeded, `B` failed and `C` was
 blocked, select `B` and `C` to keep `A`'s exact retained scalar result:
 
 ```sh
-flow rerun dag.py --postgres --task B --task C --dry-run
-flow rerun dag.py --postgres --task B --task C --target-database flow_repair
+rflow rerun dag.py --postgres --task B --task C --dry-run
+rflow rerun dag.py --postgres --task B --task C --target-database flow_repair
 ```
 
 Precreate `flow_repair` as an empty dedicated database. Only the database name
@@ -519,7 +519,7 @@ changes; the Unix socket, port and role come from the source configuration.
 Use an ASCII identifier of at most 63 characters. Dry-run only reads the
 source and reports exact receipt pins. Execution creates a linked revision in
 the target, leaving the original unchanged. Point the DSN at the target to
-read its report and lineage with `flow inspect --postgres`.
+read its report and lineage with `rflow inspect --postgres`.
 
 The SDK equivalent is `local.rerun("dag.py", tasks=["B", "C"], postgres=True,
 target_database="flow_repair")`. Use `dry_run=True` instead of a target for
@@ -529,7 +529,7 @@ tasks whose external effects you can safely repeat.
 
 PostgreSQL scalar reruns support the same [selection expansion and bounded
 body repair](rerun-details.md) as SQLite. If the runner exits, point the DSN
-at the linked **target** and use `flow resume-linked dag.py --postgres`, adding
+at the linked **target** and use `rflow resume-linked dag.py --postgres`, adding
 `--repair-source fixed.py` if the revision pins a repair. The parent database
 is not needed. Exact sources and retained pins are checked before workers
 register. Accepted results and holds are not reset. Keep one authoritative
@@ -562,7 +562,7 @@ block reuse without repeating the producer. For exact missing-object restoration
 point the DSN at the database holding the accepted receipt and use:
 
 ```sh
-flow artifact-restore A /private/backup/a.bin --postgres \
+rflow artifact-restore A /private/backup/a.bin --postgres \
   --artifact-root /absolute/private/cas
 ```
 
@@ -594,10 +594,10 @@ same-host artifact directory. Use the returned deployment identity in the
 [owner plan](local-captures.md#run-an-owner-issued-orders-poll).
 
 ```sh
-flow capture init ./orders-capture --postgres
-flow capture task-poll ./orders-capture --postgres --plan poll.json \
+rflow capture init ./orders-capture --postgres
+rflow capture task-poll ./orders-capture --postgres --plan poll.json \
   --snapshot sealed-orders.json
-flow capture task-receipt ./orders-capture --postgres --plan poll.json
+rflow capture task-receipt ./orders-capture --postgres --plan poll.json
 ```
 
 The owner pins the exact sealed snapshot, source predecessor revision and
@@ -630,7 +630,7 @@ directory before submitting any consumption, with the original plan for the
 first nonempty capture:
 
 ```sh
-flow capture ordered-init ./orders-capture --plan first.json \
+rflow capture ordered-init ./orders-capture --plan first.json \
   --destination ./destination/orders.sqlite
 ```
 
@@ -641,9 +641,9 @@ ordering and consumption progress. A source checkpoint or a standalone
 destination row cannot advance that progress.
 
 ```sh
-flow capture ordered-deliver ./orders-capture --plan first.json --cut 2 \
+rflow capture ordered-deliver ./orders-capture --plan first.json --cut 2 \
   --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
-flow capture ordered-deliver ./orders-capture --plan next.json --cut 3 \
+rflow capture ordered-deliver ./orders-capture --plan next.json --cut 3 \
   --prior-plan first.json \
   --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
 ```
@@ -689,7 +689,7 @@ operator can reconcile that exact hold. Supply the `fence.attempt` and
 `hold_generation` reported by `ordered-status` or `ordered-recover`:
 
 ```sh
-flow capture ordered-reconcile ./orders-capture --plan next.json --cut 3 \
+rflow capture ordered-reconcile ./orders-capture --plan next.json --cut 3 \
   --prior-plan first.json --target-incarnation "$target_incarnation" \
   --attempt "$attempt" --hold-generation "$hold_generation" \
   --destination ./destination/orders.sqlite
@@ -713,8 +713,8 @@ pending inputs: `consumer`, `target`, `policy` and, for the plain inbox,
 `reader`. Name the deployment with any issued plan of the workspace:
 
 ```sh
-flow capture checkpoint ./orders-capture sample-orders-v1 --postgres --plan first.json
-flow capture pending ./orders-capture sample-orders-v1 --postgres --plan first.json \
+rflow capture checkpoint ./orders-capture sample-orders-v1 --postgres --plan first.json
+rflow capture pending ./orders-capture sample-orders-v1 --postgres --plan first.json \
   --cut 3 --consumer "$consumer" --target "$target" \
   --target-incarnation "$target_incarnation" --policy "$policy" \
   --reader "$schema=$reader"
@@ -758,13 +758,13 @@ To begin a strict plain-inbox target at an accepted explicitly empty poll,
 declare what that poll must satisfy before its first nonempty successor:
 
 ```sh
-flow capture ordered-init ./orders-capture --plan tuesday.json \
+rflow capture ordered-init ./orders-capture --plan tuesday.json \
   --after-empty monday.json --predicate task-success \
   --destination ./destination/orders.sqlite
-flow capture ordered-deliver ./orders-capture --plan tuesday.json --cut 3 \
+rflow capture ordered-deliver ./orders-capture --plan tuesday.json --cut 3 \
   --after-empty monday.json --predicate task-success \
   --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
-flow capture ordered-deliver ./orders-capture --plan wednesday.json --cut 3 \
+rflow capture ordered-deliver ./orders-capture --plan wednesday.json --cut 3 \
   --prior-plan tuesday.json --successor-plan tuesday.json \
   --after-empty monday.json --predicate task-success \
   --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
@@ -804,8 +804,8 @@ host name or address), `dbname`, `user` and optionally `port` and `password`:
 ```sh
 export RUSTFLOW_DESTINATION_POSTGRES_DSN='host=warehouse.internal dbname=warehouse user=rf_writer password=...'
 export RUSTFLOW_DESTINATION_LOOKUP_DSN='host=warehouse.internal dbname=warehouse user=rf_lookup password=...'
-flow capture ordered-init ./orders-capture --plan first.json --destination-postgres
-flow capture ordered-deliver ./orders-capture --plan first.json --cut 1 \
+rflow capture ordered-init ./orders-capture --plan first.json --destination-postgres
+rflow capture ordered-deliver ./orders-capture --plan first.json --cut 1 \
   --target-incarnation "$target_incarnation" --destination-postgres
 ```
 
@@ -838,7 +838,7 @@ that hold without contacting the destination, and the ordered successor
 reports `not_admitted`. Reattach by the stable token with the held attempt:
 
 ```sh
-flow capture ordered-reconcile ./orders-capture --plan next.json --cut 2 \
+rflow capture ordered-reconcile ./orders-capture --plan next.json --cut 2 \
   --prior-plan first.json --target-incarnation "$target_incarnation" \
   --attempt "$attempt" --hold-generation "$hold_generation" --destination-postgres
 ```
@@ -870,12 +870,12 @@ landings as one atomic inbox operation, declare the **atomic group in source
 order** contract when you provision a fresh plain inbox target:
 
 ```sh
-flow capture ordered-init ./orders-capture --plan first.json --grouped \
+rflow capture ordered-init ./orders-capture --plan first.json --grouped \
   --destination ./destination/grouped.sqlite
-flow capture ordered-deliver ./orders-capture --grouped --plan first.json \
+rflow capture ordered-deliver ./orders-capture --grouped --plan first.json \
   --group-plan second.json --cut 2 \
   --target-incarnation "$target_incarnation" --destination ./destination/grouped.sqlite
-flow capture ordered-deliver ./orders-capture --grouped --plan third.json \
+rflow capture ordered-deliver ./orders-capture --grouped --plan third.json \
   --group-plan fourth.json --cut 4 --prior-plan second.json \
   --target-incarnation "$target_incarnation" --destination ./destination/grouped.sqlite
 ```
@@ -1014,11 +1014,11 @@ private stock poll plan. It is the inclusive UTC date as days since
 source predecessor.
 
 ```sh
-flow capture scheduled-register capture --plan window.json
-flow capture scheduled-wake capture --plan window.json --observed-utc "$unix_seconds"
-flow capture scheduled-poll capture --plan window.json --evaluation "$evaluation" \
+rflow capture scheduled-register capture --plan window.json
+rflow capture scheduled-wake capture --plan window.json --observed-utc "$unix_seconds"
+rflow capture scheduled-poll capture --plan window.json --evaluation "$evaluation" \
   --snapshot sealed-orders.json
-flow capture task-receipt capture --postgres --plan window.json
+rflow capture task-receipt capture --postgres --plan window.json
 ```
 
 Pass the wake's `evaluation` to the handoff. Registration binds the plan;
@@ -1055,7 +1055,7 @@ target incarnation to evaluate one explicit accepted source cut. Start
 with sensor revision zero and retain the returned evaluation and revision.
 
 ```sh
-flow capture ordered-sensor-wake capture --plan first-window.json \
+rflow capture ordered-sensor-wake capture --plan first-window.json \
   --target-incarnation "$target" --cut 2 --expected-revision 0 --reader orders-v1
 ```
 
@@ -1091,9 +1091,9 @@ that declares one unpartitioned asset and returns `COMPLETED_EMPTY`. Point
 `--artifact-root`, `--asset`, or `--dry-run`.
 
 ```sh
-flow materialize totals.py --postgres --completed-empty
+rflow materialize totals.py --postgres --completed-empty
 mv totals.py saved-totals.py
-flow inspect-materialization sales:daily/totals --postgres
+rflow inspect-materialization sales:daily/totals --postgres
 ```
 
 The SDK calls are `local.materialize(source, postgres=True, completed_empty=True)`
@@ -1114,11 +1114,11 @@ Point `RUSTFLOW_POSTGRES_DSN` at a precreated empty dedicated database on the
 artifact store on the same host:
 
 ```sh
-flow materialize daily.py --postgres \
+rflow materialize daily.py --postgres \
   --artifact-root /absolute/path/to/private-store --empty-asset sales:daily/adjustments
 mv daily.py saved-daily.py
-flow inspect-materialization sales:daily/totals --postgres
-flow inspect-materialization sales:daily/adjustments --postgres
+rflow inspect-materialization sales:daily/totals --postgres
+rflow inspect-materialization sales:daily/adjustments --postgres
 ```
 
 The SDK calls are `local.materialize(source, postgres=True, artifact_root=root,
@@ -1147,7 +1147,7 @@ protected operation in this mode.
 
 ## Materialize assets from committed scalars
 
-Use `flow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
+Use `rflow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
 with a fresh dedicated database. The [bounded materialization graphs](local-materialize.md#materialize-declared-assets-from-one-task)
 include a single producer that binds two named inputs to two distinct
 roots. Both roots must commit scalar results (`None`, booleans, or signed
@@ -1155,7 +1155,7 @@ roots. Both roots must commit scalar results (`None`, booleans, or signed
 Only the one-input graph accepts bytes from a prerequisite. The two-input graph
 allows at most one control-only follower and publishes one to four exact assets,
 up to 2 KiB total, on producer success. Run
-`flow inspect-materialization ASSET --postgres` to read the retained batch by any
+`rflow inspect-materialization ASSET --postgres` to read the retained batch by any
 of its keys without the source or artifact root.
 
 ## Materialize one selected asset
@@ -1165,11 +1165,11 @@ Point `RUSTFLOW_POSTGRES_DSN` at a fresh dedicated database on the trusted local
 Unix socket, and use an existing private artifact store on the runner host:
 
 ```sh
-flow materialize producer.py --asset warehouse:monthly --dry-run
-flow materialize producer.py --postgres --artifact-root /absolute/private/cas \
+rflow materialize producer.py --asset warehouse:monthly --dry-run
+rflow materialize producer.py --postgres --artifact-root /absolute/private/cas \
   --asset warehouse:monthly
-flow inspect-materialization warehouse:monthly --postgres
-flow inspect-materialization warehouse:daily --postgres
+rflow inspect-materialization warehouse:monthly --postgres
+rflow inspect-materialization warehouse:daily --postgres
 ```
 
 In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., asset=key)`
@@ -1192,12 +1192,12 @@ with a fresh dedicated database on the trusted local Unix socket and an existing
 private CAS directory on the runner host:
 
 ```sh
-flow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
-flow materialize pair.py --postgres --artifact-root /absolute/private/cas \
+rflow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
+rflow materialize pair.py --postgres --artifact-root /absolute/private/cas \
   --asset warehouse:monthly --asset warehouse:daily
-flow inspect-materialization warehouse:daily --postgres
-flow inspect-materialization warehouse:monthly --postgres
-flow inspect-materialization warehouse:annual --postgres
+rflow inspect-materialization warehouse:daily --postgres
+rflow inspect-materialization warehouse:monthly --postgres
+rflow inspect-materialization warehouse:annual --postgres
 ```
 
 In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., assets=[key_a, key_b])`
@@ -1258,7 +1258,7 @@ The overlap test holds both independent task bodies at a rendezvous, observes
 simultaneous PostgreSQL sessions, and checks distinct worker identities and
 exact dependent values including the signed integer limits. The failure case
 checks blocked and independent work, refusal to reuse an occupied run
-database for `flow run`, and no repeated effects.
+database for `rflow run`, and no repeated effects.
 Source-free inspection is exercised with read-only transactions the server
 default and with before/after logical dumps. The runner also checks that an
 invalid TCP setting creates no run, and checks credentials and task-output
@@ -1268,7 +1268,7 @@ The renewal case waits beyond the first lease, withholds committed renewal
 and acceptance replies through the actual Unix-socket transport, and verifies
 that connection exhaustion prevents dispatch before any task body runs.
 The named acknowledgment witness runs a named producer and its consumer with
-`flow run` through a TCP proxy that loses the producer's acceptance commit:
+`rflow run` through a TCP proxy that loses the producer's acceptance commit:
 once by withholding the server's answer after the commit took effect, and
 once by dropping the COMMIT before the server sees it. Either way the session
 is lost; the command opens a replacement session and decides the commit by
@@ -1292,7 +1292,7 @@ python3 -B tests/installed/backend_parity.py "$wheel" --concurrent-kill
 The first command runs the same scenarios through the public CLI on a
 fresh SQLite database and on a fresh database of one disposable PostgreSQL 16
 server. The server runs as the invoking user behind an owner-private (0700)
-socket directory, as `flow recovery --postgres-socket` owner commands
+socket directory, as `rflow recovery --postgres-socket` owner commands
 require. It compares each step's exit code, report or acknowledgement,
 refusal diagnostic, body effects and durable attempts and acceptances. It
 replaces worker, commit, incarnation and wall-clock identities with
@@ -1309,14 +1309,14 @@ placeholders. The scenarios cover:
   which queued independent work still runs;
 - built-in JSON, trusted pickle and packaged custom codec objects, named JSON outputs and an asset materialization;
 - a declared once-only scope that is held after loss and never repeated;
-- manual resolution of held once tasks through `flow recovery
+- manual resolution of held once tasks through `rflow recovery
   --postgres-socket` on an owner-private socket: a reconciled result,
-  a recorded deliberate repeat whose replacement `flow resume` runs once and
+  a recorded deliberate repeat whose replacement `rflow resume` runs once and
   the original adopts, a lost replacement that is reconciled, an exclusion
   release that keeps the once admission, a run-wide cancellation refused
   after a recorded repeat, and a rerun that refuses once selections while an
   unrelated task reruns.
-- the workspace catalog export of recorded `flow run` asset outputs beside
+- the workspace catalog export of recorded `rflow run` asset outputs beside
   object passing, of a budgeted plan with DATA inputs and a control-only
   follower, and of a standalone materialization. On PostgreSQL the export runs
   through a SELECT-only login. The comparison covers the exported runs, plan
@@ -1337,8 +1337,8 @@ because each digests its own store's commit identities.
 Each scenario also checks its expected outcome. `--only NAME` selects one
 scenario, and `--dump FILE` keeps both normalized histories.
 
-`--concurrent-kill` is PostgreSQL-specific. One `flow run` and three
-`flow resume` processes, each with two workers, contend for 24 gated
+`--concurrent-kill` is PostgreSQL-specific. One `rflow run` and three
+`rflow resume` processes, each with two workers, contend for 24 gated
 `retry_safe` roots and a sink. Eight claims are held at once, on eight
 incarnations. The runner sends `SIGKILL` to one engine while its two workers
 hold claims, then opens the gate. Survivors finish all other work. A later
@@ -1363,15 +1363,15 @@ schema integrity checks.
 For [one opt-in retry and exact resume](retry-details.md), reuse the
 original task source. This route does not support general continuation or
 protected operations. To run tasks on several nodes over TCP and verified TLS,
-use a [shared deployment](shared-deployments.md) and `flow worker`. This does not qualify
+use a [shared deployment](shared-deployments.md) and `rflow worker`. This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems.
 
 ## Publish every run of several databases as one catalog
 
-`flow catalog export-workspace-postgres DIRECTORY PROFILE [PROFILE ...]`
+`rflow catalog export-workspace-postgres DIRECTORY PROFILE [PROFILE ...]`
 reads every run of up to eight deployments of one workspace (for example the
-execution-engine deployment of plain `flow run --postgres` runs, a database of
+execution-engine deployment of plain `rflow run --postgres` runs, a database of
 operator-approved runs and a materialization chain), each through its
 SELECT-only Unix-socket reader in one `REPEATABLE READ` read-only snapshot, and
 seals one static generation. Each profile has exactly `version`, `socket_dir`,
@@ -1391,7 +1391,7 @@ psql -d "$DB" -Atc "SELECT namespace, incarnation FROM flow_native_v2.deployment
 Each source exports the same read model as its SQLite counterpart: engine runs
 with their attempts, accepted outcomes and named DATA inputs, the
 materialization chain's supplied inputs and asset key, recorded asset outputs
-and check results of old-route `flow run` plans, and recorded plan budgets. Lineage edges of other databases, such as operator-approved runs,
+and check results of old-route `rflow run` plans, and recorded plan budgets. Lineage edges of other databases, such as operator-approved runs,
 are their retained predecessor lists (`declared`, not proof of reads). The export
 is the versioned `rustflow.read/2` read model, served with the RustFlow web
 app as its `index.html`. See
@@ -1399,7 +1399,7 @@ the repository's `web/catalog/README.md` (section `from-one-postgresql-deploymen
 
 ## Publish exact local ordered merge evidence
 
-Use `flow catalog export-postgres PROFILE DIRECTORY` with the existing
+Use `rflow catalog export-postgres PROFILE DIRECTORY` with the existing
 dedicated Unix-socket reader profile. Set `run` to
 `local-postgres-stock-orders-merge-v1`, keep `assets` empty, and add
 `ordered_consumption`. This selection cannot be combined with other catalog

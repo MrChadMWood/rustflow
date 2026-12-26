@@ -44,7 +44,7 @@ def label(value):
     assert value is False
     return False
 """
-CUSTOM_CONSUMER_ONLY = ("from flow_sdk.local import task\n" + SOURCE).replace(
+CUSTOM_CONSUMER_ONLY = ("from rflow.local import task\n" + SOURCE).replace(
     "def producer(", f'@task(outputs={{"label": "json", "point": {CUSTOM!r}}})\ndef producer('
 ).replace(
     "def consumer(", '@task(inputs={"value": {"task": "producer", "output": "point"}})\ndef consumer('
@@ -72,7 +72,7 @@ producers:
 """
 WORKER_BOUNDARY = """\
 import sys
-from flow_sdk import local
+from rflow import local
 mode, source, db, cas, python = sys.argv[1:]
 args, frame = local._run_request(source, db, 1, command=mode, artifact_root=cas,
                                  trust_codecs=True)
@@ -96,7 +96,7 @@ for source in package.glob("*.py"):
         invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
     )
 """
-SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
+SDK_INSPECT = "import json, sys; from rflow.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
 
 
 def check_worker_origin(root, flow, python, env):
@@ -119,7 +119,7 @@ def check_worker_origin(root, flow, python, env):
     wrapper = root / "python-at-worker-boundary"
     wrapper.write_text(
         '#!/bin/sh\n'
-        'if [ "$3" = flow_sdk._engine_worker ]; then\n'
+        'if [ "$3" = rflow._engine_worker ]; then\n'
         f'  /bin/cp {quote(str(alternate))} {quote(str(model))} || exit 2\n'
         '  : > worker-started\n'
         'fi\n'
@@ -327,7 +327,7 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
     before, before_probes = db_snapshot(db, ignore_empty_wal=True), probes()
     require(invoke("replay accepted graph", resume) == finished and probes() == before_probes,
             "exact replay decoded or repeated accepted work")
-    # The older recovery verb runs `flow restore status` on an engine
+    # The older recovery verb runs `rflow restore status` on an engine
     # deployment and reports it without writing.
     status = invoke("older recovery status runs engine restore status",
                     [flow, "recovery-status", "--db", db])

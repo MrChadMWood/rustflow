@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import local
+from rflow import local
 
 
 _TASK = "_Read2"

@@ -1,14 +1,14 @@
 """Check exact managed rerun, JSON repair, linked resume and linked retries on the engine.
 
-Each plan runs on the execution engine. A linked run (`flow rerun SOURCE
+Each plan runs on the execution engine. A linked run (`rflow rerun SOURCE
 --parent RUN --from TASK [--downstream]`) lives in its parent's deployment:
 it binds every unchanged task with a retained, intact success to the
 parent's exact receipt and re-executes the rest. Retained values above the
 inline limit are verified in the artifact store before they are bound; a
 lost or damaged one refuses the rerun, and inside a linked run a consumer
 whose input bytes are lost waits (its report names the fault) until `flow
-artifact-restore` puts them back. `flow resume --run-id` continues a linked
-run with its exact plan, and `flow catalog upstream` reads its DATA
+artifact-restore` puts them back. `rflow resume --run-id` continues a linked
+run with its exact plan, and `rflow catalog upstream` reads its DATA
 ancestry offline.
 """
 
@@ -33,7 +33,7 @@ B_RETURN = ('    return {"key": upstream["key"], "count": len(upstream["padding"
             '"padding": upstream["padding"]}\n')
 SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id": "json", "max_bytes": 400000})
 def a():
@@ -82,7 +82,7 @@ producers:
 
 SDK = '''
 import json, sys
-from flow_sdk import local
+from rflow import local
 
 operation, source, cas, yaml, run, backend, *flags = sys.argv[1:]
 postgres = backend == "--postgres"
@@ -112,7 +112,7 @@ REPAIR_BODY = b"""\
 
 REPAIR_SDK = """
 import json, sys
-from flow_sdk import local
+from rflow import local
 
 operation, edit, db, cas = sys.argv[1:]
 if operation == "dry":
@@ -295,7 +295,7 @@ def journey(lane, flow, python, *, yaml=False, failed_parent=False, codec="json"
     manifest = source.with_suffix(".yaml") if yaml else None
     if manifest:
         text = "".join(line for line in text.splitlines(keepends=True)
-                       if not line.startswith(("@task", "from flow_sdk.local import task")))
+                       if not line.startswith(("@task", "from rflow.local import task")))
         manifest.write_text(manifest_text)
     if failed_parent:
         text = replace_once(text, B_RETURN,
@@ -499,7 +499,7 @@ def journey(lane, flow, python, *, yaml=False, failed_parent=False, codec="json"
                [flow, "resume", source, *lane.storage, *artifact_args, "--run-id", "target"],
                code=2, error=mismatch)
     if not lane.pg:
-        invoke("older linked resume form names flow resume",
+        invoke("older linked resume form names rflow resume",
                [flow, "resume-linked", *plan, *lane.storage, *artifact_args], code=2,
                error="ENGINE_RESUME_FORM")
     require(lane.snapshot() == before and imports.read_bytes() == probe,
@@ -793,7 +793,7 @@ def overlapping_consumers(lane, flow, python):
             active_attempt = b_attempt("first", "running")
             require(not lane.accepted("first"), "first B accepted before the release")
             sdk_rerun = (
-                "import json, sys; from flow_sdk import local; "
+                "import json, sys; from rflow import local; "
                 "source, db, cas = sys.argv[1:]; "
                 "print(json.dumps(local.rerun(source, tasks=['b'], db=db, parent='parent', "
                 "run_id='second', include_downstream=True, artifact_root=cas)))"
@@ -849,7 +849,7 @@ def overlapping_consumers(lane, flow, python):
 RECOMPUTE_SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
 from pathlib import Path
 from time import monotonic, sleep
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec={"id": "json", "max_bytes": 400000})
 def a():
@@ -1005,7 +1005,7 @@ def producer_rerun_during_consumption(lane, flow):
 
 RETRY_SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
 from pathlib import Path
-from flow_sdk.local import RetryTask, task
+from rflow.local import RetryTask, task
 
 
 def record(name):
@@ -1039,7 +1039,7 @@ def c(upstream):
 
 RETRY_SDK = """
 import json, sys
-from flow_sdk import local
+from rflow import local
 
 source, db, cas, *flags = sys.argv[1:]
 postgres = db == "--postgres"
@@ -1174,14 +1174,14 @@ def stage_source(root, native, env):
     command("source venv", [sys.executable, "-I", "-m", "venv", "--without-pip", venv], root, env)
     python = venv / "bin" / "python"
     (site,) = venv.glob("lib/python*/site-packages")
-    sdk = site / "flow_sdk"
-    shutil.copytree(ROOT / "python/flow_sdk", sdk, ignore=shutil.ignore_patterns("__pycache__", "_bin"))
+    sdk = site / "rflow"
+    shutil.copytree(ROOT / "python/rflow", sdk, ignore=shutil.ignore_patterns("__pycache__", "_bin"))
     (sdk / "_bin").mkdir()
     shutil.copy2(native, sdk / "_bin" / "flow-local")
     (site / "_rerun_import_probe.py").write_text(IMPORT_PROBE)
     (site / "_rerun_import_probe.pth").write_text("import _rerun_import_probe\n")
-    flow = python.with_name("flow")
-    flow.write_text(f"#!{python} -I\nfrom flow_sdk._local_cli import main\nraise SystemExit(main())\n")
+    flow = python.with_name("rflow")
+    flow.write_text(f"#!{python} -I\nfrom rflow._local_cli import main\nraise SystemExit(main())\n")
     flow.chmod(0o700)
     return flow, python
 
@@ -1192,7 +1192,7 @@ def blocked_input_does_not_stop_independent_work(lane, flow):
     cas.mkdir(mode=0o700)
     source.write_text('''\
 from pathlib import Path
-from flow_sdk.local import task
+from rflow.local import task
 
 @task(output_codec="json")
 def a():

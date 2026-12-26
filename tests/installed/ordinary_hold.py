@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -67,7 +67,7 @@ from os import getcwd
 from pathlib import Path
 from time import sleep
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -361,7 +361,7 @@ def check_sqlite(root, wheel):
 
     check_hold(
         root,
-        bin_dir / "flow",
+        bin_dir / "rflow",
         ["--db", db],
         invoke,
         lambda: db_snapshot(db, ignore_empty_wal=True),

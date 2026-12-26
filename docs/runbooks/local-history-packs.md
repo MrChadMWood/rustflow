@@ -10,13 +10,13 @@ two to four exact `{path, sha256, size}` pins from `export-next-postgres` or
 `read-ack-postgres`. Use the same owner profile and enrolled archive:
 
 ```sh
-flow history pack-postgres /srv/rustflow/pg-history.json /srv/rustflow/ack-pins.json
+rflow history pack-postgres /srv/rustflow/pg-history.json /srv/rustflow/ack-pins.json
 ```
 
 The owner rechecks the original batch identities, ACKs, and typed Parquet
 rows in the bound deployment. While holding the existing archive lock it
 installs the same immutable layout and packed Parquet format used by
-`flow history pack`. The original files, ACKs and catalog roots stay in place.
+`rflow history pack`. The original files, ACKs and catalog roots stay in place.
 Retry with the same pins to identify the same layout; a later ACK does not
 enter an existing pack.
 
@@ -32,7 +32,7 @@ digest of the following page's exact bytes, or `null` for the last page.
 Name each file `page-<its-byte-digest-without-sha256-prefix>.json`.
 
 ```sh
-flow history pack-postgres-page /srv/rustflow/pg-history.json \
+rflow history pack-postgres-page /srv/rustflow/pg-history.json \
   /srv/rustflow/frozen-plan "$PAGE_SHA256"
 ```
 
@@ -63,7 +63,7 @@ To publish a compact view, first export an original archive-bearing catalog
 using the installed wheel's reader. In the same SELECT-only catalog profile,
 set `archive.packed_layout` to the returned `layout` pin. Set
 `archive.batches` to the pack's exact original ACK pins for one run and omit
-`invocations`, assets and other evidence selectors. Run `flow catalog
+`invocations`, assets and other evidence selectors. Run `rflow catalog
 export-postgres PROFILE DESTINATION` again. The packed rows and original
 ACKs are checked independently, and the new root links to the original one.
 Use a fresh destination if the existing static reader differs from the
@@ -73,15 +73,15 @@ original readers.
 After PostgreSQL stops, Chromium can reopen either sealed view over GET.
 The compact view exposes selected packed outcomes and generation-local
 manifest copies. It does not serve either Parquet file. For offline typed
-inspection, use `flow history inspect-pack` with the layout, packed Parquet
+inspection, use `rflow history inspect-pack` with the layout, packed Parquet
 and independently retained original ACK pins. No pack grants removal or
 scheduling authority.
 
 ## Read back one exact PostgreSQL history ACK
 
 ```sh
-flow history read-ack-postgres /srv/rustflow/pg-history.json "$BATCH_ID"
-flow history read-ack-postgres /srv/rustflow/pg-history.json --commit "$COMMIT_ID"
+rflow history read-ack-postgres /srv/rustflow/pg-history.json "$BATCH_ID"
+rflow history read-ack-postgres /srv/rustflow/pg-history.json --commit "$COMMIT_ID"
 ```
 
 Use the original owner profile for the same active incarnation and exactly
@@ -117,7 +117,7 @@ filesystem owner using the same dedicated Unix-socket SELECT-only login as
 the exporter:
 
 ```sh
-flow history inspect-retention-postgres /srv/rustflow/catalog-reader.json /srv/rustflow/catalog
+rflow history inspect-retention-postgres /srv/rustflow/catalog-reader.json /srv/rustflow/catalog
 ```
 
 The head seals the previous root's exact pin under the publication lock. The
@@ -172,8 +172,8 @@ no deletion authority.
 ## Inspect one detached history batch
 
 Keep the `manifest` pin (`path`, `sha256`, `size`) from an acknowledged
-`flow history export-next`, `flow history export-next-postgres`, or
-`flow history read-ack-postgres` response.
+`rflow history export-next`, `rflow history export-next-postgres`, or
+`rflow history read-ack-postgres` response.
 You can also use `archive.manifest`
 from a verified previous or head root in `inspect-retention` or
 `inspect-retention-postgres`. Save just
@@ -184,8 +184,8 @@ you control. Keep their original relative names. The archive copy needs
 only those two files; the pin file is a separate input.
 
 ```sh
-flow history inspect-batch /srv/rustflow/detached-archive /srv/rustflow/ack-pin.json
-flow history inspect-batch /srv/rustflow/detached-archive /srv/rustflow/ack-pin.json --run "$RUN"
+rflow history inspect-batch /srv/rustflow/detached-archive /srv/rustflow/ack-pin.json
+rflow history inspect-batch /srv/rustflow/detached-archive /srv/rustflow/ack-pin.json --run "$RUN"
 ```
 
 The command verifies both objects and every typed row before returning
@@ -203,7 +203,7 @@ its absolute owner-private path. For example, use a supported
 [SQLite recovery copy](recovery.md#sqlite) before activation:
 
 ```sh
-flow history inspect-batch /srv/rustflow/history-archive /srv/rustflow/ack-pin.json \
+rflow history inspect-batch /srv/rustflow/history-archive /srv/rustflow/ack-pin.json \
   --inactive-db /srv/rustflow/restore/native.sqlite
 ```
 
@@ -226,7 +226,7 @@ exports in the same enrolled SQLite archive. Save each `path`, `sha256` and
 different runs. Pass the enrolled profile used to export them:
 
 ```sh
-flow history pack /srv/rustflow/history.json /srv/rustflow/ack-pins.json
+rflow history pack /srv/rustflow/history.json /srv/rustflow/ack-pins.json
 ```
 
 The reply contains a `layout` pin and a `parquet` pin. The pack has one
@@ -243,7 +243,7 @@ Copy only the layout and its packed Parquet file to a detached directory,
 keeping their original names. Keep the independently retained ACK pins:
 
 ```sh
-flow history inspect-pack /srv/rustflow/detached-pack /srv/rustflow/layout-pin.json \
+rflow history inspect-pack /srv/rustflow/detached-pack /srv/rustflow/layout-pin.json \
   /srv/rustflow/ack-pins.json --run "$RUN"
 ```
 
@@ -258,9 +258,9 @@ original ACKs.
 
 ## Serve packed history in the managed catalog
 
-Use `flow catalog publish-managed PROFILE REQUEST` with the same enrolled
+Use `rflow catalog publish-managed PROFILE REQUEST` with the same enrolled
 profile used to create the pack. In the owner-private request, set
-`packed_layout` to the exact `layout` object returned by `flow history pack`.
+`packed_layout` to the exact `layout` object returned by `rflow history pack`.
 Under `batches`, list all 2–4 original `batch_id` values in ascending order.
 Select the exact `run`, leave `assets` empty, and omit `observation` and
 `--capture-pins`. Each selected batch must belong entirely to that run,
@@ -275,11 +275,11 @@ previous generations available. The browser verifies the sealed detail and
 original manifest copies using GET; it needs neither SQLite nor the archive
 layout or Parquet files. Unlisted outcomes are unknown.
 
-`flow history inspect-retention` reports the verified `packed_layout` pin
+`rflow history inspect-retention` reports the verified `packed_layout` pin
 for a packed generation. Original batch files and pack files stay retained.
 
 The managed SQLite writer and
-[`flow history inspect-roots`](local-history.md#inspect-managed-sqlite-archive-roots) share a
+[`rflow history inspect-roots`](local-history.md#inspect-managed-sqlite-archive-roots) share a
 native archive root verifier. It verifies the last completed head, any sealed
 unfinished publication (before or after head replacement), and the outstanding
 export reservation at one locked cut. A capture without a publication intent cannot replay a

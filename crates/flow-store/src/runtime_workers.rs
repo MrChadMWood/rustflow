@@ -1068,9 +1068,9 @@ impl TaskExecutionPermit<'_, '_> {
             // environment-based proof remains mandatory. Never silently rebind it.
             let executor_environment = environment.as_ref().ok_or(Error("CORRUPT_STORE"))?;
             let executor_path = if context["driver_authorization"].is_null() {
-                "builtin:rustflow_worker/task.py"
+                "builtin:rflow/_worker/task.py"
             } else {
-                "builtin:rustflow_worker/provider_task.py"
+                "builtin:rflow/_worker/provider_task.py"
             };
             let mut executors = executor_environment["payload"]["dependency_files"]
                 .as_array()
@@ -1109,7 +1109,7 @@ impl TaskExecutionPermit<'_, '_> {
                 .ok_or(Error("CORRUPT_STORE"))?;
             let mut selected = entries
                 .iter()
-                .filter(|entry| entry["path"] == "builtin:flow_sdk/bundle-v1");
+                .filter(|entry| entry["path"] == "builtin:rflow/bundle-v1");
             let digest = &selected.next().ok_or(Error("SDK_BINDING_MISMATCH"))?["digest"];
             if selected.next().is_some() || digest != &context["sdk_bundle_digest"] {
                 return Err(Error("SDK_BINDING_MISMATCH"));

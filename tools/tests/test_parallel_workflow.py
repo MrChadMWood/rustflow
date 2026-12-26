@@ -87,7 +87,7 @@ class ParallelWorkflow(unittest.TestCase):
                 else "    time.sleep(0.6)\n")
         self.source.write_text("""import time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a():
     name, peer = 'a', 'b'
@@ -105,7 +105,7 @@ with DAG('parallel') as workflow:
 
     def admission_input(self, memory=16777216, logs=16384):
         self.source.write_text("""from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':MEMORY, 'log_bytes':LOGS})
 def probe():
     Path(MARKER).write_text('must not execute')
@@ -264,7 +264,7 @@ with DAG('native-admission') as workflow:
     def test_oldest_blocked_reservation_drains_before_younger_work(self):
         self.select_profile(2, 2)
         self.source.write_text("""import time
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
 def a():
     start = time.monotonic_ns()
@@ -299,7 +299,7 @@ with DAG('fair-drain') as workflow:
         self.select_profile(3, 3)
         self.source.write_text("""import time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'cpu_units':1, 'memory_bytes':16777216, 'log_bytes':16384})
 def a():
     start = time.monotonic_ns()
@@ -354,7 +354,7 @@ with DAG('fair-persistent-drain') as workflow:
         self.select_profile(2, 2)
         self.source.write_text("""import time
 from pathlib import Path
-from flow_sdk import DAG, task, Output, TaskContext
+from rflow import DAG, task, Output, TaskContext
 @task(outputs={'left': Output(codec='file'), 'right': Output(codec='file'), 'result': Output()},
       max_bytes=32, resources={'memory_bytes':33554432, 'log_bytes':32768})
 def produce(label, *, context: TaskContext):
@@ -405,7 +405,7 @@ with DAG('parallel-files') as workflow:
         self.select_profile(2, 2)
         self.source.write_text("""import time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a():
     # Commit only after c has run in the slot b released.
@@ -447,7 +447,7 @@ with DAG('refill') as workflow:
         self.source.write_text(
             """import time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_fail():
     raise RuntimeError('expected')
@@ -483,7 +483,7 @@ with DAG('failure') as workflow:
         self.source.write_text(
             """import os, time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_truncate():
     while not Path(MARKER).exists():
@@ -540,7 +540,7 @@ with DAG('fatal') as workflow:
         self.source.write_text(
             """import os, time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_eof():
     while not Path(RELEASE).exists():
@@ -624,7 +624,7 @@ with DAG('unresolved') as workflow:
         self.source.write_text(
             """import os, time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_eof():
     Path(FIRST_STARTED).write_text(Path('/proc/self/status').read_text())
@@ -775,7 +775,7 @@ with DAG('startup-stop') as workflow:
                 self.source.write_text(
                     """import time
 from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(resources={'memory_bytes':33554432, 'log_bytes':32768})
 def a_wait():
     Path(A_STARTED).write_text('started')

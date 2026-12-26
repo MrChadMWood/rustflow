@@ -10,7 +10,7 @@ import unittest
 
 import observation_files_development as fixtures
 from observation_crossrefs_development import encode, digest
-from flow_sdk.observations import _sealed_list, _publish
+from rflow.observations import _sealed_list, _publish
 
 
 def displace(db, intent, prefix):
@@ -75,7 +75,7 @@ class Corrections(unittest.TestCase):
         run("prepare")
         run("plan-memory")
         source = fixture.root / "keyed.py"
-        source.write_text('from flow_sdk import DAG, task, TaskContext\n'
+        source.write_text('from rflow import DAG, task, TaskContext\n'
             '@task(codec="file", max_bytes=1024)\ndef rows(*, context: TaskContext):\n    raise RuntimeError("deliberate producer failure")\n'
             '@task\ndef mapped(item=None):\n    return item\n'
             'with DAG("mixed_retention", keyed_expansions_version=2) as workflow:\n'
@@ -94,7 +94,7 @@ class Corrections(unittest.TestCase):
         outcome = json.loads(result.stdout)
         self.assertEqual(outcome["outcomes"]["execution"], "FAILED", outcome)
         saved_source = fixture.root / "saved.py"
-        saved_source.write_text('from flow_sdk import DAG, task\n'
+        saved_source.write_text('from rflow import DAG, task\n'
             '@task\ndef useful():\n    return 3\n'
             'with DAG("saved_retention") as graph:\n    useful()\n')
         saved = subprocess.run([fixture.flow, "plan", str(saved_source), "--workspace", str(fixture.workspace),

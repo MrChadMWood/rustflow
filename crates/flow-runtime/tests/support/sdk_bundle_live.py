@@ -7,7 +7,7 @@ import types
 
 receiver, encoded = sys.argv[1:]
 scope = {}
-exec(compile(receiver, "builtin:rustflow_worker/sdk_handle.py", "exec"), scope)
+exec(compile(receiver, "builtin:rflow/_worker/sdk_handle.py", "exec"), scope)
 description = json.loads(encoded)
 with socket.socket(fileno=0) as connection:
     received = scope["receive_sdk_handle"](connection, description)
@@ -45,7 +45,7 @@ def trace(frame, event, _):
     if (
         event == "call"
         and frame.f_code.co_name == "verify"
-        and frame.f_code.co_filename == "builtin:flow_sdk/_bundle.py"
+        and frame.f_code.co_filename == "builtin:rflow/_bundle.py"
     ):
         return trace_verify
     return None
@@ -59,16 +59,16 @@ finally:
     sys.settrace(None)
 assert bundle.bundle_id == description["bundle_id"] and observed
 assert not any(
-    name == "flow_sdk" or name.startswith("flow_sdk.") for name in sys.modules
+    name == "rflow" or name.startswith("rflow.") for name in sys.modules
 )
 # The builder entrypoint imports the whole shipped package first; an import
 # of an unshipped module refuses here with UNDECLARED_SDK_MODULE.
 with bundle.install("builder") as sdk:
-    assert sdk is sys.modules["flow_sdk.authoring"]
+    assert sdk is sys.modules["rflow.authoring"]
     observed["builder_imported_modules"] = sum(
-        name == "flow_sdk" or name.startswith("flow_sdk.") for name in sys.modules
+        name == "rflow" or name.startswith("rflow.") for name in sys.modules
     )
 assert not any(
-    name == "flow_sdk" or name.startswith("flow_sdk.") for name in sys.modules
+    name == "rflow" or name.startswith("rflow.") for name in sys.modules
 )
 print(json.dumps(observed, sort_keys=True))

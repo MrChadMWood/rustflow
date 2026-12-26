@@ -173,7 +173,7 @@ def instrument_native(root, python, env, gdb):
         root,
         env,
     ).strip()
-    native = Path(site) / "flow_sdk/_bin/flow-local"
+    native = Path(site) / "rflow/_bin/flow-local"
     require(
         native.is_relative_to(root / "venv"), "instrument only the test installation"
     )

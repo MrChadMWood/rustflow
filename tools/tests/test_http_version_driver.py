@@ -10,7 +10,7 @@ import threading
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
-SOURCE=ROOT/'python/rustflow_worker/http_version.py'
+SOURCE=ROOT/'python/rflow/_worker/http_version.py'
 
 
 class HttpVersionDriver(unittest.TestCase):

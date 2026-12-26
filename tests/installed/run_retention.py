@@ -6,19 +6,19 @@ A fresh venv installs only the wheel. The journey writes a project whose
 ``retention.runs`` keeps the last two runs, with ``maintenance.max-items: 4``
 so one removal takes several transactions, and applies it with ``flow
 project apply`` to a SQLite deployment or (``--postgres``) a disposable
-socket-only PostgreSQL 16.4 deployment. Through the installed ``flow``:
+socket-only PostgreSQL 16.4 deployment. Through the installed ``rflow``:
 
 1. with ``keep-last: 2``, five finished runs of one flow leave two runs and
    three ``removed`` tombstones; the plan revision the removed runs used
    survives;
-2. ``flow retention explain`` names why each run stays: ``keep_last``,
-   ``pinned`` (``flow retention pin``), ``unfinished_task``, and
+2. ``rflow retention explain`` names why each run stays: ``keep_last``,
+   ``pinned`` (``rflow retention pin``), ``unfinished_task``, and
    ``held_task`` with ``open_hold`` for a run whose worker was killed; a
-   pinned run stays until ``flow retention unpin``;
+   pinned run stays until ``rflow retention unpin``;
 3. (SQLite, last) a parent run bound by a retained linked rerun (``flow
    rerun --parent``) is kept with ``linked_rerun`` while an older run goes;
 4. a worker killed during a removal leaves ``expiring`` tombstones; while
-   they are expiring ``flow deploy inspect`` and ``retention explain``
+   they are expiring ``rflow deploy inspect`` and ``retention explain``
    answer from the tombstone, never from the remaining rows; the next
    worker finishes the removal;
 5. resubmitting a removed run id answers ``RUN_EXPIRED`` and creates
@@ -67,7 +67,7 @@ retention:
   runs: {{keep-last: {keep_last}}}
 """
 DAILY = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -83,7 +83,7 @@ STUCK = """\
 import time
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 STARTED = {started!r}
 
@@ -99,7 +99,7 @@ RETAIN = ("--role", "maintenance:retention.runs", "--retention-interval-ms", "1"
 
 
 class Worker:
-    """One ``flow worker`` process; its JSON events go to its own file."""
+    """One ``rflow worker`` process; its JSON events go to its own file."""
 
     def __init__(self, case, name, *extra):
         self.case, self.name = case, name
@@ -397,8 +397,8 @@ def steps(case, journey, postgres):
 
 
 def linked_parent(case, journey):
-    """3. A retained linked rerun binds its parent (`flow rerun --db`)."""
-    journey.command("flow rerun", [
+    """3. A retained linked rerun binds its parent (`rflow rerun --db`)."""
+    journey.command("rflow rerun", [
         journey.flow, "rerun", case.project / "flows" / "daily.py", "--parent", "r5",
         "--run-id", "child", "--from", "second", "--db", case.database],
         cwd=case.empty, env=case.env, timeout=600)

@@ -24,7 +24,7 @@ def fingerprint(payload):
 def manifest(sources):
     value = dict(schema_version=1, protocol_major=1,
         modules=[dict(path=path, sha256='sha256:' + hashlib.sha256(raw).hexdigest(), size_bytes=str(len(raw))) for path, raw in sources],
-        entrypoints=dict(installed='flow_sdk', builder='flow_sdk.authoring', worker='flow_sdk.authoring'))
+        entrypoints=dict(installed='rflow', builder='rflow.authoring', worker='rflow.authoring'))
     value['bundle_id'] = fingerprint(value)
     return value
 
@@ -39,7 +39,7 @@ def reseal(value):
 class SdkBundle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        spec = importlib.util.spec_from_file_location('sdk_bundle_loader_test', ROOT / 'python/flow_sdk/_bundle.py')
+        spec = importlib.util.spec_from_file_location('sdk_bundle_loader_test', ROOT / 'python/rflow/_bundle.py')
         cls.loader = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.loader)
 
@@ -51,8 +51,8 @@ class SdkBundle(unittest.TestCase):
             self.addCleanup(self.temp.cleanup)
             self.root = Path(self.temp.name)
         self.marker = self.root / 'loaded'
-        self.sources = [('flow_sdk/__init__.py', b'from .authoring import answer\n'),
-            ('flow_sdk/authoring.py', ('from pathlib import Path\nPath(' + repr(str(self.marker)) + ').write_text("loaded")\nanswer=42\n' + '#' * 20000).encode())]
+        self.sources = [('rflow/__init__.py', b'from .authoring import answer\n'),
+            ('rflow/authoring.py', ('from pathlib import Path\nPath(' + repr(str(self.marker)) + ').write_text("loaded")\nanswer=42\n' + '#' * 20000).encode())]
         self.budget = dict(modules=8, module_bytes=32768, total_bytes=65536, manifest_bytes=4096, path_bytes=256)
 
     def verify(self, value=None, sources=None, budget=None):
@@ -61,7 +61,7 @@ class SdkBundle(unittest.TestCase):
 
     def isolated(self, body, sources=None):
         sources = self.sources if sources is None else sources
-        code = (ROOT / 'python/flow_sdk/_bundle.py').read_text()
+        code = (ROOT / 'python/rflow/_bundle.py').read_text()
         code += '\ntrusted_paths=tuple(sys.path)\nsources=' + repr(sources) + '\nvalue=' + repr(manifest(sources))
         code += '\nbudget=' + repr(self.budget) + '\n' + body
         result = subprocess.run([sys.executable,'-I','-S','-c',code],cwd=self.root,capture_output=True,text=True)
@@ -72,8 +72,8 @@ class SdkBundle(unittest.TestCase):
 bundle=verify(value,sources,budget,trusted_paths)
 assert not os.path.exists('loaded')
 with bundle.install('builder') as sdk:
-    assert sdk.answer==42 and sys.modules['flow_sdk'].answer==42
-assert 'flow_sdk' not in sys.modules and 'flow_sdk.authoring' not in sys.modules
+    assert sdk.answer==42 and sys.modules['rflow'].answer==42
+assert 'rflow' not in sys.modules and 'rflow.authoring' not in sys.modules
 ''')
         self.assertEqual(self.marker.read_text(),'loaded')
 
@@ -83,12 +83,12 @@ assert 'flow_sdk' not in sys.modules and 'flow_sdk.authoring' not in sys.modules
         shipped = shipped[shipped.index('const SOURCES'):]
         shipped = shipped[:shipped.index('];')]
         sources = [(name, (ROOT/'python'/name).read_bytes())
-                   for name in re.findall(r'"(flow_sdk/\w+\.py)"', shipped)]
-        self.assertIn('flow_sdk/observations.py', [name for name, _ in sources])
+                   for name in re.findall(r'"(rflow/\w+\.py)"', shipped)]
+        self.assertIn('rflow/observations.py', [name for name, _ in sources])
         budget = json.loads((ROOT/'contracts/sdk-bundle-budget.json').read_text())['limits']
         value = manifest(sources)
         self.verify(value, sources, budget)
-        index = next(i for i, (name, _) in enumerate(sources) if name == 'flow_sdk/observations.py')
+        index = next(i for i, (name, _) in enumerate(sources) if name == 'rflow/observations.py')
         for mode in ('changed', 'missing', 'order'):
             with self.subTest(mode=mode):
                 changed = list(sources)
@@ -118,7 +118,7 @@ assert 'flow_sdk' not in sys.modules and 'flow_sdk.authoring' not in sys.modules
 
     def test_resealed_non_utf8_and_syntax_failure_in_later_module_precede_any_execution(self):
         for raw in (b'\xff', b'if :\n'):
-            sources = list(self.sources) + [('flow_sdk/z.py', raw)]
+            sources = list(self.sources) + [('rflow/z.py', raw)]
             with self.assertRaises((ValueError, SyntaxError)): self.verify(sources=sources)
             self.assertFalse(self.marker.exists())
 
@@ -133,39 +133,39 @@ assert 'flow_sdk' not in sys.modules and 'flow_sdk.authoring' not in sys.modules
     def test_ambient_sdk_substitution_is_refused_and_preserved(self):
         self.isolated('''
 import types
-existing=types.ModuleType('flow_sdk')
-sys.modules['flow_sdk']=existing
+existing=types.ModuleType('rflow')
+sys.modules['rflow']=existing
 try:
     with verify(value,sources,budget,trusted_paths).install('builder'):raise AssertionError('ambient SDK admitted')
 except ValueError:pass
-assert sys.modules['flow_sdk'] is existing
+assert sys.modules['rflow'] is existing
 assert not os.path.exists('loaded')
 ''')
 
     def test_undeclared_sdk_and_project_imports_are_not_satisfied_by_ambient_paths(self):
-        (self.root / 'flow_sdk').mkdir()
-        (self.root / 'flow_sdk/undeclared.py').write_text('raise AssertionError("ambient SDK")')
+        (self.root / 'rflow').mkdir()
+        (self.root / 'rflow/undeclared.py').write_text('raise AssertionError("ambient SDK")')
         (self.root / 'ambient.py').write_text('raise AssertionError("ambient project")')
-        for code in (b'import flow_sdk.undeclared\n', b'import ambient\n'):
-            sources = [('flow_sdk/__init__.py', b''), ('flow_sdk/authoring.py', code)]
+        for code in (b'import rflow.undeclared\n', b'import ambient\n'):
+            sources = [('rflow/__init__.py', b''), ('rflow/authoring.py', code)]
             self.isolated('''
 try:
     with verify(value,sources,budget,trusted_paths).install('builder'):raise AssertionError('ambient import admitted')
 except ImportError:pass
-assert 'flow_sdk' not in sys.modules
+assert 'rflow' not in sys.modules
 ''',sources)
 
     def test_transitive_stdlib_project_shadow_is_refused_before_sdk_evaluation(self):
         marker = self.root / 'ambient-ran'
         (self.root / 'traceback.py').write_text('from pathlib import Path\nPath('+repr(str(marker))+').write_text("ran")\n')
-        sources=[('flow_sdk/__init__.py',b''),('flow_sdk/authoring.py',b'import logging\n')]
+        sources=[('rflow/__init__.py',b''),('rflow/authoring.py',b'import logging\n')]
         self.isolated('''
 sys.path.insert(0,os.getcwd())
 try:
     with verify(value,sources,budget,trusted_paths).install('builder'):raise AssertionError('ambient path admitted')
 except ValueError:pass
 assert not os.path.exists('ambient-ran')
-assert 'flow_sdk' not in sys.modules
+assert 'rflow' not in sys.modules
 ''',sources)
 
     def test_poisoned_stdlib_cache_and_custom_finder_refuse_before_evaluation(self):

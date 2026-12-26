@@ -237,7 +237,7 @@ Tabs:
     **consumed** and **held** for landing assets.
   - Clicking a cell opens the partition record: version, accepted time, run,
     attempt, worker, error. It also shows the copyable
-    `flow materialize --partitions` command.
+    `rflow materialize --partitions` command.
   - A range selection for building backfill commands comes later.
 - **History:** materializations and completed-empty coverage records, newest
   first, paged.
@@ -304,8 +304,8 @@ Tabs:
   runs (failed runs in red), and a table: status, run, job, trigger
   (schedule, sensor, manual with actor, or backfill), partition, start,
   duration (G1), tasks, and failed/retried counts.
-- **Run header.** Status, job, trigger, partition, and copyable `flow resume`
-  / `flow rerun --from … --dry-run`. Stat tiles: duration, tasks/attempts,
+- **Run header.** Status, job, trigger, partition, and copyable `rflow resume`
+  / `rflow rerun --from … --dry-run`. Stat tiles: duration, tasks/attempts,
   failed/retried, total queue wait, and the number of workers used.
 - **Timeline (Gantt).**
   - One row per task invocation (task · partition). Each attempt is a bar,
@@ -324,7 +324,7 @@ Tabs:
   - IDs (attempt, invocation, worker incarnation, placement revision),
     lifecycle instants, queue wait and duration (G1), CPU and peak memory
     (G5), and output materializations including completed-empty.
-  - "Logs are not part of this export", plus the `flow inspect` command
+  - "Logs are not part of this export", plus the `rflow inspect` command
     (§14 D5).
 - Reads: `run`, the `run/attempts` relation and `materializations` filtered
   by attempt. The last needs a `attempt/outputs` relation in the export; the
@@ -396,7 +396,7 @@ The list of open and resolved holds, each with:
   with its worker;
 - the reason;
 - the pending inputs it blocks;
-- the available resolutions as copyable `flow recovery resolve` commands
+- the available resolutions as copyable `rflow recovery resolve` commands
   with plain-language consequences;
 - the resolution history (actor, reason, time) once resolved
   (`held_resolution`, `hold_release`).
@@ -793,7 +793,7 @@ Exporter targets:
 - **Rendering.** SVG for graphs up to about 1,500 visible nodes, with
   viewport culling. Canvas for the dense swimlane and heatmap at scale. HTML
   for tables with virtualization.
-- **Packaging.** `flow catalog export` (and the future `flow ui export`, plan
+- **Packaging.** `rflow catalog export` (and the future `rflow ui export`, plan
   §6.3) writes the built frontend alongside the data. The CLI embeds the
   built assets, as it does today. A per-file budget replaces the current
   128 KiB-per-file cap: about 250 KB gzipped total for the initial bundle,

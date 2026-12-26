@@ -3,7 +3,7 @@
 The sibling of `tutorial_examples.py` for the Guides tab. The `compare` and
 `why` journeys extract the single-file `orders.py` that `docs/compare.md` (its
 RustFlow tab) and `docs/get-started/why.md` show inline, require it to equal
-the first tutorial's file, and run it with `python orders.py` and the `flow`
+the first tutorial's file, and run it with `python orders.py` and the `rflow`
 command their prose names. A fresh venv installs only the wheel. The workflow files come from `examples/guides/`,
 which the guides include, and every command this journey runs as a reader
 would must appear verbatim in a shell block of its guide (a line continued
@@ -47,11 +47,11 @@ EXPECTED_UNRUN = {
     "asset-roles.md": {
         line: "the earlier sections' fixtures run in the structural_columns journey"
         for line in (
-            "flow run tasks.py --db run.sqlite --run-id nightly",
-            "flow run tasks.py --yaml dag.yaml --db run.sqlite --run-id nightly",
-            "flow run tasks.py --yaml dag.yaml --assets assets.yaml --db run.sqlite --run-id nightly",
+            "rflow run tasks.py --db run.sqlite --run-id nightly",
+            "rflow run tasks.py --yaml dag.yaml --db run.sqlite --run-id nightly",
+            "rflow run tasks.py --yaml dag.yaml --assets assets.yaml --db run.sqlite --run-id nightly",
             "mkdir -m 700 catalog",
-            'flow catalog export-engine "$PWD/catalog" --db run.sqlite',
+            'rflow catalog export-engine "$PWD/catalog" --db run.sqlite',
             "python -m http.server --bind 127.0.0.1 --directory catalog 8000",
         )
     },
@@ -151,7 +151,7 @@ def shell(work, env, line):
 
 def flow(work, env, *args, code=0):
     """A setup or check command that the page does not show verbatim."""
-    result = subprocess.run(["flow", *args], cwd=work, env=env,
+    result = subprocess.run(["rflow", *args], cwd=work, env=env,
                             capture_output=True, text=True, check=False)
     require(
         code is None or result.returncode == code,
@@ -291,7 +291,7 @@ def retry(root, env):
     # The reader makes `ready` while the retry waits: before it is due.
     def first_retry(work):
         copy("retry", work, "dag.py")
-        run = page.start(work, "flow run dag.py --db run.sqlite")
+        run = page.start(work, "rflow run dag.py --db run.sqlite")
         try:
             waiting = wait_for_row("the first retry wait", work, env, "finish", "retry_wait", run)
             page.run(work, "touch ready")
@@ -302,7 +302,7 @@ def retry(root, env):
         value = report(finished(run, 0))
         require(value["tasks"]["flag"].get("value") is False, f"flag: {value}")
         require(value["tasks"]["finish"] == shown_success, f"finish: {value['tasks']['finish']}")
-        value = report(page.run(work, "flow inspect --db run.sqlite"))
+        value = report(page.run(work, "rflow inspect --db run.sqlite"))
         require(value["tasks"]["finish"] == shown_success, f"inspect: {value}")
 
     rearmed(root, "retry", first_retry)
@@ -315,15 +315,15 @@ def retry(root, env):
     require((finish["state"], finish.get("failure"), finish["attempts"])
             == ("failed", "retryable", 2), f"exhausted: {finish}")
 
-    call = 'flow_sdk.local.run("dag.py", db="run.sqlite")'
+    call = 'rflow.local.run("dag.py", db="run.sqlite")'
     documents("retry.md", call)
     work = new_dir(root, "retry-python")
     copy("retry", work, "dag.py")
     python(work, env, f"""
-        import flow_sdk.local
+        import rflow.local
         try:
             {call}
-        except flow_sdk.local.LocalRunIncomplete as error:
+        except rflow.local.LocalRunIncomplete as error:
             assert error.report["tasks"]["finish"]["state"] == "failed", error.report
         else:
             raise AssertionError("a final failure must raise LocalRunIncomplete")
@@ -331,7 +331,7 @@ def retry(root, env):
     (work / "ready").touch()
     (work / "run.sqlite").unlink()
     python(work, env, f"""
-        import flow_sdk.local
+        import rflow.local
         report = {call}
         assert report["tasks"]["finish"]["value"] == 42, report
     """)
@@ -344,7 +344,7 @@ def retry(root, env):
         # A reader's terminal delivers Ctrl-C to a runner with the default
         # disposition; a launcher that runs this journey in the background
         # (`cmd &` in a script) passes SIGINT on as ignored.
-        run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work,
+        run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work,
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True,
                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
@@ -362,7 +362,7 @@ def retry(root, env):
     require(without(finish, "eligible_at_ms") == without(shown_waiting, "eligible_at_ms"),
             f"waiting row: {finish}")
     (work / "ready").touch()
-    value = report(page.run(work, "flow resume dag.py --db run.sqlite"))
+    value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
     require(time.time() * 1000 >= finish["eligible_at_ms"], "resume ran the retry early")
     require(value["tasks"]["finish"] == shown_success, f"resumed: {value}")
 
@@ -370,7 +370,7 @@ def retry(root, env):
     documents("retry.md", '@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})')
     work = new_dir(root, "retry-multi")
     (work / "dag.py").write_text(textwrap.dedent("""\
-        from flow_sdk.local import RetryTask, task
+        from rflow.local import RetryTask, task
 
 
         @task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})
@@ -392,7 +392,7 @@ def retry(root, env):
         (work / "dag.py").write_text(textwrap.dedent(f"""\
             import time
 
-            from flow_sdk.local import task
+            from rflow.local import task
 
 
             @task(deadline_at_ms=1_800_000_000_000)
@@ -432,7 +432,7 @@ def retry(root, env):
     work = new_dir(root, "retry-deadline-passive")
     soon = int(time.time() * 1000) + 2000
     (work / "dag.py").write_text(textwrap.dedent(f"""\
-        from flow_sdk.local import task
+        from rflow.local import task
 
 
         @task
@@ -461,11 +461,11 @@ def cancel(root, env):
 
     work = new_dir(root, "cancel")
     copy("cancel", work, "dag.py")
-    run = page.start(work, "flow run dag.py --db run.sqlite")
+    run = page.start(work, "rflow run dag.py --db run.sqlite")
     wait_for("extract to run", lambda: task_state(work, env, "extract") == "running", run)
-    expect_states(report(page.run(work, "flow inspect --db run.sqlite")),
+    expect_states(report(page.run(work, "rflow inspect --db run.sqlite")),
                   {"extract": "running", "transform": "waiting", "load": "waiting"})
-    answer = json.loads(page.run(work, "flow cancel transform --db run.sqlite"))
+    answer = json.loads(page.run(work, "rflow cancel transform --db run.sqlite"))
     require(answer.keys() == shown_task.keys(), f"cancel answer: {answer}")
     require(without(answer, "run") == without(shown_task, "run"), f"cancel answer: {answer}")
     finished(run, 1)
@@ -474,9 +474,9 @@ def cancel(root, env):
                           "load": "upstream_failed"})
     again = json.loads(flow(work, env, "cancel", "transform", "--db", "run.sqlite").stdout)
     require(again == answer, f"repeat cancel: {again}")
-    call = 'flow_sdk.local.cancel("transform", db="run.sqlite")'
+    call = 'rflow.local.cancel("transform", db="run.sqlite")'
     documents("cancel.md", call)
-    require(json.loads(python(work, env, f"import json, flow_sdk.local; print(json.dumps({call}))"))
+    require(json.loads(python(work, env, f"import json, rflow.local; print(json.dumps({call}))"))
             == answer, "Python cancel")
     unknown = json.loads(flow(work, env, "cancel", "nosuch", "--db", "run.sqlite", code=1).stdout)
     require((unknown["found"], unknown["outcome"]) == (False, "not_found"), f"{unknown}")
@@ -486,7 +486,7 @@ def cancel(root, env):
     # A running task is held.
     work = new_dir(root, "cancel-running")
     copy("cancel", work, "dag.py")
-    run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
+    run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     wait_for("extract to run", lambda: task_state(work, env, "extract") == "running", run)
     answer = json.loads(flow(work, env, "cancel", "extract", "--db", "run.sqlite").stdout)
@@ -499,23 +499,23 @@ def cancel(root, env):
     work = new_dir(root, "cancel-run")
     copy("cancel", work, "dag.py")
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--max-attempts", "1", code=1)
-    answer = json.loads(page.run(work, "flow cancel --run --db run.sqlite"))
+    answer = json.loads(page.run(work, "rflow cancel --run --db run.sqlite"))
     require(without(answer, "run") == without(shown_run, "run"), f"run cancel: {answer}")
     require(inspect(work, env)["cancel_requested"] is True, "inspect cancel_requested")
     again = json.loads(flow(work, env, "cancel", "--run", "--db", "run.sqlite").stdout)
     require(again == answer, f"repeat run cancel: {again}")
 
-    call = 'flow_sdk.local.cancel_run(db="run.sqlite")'
+    call = 'rflow.local.cancel_run(db="run.sqlite")'
     documents("cancel.md", call)
     work = new_dir(root, "cancel-run-python")
     copy("cancel", work, "dag.py")
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--slots", "0")
-    answer = json.loads(python(work, env, f"import json, flow_sdk.local; print(json.dumps({call}))"))
+    answer = json.loads(python(work, env, f"import json, rflow.local; print(json.dumps({call}))"))
     require(answer["outcome"] == "cancelled", f"{answer}")
 
     work = new_dir(root, "cancel-run-running")
     copy("cancel", work, "dag.py")
-    run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
+    run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     wait_for("extract to run", lambda: task_state(work, env, "extract") == "running", run)
     answer = json.loads(flow(work, env, "cancel", "--run", "--db", "run.sqlite").stdout)
@@ -544,7 +544,7 @@ def held_source(decorator):
 
 def kill_runner(work, env, started):
     """Start a run and kill its runner, as a crash would, once `started()`."""
-    run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
+    run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            start_new_session=True)
     wait_for("load to start", started, run)
@@ -560,33 +560,33 @@ def held_task(root, env):
     work = new_dir(root, "held")
     copy("held-task", work, "dag.py")
     kill_runner(work, env, lambda: task_state(work, env, "load") == "running")
-    expect_states(report(page.run(work, "flow inspect --db run.sqlite")),
+    expect_states(report(page.run(work, "rflow inspect --db run.sqlite")),
                   {"extract": "succeeded", "independent": "succeeded",
                    "load": "running", "report": "waiting"})
-    value = report(page.run(work, "flow resume dag.py --db run.sqlite", code=1))
+    value = report(page.run(work, "rflow resume dag.py --db run.sqlite", code=1))
     ignore = ("run", "revision", "created_at_ms")
     require(without(value, *ignore) == without(shown_report, *ignore), f"held report: {value}")
-    listed = json.loads(page.run(work, "flow recovery list --db run.sqlite"))
+    listed = json.loads(page.run(work, "rflow recovery list --db run.sqlite"))
     require(len(listed["holds"]) == 1, f"{listed}")
     hold, shown = listed["holds"][0], shown_list["holds"][0]
     require(without(hold, "run", "opened_at_ms") == without(shown, "run", "opened_at_ms"),
             f"hold: {hold}")
     page.assign("RUN", hold["run"])
     page.assign("EPOCH", hold["epoch"])
-    detail = json.loads(page.run(work, 'flow recovery inspect --db run.sqlite --run "$RUN" --task load'))
+    detail = json.loads(page.run(work, 'rflow recovery inspect --db run.sqlite --run "$RUN" --task load'))
     require(detail["found"] and detail["decides_invocation"], f"{detail}")
 
-    repeat = ('flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" '
+    repeat = ('rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" '
               "--action authorise-repeat --risk possible_overlap_and_duplicate_effects "
               '--actor alice --explanation "Checked the target table: the first load wrote nothing."')
     first = json.loads(page.run(work, repeat))
     require(not first["replayed"] and first["after"]["hold"]["state"] == "closed", f"{first}")
-    value = report(page.run(work, "flow resume dag.py --db run.sqlite"))
+    value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
     expect_states(value, dict.fromkeys(("extract", "independent", "load", "report"), "succeeded"))
     require(value["tasks"]["report"]["value"] == 43, f"{value}")
     again = json.loads(page.run(work, repeat))
     require(again["replayed"] and again["resolution"] == first["resolution"], f"{again}")
-    abandon = ('flow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" '
+    abandon = ('rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" '
                '--action abandon --actor alice --explanation "The report no longer needs this load."')
     refused = shell(work, env, abandon)
     require(refused.returncode == 2 and "ENGINE_RESOLUTION_REFUSED" in refused.stderr,
@@ -595,7 +595,7 @@ def held_task(root, env):
     # A cancelled running task: not repeatable; abandon it.
     work = new_dir(root, "held-cancelled")
     copy("held-task", work, "dag.py")
-    run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
+    run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite"], cwd=work, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     wait_for("load to run", lambda: task_state(work, env, "load") == "running", run)
     flow(work, env, "cancel", "load", "--db", "run.sqlite")
@@ -608,7 +608,7 @@ def held_task(root, env):
     page.env = env_held
     page.run(work, abandon)
     page.env = env
-    value = report(page.run(work, "flow resume dag.py --db run.sqlite", code=1))
+    value = report(page.run(work, "rflow resume dag.py --db run.sqlite", code=1))
     expect_states(value, {"extract": "succeeded", "independent": "succeeded",
                           "load": "cancelled", "report": "upstream_failed"})
 
@@ -650,26 +650,26 @@ def held_task(root, env):
             f"retry_safe resume: {value}")
 
     for name, work in dirs.items():
-        held = report(page.run(work, "flow resume dag.py --db run.sqlite", code=1))
+        held = report(page.run(work, "rflow resume dag.py --db run.sqlite", code=1))
         require(states(held)["load"] == "held", f"{name}: {held}")
         page.assign("DB", work / "run.sqlite")
         page.env["DB"] = str(work / "run.sqlite")
-        listed = json.loads(page.run(work, 'flow recovery list "$DB" --limit 10 --json'))
-        authority = json.loads(page.run(work, 'flow recovery authority "$DB" --json'))["data"]
+        listed = json.loads(page.run(work, 'rflow recovery list "$DB" --limit 10 --json'))
+        authority = json.loads(page.run(work, 'rflow recovery authority "$DB" --json'))["data"]
         hold = listed["data"]["holds"][0]
         page.assign("REVISION", hold["invocation"]["revision"])
         page.assign("ATTEMPT", hold["attempt"])
         page.assign("GENERATION", hold["generation"])
         page.assign("NAMESPACE", authority["namespace"])
         page.assign("INCARNATION", authority["incarnation"])
-        decided = ('flow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" '
+        decided = ('rflow recovery once-reconciliation "$DB" local-preview-v1 "$REVISION" '
                    "load --json")
         if name == "reconcile":
-            line = ('flow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" '
+            line = ('rflow recovery reconcile-once "$DB" "$NAMESPACE" "$INCARNATION" '
                     'local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" 42 '
                     "alice load-confirmed --json")
             first = page.run(work, line)
-            value = report(page.run(work, "flow resume dag.py --db run.sqlite"))
+            value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
             require(states(value)["report"] == "succeeded"
                     and value["tasks"]["report"]["value"] == 43, f"{value}")
             record = json.loads(page.run(work, decided))
@@ -678,20 +678,20 @@ def held_task(root, env):
                     "repeating reconcile-once must return the same record")
         elif name == "repeat":
             (work / "load-started").unlink()
-            page.run(work, 'flow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" '
+            page.run(work, 'rflow recovery repeat-once "$DB" "$NAMESPACE" "$INCARNATION" '
                      'local-preview-v1 "$REVISION" load "$ATTEMPT" "$GENERATION" '
                      'local-preview-repeat-v1 "$REVISION" load '
                      "alice rerun-load possible_overlap_and_duplicate_effects --json")
-            value = report(page.run(work, "flow resume dag.py --db run.sqlite"))
+            value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
             require(value["tasks"]["load"]["value"] == 42 and (work / "load-started").exists(),
                     f"repeat: {value}")
             record = json.loads(page.run(work, decided))
             require("adopt_deliberate_repeat" in json.dumps(record), f"{record}")
         else:
-            page.run(work, 'flow recovery release-without-repeat "$DB" "$NAMESPACE" '
+            page.run(work, 'rflow recovery release-without-repeat "$DB" "$NAMESPACE" '
                      '"$INCARNATION" local-preview-v1 "$REVISION" load "$ATTEMPT" '
                      '"$GENERATION" alice not-needed --json')
-            listed = json.loads(page.run(work, 'flow recovery list "$DB" --limit 10 --json'))
+            listed = json.loads(page.run(work, 'rflow recovery list "$DB" --limit 10 --json'))
             require(listed["data"]["holds"] == [], f"released: {listed}")
             value = report(flow(work, env, "resume", "dag.py", "--db", "run.sqlite",
                                 code=1).stdout)
@@ -706,15 +706,15 @@ def resume(root, env):
     page = Guide("resume.md", env)
     work = new_dir(root, "resume")
     copy("resume", work, "dag.py")
-    page.run(work, "flow run dag.py --db run.sqlite --max-attempts 1", code=1)
+    page.run(work, "rflow run dag.py --db run.sqlite --max-attempts 1", code=1)
     value = inspect(work, env)
     require(value["tasks"]["extract"].get("value") == 21, f"{value}")
     expect_states(value, {"extract": "succeeded", "double": "ready", "unrelated": "ready"})
-    value = report(page.run(work, "flow resume dag.py --db run.sqlite"))
+    value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
     expect_states(value, dict.fromkeys(("extract", "double", "unrelated"), "succeeded"))
     require(value["tasks"]["double"]["value"] == 42
             and value["tasks"]["extract"]["attempts"] == 1, f"{value}")
-    require(report(page.run(work, "flow inspect --db run.sqlite")) == value, "inspect")
+    require(report(page.run(work, "rflow inspect --db run.sqlite")) == value, "inspect")
 
     # A changed source is refused; a new run keeps the earlier one.
     with (work / "dag.py").open("a") as source:
@@ -738,13 +738,13 @@ def resume(root, env):
     idle = flow(work, env, "resume", "dag.py", "--db", "run.sqlite")
     require(report(idle.stdout) == third, f"resume chose {idle.stdout}")
 
-    call = 'flow_sdk.local.resume("dag.py", db="run.sqlite")'
+    call = 'rflow.local.resume("dag.py", db="run.sqlite")'
     documents("resume.md", call)
     work = new_dir(root, "resume-python")
     copy("resume", work, "dag.py")
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--max-attempts", "1", code=1)
     python(work, env, f"""
-        import flow_sdk.local
+        import rflow.local
         report = {call}
         assert report["tasks"]["double"]["value"] == 42, report
     """)
@@ -765,7 +765,7 @@ def resume(root, env):
     """))
     flow(work, env, "run", "tasks.py", "--yaml", "dag.yaml", "--db", "run.sqlite",
          "--max-attempts", "1", code=1)
-    value = report(page.run(work, "flow resume tasks.py --yaml dag.yaml --db run.sqlite"))
+    value = report(page.run(work, "rflow resume tasks.py --yaml dag.yaml --db run.sqlite"))
     require(value["tasks"]["double"]["value"] == 42, f"{value}")
     with (work / "dag.yaml").open("a") as manifest:
         manifest.write("# comment\n")
@@ -776,7 +776,7 @@ def resume(root, env):
     (work / "dag.py").write_text(textwrap.dedent("""\
         import time
 
-        from flow_sdk.local import task
+        from rflow.local import task
 
 
         @task
@@ -796,12 +796,12 @@ def resume(root, env):
             time.sleep(2)
             return 3
     """))
-    run = page.start(work, "flow run dag.py --db shared.sqlite --run-id nightly --workers 1 &")
+    run = page.start(work, "rflow run dag.py --db shared.sqlite --run-id nightly --workers 1 &")
     wait_for("the run", lambda: task_state(work, env, "first", "shared.sqlite") is not None
              or flow(work, env, "runs", "list", "--db", "shared.sqlite", code=None).returncode == 0
              and '"nightly"' in flow(work, env, "runs", "list", "--db", "shared.sqlite",
                                      code=None).stdout, run)
-    joined = page.run(work, "flow resume dag.py --db shared.sqlite --run-id nightly --workers 1")
+    joined = page.run(work, "rflow resume dag.py --db shared.sqlite --run-id nightly --workers 1")
     original = finished(run, 0)
     require(report(joined)["tasks"] == report(original)["tasks"], f"{joined}\n{original}")
     workers = {row["worker"] for row in json.loads(flow(
@@ -817,19 +817,19 @@ def resume(root, env):
     # still running at the wake runs the continuation itself.
     def poll(work):
         copy("resume", work, "poll.py")
-        line = "flow run poll.py --db poll.sqlite"
+        line = "rflow run poll.py --db poll.sqlite"
         page._check(line)
         started = now_ms()
         ran = shell(work, env, line)
         # poll.py defers for 3000 ms; a run that re-entered it has no wake left.
         eligible = inspect(work, env, "poll.sqlite")["tasks"]["poll"].get(
             "eligible_at_ms", started + 3000)
-        early(eligible, "flow run")
-        require(ran.returncode == 1, f"flow run: expected exit 1: {ran.stdout} {ran.stderr}")
+        early(eligible, "rflow run")
+        require(ran.returncode == 1, f"rflow run: expected exit 1: {ran.stdout} {ran.stderr}")
         value = report(ran.stdout)
         require(states(value)["poll"] == "deferred"
                 and value["tasks"]["poll"].get("eligible_at_ms") == eligible, f"{value}")
-        shown = report(page.run(work, "flow inspect --db poll.sqlite"))["tasks"]["poll"]
+        shown = report(page.run(work, "rflow inspect --db poll.sqlite"))["tasks"]["poll"]
         require(shown["eligible_at_ms"] == eligible, f"inspect: {shown}")
         resumed = flow(work, env, "resume", "poll.py", "--db", "poll.sqlite", code=None)
         early(eligible, "the early resume")
@@ -839,7 +839,7 @@ def resume(root, env):
 
     work, eligible = rearmed(root, "resume-poll", poll)
     wait_for("eligibility", lambda: time.time() * 1000 > eligible + 300)
-    value = report(page.run(work, "flow resume poll.py --db poll.sqlite"))
+    value = report(page.run(work, "rflow resume poll.py --db poll.sqlite"))
     require(value["tasks"]["downstream"]["value"] == 43, f"{value}")
     page.finish()
 
@@ -851,14 +851,14 @@ def control_dag(root, env):
     page = Guide("control-dag.md", env)
     work = new_dir(root, "control-dag")
     copy("control-dag", work, "dag.py", "follow_up.py", "resource.py")
-    page.run(work, "flow list dag.py")
-    json.loads(page.run(work, "flow plan dag.py"))
-    for call in ('flow_sdk.local.list_tasks("dag.py")', 'flow_sdk.local.plan("dag.py")'):
+    page.run(work, "rflow list dag.py")
+    json.loads(page.run(work, "rflow plan dag.py"))
+    for call in ('rflow.local.list_tasks("dag.py")', 'rflow.local.plan("dag.py")'):
         documents("control-dag.md", call)
-        python(work, env, f"import flow_sdk.local; {call}")
-    value = report(page.run(work, "flow run dag.py --db run.sqlite --workers 2"))
+        python(work, env, f"import rflow.local; {call}")
+    value = report(page.run(work, "rflow run dag.py --db run.sqlite --workers 2"))
     require(value["tasks"]["finish"]["value"] == 42, f"{value}")
-    require(report(page.run(work, "flow inspect --db run.sqlite")) == value, "inspect")
+    require(report(page.run(work, "rflow inspect --db run.sqlite")) == value, "inspect")
 
     # A failed predecessor; a changed file; a new run in the same database.
     source = (work / "dag.py").read_text()
@@ -874,10 +874,10 @@ def control_dag(root, env):
     runs = json.loads(flow(work, env, "runs", "list", "--db", "run.sqlite").stdout)["runs"]
     require(len(runs) == 2, f"runs: {runs}")
 
-    value = report(page.run(work, "flow run follow_up.py --db follow-up.sqlite"))
+    value = report(page.run(work, "rflow run follow_up.py --db follow-up.sqlite"))
     expect_states(value, {"load": "succeeded", "notify_loaded": "succeeded",
                           "notify_failed": "not_applicable"})
-    value = report(page.run(work, "flow run resource.py --db resource.sqlite"))
+    value = report(page.run(work, "rflow run resource.py --db resource.sqlite"))
     require(value["tasks"]["count_rows"]["value"] == 2, f"{value}")
     page.finish()
 
@@ -890,16 +890,16 @@ def rerun(root, env):
     (shown,) = json_blocks("rerun.md")
     work = new_dir(root, "rerun")
     copy("rerun", work, "dag.py")
-    value = report(page.run(work, "flow run dag.py --db run.sqlite --run-id first", code=1))
+    value = report(page.run(work, "rflow run dag.py --db run.sqlite --run-id first", code=1))
     expect_states(value, {"A": "succeeded", "B": "failed", "C": "upstream_failed",
                           "D": "succeeded"})
-    require(report(page.run(work, "flow inspect --db run.sqlite --run-id first")) == value, "inspect")
+    require(report(page.run(work, "rflow inspect --db run.sqlite --run-id first")) == value, "inspect")
 
     def actions(stdout):
         decision = json.loads(stdout)["decision"]
         return {row["task"]: (row["action"], row["reason"]) for row in decision["tasks"]}
 
-    preview = page.run(work, "flow rerun dag.py --parent first --from B --from C --db run.sqlite --dry-run")
+    preview = page.run(work, "rflow rerun dag.py --parent first --from B --from C --db run.sqlite --dry-run")
     decision = json.loads(preview)
     require(actions(preview) == actions(json.dumps(shown))
             and decision["decision"]["counts"] == shown["decision"]["counts"], f"{decision}")
@@ -907,9 +907,9 @@ def rerun(root, env):
                    "--db", "run.sqlite", "--dry-run", code=2)
     require("RERUN_MISSING_PREREQUISITE" in refused.stderr, refused.stderr)
     for line, reason in (
-        ("flow rerun dag.py --parent first --from B --downstream --db run.sqlite --dry-run",
+        ("rflow rerun dag.py --parent first --from B --downstream --db run.sqlite --dry-run",
          {"B": "selected", "C": "downstream"}),
-        ("flow rerun dag.py --parent first --from C --upstream --db run.sqlite --dry-run",
+        ("rflow rerun dag.py --parent first --from C --upstream --db run.sqlite --dry-run",
          {"B": "upstream", "C": "selected"}),
     ):
         chosen = actions(page.run(work, line))
@@ -918,20 +918,20 @@ def rerun(root, env):
                 == {task: ("run", why) for task, why in reason.items()}, f"{line}: {chosen}")
 
     page.run(work, "touch fixed")
-    line = "flow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite"
+    line = "rflow rerun dag.py --parent first --from B --from C --run-id second --db run.sqlite"
     ran = json.loads(page.run(work, line))
     expect_states(ran["report"], dict.fromkeys("ABCD", "succeeded"))
     attempts = {task: row["attempts"] for task, row in ran["report"]["tasks"].items()}
     require(attempts == {"A": 0, "B": 1, "C": 1, "D": 0}, f"attempts: {attempts}")
-    first = report(page.run(work, "flow inspect --db run.sqlite --run-id first"))
+    first = report(page.run(work, "rflow inspect --db run.sqlite --run-id first"))
     require(states(first)["B"] == "failed", "the original run must keep its failure")
-    second = report(page.run(work, "flow inspect --db run.sqlite --run-id second"))
+    second = report(page.run(work, "rflow inspect --db run.sqlite --run-id second"))
     require(second["tasks"]["C"]["value"] == 3, f"{second}")
     again = json.loads(shell(work, env, line).stdout)
     require(again["replayed"] is True, f"repeat: {again}")
     flow(work, env, "rerun", "dag.py", "--parent", "first", "--from", "B",
          "--run-id", "second", "--db", "run.sqlite", code=2)
-    resumed = report(page.run(work, "flow resume dag.py --db run.sqlite --run-id second"))
+    resumed = report(page.run(work, "rflow resume dag.py --db run.sqlite --run-id second"))
     require(resumed["tasks"] == second["tasks"], f"{resumed}")
 
     # Any source change reruns every task.
@@ -945,7 +945,7 @@ def rerun(root, env):
     # A run with an undecided task is refused.
     held = new_dir(root, "rerun-held")
     copy("held-task", held, "dag.py")
-    run = subprocess.Popen(["flow", "run", "dag.py", "--db", "run.sqlite", "--run-id", "first"],
+    run = subprocess.Popen(["rflow", "run", "dag.py", "--db", "run.sqlite", "--run-id", "first"],
                            cwd=held, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     wait_for("load to run", lambda: task_state(held, env, "load") == "running", run)
     flow(held, env, "cancel", "load", "--db", "run.sqlite")
@@ -961,7 +961,7 @@ def rerun(root, env):
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--run-id", "first",
          "--artifact-root", str(work / "cas"), code=1)
     (work / "fixed").touch()
-    value = json.loads(page.run(work, 'flow rerun dag.py --parent first --from B --from C '
+    value = json.loads(page.run(work, 'rflow rerun dag.py --parent first --from B --from C '
                                       '--run-id second --db run.sqlite --artifact-root "$PWD/cas"'))
     require(value["report"]["tasks"]["C"]["value"] == 3, f"{value}")
 
@@ -972,7 +972,7 @@ def rerun(root, env):
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--run-id", "first",
          "--artifact-root", str(work / "cas"), code=1)
     (work / "fixed").touch()
-    value = json.loads(page.run(work, 'flow rerun dag.py --parent first --from C --upstream '
+    value = json.loads(page.run(work, 'rflow rerun dag.py --parent first --from C --upstream '
                                       '--run-id second --db run.sqlite --artifact-root "$PWD/cas"'))
     decided = {row["task"]: row["action"] for row in value["decision"]["tasks"]}
     require(decided == {"A": "bind", "B": "run", "C": "run", "D": "bind"}
@@ -993,25 +993,25 @@ def asset_roles(root, env):
     expected = {"customer_keys": "bind", "product_keys": "run", "report": "run"}
     work = new_dir(root, "asset-roles-python")
     copy("asset-roles", work, "reuse.py")
-    ran = report(page.run(work, "flow run reuse.py --db reuse.sqlite --run-id reuse"))
+    ran = report(page.run(work, "rflow run reuse.py --db reuse.sqlite --run-id reuse"))
     require({task: row["value"] for task, row in ran["tasks"].items()} == values, f"{ran}")
     bound = inspect(work, env, "reuse.sqlite", "--run-id", "reuse")["assets"]
     require({key: [row["task"] for row in entry["bound"]] for key, entry in bound.items()}
             == {"crm:customers": ["customer_keys"], "erp:products": ["product_keys"]}, f"{bound}")
     source = work / "reuse.py"
     source.write_text(source.read_text().replace('["sku", "region"]', '"sku"'))
-    line = "flow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run"
+    line = "rflow rerun reuse.py --parent reuse --from report --db reuse.sqlite --dry-run"
     chosen = actions(page.run(work, line))
     require(chosen == expected, f"python rerun: {chosen}")
 
     work = new_dir(root, "asset-roles-yaml")
     copy("asset-roles", work, "tasks.py", "reuse.yaml")
-    ran = report(page.run(work, "flow run tasks.py --yaml reuse.yaml --db reuse.sqlite --run-id reuse"))
+    ran = report(page.run(work, "rflow run tasks.py --yaml reuse.yaml --db reuse.sqlite --run-id reuse"))
     require({task: row["value"] for task, row in ran["tasks"].items()} == values, f"{ran}")
     # The roles are in the manifest: its edit changes only the bound task.
     manifest = work / "reuse.yaml"
     manifest.write_text(manifest.read_text().replace("[sku, region]", "[sku]"))
-    line = "flow rerun tasks.py --yaml reuse.yaml --parent reuse --from report --db reuse.sqlite --dry-run"
+    line = "rflow rerun tasks.py --yaml reuse.yaml --parent reuse --from report --db reuse.sqlite --dry-run"
     chosen = actions(page.run(work, line))
     require(chosen == expected, f"YAML rerun: {chosen}")
     page.finish()
@@ -1019,7 +1019,7 @@ def asset_roles(root, env):
 
 def single_file(root, env, name, path, tab=None):
     """The inline ``orders.py`` of a page, run as shown: ``python orders.py``
-    prints the total, and the ``flow run`` its prose names starts the same
+    prints the total, and the ``rflow run`` its prose names starts the same
     run from the shell and, repeated, finishes a stopped run from the saved
     rows after the CSV is gone."""
     files = page_files(path, tab)
@@ -1030,7 +1030,7 @@ def single_file(root, env, name, path, tab=None):
     shown = [text for info, text in page_blocks(path, tab) if info == "sh"]
     require(shown == ["python orders.py\n"], f"{path.name} commands: {shown}")
     prose = " ".join(path.read_text(encoding="utf-8").split())
-    run_line = "flow run orders.py --db orders.sqlite"
+    run_line = "rflow run orders.py --db orders.sqlite"
     require(f"`{run_line}`" in prose, f"{path.name} no longer shows {run_line}")
 
     def prepare(suffix, text=source):

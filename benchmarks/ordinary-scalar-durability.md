@@ -392,13 +392,13 @@ partial-stop checks above are separate correctness evidence.
   PostgreSQL bootstrap to ready, including version and listen-scope checks;
   and per-sample directory/DAG creation plus empty database provisioning and a
   freshness check on PostgreSQL. SQLite expects its target file to be absent;
-  its database creation is part of `flow run`. PostgreSQL's RustFlow schema
-  and plan enrollment are likewise inside `flow run`; `CREATE DATABASE` is not.
-- **Fresh process probes:** `python -I -B -c 'from flow_sdk.local import task;
-  print("ready")'` and installed `flow --version`, through exit. The latter is
+  its database creation is part of `rflow run`. PostgreSQL's RustFlow schema
+  and plan enrollment are likewise inside `rflow run`; `CREATE DATABASE` is not.
+- **Fresh process probes:** `python -I -B -c 'from rflow.local import task;
+  print("ready")'` and installed `rflow --version`, through exit. The latter is
   the Python console's version path. Neither starts a task or is subtracted
   from run time. These are fresh processes with normal host caches.
-- **Fresh useful completion:** `flow run` invocation through exit, including
+- **Fresh useful completion:** `rflow run` invocation through exit, including
   Python/CLI startup, plan validation, database opens and initialization, task
   process setup, body waits, native durable acceptance, report and teardown.
   This is not isolated claim latency, commit latency or a timed body. Useful
@@ -449,7 +449,7 @@ Offline installation and help checks took **2.082 s**; cluster start-to-ready
 took **6.825 s**. Per-sample SQLite setup took 0.077–0.414 ms (no database
 yet), and PostgreSQL setup took 239–356 ms (including `CREATE DATABASE`
 and the freshness probe). Separate Python startup/import was 41.1 ms median
-(33.4–49.6 ms); `flow --version` was 43.9 ms (42.6–50.7 ms).
+(33.4–49.6 ms); `rflow --version` was 43.9 ms (42.6–50.7 ms).
 
 All 20 fresh runs completed exactly the three expected scalars; all 20
 completed resumes and all 20 inspections preserved their native receipts.
@@ -487,7 +487,7 @@ sample pair backend  sleep_ms  setup_ns   fresh_run_ns  resume_ns  inspect_ns
 20     5    sqlite   150          171740     920178473  162812409    66900509
 ```
 
-Raw startup pairs (`Python import`, `flow --version`, ns):
+Raw startup pairs (`Python import`, `rflow --version`, ns):
 `(45177788, 43097957)`, `(41087456, 45488360)`, `(49574729, 42551368)`,
 `(33446011, 50730615)`, `(36336136, 43856172)`.
 Full local JSON, including native evidence and input digests:

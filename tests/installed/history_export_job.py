@@ -1,4 +1,4 @@
-"""History export before run removal: the ``history.export`` job and ``flow history export-engine``, from an exact installed wheel.
+"""History export before run removal: the ``history.export`` job and ``rflow history export-engine``, from an exact installed wheel.
 
     python3 -B tests/installed/history_export_job.py WHEEL [--postgres]
 
@@ -7,29 +7,29 @@ A fresh venv installs only the wheel. On a SQLite deployment or
 project with one two-task flow (``etl.orders``), ``retention.runs.keep-last:
 1`` and ``auto-maintenance: false`` is planned and applied with ``flow
 project plan/apply``, runs are submitted by flow name and run by ``flow
-worker``, and runs are removed only by ``flow maintenance run``. The journey
+worker``, and runs are removed only by ``rflow maintenance run``. The journey
 checks that:
 
-1. (R32-PC07-1) without a history destination ``flow project show``
+1. (R32-PC07-1) without a history destination ``rflow project show``
    resolves ``generate.history.export`` to false, and show and the plan
    carry ``HISTORY_NOT_ARCHIVED``; the ``history.export`` job is listed,
    implemented, never due and never claimed, nothing is written, and a run
-   ``flow maintenance run`` removes leaves a tombstone naming no batch and
-   no archive. ``flow maintenance run --job history.export`` is refused
+   ``rflow maintenance run`` removes leaves a tombstone naming no batch and
+   no archive. ``rflow maintenance run --job history.export`` is refused
    with ``MAINTENANCE_JOB`` (R32-PC07-5);
 2. (R32-PC07-2, R32-PC07-5) with a history destination applied the warning
    is gone and the job is due. A tasks-only worker runs its tasks and never
    claims it, nor a worker whose profile's destinations omit it. The
    finished runs are kept with ``unexported_history`` and ``flow
    maintenance run`` removes none of them;
-3. (R32-PC07-4) ``flow history export-engine`` stopped between writing a
+3. (R32-PC07-4) ``rflow history export-engine`` stopped between writing a
    run batch and acknowledging it (``RUSTFLOW_HISTORY_CRASH=after-write``)
    leaves the batch open and the run still kept; a second stopped export
    writes the same files, and with the run batch file removed the next
    export writes it byte for byte and acknowledges it; nothing more is
    exported after that;
-4. (R32-PC07-2, R32-PC07-3) ``flow maintenance run`` then removes the
-   archived run; its tombstone names the batch, and ``flow deploy inspect``
+4. (R32-PC07-2, R32-PC07-3) ``rflow maintenance run`` then removes the
+   archived run; its tombstone names the batch, and ``rflow deploy inspect``
    answers from the tombstone and the batch file, with each task's final
    state and each accepted outcome naming an outcome batch that is in the
    archive, also with every other file of the archive moved away; with the
@@ -58,7 +58,7 @@ from urllib.parse import quote
 from local_preview import ROOT, require
 from postgres_preview import Journey
 
-# `flow history export-engine --postgres` reads the engine's own schema.
+# `rflow history export-engine --postgres` reads the engine's own schema.
 SCHEMA = "flow_native_v2"
 DATABASE = "archive"
 PASSWORD = "rflow-history-password-never-in-a-plan"
@@ -75,7 +75,7 @@ retention:
     keep-last: 1
 """
 FLOW = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -185,7 +185,7 @@ class Case:
         return {job["kind"]: job for job in json.loads(stdout)["jobs"]}
 
     def removed(self):
-        """The runs one ``flow maintenance run`` removes."""
+        """The runs one ``rflow maintenance run`` removes."""
         return self.maintenance()["retention.runs"]["removed"]
 
     def explain(self, run_id):

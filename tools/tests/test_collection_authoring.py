@@ -4,8 +4,8 @@ import copy
 import unittest
 from pathlib import Path
 
-import flow_sdk
-from flow_sdk import (
+import rflow
+from rflow import (
     AssetKey,
     CollectionRef,
     DAG,
@@ -16,7 +16,7 @@ from flow_sdk import (
     graph_multi_asset,
     task,
 )
-from flow_sdk.authoring import AuthoringError, OutputRef, TaskRef
+from rflow.authoring import AuthoringError, OutputRef, TaskRef
 
 
 @task
@@ -165,10 +165,10 @@ class CollectionAuthoringTests(unittest.TestCase):
 
     def test_import_is_isolated_and_public(self):
         self.assertEqual(
-            Path(flow_sdk.__file__).resolve().parent,
-            Path(__file__).resolve().parents[2] / "python/flow_sdk",
+            Path(rflow.__file__).resolve().parent,
+            Path(__file__).resolve().parents[2] / "python/rflow",
         )
-        self.assertIn("CollectionRef", flow_sdk.__all__)
+        self.assertIn("CollectionRef", rflow.__all__)
 
     def test_binding_edge_and_scalar_selection_remain_distinct(self):
         with DAG("collection") as graph:

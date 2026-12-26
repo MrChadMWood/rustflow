@@ -37,7 +37,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         for package, target in [
-            ("flow-cli", ["--bin", "flow"]),
+            ("flow-cli", ["--bin", "rflow"]),
             ("flow-runtime", ["--example", "source_finalization"]),
         ]:
             built = subprocess.run(
@@ -48,7 +48,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
         target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
-        cls.flow = target / "flow"
+        cls.flow = target / "rflow"
         cls.driver = target / "examples/source_finalization"
 
     setUp = setup_workspace

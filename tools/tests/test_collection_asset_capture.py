@@ -71,7 +71,7 @@ class CollectionAssetCapture(DeclaredExpansion):
 
     def check_capture(self, empty):
         def declare_asset(source):
-            old_import = "from flow_sdk import DAG, task, TaskContext"
+            old_import = "from rflow import DAG, task, TaskContext"
             old_gather = "@task\ndef gather(values):"
             for fragment in (old_import, old_gather):
                 self.assertEqual(source.count(fragment), 1, fragment)

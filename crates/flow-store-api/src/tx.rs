@@ -809,7 +809,7 @@ pub trait Tx {
 
     /// The deployment's project state: the greatest project revision
     /// (without its document), every flow and every resource. Takes no lock
-    /// of its own: `flow project apply` takes lock 1 exclusively, so a reader
+    /// of its own: `rflow project apply` takes lock 1 exclusively, so a reader
     /// that holds the deployment lock sees one applied state.
     fn load_project(&mut self) -> StoreResult<ProjectState>;
 

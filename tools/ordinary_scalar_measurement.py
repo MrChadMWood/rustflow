@@ -30,7 +30,7 @@ EXPECTED = {"source": False, "compute": 42, "sink": None}
 SDK_RESUME_ONE = """\
 import json
 import sys
-from flow_sdk.local import LocalRunIncomplete, resume
+from rflow.local import LocalRunIncomplete, resume
 
 source, cas, db = sys.argv[1:]
 try:
@@ -42,7 +42,7 @@ raise AssertionError("bounded resume should leave pending tasks")
 """
 DAG = """\
 import time
-from flow_sdk.local import task
+from rflow.local import task
 
 @task
 def source():
@@ -265,7 +265,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         env = journey.flow_env(db)
         storage = ("--postgres",)
     else:
-        db = cwd / "run.sqlite"  # `flow run` requires a missing database on SQLite.
+        db = cwd / "run.sqlite"  # `rflow run` requires a missing database on SQLite.
         env = journey.env
         storage = ("--db", db)
     cas = None
@@ -461,7 +461,7 @@ def startup(journey, version, pairs):
     samples = []
     for pair in range(pairs):
         raw, import_ns = command(
-            python, ("-I", "-B", "-c", "from flow_sdk.local import task; print('ready')"),
+            python, ("-I", "-B", "-c", "from rflow.local import task; print('ready')"),
             journey.root, journey.env, TIMEOUT, "Python SDK import",
         )
         require(raw.strip() == b"ready", "Python import probe did not finish")

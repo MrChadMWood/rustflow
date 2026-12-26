@@ -1,10 +1,10 @@
 """Local cleanup: a SQLite target deletes nothing on its own, and
-``flow maintenance run`` removes what the rules allow, from an exact
+``rflow maintenance run`` removes what the rules allow, from an exact
 installed wheel.
 
     python3 -B tests/installed/local_cleanup.py WHEEL [--postgres]
 
-From a fresh venv with the wheel installed, through the installed ``flow``,
+From a fresh venv with the wheel installed, through the installed ``rflow``,
 a project with one target ``local`` (a SQLite file, or with ``--postgres``
 a disposable socket-only PostgreSQL 16.4 schema), a local artifact
 directory, a catalog destination and rules that let almost everything go
@@ -12,12 +12,12 @@ directory, a catalog destination and rules that let almost everything go
 orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
 1``):
 
-1. (R32-LC01-1) ``flow project show`` lists ``targets.local.auto-maintenance``
+1. (R32-LC01-1) ``rflow project show`` lists ``targets.local.auto-maintenance``
    with its derived default: ``false`` for SQLite, ``true`` for PostgreSQL;
-   ``flow maintenance status`` reports the same;
+   ``rflow maintenance status`` reports the same;
 2. (R32-LC01-2) on SQLite, three runs of the single scheduled-job command
-   ``flow run --target local daily`` (with the test-only ``--reap-idle-ms 1``
-   that makes the reap due at once), a plain ``flow worker`` after every
+   ``rflow run --target local daily`` (with the test-only ``--reap-idle-ms 1``
+   that makes the reap due at once), a plain ``rflow worker`` after every
    rule's age and interval has passed, and three ``rflow run tasks.py``
    runs on a store of their own delete nothing: every run, worker
    registration, the orphan object and every catalog generation stays, no
@@ -25,11 +25,11 @@ orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
    leaves with ``not_automatic``. On PostgreSQL the same workers take the
    kinds that delete on their own once due; two more runs with
    ``--no-maintenance`` and a second orphan are left for the steps below;
-3. (R32-LC01-3) ``flow maintenance run --target local --dry-run --json``
+3. (R32-LC01-3) ``rflow maintenance run --target local --dry-run --json``
    names the runs, registrations, orphan and generations that would go and
    writes nothing: the deployment (every row) and the artifact and catalog
    directories are unchanged;
-4. (R32-LC01-4) ``flow maintenance run --target local --json`` removes
+4. (R32-LC01-4) ``rflow maintenance run --target local --json`` removes
    exactly what the dry run named of the runs and generations, condemns the
    orphan (a later run deletes it once it stayed unreferenced for the sweep
    interval, one hour by default; there the test-only ``--sweep-interval-ms
@@ -38,7 +38,7 @@ orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
    and a ``--job`` that deletes nothing is refused;
 5. (R32-LC01-5, SQLite) with ``auto-maintenance: true`` applied, ``flow
    project show`` reports it as explicit, ``maintenance status`` as
-   ``true``, and the next ``flow run --target local`` worker reaps the
+   ``true``, and the next ``rflow run --target local`` worker reaps the
    drained registration of the earlier ``maintenance run`` on its own and
    prunes the catalog to one generation.
 """
@@ -82,7 +82,7 @@ retention:
   catalog: {{keep-generations: 1}}
 """
 DAILY = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -162,8 +162,8 @@ class Case:
                          "--json")
 
     def scheduled(self, run_id):
-        """One ``flow run --target local daily``: its ``exited`` event."""
-        stdout = self.flow(f"flow run {run_id}", "run", "--target", "local", "daily", "--run-id",
+        """One ``rflow run --target local daily``: its ``exited`` event."""
+        stdout = self.flow(f"rflow run {run_id}", "run", "--target", "local", "daily", "--run-id",
                            run_id, "--reap-idle-ms", "1")
         [exited] = [e for e in events(stdout) if e["event"] == "exited"]
         require(exited["succeeded"] == 2, f"{run_id}: {exited}")
@@ -261,7 +261,7 @@ def steps(case, postgres):
         # take no maintenance (and whatever the retention interval left),
         # and another orphan.
         for run_id in ("r4", "r5"):
-            case.flow(f"flow run {run_id}", "run", "--target", "local", "daily", "--run-id",
+            case.flow(f"rflow run {run_id}", "run", "--target", "local", "daily", "--run-id",
                       run_id, "--no-maintenance")
         digest, orphan = case.orphan("second")
         states = case.retained()

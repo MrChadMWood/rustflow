@@ -152,7 +152,7 @@ impl Adapter<'_> {
         };
         exchange_inner(
             Launch::Direct(self.python),
-            "flow_sdk._local_worker",
+            "rflow._local_worker",
             &frame,
             crate::runner::wire::MAX_REQUEST_BYTES,
             vec![],

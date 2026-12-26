@@ -7,7 +7,7 @@
 
 # Ordinary Python authoring construction — LF-T008 candidate
 
-The thin `flow_sdk` package now provides `@task`, `DAG` context-manager and `@dag`
+The thin `rflow` package now provides `@task`, `DAG` context-manager and `@dag`
 construction forms. Decorated calls bind arguments/defaults and return named
 output references; they never invoke task bodies. Right-shift adds an explicit
 control edge. One DAG object (aliases deduplicated) is selected from a captured
@@ -118,7 +118,7 @@ two CPU units, 67,108,864 memory bytes and 65,536 log bytes, these independent
 ordinary tasks can overlap:
 
 ```python
-from flow_sdk import DAG, task
+from rflow import DAG, task
 
 @task(resources={"cpu_units": 1, "memory_bytes": 33554432, "log_bytes": 32768})
 def compute(value):

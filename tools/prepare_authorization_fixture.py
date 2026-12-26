@@ -56,7 +56,7 @@ def main():
     case.marker = case.root / "task-executed"
     case.profile = ROOT / "profiles/candidates/builder-linux.json"
     original_profile = digest(case.profile)
-    case.flow = out / "flow"
+    case.flow = out / "rflow"
     shutil.copy2(args.flow, case.flow)
     if digest(case.flow) != args.flow_sha256:
         parser.error("copied CLI does not match --flow-sha256")
@@ -67,11 +67,11 @@ def main():
     ], capture_output=True, text=True, timeout=20)
     case.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
     valid = (
-        "from pathlib import Path\nfrom flow_sdk import DAG,task\n@task\n"
+        "from pathlib import Path\nfrom rflow import DAG,task\n@task\n"
         f"def unit():\n    Path({str(case.marker)!r}).write_text('executed')\n    return 9\n"
         "with DAG('authorization') as workflow: unit()\n"
     )
-    invalid = """from flow_sdk import DAG,task
+    invalid = """from rflow import DAG,task
 @task(task_id='same')
 def unit(): raise RuntimeError('task must not execute')
 with DAG('duplicate') as workflow:

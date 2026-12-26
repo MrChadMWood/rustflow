@@ -7,44 +7,44 @@ The initial beta remains unqualified.
 
 | Entry point | Current boundary |
 | --- | --- |
-| Wheel `flow` and `flow_sdk.local` | `_local_cli.py` / `local.py` lower to `flow-local`. SQLite supports bounded Python DAGs, managed codecs, explicit retries, [authored scalar deferral](../runbooks/resume-details.md#resume-an-authored-checkpoint), selection, and asset graphs through route-specific combinations. `runner.rs` owns execution and receipt-pinned inputs; `materialize.rs` owns typed native output acceptance. |
-| Wheel `flow --postgres` | [Dedicated database and Unix socket](../runbooks/postgres-preview.md), including managed JSON with local artifact storage on run/resume and [two required named JSON slots with up to two scalar consumers](../runbooks/postgres-preview.md#pass-named-json-outputs-to-a-task). The preview does not establish remote worker replacement; [backend parity](#sqlite-and-postgresql-parity) lists the remaining codec and route differences. |
-| Native catalog and operator paths | Source `flow` exposes native static export and recovery operations. Wheel operators include [SQLite protected release without repeat](../runbooks/recovery.md#release-protected-exclusion-without-permission-to-repeat), bounded schedule/capture/inbox workflows, and [owner-enrolled SQLite history export](../runbooks/local-history.md#export-retained-sqlite-history). Each route has its own provisioning and evidence limits. |
-| Source-build `flow` execution and the `flow_sdk.client` SDK | `src/main.rs` saved-plan execution and `flow_sdk.client` use the workspace-owner engine. M2–M5 transfer required semantics and affected tests to native per-task claims, exact result acceptance and indexed reads. That execution path is retired once the supported workflows run on its replacement. |
+| Wheel `rflow` and `rflow.local` | `_local_cli.py` / `local.py` lower to `flow-local`. SQLite supports bounded Python DAGs, managed codecs, explicit retries, [authored scalar deferral](../runbooks/resume-details.md#resume-an-authored-checkpoint), selection, and asset graphs through route-specific combinations. `runner.rs` owns execution and receipt-pinned inputs; `materialize.rs` owns typed native output acceptance. |
+| Wheel `rflow --postgres` | [Dedicated database and Unix socket](../runbooks/postgres-preview.md), including managed JSON with local artifact storage on run/resume and [two required named JSON slots with up to two scalar consumers](../runbooks/postgres-preview.md#pass-named-json-outputs-to-a-task). The preview does not establish remote worker replacement; [backend parity](#sqlite-and-postgresql-parity) lists the remaining codec and route differences. |
+| Native catalog and operator paths | Source `rflow` exposes native static export and recovery operations. Wheel operators include [SQLite protected release without repeat](../runbooks/recovery.md#release-protected-exclusion-without-permission-to-repeat), bounded schedule/capture/inbox workflows, and [owner-enrolled SQLite history export](../runbooks/local-history.md#export-retained-sqlite-history). Each route has its own provisioning and evidence limits. |
+| Source-build `rflow` execution and the `rflow.client` SDK | `src/main.rs` saved-plan execution and `rflow.client` use the workspace-owner engine. M2–M5 transfer required semantics and affected tests to native per-task claims, exact result acceptance and indexed reads. That execution path is retired once the supported workflows run on its replacement. |
 | SQLite formats | Stock Linux format 102 records each attempt's ready, claim, lease-renewal and end instants, each worker's node name and slot, and an optional worker report with body times, CPU, peak RSS and a [redacted failure message](../runbooks/local-python-tasks-details.md#inspect-attempt-instants-and-failure-messages). Dedicated PostgreSQL records the same data. It also records [operator reconciliation and one deliberate repeat](../runbooks/recovery.md#require-manual-recovery-for-a-once-only-scope) of a held once task and a durable [run-wide cancellation intent](../runbooks/cancel-details.md#cancel-the-whole-run) and fences the cancelled run against restarting work. It binds evaluator receipts and requests and supports [one explicit target-slice reservation](../runbooks/local-sensor-evaluation.md#reserve-one-explicit-target-slice) in local sensor evaluation. It pins [success/failure hooks](../runbooks/control-dag-details.md#run-a-follow-up-after-accepted-parent-outcomes) and distinguishes [operator exclusion release](../runbooks/recovery.md#release-protected-exclusion-without-permission-to-repeat) from an assessed stop. It retains passive exact-attempt CAS staging evidence for stopped [multi-output inspection](../runbooks/local-preview.md) and the one pinned [staging retry](../runbooks/local-materialize.md#retry-one-classified-staging-failure) of a standalone batch, [explicit scheduled sealed JSON capture](../runbooks/local-captures.md#schedule-one-sealed-json-capture), [fixed UTC daily campaigns](../runbooks/local-backfills.md#run-a-fixed-utc-daily-backfill-campaign) with [explicit repair of a failed day](../runbooks/local-backfills.md#repair-one-failed-day), [declared failed or empty prior-day policies](../runbooks/local-backfills.md#declare-what-a-failed-or-empty-prior-day-means) and [registered sparse selections](../runbooks/local-backfills.md#admit-a-campaign-from-registered-sparse-utc-days), and [unconfigured named outputs](../runbooks/local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite) with independent JSON and trusted pickle codecs. It also retains capture recency, owner-attested event time, DATA ancestry, configured scalar deferral and JSON retry, daily skips, mapped projection, ordered-scope checks, and exact custom-codec checkpoint inputs. Each configured worker incarnation retains the launcher-measured runtime identity used for runtime pins. Earlier stock formats, including 101, are refused; initialize a fresh workspace for new work. |
 | Private capture and evidence readers | The scheduled batch provisioner, sensor/held format-77 readers, format-76 freshness fixture, and source-only observation or catalog readers verify isolated contracts. M4-02–05 and M5 move exact source/check/consumer evidence into the normal native store and read path. Retire fixture-specific readers or sidecars after the installed workflow proves the same fencing, exact evidence and stopped inspection; keep infrastructure fixtures isolated. |
 
-Plan admission is one native table. The SDK and `flow` send each execution
+Plan admission is one native table. The SDK and `rflow` send each execution
 request to `flow-local plan check --json` before launch and raise or print its
 diagnostics (stable code, task, path, message and hint) at the author's Python
-or YAML line; `flow run ... --check` prints the report without running. The
+or YAML line; `rflow run ... --check` prints the report without running. The
 generated ledger `docs/reference/refusals.tsv` lists every feature-combination
 refusal with the migration stage that removes it. Scalar DAGs that use
 no feature still handled by an earlier execution path run on the execution
 engine (`flow-local plan route --json`; dispatch rules in the native runner
 protocol format), so the ledger omits the rows that engine already lifted;
 those rows still guard the earlier paths (`--all` lists them). Plain
-`flow run` and `flow resume` execute on the engine: one database or schema
+`rflow run` and `rflow resume` execute on the engine: one database or schema
 holds any number of runs, `--workers`/`--slots` take 1 to 64 concurrent
 bodies (`--slots 0` submits only), and `--max-attempts N` stops after N
-attempts. An engine run is rerun with `flow rerun --parent RUN` and restored
-with `flow restore`; the earlier-path commands refuse an engine SQLite file,
+attempts. An engine run is rerun with `rflow rerun --parent RUN` and restored
+with `rflow restore`; the earlier-path commands refuse an engine SQLite file,
 and the earlier `recovery-*` verbs an engine-only PostgreSQL database
 (`ENGINE_ROUTE_UNAVAILABLE`); plans that use a feature still handled by an
 earlier path keep that path and its fixed-run, fresh-store rules. The
-workspace catalog exports (`flow catalog export-workspace` and
+workspace catalog exports (`rflow catalog export-workspace` and
 `export-workspace-postgres`) read engine and earlier-path deployments together
 into one catalog.
 [Shared deployments](../runbooks/shared-deployments.md) (stage 4) put one
 engine deployment in one PostgreSQL schema reached over a Unix socket or
-verified TLS: `flow deploy init|status|submit|inspect` operate it and
-`flow worker` processes on several nodes register their measured capability,
+verified TLS: `rflow deploy init|status|submit|inspect` operate it and
+`rflow worker` processes on several nodes register their measured capability,
 recover lost attempts on the database clock, fence late returns, and drain or
 replace each other. Claim guards 5 and 6 route tasks by declared
 requirements (`@task(requires=..., groups=...)`), worker capability,
 allow/exclude lists, task groups, a published routing policy
-(`flow policy publish`) and owned-domain generations (`flow domains assign`);
-`flow tasks explain` and `flow workers inspect` report the same verdicts.
+(`rflow policy publish`) and owned-domain generations (`rflow domains assign`);
+`rflow tasks explain` and `rflow workers inspect` report the same verdicts.
 
 Explicit body retry, selected reexecution, exact acceptance replay,
 and continuation after worker loss have different authorizations. The preview
@@ -73,7 +73,7 @@ materialization and declared once-only scopes,
 including their manual resolution: `reconcile-once`, a recorded `repeat-once`
 replacement run on resume and adopted on success, a lost replacement's
 reconciliation, `release-without-repeat`, run-wide cancellation after a
-recorded repeat, and `flow rerun` of unaffected tasks with once selections
+recorded repeat, and `rflow rerun` of unaffected tasks with once selections
 refused. It also exports each store's workspace catalog after recorded asset
 outputs beside object passing, a budgeted plan with DATA inputs and a
 control-only follower, and a standalone materialization, and compares the

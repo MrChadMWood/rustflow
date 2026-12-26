@@ -14,7 +14,7 @@ from store_fixtures import database
 from wall_clock_profile import wall_clock_incidental
 
 
-PROGRAM = """from flow_sdk import task,asset,graph_asset,AssetKey,Output
+PROGRAM = """from rflow import task,asset,graph_asset,AssetKey,Output
 @task
 def source(seed): return seed*2
 @task(outputs={'data':Output(),'audit':Output()})
@@ -99,7 +99,7 @@ class GraphAssets(unittest.TestCase):
             json.loads(rejected.stdout)["error"]["code"], "WORKFLOW_TARGET_NOT_FOUND"
         )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 9\nwith DAG('next') as workflow: ordinary()\n"
         )
         self.targets = []
         self.assertEqual(set(self.run_ok(2004)["workflow"]["tasks"]), {"ordinary"})
@@ -207,7 +207,7 @@ producers:
         )
 
     def test_asset_only_forward_graph_exports_resolve_before_native_planning(self):
-        self.source.write_text("""from flow_sdk import task,graph_asset,AssetKey
+        self.source.write_text("""from rflow import task,graph_asset,AssetKey
 @task
 def source(): return 7
 @task
@@ -234,8 +234,8 @@ def aa_clean(value): return increment(value)
         self,
     ):
         program = PROGRAM.replace(
-            "from flow_sdk import task,asset,graph_asset,AssetKey,Output",
-            "from flow_sdk import task,asset,graph_asset,AssetKey,Output,DAG\nfrom flow_sdk.authoring import AuthoringError\nleaked=[]",
+            "from rflow import task,asset,graph_asset,AssetKey,Output",
+            "from rflow import task,asset,graph_asset,AssetKey,Output,DAG\nfrom rflow.authoring import AuthoringError\nleaked=[]",
         )
         program = program.replace(
             "    return finish(source(seed))['data']",
@@ -275,12 +275,12 @@ with DAG('caught') as workflow:
                 source["bindings"]["seed"]["value"], dict(tag="int", decimal="7")
             )
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         self.assertEqual(set(self.run_ok(2401)["workflow"]["tasks"]), {"ordinary"})
 
     def test_graph_terminal_file_keeps_its_real_codec_stage_and_capture(self):
-        self.source.write_text("""from flow_sdk import task,graph_asset,AssetKey,TaskContext
+        self.source.write_text("""from rflow import task,graph_asset,AssetKey,TaskContext
 @task
 def source(): return 7
 @task(codec='file',max_bytes=32)
@@ -341,7 +341,7 @@ def payload(): return persist(source())
         self.assertEqual(
             initialized.returncode, 0, initialized.stdout + initialized.stderr
         )
-        module = """from flow_sdk import task,graph_asset,AssetKey
+        module = """from rflow import task,graph_asset,AssetKey
 @task
 def step(value): return value+1
 @graph_asset(key=AssetKey('demo',['left']))
@@ -377,7 +377,7 @@ producers:
         self.prepared = False
         self.source = self.root / "ordinary.py"
         self.source.write_text(
-            "from flow_sdk import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
+            "from rflow import DAG,task\n@task\ndef ordinary(): return 11\nwith DAG('next') as workflow: ordinary()\n"
         )
         following = self.call(intent="command:r128:" + f"{2501:032x}")
         self.assertIn(

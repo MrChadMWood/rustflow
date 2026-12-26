@@ -6,7 +6,7 @@ the failed body, re-executes a changed input contract with its dependants
 (and recomputes it as a new run), and re-executes from arbitrary nodes with
 all downstream tasks, selected tasks only and required upstream completion.
 The plan runs on the execution engine: each re-execution is a linked run
-(`flow rerun SOURCE --parent RUN --from TASK`) in the parent's deployment.
+(`rflow rerun SOURCE --parent RUN --from TASK`) in the parent's deployment.
 The same story runs on SQLite or (with --postgres) a disposable socket-only
 PostgreSQL 16 server.
 """
@@ -32,7 +32,7 @@ DAG = b'''\
 
 from pathlib import Path
 
-from flow_sdk.local import task
+from rflow.local import task
 
 
 def record(name):

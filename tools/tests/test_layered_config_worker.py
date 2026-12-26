@@ -30,7 +30,7 @@ class LayeredConfigWorker(unittest.TestCase):
 
     def source_for(self,request):
         self.source.write_text('''from pathlib import Path
-from flow_sdk import DAG,task,TaskContext,context_ref
+from rflow import DAG,task,TaskContext,context_ref
 REQUEST='''+repr(request)+'''
 @task(configuration=REQUEST)
 def consume(value,*,context: TaskContext):

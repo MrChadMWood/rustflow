@@ -100,7 +100,7 @@ class PartitionCompleteness(unittest.TestCase):
 
     def produce(self, space, names, base):
         self.source.write_text(
-            "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['covered']))\ndef produce(): return 42\n"
+            "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['covered']))\ndef produce(): return 42\n"
         )
         values = []
         for index, _ in enumerate(names):
@@ -549,7 +549,7 @@ class PartitionCompleteness(unittest.TestCase):
         _, space = self.space(["a"])
         _, empty = self.space([])
         self.source.write_text(
-            "from flow_sdk import asset,AssetKey\n@asset(key=AssetKey('demo',['covered']))\ndef produce(): return 42\n"
+            "from rflow import asset,AssetKey\n@asset(key=AssetKey('demo',['covered']))\ndef produce(): return 42\n"
         )
         intent = "command:r128:" + f"{44100:032x}"
         run = self.call(intent=intent)

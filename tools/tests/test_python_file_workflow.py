@@ -37,7 +37,7 @@ class FileWorkflow(PythonWorkflowFixture, unittest.TestCase):
         assert not stream.writable()
     return len(data)'''
         self.chain_source='''from pathlib import Path
-from flow_sdk import DAG,task,TaskContext,ManagedInputFile
+from rflow import DAG,task,TaskContext,ManagedInputFile
 @task(codec='file',max_bytes=1048576)
 def produce(*,context: TaskContext):
     output=context.output_file()
@@ -234,7 +234,7 @@ with DAG('file_data') as workflow:
 
     def test_initial_invocation_fixed_segment_expires_at_fresh_worker_permission(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('must not run')
@@ -261,7 +261,7 @@ with DAG('permission_expiry') as workflow:
 
     def test_initial_invocation_expiry_preserves_terminal_finalization_inspection_and_replay(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('once')
@@ -295,7 +295,7 @@ with DAG('completed_before_expiry') as workflow:
 
     def test_initial_invocation_expiry_allows_recording_observed_exit_and_completion(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('once')
@@ -330,7 +330,7 @@ with DAG('late_evidence') as workflow:
 
     def check_quiescent_admitted_loss(self, unknown=False, recovery=True, overall_ms=None):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).open('a').write('once\\n')
@@ -536,7 +536,7 @@ with DAG('quiescent_missing_proposal') as workflow:
 
     def test_quiescent_unknown_refuses_unstarted_and_completed_tasks_without_owner_change(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('once')
@@ -573,7 +573,7 @@ with DAG('unknown_admission_gates') as workflow:
 
     def test_quiescent_unknown_refuses_unresolved_launch_without_inventing_process_death(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('must not execute')
@@ -625,14 +625,14 @@ with DAG('unknown_live_gate') as workflow:
 
     def construct_retained_scalar_proposal(self, capability=True, fail=False, publication=False, equal_ports=False, overall_ms=None):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).open('a').write('once\\n')
     RETURN_OR_FAIL
 with DAG('retained_scalar_proposal') as workflow:
     produce()
-'''.replace('from flow_sdk import DAG, task', 'from flow_sdk import DAG, task, Output')
+'''.replace('from rflow import DAG, task', 'from rflow import DAG, task, Output')
    .replace('@task\n', "@task(outputs={'left': Output(), 'right': Output()})\n" if equal_ports else '@task\n')
    .replace('RETURN_OR_FAIL', "raise ValueError('expected definitive failure')" if fail else "return {'left': 7, 'right': 7}" if equal_ports else "return {'actual': 7}"))
         self.declare_invocation_policy(recovery=True)
@@ -827,7 +827,7 @@ with DAG('retained_scalar_proposal') as workflow:
 
     def test_recovered_scalar_result_deduplicates_against_prior_command_birth(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task(output_name='left')
 def a_previous():
     Path(TASK_MARKER).open('a').write('first\\n')
@@ -1128,7 +1128,7 @@ with DAG('retained_dedup') as workflow:
     def test_initial_invocation_runtime_stops_owned_worker_at_fixed_segment_deadline(self):
         self.construct(source='''from pathlib import Path
 import time
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('started')
@@ -1267,7 +1267,7 @@ with DAG('runtime_segment_expiry') as workflow:
 
     def test_successor_acquisition_refuses_admitted_uncertainty_without_reclassification(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('must not run')
@@ -1615,7 +1615,7 @@ with DAG('uncertain_successor') as workflow:
 
     def check_expired_ordinary_terminal_recovery(self, closed_finalization):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('once')
@@ -1761,7 +1761,7 @@ with DAG('expired_terminal_recovery') as workflow:
 
     def test_closed_finalization_preserves_failed_producer_and_blocked_consumer_without_new_execution(self):
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def produce():
     Path(TASK_MARKER).write_text('failed once')
@@ -2059,7 +2059,7 @@ with DAG('failed_closed_evidence') as workflow:
 
     def construct_cleanup_intent(self, source_run=False):
         text = '''from pathlib import Path
-from flow_sdk import DAG, task
+from rflow import DAG, task
 @task
 def setup():
     Path(TASK_MARKER).open('a').write('setup\\n')
@@ -2253,7 +2253,7 @@ with DAG('cleanup_intent') as workflow:
 import os
 import stat
 from pathlib import Path
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 RESOURCE = RESOURCE_PATH
 @task
 def setup(*, context: TaskContext):
@@ -2599,7 +2599,7 @@ def followup(''' + ('value' if followup_data else '') + '''):
 ''' if followup else ''
         join = '    tail = followup(' + ('template' if followup_data else '') + ')\n    template >> tail\n' if followup else ''
         self.construct(source='''from pathlib import Path
-from flow_sdk import DAG, task, TaskContext
+from rflow import DAG, task, TaskContext
 @task(codec='file', max_bytes=4096)
 def produce(*, context: TaskContext):
     output = context.output_file()
@@ -2783,14 +2783,14 @@ def consume(label):
         # An old worker must not execute a current compiler's changed SDK closure.
         # Produce the history with the actual matched predecessor, including its
         # own compiler/SDK, then use the current public passive reader.
-        predecessor = self.pre_family_driver().with_name('flow')
+        predecessor = self.pre_family_driver().with_name('rflow')
         receipt = json.loads((predecessor.parent / 'receipt.json').read_text())
         digest = '8d852cd6e839686152e095875e15145b35473ab8c33f6e545b390eaa58dc3ac3'
         self.assertEqual(receipt['binaries']['flow'], digest)
         historical_executable(predecessor, digest)
         workspace = self.root / 'pre-family-workspace'
         source = self.root / 'pre-family-source.py'
-        source.write_text('''from flow_sdk import DAG,task,TaskContext,ManagedInputFile
+        source.write_text('''from rflow import DAG,task,TaskContext,ManagedInputFile
 @task(codec='file',max_bytes=1048576)
 def produce(*,context: TaskContext):
     output=context.output_file()

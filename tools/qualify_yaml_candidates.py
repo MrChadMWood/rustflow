@@ -123,7 +123,7 @@ def main():
         if args.range_correction:commands.insert(1,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_yaml_range_attestation.py','-v'])
         if args.typed_scalars:
             commands.insert(1,[sys.executable,'-B','tools/dependencies.py','check','qualification/candidates/task-config/workspace-inventory.json','--manifest','Cargo.toml','--policy','docs/dependencies/native-policy.json'])
-            commands.append(['cargo','build','--locked','--offline','-p','flow-cli','--bin','flow'])
+            commands.append(['cargo','build','--locked','--offline','-p','flow-cli','--bin', 'rflow'])
         if args.io_monitor:commands.insert(1,[sys.executable,'-B','-m','unittest','discover','-s','tools/tests','-p','test_yaml_enforcement.py','-v'])
         for command in commands:
             result=subprocess.run(command,cwd=ROOT,env=environment,capture_output=True,text=True,timeout=180)
@@ -243,7 +243,7 @@ def main():
             if args.typed_scalars:
                 spec=importlib.util.spec_from_file_location('yaml_typed_scalar_oracle',ROOT/'qualification/candidates/yaml-parsers/typed_scalar_oracle.py')
                 typed=importlib.util.module_from_spec(spec);spec.loader.exec_module(typed)
-                scalar_binary=Path(environment['CARGO_TARGET_DIR'])/'debug/yaml-scalar-probe';model_binary=Path(environment['CARGO_TARGET_DIR'])/'debug/flow';assertions=unittest.TestCase()
+                scalar_binary=Path(environment['CARGO_TARGET_DIR'])/'debug/yaml-scalar-probe';model_binary=Path(environment['CARGO_TARGET_DIR'])/'debug/rflow';assertions=unittest.TestCase()
                 for fixture in typed.cases():
                     observed=observed_process(prefix+typed.command(scalar_binary,fixture),fixture['raw'].encode(),environment,temporary,listener);error=None
                     try:typed.assert_case(assertions,fixture,observed['exit_code'],observed['stdout'])

@@ -93,7 +93,7 @@ impl Storage {
 }
 
 /// The canonical descriptor text of a declared codec, as the SDK's
-/// `flow_sdk._values.descriptor_text` writes it.
+/// `rflow._values.descriptor_text` writes it.
 pub fn descriptor_text(codec: &flow_model::ordinary_object::ObjectCodec) -> String {
     use flow_model::ordinary_object::CodecId;
     let id = match codec.id {
@@ -713,7 +713,7 @@ fn store_error(error: StoreError) -> Error {
         )),
         StoreError::Denied(message) => Error::Engine(format!(
             "DEPLOY_PERMISSION: {message}: this login may not do that; a login that runs \
-             work needs the deployment's runtime role (the schema owner runs `flow deploy \
+             work needs the deployment's runtime role (the schema owner runs `rflow deploy \
              grants --apply`, an administrator grants the role to the login); nothing was \
              written"
         )),
@@ -1154,7 +1154,7 @@ fn replacement_form<S: Store>(
                 Some([only]) => only.run.clone(),
                 _ => "RUN".to_owned(),
             };
-            let mut command = format!("flow resume SOURCE --db {location}");
+            let mut command = format!("rflow resume SOURCE --db {location}");
             push_options(&mut command, args, &["--artifact-root", "--object-store"]);
             Some(Error::Engine(format!(
                 "ENGINE_RESUME_FORM: {location} is an execution-engine deployment; a linked \
@@ -1181,14 +1181,14 @@ fn recovery_form(args: &[OsString], location: &str) -> Option<Error> {
         ],
         _ => return None,
     };
-    let mut command = format!("flow restore {verb}");
+    let mut command = format!("rflow restore {verb}");
     if args.iter().any(|arg| arg == "--postgres") {
         command.push_str(" --postgres");
     }
     push_options(&mut command, args, kept);
     Some(Error::Engine(format!(
         "ENGINE_RECOVERY_FORM: {location} is an execution-engine deployment, restored with \
-         `flow restore` (its validation verifies stored values). Run: {command}; nothing was \
+         `rflow restore` (its validation verifies stored values). Run: {command}; nothing was \
          written"
     )))
 }
@@ -1214,7 +1214,7 @@ fn push_options(command: &mut String, args: &[OsString], kept: &[&str]) {
 /// translated silently.
 fn linked_rerun_form<S: Store>(args: &[OsString], parent: &Path, engine: &mut Engine<S>) -> Error {
     let mut command = format!(
-        "flow rerun SOURCE --db {} --parent {}",
+        "rflow rerun SOURCE --db {} --parent {}",
         parent.display(),
         match all_runs(engine).ok().as_deref() {
             Some([only]) => only.run.clone(),
@@ -1708,9 +1708,9 @@ pub fn dispatch(
         Some("run") => execute(args, stdin, JobMode::Execute, linked),
         Some("resume") => execute(args, stdin, JobMode::Resume, linked),
         // Attempt history of an engine run is served by the shared v2 reader,
-        // which names its run (`flow inspect --run-id NAME --attempts`).
+        // which names its run (`rflow inspect --run-id NAME --attempts`).
         // The old command form of attempt history: its deployment's only run,
-        // served by the shared v2 reader (`flow inspect --run-id NAME
+        // served by the shared v2 reader (`rflow inspect --run-id NAME
         // --attempts` names the run of a deployment that holds several).
         Some("inspect-attempts") => {
             let raw: Vec<OsString> = args.collect();

@@ -2,7 +2,7 @@
 
 Covers the installed PostgreSQL part of R32-P34/W26 (strict predecessors
 within a group) and R32-P33/W25 (regroup a previously admitted batch) with the
-public `flow capture ordered-*` commands. Strict per-landing delivery stays the
+public `rflow capture ordered-*` commands. Strict per-landing delivery stays the
 default; `ordered-init --grouped` declares an `AtomicGroupInSourceOrder` target
 incarnation up front, and `ordered-deliver --grouped --plan FIRST --group-plan
 NEXT...` names one contiguous group in source order. A group checks only its

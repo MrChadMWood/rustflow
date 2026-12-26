@@ -37,7 +37,7 @@ def failure_message(kind="RuntimeError"):
 
 
 def check_attempt_failures(report, expected):
-    """Check `flow inspect --attempts` JSON against `{task: exception class}`.
+    """Check `rflow inspect --attempts` JSON against `{task: exception class}`.
 
     Each listed task has at least one attempt whose failure message is exactly
     the redacted fixture text; no other attempt carries the plain marker.
@@ -45,7 +45,7 @@ def check_attempt_failures(report, expected):
     if isinstance(report, str):
         report = json.loads(report)
     if report.get("schema") == "rustflow.engine-inspect/1":
-        # Engine attempt history (`flow inspect --attempts`): every attempt.
+        # Engine attempt history (`rflow inspect --attempts`): every attempt.
         report = {"attempts": [
             {"invocation": {"task": row["task"]}, "report": attempt.get("report")}
             for row in report["invocations"] for attempt in row["attempts"]

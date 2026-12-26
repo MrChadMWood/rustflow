@@ -4,14 +4,14 @@
 
 A fresh venv installs only the wheel. On SQLite, a project with two Python
 flows (``etl.orders`` and ``etl.refunds``) is planned and applied with
-``flow project plan/apply`` to its SQLite target, runs are submitted by flow
-name with ``flow deploy submit --flow`` and run by ``flow worker``, and the
-deployment is published with ``flow catalog export-engine``. The journey
+``rflow project plan/apply`` to its SQLite target, runs are submitted by flow
+name with ``rflow deploy submit --flow`` and run by ``rflow worker``, and the
+deployment is published with ``rflow catalog export-engine``. The journey
 checks that:
 
 1. exporting an unchanged store twice leaves one generation: the second
    export answers ``unchanged: true`` with the same generation, and the head
-   is byte-identical. An idle ``flow worker`` registration (no attempt) does
+   is byte-identical. An idle ``rflow worker`` registration (no attempt) does
    not change the cut either; ``export-workspace`` over the same file names
    the same generation (one identity for both commands);
 2. with ``--keep-generations 2``, four exports of four different stores
@@ -36,7 +36,7 @@ checks that:
    declares ``destinations: [site]`` does not hold ``mirror`` and never
    claims it either; a ``catalog``-role worker whose profile lists both
    claims it and publishes one generation to each destination, the same
-   generation ``flow catalog export-engine`` names for the applied window
+   generation ``rflow catalog export-engine`` names for the applied window
    and retention;
 7. a default worker that runs a submitted run and exits after its tasks
    publishes the new evidence before it exits; a later idle worker finds the
@@ -47,7 +47,7 @@ checks that:
    generation under the same name, and ``maintenance status`` reports the
    job's last success and the generations published.
 
-9. (R32-G01) a three-task ``flow run`` store exports, per task, the
+9. (R32-G01) a three-task ``rflow run`` store exports, per task, the
    function's bundle-relative file and ``def`` line, its docstring, its
    retry policy and declared slots, and per accepted value the slot, size
    and digest the store holds; each run of a registered flow names it as
@@ -56,9 +56,9 @@ checks that:
    source text or local path appears in any exported body.
 10. (R32-G07) an asset declared with ``description=``, ``owners=`` and
     ``tags=`` in Python, and the same asset in a YAML manifest, plan the same
-    assets; after ``flow run`` the catalog shows its owners, tags and
+    assets; after ``rflow run`` the catalog shows its owners, tags and
     description as ``declared``, an asset declared without them has none of
-    them, and an owner of the wrong shape is refused by ``flow run`` before
+    them, and an owner of the wrong shape is refused by ``rflow run`` before
     any store exists, naming the asset and the key.
 
 PostgreSQL shares the publication path (only the source reader differs; its
@@ -97,7 +97,7 @@ targets:
     auto-maintenance: true
 """
 FLOW = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -128,7 +128,7 @@ workers:
 # R32-G01: three tasks; the returned value is computed at run time, so it is
 # in no source line or docstring.
 FACTS = """\
-from flow_sdk.local import task
+from rflow.local import task
 
 
 @task
@@ -152,7 +152,7 @@ def report(rows):
 """
 # R32-G07: one described and one undescribed asset, in Python and in YAML.
 DESCRIBED = """\
-from flow_sdk.local import AssetView, asset, task
+from rflow.local import AssetView, asset, task
 
 orders = asset("dw:orders", roles={"key": "order_id"}, description="One row per order.",
                owners=["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
@@ -539,8 +539,8 @@ def facts(case):
     source = work / "tasks.py"
     source.write_text(FACTS, encoding="utf-8")
     db = work / "facts.sqlite"
-    report = json.loads(case.command("flow run facts", "run", source, "--db", db, cwd=work))
-    require(report["route"] == "engine" and report["state"] == "succeeded", f"flow run: {report}")
+    report = json.loads(case.command("rflow run facts", "run", source, "--db", db, cwd=work))
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"rflow run: {report}")
     # The export reads the plan's stored bundle, not the checkout.
     source.rename(work / "moved.py")
     stored = {}
@@ -624,8 +624,8 @@ def described(case):
                  error="INVALID_ASSET_METADATA: asset dw:orders: owners entry 1")
     require(not (work / "bad.sqlite").exists(), "a refused plan opened a store")
     db = work / "described.sqlite"
-    report = json.loads(case.command("flow run described", "run", "dag.py", "--db", db, cwd=work))
-    require(report["route"] == "engine" and report["state"] == "succeeded", f"flow run: {report}")
+    report = json.loads(case.command("rflow run described", "run", "dag.py", "--db", db, cwd=work))
+    require(report["route"] == "engine" and report["state"] == "succeeded", f"rflow run: {report}")
     catalog = case.root / "described-site"
     catalog.mkdir(mode=0o700)
     case.command("export described", "catalog", "export-engine", catalog, "--db", db)
