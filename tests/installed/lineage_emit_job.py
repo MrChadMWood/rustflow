@@ -1,9 +1,12 @@
 """Durable OpenLineage emission: ``rflow lineage emit`` and the ``lineage.emit`` job, from an exact installed wheel.
 
-    python3 -B tests/installed/lineage_emit_job.py WHEEL [--postgres]
+    python3 -B tests/installed/lineage_emit_job.py WHEEL [--postgres] [--s3]
 
 A fresh venv installs only the wheel. On a SQLite deployment or
-(``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
+(``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, and
+with the lineage destination a local directory or (``--s3``) a prefix of a
+bucket on a disposable MinIO (``s3://``, the access key pair from two named
+environment variables), a
 project with one two-task flow (``etl.orders``) is planned and applied with
 ``rflow project plan/apply``, runs are submitted by flow name and run by
 ``rflow worker``. The journey checks that:
@@ -27,8 +30,11 @@ project with one two-task flow (``etl.orders``) is planned and applied with
 4. (R32-G06-1) ``rflow lineage emit`` stopped between writing a batch and
    acknowledging it (``RUSTFLOW_LINEAGE_CRASH=after-write``) leaves the
    batch open; a second stopped emission writes the same files again, and
-   with the files removed the next emission writes byte-identical files and
-   acknowledges the batch; nothing more is emitted after that;
+   other bytes under the segment's name are never replaced, and the emission
+   fails with ``LINEAGE_SEGMENT_DIVERGED``, acknowledging nothing; with the
+   files removed the next emission writes byte-identical files and
+   acknowledges the batch; nothing more is emitted after that (R32-G06-6
+   with ``--s3``, with the write scope of 2);
 5. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
    still declared, the job is not due and a worker emits nothing.
 
@@ -37,6 +43,7 @@ the engine conformance cases.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -45,11 +52,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import quote
 
+from destination_fixture import Directory, Prefix
 from local_preview import ROOT, require
+from minio_fixture import Minio, store_config
 from postgres_preview import Journey
 
 # `rflow lineage emit --postgres` reads the engine's own schema.
@@ -81,7 +89,7 @@ DESTINATIONS = """\
 destinations:
   ol:
     kind: lineage
-    location: ../lineage
+{location}
   docs:
     kind: contracts
     location: ../contracts
@@ -98,19 +106,34 @@ generate:
   lineage:
     emit: false
 """
+BUCKET = "rf-lineage"
 CRASH = "RUSTFLOW_LINEAGE_CRASH"
 JOB = "lineage.emit"
 
 
 class Case:
-    def __init__(self, journey, postgres):
-        self.journey, self.postgres = journey, postgres
+    def __init__(self, journey, postgres, minio=None):
+        self.journey, self.postgres, self.minio = journey, postgres, minio
         self.root = journey.root / "lineage-job"
         self.project = self.root / "project"
         self.empty = self.root / "empty"
         (self.project / "flows" / "etl").mkdir(parents=True)
         self.empty.mkdir()
-        self.destination = self.root / "lineage"
+        keys = {}
+        if minio is None:
+            self.destination = Directory(self.root / "lineage")
+            self.object_store = []
+            location = "    location: ../lineage"
+        else:
+            self.destination = Prefix(minio, BUCKET, "sales/lineage")
+            config = store_config(self.root / "s3.json", minio.endpoint, BUCKET, minio.user,
+                                  minio.password)
+            self.object_store = ["--object-store", config]
+            location = (f"    location: {self.destination.location}\n"
+                        f"    endpoint: {json.dumps(minio.endpoint)}\n"
+                        "    credentials: {env: [RF_S3_KEY_ID, RF_S3_SECRET_KEY]}")
+            keys = {"RF_S3_KEY_ID": minio.user, "RF_S3_SECRET_KEY": minio.password}
+        self.destinations = DESTINATIONS.format(location=location)
         self.profile = self.root / "profile.json"
         self.runs, self.exits, self.plans = [], [], 0
         if postgres:
@@ -119,13 +142,13 @@ class Case:
             fields = {"backend": "postgres", "url": url, "schema": SCHEMA}
             backend = (f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}, "
                        "password: {env: RFLOW_PASSWORD}}}")
-            self.env = {**journey.flow_env(DATABASE), "RFLOW_PASSWORD": PASSWORD}
+            self.env = {**journey.flow_env(DATABASE), "RFLOW_PASSWORD": PASSWORD, **keys}
             self.store = ["--postgres"]
         else:
             db = self.root / "deployment.db"
             fields = {"backend": "sqlite", "path": str(db)}
             backend = f"{{sqlite: {json.dumps(str(db))}}}"
-            self.env = dict(journey.env)
+            self.env = {**journey.env, **keys}
             self.store = ["--db", str(db)]
         self.profile.write_text(json.dumps({"version": 1, "namespace": "sales", **fields}))
         self.profile.chmod(0o600)
@@ -141,6 +164,9 @@ class Case:
         self.plans += 1
         plan = self.root / f"plan-{self.plans}.json"
         self.command("project plan", "project", "plan", "--out", plan, "--json", cwd=self.project)
+        if self.minio is not None:
+            require(self.minio.password.encode() not in plan.read_bytes(),
+                    "the plan holds the S3 secret key")
         applied = json.loads(self.command("project apply", "project", "apply", plan, "--json",
                                           cwd=self.project))
         require(applied["generation"] == self.plans, f"project apply: {applied}")
@@ -171,9 +197,10 @@ class Case:
                                          "--profile", self.profile, "--json"))
         return next(job for job in status["jobs"] if job["kind"] == JOB)
 
-    def emit(self, env=None, code=0):
-        stdout = self.command("lineage emit", "lineage", "emit", "--to", self.destination,
-                              *self.store, env=env, code=code)
+    def emit(self, env=None, code=0, error=None):
+        stdout = self.command("lineage emit", "lineage", "emit", "--to",
+                              self.destination.location, *self.object_store, *self.store,
+                              env=env, code=code, error=error)
         return json.loads(stdout) if code == 0 else None
 
     def secrets(self):
@@ -200,22 +227,19 @@ def steps(exited):
     return [step for step in exited["maintenance"] if step["kind"] == JOB]
 
 
-def files(directory):
-    """Every file under `directory`, by relative path, with its bytes."""
-    if not directory.exists():
-        return {}
-    return {str(p.relative_to(directory)): p.read_bytes()
-            for p in sorted(directory.rglob("*")) if p.is_file()}
+def files(destination):
+    """Every file or object of `destination`, by relative name, with its bytes."""
+    return destination.files()
 
 
-def segments(directory):
+def segments(destination):
     """Each manifest, checked against its segment: (name, manifest, events)."""
     out = []
-    for manifest in sorted((directory / "manifests").glob("*.json")):
-        document = json.loads(manifest.read_bytes())
-        name = manifest.name.removesuffix(".json")
-        segment = directory / "segments" / f"{name}.ndjson"
-        data = segment.read_bytes()
+    every = files(destination)
+    for path in sorted(p for p in every if p.startswith("manifests/") and p.endswith(".json")):
+        document = json.loads(every[path])
+        name = path.removeprefix("manifests/").removesuffix(".json")
+        data = every[f"segments/{name}.ndjson"]
         require(document["schema"] == "rustflow.lineage-segment/1"
                 and document["segment"]["path"] == f"segments/{name}.ndjson"
                 and document["segment"]["sha256"] == "sha256:" + hashlib.sha256(data).hexdigest()
@@ -232,11 +256,11 @@ def segments(directory):
     return out
 
 
-def emitted(directory):
+def emitted(destination):
     """Every emitted event, checked to occur once by its dedupe key: a run
     event by (runId, eventType, eventTime), a declared one by its namespace,
     name and plan revision."""
-    events = [event for _, _, batch in segments(directory) for event in batch]
+    events = [event for _, _, batch in segments(destination) for event in batch]
     keys = [(e["run"]["runId"], e["eventType"], e["eventTime"]) if "run" in e
             else declared_key(e) for e in events]
     require(len(keys) == len(set(keys)), "an event was emitted twice")
@@ -278,7 +302,7 @@ def no_destination(case):
 
 def destination(case):
     # 2. A lineage destination: only a lineage worker that may write it emits.
-    case.apply(DESTINATIONS)
+    case.apply(case.destinations)
     emit, _ = case.show()
     require(emit["value"] is True and emit["origin"] == "derived", f"emit: {emit}")
     require(case.job()["due"], f"{JOB} is not due with a destination: {case.job()}")
@@ -292,8 +316,7 @@ def destination(case):
     [step] = steps(emitter)
     require(emitter["claimed"] == 0 and not step["refused"] and step["items"],
             f"lineage worker: {emitter}")
-    require((case.destination.stat().st_mode & 0o777) == 0o700,
-            "the job created the destination non-private")
+    require(case.destination.private(), "the job created the destination non-private")
     written = segments(case.destination)
     require([d["batch"] for _, d, _ in written] == step["items"],
             f"batches: {step['items']} {[d['batch'] for _, d, _ in written]}")
@@ -336,8 +359,16 @@ def crash(case):
             f"files of the stopped batch: {sorted(new)}")
     case.emit(env=stopped, code=86)
     require(files(case.destination) == {**before, **new}, "a second stopped emission differs")
+    # Other bytes under the segment's name are never replaced.
+    [segment] = [path for path in new if path.startswith("segments/")]
+    other = b'{"eventType":"OTHER"}\n'
     for path in new:
-        (case.destination / path).unlink()
+        case.destination.remove(path)
+    case.destination.write(segment, other)
+    case.emit(code=2, error="LINEAGE_SEGMENT_DIVERGED")
+    require(files(case.destination) == {**before, segment: other},
+            "a diverged segment was replaced or its manifest written")
+    case.destination.remove(segment)
     replay = case.emit()
     [batch] = replay["batches"]
     require(replay["open_batch"] is None and replay["backend"]
@@ -358,7 +389,7 @@ def crash(case):
 
 def switched_off(case):
     # 5. Emission off with the destination kept: no job, nothing written.
-    case.apply(DESTINATIONS + OFF)
+    case.apply(case.destinations + OFF)
     emit, _ = case.show()
     require(emit["value"] is False and emit["origin"] == "explicit", f"emit: {emit}")
     before = files(case.destination)
@@ -369,8 +400,8 @@ def switched_off(case):
     require(files(case.destination) == before, "a worker emitted with emission off")
 
 
-def run(journey, postgres):
-    case = Case(journey, postgres)
+def run(journey, postgres, minio=None):
+    case = Case(journey, postgres, minio)
     case.command("deploy init", "deploy", "init", "--profile", case.profile)
     case.apply()
     no_destination(case)
@@ -387,26 +418,36 @@ def main():
                         help="use the socket-only PostgreSQL fixture")
     parser.add_argument("--image", default="postgres:16.4",
                         help="cached image for the PostgreSQL fixture")
+    parser.add_argument("--s3", action="store_true",
+                        help="write the lineage destination to a disposable MinIO bucket")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
-    backend = "PostgreSQL" if args.postgres else "SQLite"
+    backend = ("PostgreSQL" if args.postgres else "SQLite") + (", S3" if args.s3 else "")
     try:
         with tempfile.TemporaryDirectory(prefix="rf-lineage-") as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            docker = shutil.which("docker") if args.postgres else None
+            docker = shutil.which("docker") if args.postgres or args.s3 else None
+            if args.postgres or args.s3:
+                require(docker is not None, "the PostgreSQL and MinIO fixtures need Docker")
             if args.postgres:
-                require(docker is not None, "the PostgreSQL fixture needs Docker")
                 require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
                         "set TMPDIR to a shorter path for Unix sockets")
             journey = Journey(root, docker)
             journey.install(wheel)
-            with journey.server(args.image) if args.postgres else nullcontext():
-                run(journey, args.postgres)
+            with contextlib.ExitStack() as stack:
+                if args.postgres:
+                    stack.enter_context(journey.server(args.image))
+                minio = None
+                if args.s3:
+                    minio = stack.enter_context(Minio(root, docker, name=f"{root.name}-minio"))
+                    minio.make_bucket(BUCKET, versioned=False)
+                    journey.sentinels = (*journey.sentinels, minio.password)
+                run(journey, args.postgres, minio)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
             subprocess.TimeoutExpired) as error:
         print(f"FAIL installed lineage emission ({backend}): {error!r}", file=sys.stderr)

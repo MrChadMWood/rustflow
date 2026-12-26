@@ -189,6 +189,22 @@ def _read_config(path):
     )
 
 
+def _destination(parser, name, value, object_store):
+    """A lineage or history destination: a local directory made absolute,
+    or ``s3://BUCKET[/PREFIX]`` with ``--object-store``."""
+    if value.startswith("s3://"):
+        if object_store is None:
+            parser.error(f"{name} s3://... needs --object-store FILE")
+        if not value[len("s3://"):].split("/", 1)[0]:
+            parser.error(f"{name} must be s3://BUCKET[/PREFIX]")
+        return value
+    if "://" in value:
+        parser.error(f"{name} must be a local directory or s3://BUCKET[/PREFIX]")
+    if object_store is not None:
+        parser.error(f"--object-store applies only to an s3:// {name}")
+    return os.path.abspath(value)
+
+
 def _configured_execution(options):
     if len(options.config) != 1:
         raise ValueError("specify --config only once")
@@ -1230,14 +1246,19 @@ def build_parser():
         help="export every accepted execution-engine outcome to Parquet batches and every finished run's manifest",
         allow_abbrev=False,
     )
-    export_engine_history.add_argument("archive", metavar="ARCHIVE",
-                                       help="unmanaged archive directory (created when absent)")
+    export_engine_history.add_argument(
+        "archive", metavar="ARCHIVE",
+        help="unmanaged archive directory (created when absent) or s3://BUCKET[/PREFIX]")
+    export_engine_history.add_argument(
+        "--object-store", metavar="FILE", type=os.path.abspath,
+        help="owner-private S3 store configuration (endpoint and keys) for an s3:// archive")
     _add_backend(export_engine_history, db_help="existing execution-engine SQLite database")
     export_engine_history.add_argument(
         "--limit", type=int, metavar="N", help="most outcomes per batch (default and most 256)",
     )
     lineage = commands.add_parser(
-        "lineage", help="emit OpenLineage events durably to a directory", allow_abbrev=False
+        "lineage", help="emit OpenLineage events durably to a directory or S3 prefix",
+        allow_abbrev=False,
     )
     lineage_commands = lineage.add_subparsers(dest="operation", required=True, metavar="COMMAND")
     lineage_emit = lineage_commands.add_parser(
@@ -1246,9 +1267,13 @@ def build_parser():
         allow_abbrev=False,
     )
     lineage_emit.add_argument(
-        "--to", required=True, metavar="DIR",
-        help="local destination directory (created owner-private; its parent must exist)",
+        "--to", required=True, metavar="DEST",
+        help="local destination directory (created owner-private; its parent must exist) "
+             "or s3://BUCKET[/PREFIX]",
     )
+    lineage_emit.add_argument(
+        "--object-store", metavar="FILE", type=os.path.abspath,
+        help="owner-private S3 store configuration (endpoint and keys) for an s3:// destination")
     _add_backend(lineage_emit, db_help="existing execution-engine SQLite database")
     lineage_emit.add_argument(
         "--events", metavar="FAMILIES",
@@ -1748,16 +1773,18 @@ def main(argv=None):
         elif options.command == "history" and options.operation == "export-engine":
             if options.limit is not None and not 1 <= options.limit <= 256:
                 export_engine_history.error("--limit must be from 1 to 256")
+            archive = _destination(export_engine_history, "ARCHIVE", options.archive,
+                                   options.object_store)
             request = [
-                "__engine_read", "history", os.path.abspath(options.archive),
+                "__engine_read", "history", archive,
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
+                *(["--object-store", options.object_store] if options.object_store else []),
                 *local._backend_args(
                     os.path.abspath(options.db) if options.db else None, options.postgres,
                 ),
             ], None
         elif options.command == "lineage" and options.operation == "emit":
-            if "://" in options.to:
-                lineage_emit.error("--to must be a local directory")
+            to = _destination(lineage_emit, "--to", options.to, options.object_store)
             if options.limit is not None and not 1 <= options.limit <= 1024:
                 lineage_emit.error("--limit must be from 1 to 1024")
             families = None
@@ -1766,7 +1793,8 @@ def main(argv=None):
                 if not families or any(f not in ("run", "job", "dataset") for f in families):
                     lineage_emit.error("--events lists run, job or dataset")
             request = [
-                "__engine_read", "lineage-emit", "--to", os.path.abspath(options.to),
+                "__engine_read", "lineage-emit", "--to", to,
+                *(["--object-store", options.object_store] if options.object_store else []),
                 *(["--events", ",".join(families)] if families else []),
                 *(["--limit", str(options.limit)] if options.limit is not None else []),
                 *_failure_messages(options),

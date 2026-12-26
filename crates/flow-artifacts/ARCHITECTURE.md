@@ -49,6 +49,14 @@ path, endpoint, credential or version.
 | `S3Store` | `<prefix>/sha256/<aa>/<62 hex>` in one bucket | bytes verified before sending, signed payload hash, `HEAD` after the `PUT`; `list` is `ListObjectsV2` with `start-after`, `delete` a `DELETE` |
 | `MemoryArtifacts` | in process | test double with injectable loss, damage, outage and write faults |
 
+`S3Store` also places named objects for the lineage and history
+destinations (`put_once`, `get_named`, `located`): a conditional `PUT` with
+`If-None-Match: *` that never replaces an object (on `412` the object there
+is read and compared; on `501` the name was read absent first), every
+written object read back, and a read bounded by its expected size where
+only `NoSuchKey` is absent. `S3Keys` reads an access key pair from an
+owner-private JSON file.
+
 `Stores` is the set one process can read; it publishes to the first.
 `Stores::configured(artifact_root, object_store)` accepts a directory, an S3
 configuration file, or both.

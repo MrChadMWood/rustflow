@@ -16,7 +16,8 @@
 //! - only a worker whose roles hold the kind (the `history` family) claims
 //!   it, and a worker profile that declares `destinations` must list the
 //!   history destination ([`destination_refusal`]);
-//! - the claim carries the destination's directory, read in the claim
+//! - the claim carries the destination's location (a directory or an S3
+//!   bucket and prefix, [`crate::destination`]), read in the claim
 //!   transaction.
 //!
 //! Whether there is anything to export is the publisher's to compute: a
@@ -30,6 +31,7 @@
 //! acknowledged batch holds its manifest (`unexported_history`,
 //! [`crate::retention`]), and the run's tombstone names that batch.
 
+use crate::destination::Location;
 use crate::eligibility::WorkerProfile;
 use crate::maintenance::MaintenanceRefusal;
 use crate::project::{SINGLETON, stored_values};
@@ -46,8 +48,9 @@ pub const DEFAULT_HISTORY_INTERVAL_MS: i64 = 60 * 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryExport {
     pub destination: String,
-    /// The absolute directory batches are written to.
-    pub directory: String,
+    /// Where batches are written: an absolute directory or an S3 bucket
+    /// and prefix.
+    pub location: Location,
     /// The project generation that last changed the `generation` resource.
     pub generation: i64,
 }
@@ -82,13 +85,12 @@ pub(crate) fn applied<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<Option<HistoryE
         if found.is_some() {
             return Err(corrupt("destinations: more than one history destination"));
         }
-        let directory = get(&format!("destinations.{name}.directory"))
-            .and_then(|value| value.value.as_str())
-            .filter(|directory| directory.starts_with('/'))
-            .ok_or_else(|| corrupt("destination directory"))?;
+        let location =
+            crate::destination::applied(|path| get(path).map(|value| &value.value), name)
+                .map_err(corrupt)?;
         found = Some(HistoryExport {
             destination: name.to_owned(),
-            directory: directory.to_owned(),
+            location,
             generation: row.changed_generation,
         });
     }

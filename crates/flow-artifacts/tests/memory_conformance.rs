@@ -168,3 +168,60 @@ fn s3_store_keeps_the_store_contract_and_runs_the_journey() {
         damaged.damage(artifact, fault)
     });
 }
+
+/// Named objects placed once on an S3 bucket (lineage and history
+/// destinations): `RUSTFLOW_TEST_S3` names a store configuration.
+#[test]
+#[ignore = "requires an S3-compatible endpoint"]
+fn s3_named_objects_are_placed_once_and_never_replaced() {
+    use flow_artifacts::Placement;
+    let store =
+        s3_fixture(std::env::var_os("RUSTFLOW_TEST_S3")).expect("RUSTFLOW_TEST_S3 is required");
+    let named = store
+        .located(store.bucket(), &format!("named-{}", std::process::id()))
+        .unwrap();
+    assert_eq!(named.get_named("runs-a.json", 64), Ok(None));
+    assert_eq!(
+        named.put_once("runs-a.json", b"first"),
+        Ok(Placement::Written)
+    );
+    assert_eq!(
+        named.put_once("runs-a.json", b"first"),
+        Ok(Placement::Present)
+    );
+    assert_eq!(
+        named.put_once("runs-a.json", b"other"),
+        Ok(Placement::Diverged)
+    );
+    assert_eq!(
+        named.get_named("runs-a.json", 64),
+        Ok(Some(b"first".to_vec()))
+    );
+    assert_eq!(
+        named.get_named("runs-a.json", 2),
+        Err(flow_artifacts::ArtifactError::Corrupt)
+    );
+    // Concurrent writers of one name: exactly one places it.
+    let placed: Vec<_> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| named.put_once("segments/b.ndjson", b"same")))
+            .collect();
+        writers
+            .into_iter()
+            .map(|w| w.join().unwrap().unwrap())
+            .collect()
+    });
+    assert!(
+        placed
+            .iter()
+            .all(|p| matches!(p, Placement::Written | Placement::Present))
+    );
+    assert_eq!(
+        placed.iter().filter(|p| **p == Placement::Written).count(),
+        1
+    );
+    assert_eq!(
+        named.get_named("segments/b.ndjson", 64),
+        Ok(Some(b"same".to_vec()))
+    );
+}

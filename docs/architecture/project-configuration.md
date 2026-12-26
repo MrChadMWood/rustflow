@@ -255,9 +255,12 @@ The maintenance job `lineage.emit` (role family `lineage`; the code is
 `rflow worker`) writes the deployment's OpenLineage events (the export of
 `rflow catalog openlineage-engine`, every run) to every applied lineage
 destination, exactly as `rflow lineage emit --to DIR (--db PATH |
---postgres)` does. `rflow project apply` stores a `lineage` destination's
-absolute `directory` as for a catalog destination (a URL location is
-refused at plan). The job reads `generate.lineage.emit`,
+--postgres)` does. A lineage destination is a directory, whose absolute
+`directory` `rflow project apply` stores as for a catalog destination, or an
+S3 bucket and prefix (`s3://BUCKET[/PREFIX]`), stored as its `s3` value:
+bucket, prefix, endpoint, region and the credentials reference, which the
+claiming worker resolves when it writes (no key is stored). Any other URL
+is refused at plan. The job reads `generate.lineage.emit`,
 `generate.lineage.events` (passed as `--events`) and
 `generate.failure-text.export` (`message` adds `--failure-messages`). It
 follows `catalog.export`:
@@ -277,7 +280,9 @@ follows `catalog.export`:
   (`destination_not_held`).
 - The step runs outside any store transaction while the worker renews its
   lease, and reports the batches it acknowledged (items and cursor) or a
-  stable error code: `LINEAGE_DESTINATION_FAILED`,
+  stable error code: `LINEAGE_DESTINATION_FAILED` (a destination cannot be
+  created, reached or written, or an S3 destination's keys are missing or
+  refused),
   `LINEAGE_SEGMENT_DIVERGED` (a destination holds other bytes under a
   batch's name), `LINEAGE_BATCH_UNAVAILABLE` (an open batch names an event
   the store no longer yields), `DEPLOY_PERMISSION` (a PostgreSQL login
@@ -292,7 +297,9 @@ its identity, a SHA-256 over the event's family and dedupe key (`runId`,
 `planRevision` for a declared job or dataset event). The batch is named by the digest of its
 incarnation and members. The emitter writes the segment, then the manifest
 (each a synced temporary file hard-linked into place, never replacing a
-file; an existing file must hold the same bytes) to every destination, and
+file; an existing file must hold the same bytes; on S3 an object placed by a
+conditional `PUT` with `If-None-Match: *`, never replacing an object, an
+object already there read and compared) to every destination, and only
 then `acknowledge_lineage` records the manifest's SHA-256 and size
 (idempotent; another pin is a conflict). A stop between write and
 acknowledgement leaves the batch open: the next emission renders it again
@@ -536,9 +543,13 @@ The maintenance job `history.export` (role family `history`; the code is
 `rflow worker`) exports the deployment's history to the applied history
 destination, exactly as `rflow history export-engine DIR (--db PATH |
 --postgres)` does, and run retention removes a run only once its history
-is exported. A project declares at most one `history` destination; `flow
-project apply` stores its absolute `directory` as for a catalog
-destination (a URL location is refused at plan). The job follows
+is exported. A project declares at most one `history` destination: a
+directory, whose absolute `directory` `rflow project apply` stores as for a
+catalog destination, or an S3 bucket and prefix (`s3://BUCKET[/PREFIX]`),
+stored as its `s3` value as for a lineage destination (PC-10); any other
+URL is refused at plan. The retention guard, the tombstone's
+`archive_batch` and `HISTORY_NOT_ARCHIVED` are the same for both. The job
+follows
 `lineage.emit`:
 
 - It is due only while `generate.history.export` resolves true and a
@@ -561,7 +572,8 @@ destination (a URL location is refused at plan). The job follows
   (LC-01).
 - The step runs outside any store transaction while the worker renews its
   lease, and reports the batches it acknowledged or a stable error code:
-  `HISTORY_ARCHIVE_FAILED` (the directory cannot be created or written),
+  `HISTORY_ARCHIVE_FAILED` (the directory cannot be created or written, or
+  the S3 store cannot be reached or written or refuses the keys),
   `HISTORY_BATCH_DIVERGED` (the destination holds other bytes under a
   batch's name), `DEPLOY_PERMISSION` or `HISTORY_EXPORT_FAILED`.
 
@@ -583,8 +595,9 @@ rows, each checked against its digest, as `runs-<hex>.json`
 finished times, task count, every invocation's final state, epoch and
 retries, and every accepted outcome with its outcome digest and the outcome
 batch holding it), writes it as a synced temporary file hard-linked into
-place (never replacing a file; an existing file must hold the same bytes)
-and `history::acknowledge_runs` records its SHA-256 and size (idempotent;
+place (never replacing a file; an existing file must hold the same bytes),
+or on S3 places it with a conditional `PUT` as lineage does (PC-10), and
+only then `history::acknowledge_runs` records its SHA-256 and size (idempotent;
 another pin is a conflict). A finished run's rows no longer change, so a stop
 between write and acknowledgement leaves the batch open and the next export
 writes the same bytes. `RUSTFLOW_HISTORY_CRASH=after-write` stops the command
@@ -595,11 +608,14 @@ acknowledged batch holds its manifest (`unexported_history`), and the
 tombstone it leaves records that batch as `archive_batch`.
 `history_run_batch` is never deleted; `history_run` rows go with their run.
 `rflow deploy inspect` of a removed run answers from its tombstone and adds
-`archive`: the run's manifest read from the one file its batch names in the
-applied history destination, checked against the batch's pin, or the
-`error` (`HISTORY_BATCH_UNAVAILABLE`, `HISTORY_BATCH_DIVERGED`,
-`HISTORY_DESTINATION_UNAVAILABLE`) when it cannot be read; no other batch is
-read. The file layout is in
+`archive`: the run's manifest read from the one file or object its batch
+names in the applied history destination, checked against the batch's pin,
+or the `error` when it cannot be read: `HISTORY_BATCH_UNAVAILABLE` (no such
+file, or the S3 store answers `NoSuchKey`), `HISTORY_BATCH_DIVERGED` (other
+bytes than the pin, or an object larger than it, read no further than the
+pinned size) or `HISTORY_DESTINATION_UNAVAILABLE` (no history destination
+applied, or the S3 store cannot be reached or refuses the keys). No other
+batch is read. The file layout is in
 [docs/formats/local-preview-native.md](../formats/local-preview-native.md)
 (engine history export).
 
@@ -803,6 +819,8 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC07-4 replayed batch | An export stopped between writing a run batch and acknowledging it (`RUSTFLOW_HISTORY_CRASH=after-write`) leaves the batch open and the run kept; the next export writes the same file byte for byte and acknowledges it |
 | PC07-5 history role | A tasks-only worker, or one whose declared destinations omit the history destination, never claims `history.export`; a default worker that exits after its tasks exports them, also with `auto-maintenance` off; `rflow maintenance run --job history.export` is refused with `MAINTENANCE_JOB` |
 | PC07-6 every store | Engine conformance on the memory, SQLite and PostgreSQL stores: due only with a destination, claimed only by the `history` family, the `unexported_history` guard; on SQLite and PostgreSQL run batches resume, acknowledge once, release their runs and survive them in the tombstone |
+| PC07-7 s3 destination | With an `s3://` history destination on S3-compatible storage, on SQLite and on PostgreSQL, outcome and run batches are objects under the prefix with the bytes a directory would hold; an export stopped between writing and acknowledging replays to the identical object and acknowledges it once; other bytes under a batch's name are never replaced and fail the export with `HISTORY_BATCH_DIVERGED`; run retention keeps a run until its batch is acknowledged and a profile without the destination never claims the job, as for a directory |
+| PC07-8 inspect from one s3 object | `rflow deploy inspect` of a run removed after its history was exported to an `s3://` destination reads only the one run batch object its tombstone names, bounded by the pinned size and checked against the pin; it answers `HISTORY_BATCH_UNAVAILABLE` when the object is absent, `HISTORY_BATCH_DIVERGED` when it holds other bytes, and `HISTORY_DESTINATION_UNAVAILABLE` when the store cannot be reached or refuses the keys |
 | PC15-1 never applied | `rflow run --target T FLOW` and `rflow run --target T` on a target that never applied the project are refused with `PROJECT_NOT_APPLIED`, exit 2, naming `rflow project plan --target T --out plan.json`, `rflow project apply plan.json` and `--apply`; the deployment dump is unchanged, and a SQLite target that does not exist is not created |
 | PC15-2 changed since | After an apply, editing a flow file or a setting makes the next `rflow run --target T FLOW` refuse with `PROJECT_NOT_APPLIED`, naming the applied generation and the changed entry (`update flow FLOW`, `update retention_policy runs`); the dump is unchanged |
 | PC15-3 apply as part of the run | `rflow run --target T FLOW --apply` applies the pending plan, names each applied entry and the new generation (which `rflow project status` reports), then runs the flow; with nothing pending it applies nothing; on a SQLite target that does not exist it initializes, applies and runs in one command |

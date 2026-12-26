@@ -162,7 +162,7 @@ fn due_and_claim<B: Backend>(h: &mut Harness<B>) {
     let expected = LineageEmit {
         destinations: vec![LineageDestination {
             name: "ol".into(),
-            directory: "/srv/lineage".into(),
+            location: crate::destination::Location::Directory("/srv/lineage".into()),
         }],
         events: vec!["run".into(), "job".into()],
         failure_messages: true,

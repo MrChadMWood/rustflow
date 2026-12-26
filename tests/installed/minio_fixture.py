@@ -37,11 +37,14 @@ def require(condition, message):
 
 
 class Minio:
-    def __init__(self, root, docker, *, image=MINIO_IMAGE, host_port=None, unix_socket=None):
+    def __init__(self, root, docker, *, image=MINIO_IMAGE, host_port=None, unix_socket=None,
+                 name=None):
         """``host_port`` publishes on that loopback port instead of a random one;
         ``unix_socket`` sends fixture requests through a relay socket (for
-        example ``isolated_hosts.s3_bridge``) instead of the published port."""
+        example ``isolated_hosts.s3_bridge``) instead of the published port;
+        ``name`` names the container."""
         self.root = Path(root)
+        self.name = name
         self.host_port = host_port
         self.unix_socket = unix_socket
         self.docker = [str(docker), "--host=unix:///var/run/docker.sock"]
@@ -59,7 +62,8 @@ class Minio:
         )
         try:
             self.cid = subprocess.run(
-                [*self.docker, "run", "--detach", "--pull=never", "-p",
+                [*self.docker, "run", "--detach", "--pull=never",
+                 *(["--name", self.name] if self.name else []), "-p",
                  f"127.0.0.1:{self.host_port or ''}:9000",
                  "--env-file", str(env_file), self.image, "server", "/data"],
                 check=True, capture_output=True, text=True, timeout=60,

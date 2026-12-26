@@ -112,6 +112,8 @@ pub(crate) const MANAGED_MARKER: &str = ".rustflow-history.managed";
 
 mod engine;
 pub use engine::EngineOutbox;
+mod objects;
+pub use objects::{BatchObjects, diverged, export_next_objects, is_diverged, publish_objects};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod compaction;

@@ -720,7 +720,12 @@ where
         );
     }
     let (export, pin) = e.history_archive(&batch.batch_id).unwrap();
-    assert_eq!(export.map(|x| x.directory).as_deref(), Some("/srv/history"));
+    assert_eq!(
+        export.map(|x| x.location),
+        Some(crate::destination::Location::Directory(
+            "/srv/history".into()
+        ))
+    );
     assert_eq!(pin.map(|p| p.size), Some(640));
     let rows = read::session(&mut store, Intent::Read, |s| {
         let statement = read::Statement {

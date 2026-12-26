@@ -2159,12 +2159,11 @@ fn tombstone_report<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Optio
             let (export, pin) = engine.history_archive(batch).map_err(engine_error)?;
             match (export, pin) {
                 (Some(export), Some(pin)) => {
-                    match super::history_export::archived_run(
-                        Path::new(&export.directory),
-                        batch,
-                        &pin,
-                        run,
-                    ) {
+                    match super::destination::open(&export.location)
+                        .map_err(|_| super::history_export::UNREACHABLE)
+                        .and_then(|archive| {
+                            super::history_export::archived_run(&archive, batch, &pin, run)
+                        }) {
                         Ok(found) => {
                             let mut found = found;
                             found["batch"] = json!(batch);

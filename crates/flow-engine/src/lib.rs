@@ -11,6 +11,7 @@ pub mod catalog;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod decide;
+pub mod destination;
 pub mod eligibility;
 pub mod envelope;
 pub mod generation;

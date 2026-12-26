@@ -2337,11 +2337,12 @@ impl flow_runtime::exec::LineageEmitter for LineageJob {
         emit: &flow_engine::lineage::LineageEmit,
     ) -> std::result::Result<Vec<String>, String> {
         let options = Self::options(emit).map_err(|error| error.0.to_owned())?;
-        let destinations: Vec<PathBuf> = emit
+        let destinations = emit
             .destinations
             .iter()
-            .map(|destination| PathBuf::from(&destination.directory))
-            .collect();
+            .map(|destination| super::destination::open(&destination.location))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| "LINEAGE_DESTINATION_FAILED".to_owned())?;
         let reply = self
             .with_store(|store, backend| {
                 super::engine_read::lineage_emit::emit(
@@ -2433,14 +2434,11 @@ impl flow_runtime::exec::HistoryExporter for HistoryJob {
         &self,
         export: &flow_engine::history::HistoryExport,
     ) -> std::result::Result<Vec<String>, String> {
+        let archive = super::destination::open(&export.location)
+            .map_err(|_| "HISTORY_ARCHIVE_FAILED".to_owned())?;
         let reply = self
             .with_store(|store, backend| {
-                super::history_export::export(
-                    store,
-                    backend,
-                    Path::new(&export.directory),
-                    MAX_DISCOVERY_PAGE,
-                )
+                super::history_export::export(store, backend, &archive, MAX_DISCOVERY_PAGE)
             })
             .map_err(|error| error.0.to_owned())?;
         Ok(["batches", "run_batches"]
