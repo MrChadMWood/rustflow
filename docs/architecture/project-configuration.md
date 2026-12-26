@@ -681,8 +681,12 @@ file names no target and reads no project file), `flow worker` and `flow
 deploy submit` (a backend profile; they read only applied state).
 
 Cost: the check adds one static lowering of each flow beyond `FLOW` and one
-read-only engine call; there is no extra store format and no stored digest.
-Measured on the installed cp314 wheel, see the PC-15 evidence.
+read-only engine call; there is no store format change and no stored digest.
+On the installed cp314 wheel against an applied SQLite target, the whole
+check (lowering and engine plan) took a median of 5 ms with one three-task
+flow, 9 ms with five and 20 ms with twenty, against about 1.5 s for the
+whole `flow run --target T FLOW` (most of it the worker's idle exit) and
+80 to 135 ms for `flow run --target T` with nothing to do.
 
 ## AZ-01 owner and runtime logins (replaces PC-13)
 
