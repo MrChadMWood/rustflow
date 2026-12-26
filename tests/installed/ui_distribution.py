@@ -235,7 +235,7 @@ def metadata_check(wheel, root):
     venv.export(work)
     app = venv.ui_dir() / "app/app.js"
     app.write_bytes(app.read_bytes() + b"\n")
-    catalog, result = venv.export(work, code=1)
+    catalog, result = venv.export(work, code=2)
     require("UI_FILES_INVALID" in result.stdout + result.stderr, f"tampered: {result.stderr!r}")
     require(not any(catalog.iterdir()), "an export with a changed web file wrote files")
     print(f"metadata: rflow and rflow-ui {version} resolve offline from the cut's two wheels; "
