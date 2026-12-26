@@ -21,11 +21,12 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
+| `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases and `conformance/faults.rs` the fault corpus |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,

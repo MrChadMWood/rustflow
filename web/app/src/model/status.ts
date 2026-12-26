@@ -92,4 +92,5 @@ export const COVERAGE_TEXT: Record<string, string> = {
   not_claimed: "Not claimed",
   not_proven: "Not proven",
   accepted_receipts_only: "Accepted receipts only",
+  observed_only: "Observed when values were encoded; never inferred",
 };

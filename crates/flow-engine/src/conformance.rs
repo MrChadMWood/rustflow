@@ -22,6 +22,7 @@ mod history;
 mod lineage;
 mod linked;
 mod maintenance;
+mod observed;
 mod project;
 mod protected;
 mod retention;
@@ -136,6 +137,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(values::cases::<B>());
     cases.extend(runs::cases::<B>());
     cases.extend(assets::cases::<B>());
+    cases.extend(observed::cases::<B>());
     cases
 }
 

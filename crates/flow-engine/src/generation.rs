@@ -7,7 +7,10 @@
 //! - `failure-text.store`: `message` keeps the redacted, bounded failure
 //!   text (`Class: message`); `class` keeps the class alone;
 //! - `attempt-report.resources`: whether the worker-measured times, CPU
-//!   time and peak memory are kept.
+//!   time and peak memory are kept;
+//! - `observed-schema`: whether the worker observes the schema of each
+//!   `arrow/1` and `npy/1` output it encodes and the completion records it
+//!   ([`crate::observed`]).
 //!
 //! A flow's override only reduces: the effective value is the most
 //! restrictive of the deployment's and the flow's, so an override can never
@@ -62,6 +65,7 @@ pub struct GenerationSettings {
     pub flow_generation: Option<i64>,
     pub failure_text: FailureText,
     pub resources: bool,
+    pub observed_schema: bool,
 }
 
 impl Default for GenerationSettings {
@@ -71,6 +75,7 @@ impl Default for GenerationSettings {
             flow_generation: None,
             failure_text: FailureText::Message,
             resources: true,
+            observed_schema: true,
         }
     }
 }
@@ -79,9 +84,15 @@ fn corrupt(what: &str) -> StoreError {
     StoreError::Corrupt(format!("applied generation setting {what}"))
 }
 
-/// The failure-text and resource values of one stored document, under
-/// `prefix` (empty for the resource, `generate.` for a flow).
-fn read(values: &[Value], prefix: &str) -> StoreResult<(Option<FailureText>, Option<bool>)> {
+/// The values one stored document sets, under `prefix` (empty for the
+/// resource, `generate.` for a flow).
+struct Read {
+    failure_text: Option<FailureText>,
+    resources: Option<bool>,
+    observed_schema: Option<bool>,
+}
+
+fn read(values: &[Value], prefix: &str) -> StoreResult<Read> {
     let get = |path: &str| {
         values
             .iter()
@@ -96,15 +107,16 @@ fn read(values: &[Value], prefix: &str) -> StoreResult<(Option<FailureText>, Opt
                 .ok_or_else(|| corrupt("failure-text.store"))
         })
         .transpose()?;
-    let resources = get("attempt-report.resources")
-        .map(|value| {
-            value
-                .value
-                .as_bool()
-                .ok_or_else(|| corrupt("attempt-report.resources"))
-        })
-        .transpose()?;
-    Ok((failure_text, resources))
+    let flag = |path: &str| {
+        get(path)
+            .map(|value| value.value.as_bool().ok_or_else(|| corrupt(path)))
+            .transpose()
+    };
+    Ok(Read {
+        failure_text,
+        resources: flag("attempt-report.resources")?,
+        observed_schema: flag("observed-schema")?,
+    })
 }
 
 /// The applied `generation` resource, with the defaults when none is.
@@ -112,10 +124,11 @@ pub(crate) fn deployment<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<GenerationSe
     let mut settings = GenerationSettings::default();
     if let Some(row) = tx.load_resource(ResourceKind::Generation, SINGLETON)? {
         let values = stored_values(&row.document).ok_or_else(|| corrupt("document"))?;
-        let (failure_text, resources) = read(&values, "")?;
+        let read = read(&values, "")?;
         settings.generation = row.changed_generation;
-        settings.failure_text = failure_text.unwrap_or_default();
-        settings.resources = resources.unwrap_or(true);
+        settings.failure_text = read.failure_text.unwrap_or_default();
+        settings.resources = read.resources.unwrap_or(true);
+        settings.observed_schema = read.observed_schema.unwrap_or(true);
     }
     Ok(settings)
 }
@@ -132,11 +145,14 @@ pub(crate) fn applied<T: Tx + ?Sized>(
         return Ok(settings);
     };
     let values = stored_values(&row.document).ok_or_else(|| corrupt("flow document"))?;
-    let (failure_text, resources) = read(&values, "generate.")?;
+    let read = read(&values, "generate.")?;
     settings.flow_generation = Some(row.changed_generation);
     // An override only reduces what is generated.
-    settings.failure_text = settings.failure_text.max(failure_text.unwrap_or_default());
-    settings.resources &= resources.unwrap_or(true);
+    settings.failure_text = settings
+        .failure_text
+        .max(read.failure_text.unwrap_or_default());
+    settings.resources &= read.resources.unwrap_or(true);
+    settings.observed_schema &= read.observed_schema.unwrap_or(true);
     Ok(settings)
 }
 
@@ -148,6 +164,7 @@ impl GenerationSettings {
             "flow_generation": self.flow_generation,
             "failure_text": self.failure_text.as_str(),
             "resources": self.resources,
+            "observed_schema": self.observed_schema,
         })
     }
 
@@ -168,6 +185,7 @@ impl GenerationSettings {
                     FailureText::parse(text).unwrap_or(FailureText::Class)
                 }),
             resources: record["resources"].as_bool() != Some(false),
+            observed_schema: record["observed_schema"].as_bool() != Some(false),
         }
     }
 
@@ -280,6 +298,7 @@ mod tests {
             flow_generation: Some(2),
             failure_text: FailureText::Class,
             resources: false,
+            observed_schema: false,
         };
         let record = json!({"capability": 1, "generate": applied.record()}).to_string();
         assert_eq!(GenerationSettings::of_record(&record), applied);

@@ -353,6 +353,7 @@ vocabulary! {
         Checkpoint => "checkpoint",
         Binding => "binding",
         RunLink => "run_link",
+        OutputSchema => "output_schema",
         CheckResult => "check_result",
         Materialization => "materialization",
         LineageEvent => "lineage_event",
@@ -633,6 +634,37 @@ pub struct CheckResultRow {
     pub severity: CheckSeverity,
     pub verdict: CheckVerdict,
     pub accepted_at_ms: i64,
+}
+
+/// One observed schema (format 215): the field names and types an encoded
+/// `arrow/1` value states in its IPC schema message, or the dtype of an
+/// `npy/1` value, as canonical JSON `body`. Stored once per `digest` (the
+/// digest of the body) and shared by every output that has it; immutable.
+/// Holds names and types, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedSchemaRow {
+    pub digest: String,
+    /// `arrow/1` or `npy/1`.
+    pub format: String,
+    pub body: String,
+}
+
+/// The observed schema of one accepted output (format 215), written in its
+/// acceptance's transaction: which schema, and the counts the encoded
+/// value's metadata states (an Arrow value's rows, an npy value's shape).
+/// Immutable; deleted with its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSchemaRow {
+    pub commit: String,
+    pub slot: String,
+    pub run: String,
+    pub task: String,
+    /// [`ObservedSchemaRow::digest`].
+    pub schema: String,
+    /// The rows an `arrow/1` value's record batches state; `None` for npy.
+    pub rows: Option<i64>,
+    /// An `npy/1` value's shape as a JSON array (`[2,3]`); `None` for Arrow.
+    pub shape: Option<String>,
 }
 
 /// Bytes in an artifact store: which store, and the content address there.

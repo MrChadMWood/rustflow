@@ -175,13 +175,11 @@ _OVERRIDE_VALUES = {
 }
 # What workers enforce for each flow (PC-09); every other override is stored
 # and shown but not yet applied per flow.
-_OVERRIDES_APPLIED = ("failure-text.store", "attempt-report.resources")
+_OVERRIDES_APPLIED = ("failure-text.store", "attempt-report.resources", "observed-schema")
 # Settings this build stores and shows but does not yet apply: what they
-# govern is not generated yet (observed schemas need G-05, generated
-# contracts G-09, source and maintenance lineage are never exported).
-_NOT_APPLIED = (
-    "observed-schema", "source-in-exports", "lineage.include-maintenance", "catalog.contracts",
-)
+# govern is not generated yet (generated contracts need G-09, source and
+# maintenance lineage are never exported).
+_NOT_APPLIED = ("source-in-exports", "lineage.include-maintenance", "catalog.contracts")
 _AUTO_DESTINATION = {
     "generate.history.export": "history",
     "generate.lineage.emit": "lineage",

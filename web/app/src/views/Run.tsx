@@ -7,7 +7,7 @@ import * as data from "../model/data.ts";
 import { bytes, clock, count, dateTime, duration, humanize, ms, shortId } from "../model/format.ts";
 import { PLACEMENT_REASON, status } from "../model/status.ts";
 import { ReceiptLineage } from "./ReceiptLineage.tsx";
-import type { Attempt, Invocation, InvocationRef, Materialization, Run, Worker } from "../source/types.ts";
+import type { Attempt, Invocation, InvocationRef, Materialization, ObservedSchema, Run, Worker } from "../source/types.ts";
 
 const MAX = 5000;
 
@@ -225,13 +225,14 @@ export function AttemptPanel({ a, workers }: { a: Attempt; workers: Map<string, 
       <Show a={values} what="Reading values">{v => v && v.length ? <>
         <h4>Values</h4>
         <table data-testid="attempt-values"><caption class="sr-only">Accepted values</caption>
-          <thead><tr><th scope="col">Slot</th><th scope="col" class="r">Size</th><th scope="col">Version</th><th scope="col">Codec</th><th scope="col">Format</th></tr></thead>
+          <thead><tr><th scope="col">Slot</th><th scope="col" class="r">Size</th><th scope="col">Version</th><th scope="col">Codec</th><th scope="col">Format</th><th scope="col">Schema</th></tr></thead>
           <tbody>{v.map(x => <tr key={x.slot}>
             <td class="mono">{x.slot}</td>
             <td class="r num" title={`${x.bytes} bytes`}>{bytes(x.bytes)}</td>
             <td class="mono" title={x.version}>{x.version}</td>
             <td>{x.codec ?? <NR />}</td>
             <td>{x.format ?? (x.representation === "external" ? <span class="faint">external</span> : <NR />)}</td>
+            <td>{x.schema ? <span class="mono" title={x.schema.digest}>{schemaText(x.schema)}</span> : <span class="faint">none observed</span>}</td>
           </tr>)}</tbody></table>
       </> : null}</Show>
       <h4>Logs</h4>
@@ -239,4 +240,11 @@ export function AttemptPanel({ a, workers }: { a: Attempt; workers: Map<string, 
       <Copy cmd={cmd.inspect()} />
     </div>
   );
+}
+
+/** An observed schema in one line: Arrow fields with types and rows, or an npy dtype and shape. */
+function schemaText(s: ObservedSchema): string {
+  if (s.format === "npy/1") return `${s.dtype ?? "?"} (${(s.shape ?? []).join(" × ")})`;
+  const fields = s.fields.map(f => `${f.name}: ${f.type ?? "?"}`).join(", ");
+  return s.rows != null ? `${fields} · ${count(s.rows)} rows` : fields;
 }

@@ -750,6 +750,11 @@ _JOURNEY_GROUPS = (
             # outputs and assertions, and the read model's history and status.
             journey("engine_assets"),
             postgres("engine_assets"),
+            # Observed schemas on SQLite and socket-only PostgreSQL: one
+            # stored schema per digest, the lineage schema facet and row
+            # count, the read model's history, no cell value in any export.
+            journey("engine_observed_schema"),
+            postgres("engine_observed_schema"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

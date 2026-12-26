@@ -94,7 +94,7 @@
     "coverage_code": {
       "$ref": "#/$defs/snake",
       "x-open": true,
-      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only", "redacted", "outside_window"]
+      "x-known": ["complete", "complete_within_window", "partial", "not_evaluated", "not_recorded", "not_exported", "not_claimed", "not_proven", "accepted_receipts_only", "redacted", "outside_window", "observed_only"]
     },
     "partition_state": {
       "$ref": "#/$defs/snake",
@@ -510,7 +510,7 @@
         "finished_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "accepted_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
         "outputs": {
-          "description": "since 2.3: metadata of each value the accepted commit stored, by slot, never its bytes or content digest (version is the keyed version ID); empty when nothing was accepted; absent when the source does not record values. format is the encoding a default-codec inline value announces (arrow/1, npy/1, value/1), else null.",
+          "description": "since 2.3: metadata of each value the accepted commit stored, by slot, never its bytes or content digest (version is the keyed version ID); empty when nothing was accepted; absent when the source does not record values. format is the encoding a default-codec inline value announces (arrow/1, npy/1, value/1), or that its observed schema names, else null. schema (store format 215) is what the worker observed when it encoded the value, null when it observed nothing (value/1, a declared codec, observed-schema off).",
           "type": "array",
           "items": {
             "type": "object",
@@ -518,7 +518,8 @@
             "properties": {
               "slot": {"type": "string"}, "bytes": {"$ref": "#/$defs/count"}, "version": {"$ref": "#/$defs/value_version"},
               "codec": {"type": ["string", "null"]}, "representation": {"enum": ["inline", "external"]},
-              "format": {"type": ["string", "null"], "x-open": true, "x-known": ["arrow/1", "npy/1", "value/1"]}
+              "format": {"type": ["string", "null"], "x-open": true, "x-known": ["arrow/1", "npy/1", "value/1"]},
+              "schema": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/observed_schema"}]}
             }
           }
         },
@@ -673,10 +674,41 @@
     "schema_observation": {
       "type": "object",
       "required": ["type", "id", "fields"],
+      "description": "One observed schema of an asset: since store format 215 an engine asset's schema_history lists one per digest, newest first, from its newest materialization with that digest; additive to 2.3.",
       "properties": {
         "observed_at": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/instant"}]},
-        "fields": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "type": {"type": ["string", "null"]}}}},
-        "provenance": {"type": ["string", "null"]}
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/observed_field"}},
+        "provenance": {"type": ["string", "null"], "x-open": true, "x-known": ["observed"]},
+        "asset": {"$ref": "#/$defs/ref"},
+        "materialization": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ref"}]},
+        "digest": {"type": ["string", "null"]},
+        "format": {"type": ["string", "null"], "x-open": true, "x-known": ["arrow/1", "npy/1"]},
+        "dtype": {"type": ["string", "null"]},
+        "rows": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/count"}]},
+        "shape": {"type": ["array", "null"], "items": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "observed_schema": {
+      "type": "object",
+      "description": "What a worker observed when it encoded a value: an arrow/1 value's field names, types and nullability and its rows, or an npy/1 value's dtype and shape. Never a value. digest is of the names and types alone: more rows keep it, a changed type changes it.",
+      "required": ["digest", "format", "fields"],
+      "properties": {
+        "digest": {"type": "string"},
+        "format": {"type": "string", "x-open": true, "x-known": ["arrow/1", "npy/1"]},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/observed_field"}},
+        "dtype": {"type": ["string", "null"]},
+        "rows": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/count"}]},
+        "shape": {"type": ["array", "null"], "items": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "observed_field": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string"},
+        "type": {"type": ["string", "null"]},
+        "nullable": {"type": ["boolean", "null"]},
+        "fields": {"type": ["array", "null"], "items": {"$ref": "#/$defs/observed_field"}}
       }
     },
     "recovery_hold": {

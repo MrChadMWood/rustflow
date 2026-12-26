@@ -338,16 +338,17 @@ function Schema({ d }: { d: Loaded }) {
   return (
     <div class="grid g-main">
       <Card title="Current schema" aside={cur.observed_at ? `observed ${ago(cur.observed_at, cut)}` : undefined} flush>
-        <table>
-          <thead><tr><th scope="col">Field</th><th scope="col">Type</th><th scope="col">Change</th></tr></thead>
+        {cur.format === "npy/1" ? <KV rows={[["dtype", <span class="mono">{cur.dtype ?? <NR />}</span>], ["Shape", cur.shape ? <span class="mono">{cur.shape.join(" × ")}</span> : <NR />]]} /> :
+        <table data-testid="asset-schema">
+          <thead><tr><th scope="col">Field</th><th scope="col">Type</th><th scope="col">Nullable</th><th scope="col">Change</th></tr></thead>
           <tbody>
-            {cur.fields.map(f => <tr key={f.name}><td class="mono">{f.name}</td><td class="mono">{f.type ?? <NR />}</td><td>{!prev ? "" : !before.has(f.name) ? <span class="ok-ink">added</span> : before.get(f.name) !== (f.type ?? null) ? <span class="warn-ink">changed from {before.get(f.name)}</span> : ""}</td></tr>)}
-            {prev && [...before.keys()].filter(n => !cur.fields.some(f => f.name === n)).map(n => <tr key={n}><td class="mono">{n}</td><td class="mono">{before.get(n)}</td><td class="fail-ink">removed</td></tr>)}
+            {cur.fields.map(f => <tr key={f.name}><td class="mono">{f.name}</td><td class="mono">{f.type ?? <NR />}</td><td>{f.nullable == null ? <NR /> : f.nullable ? "yes" : "no"}</td><td>{!prev ? "" : !before.has(f.name) ? <span class="ok-ink">added</span> : before.get(f.name) !== (f.type ?? null) ? <span class="warn-ink">changed from {before.get(f.name)}</span> : ""}</td></tr>)}
+            {prev && [...before.keys()].filter(n => !cur.fields.some(f => f.name === n)).map(n => <tr key={n}><td class="mono">{n}</td><td class="mono">{before.get(n)}</td><td></td><td class="fail-ink">removed</td></tr>)}
           </tbody>
-        </table>
+        </table>}
       </Card>
       <Card title="Observations">
-        <ul class="timeline">{d.schema.rows.map(s => <li key={s.id}><b>{s.observed_at ? dateTime(s.observed_at) : <NR />}</b> · {s.fields.length} fields{s.provenance ? <span class="faint"> · {s.provenance}</span> : null}</li>)}</ul>
+        <ul class="timeline" data-testid="asset-schema-history">{d.schema.rows.map(s => <li key={s.id}><b>{s.observed_at ? dateTime(s.observed_at) : <NR />}</b> · {s.format === "npy/1" ? `dtype ${s.dtype ?? "?"}` : `${s.fields.length} fields`}{s.rows != null ? ` · ${count(s.rows)} rows` : ""}{s.digest ? <span class="mono faint" title={s.digest}> · {shortId(s.digest)}</span> : null}{s.provenance ? <span class="faint"> · {s.provenance}</span> : null}</li>)}</ul>
       </Card>
     </div>
   );

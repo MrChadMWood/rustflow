@@ -5,6 +5,7 @@
 //! everything else) either matches the stored one exactly or conflicts.
 
 use crate::assets::ReportedCheck;
+use crate::observed::Observed;
 use crate::plan::{Limits, SlotContract};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{Completion, Fence, OutcomeStatus, valid_digest, valid_key};
@@ -88,6 +89,10 @@ pub struct Output {
     pub slot: String,
     pub codec_contract: String,
     pub value: Value,
+    /// What the encoded value states about itself, when the worker observed
+    /// it ([`crate::observed`]). A function of the bytes, so not part of
+    /// the outcome digest.
+    pub observed: Option<Observed>,
 }
 
 impl Output {
@@ -96,6 +101,7 @@ impl Output {
             slot: slot.to_owned(),
             codec_contract: codec_contract.to_owned(),
             value: Value::Inline(bytes.into()),
+            observed: None,
         }
     }
 
@@ -104,7 +110,14 @@ impl Output {
             slot: slot.to_owned(),
             codec_contract: codec_contract.to_owned(),
             value: Value::External(artifact),
+            observed: None,
         }
+    }
+
+    /// This output with the observation of its encoded bytes.
+    pub fn with_observed(mut self, observed: Option<Observed>) -> Self {
+        self.observed = observed;
+        self
     }
 
     /// Content digest of the encoded value, whatever its representation.
@@ -143,6 +156,7 @@ impl Output {
         valid_key(&self.slot)
             && valid_digest(&self.codec_contract)
             && self.value.is_well_formed(limits)
+            && self.observed.as_ref().is_none_or(Observed::is_well_formed)
     }
 }
 

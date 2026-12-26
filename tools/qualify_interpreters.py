@@ -159,6 +159,7 @@ LATEST_JOURNEYS = {
         "engine_lineage_export", "catalog_export_job", "lineage_emit_job",
         "postgres-lineage_emit_job", "history_export_job", "postgres-history_export_job",
         "engine_assets", "postgres-engine_assets",
+        "engine_observed_schema", "postgres-engine_observed_schema",
     ),
     "project file and effective configuration": ("project_show",),
     "project plan and apply": ("project_apply", "postgres-project_apply"),

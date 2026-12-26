@@ -9,7 +9,7 @@ use crate::rows::*;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 214;
+pub const FORMAT: i64 = 215;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -436,6 +436,47 @@ pub const TABLES: &[Table] = &[
             index("check_result_run", &["run", "task"]),
         ],
         checks: &[],
+        deletable: OF_RUN,
+    },
+    // One observed schema (format 215): the canonical field names and types
+    // of an `arrow/1` value, or the dtype of an `npy/1` value, stored once
+    // per digest and shared by every output that has it. Names and types
+    // only, never a value. Immutable and kept: it outlives the runs whose
+    // outputs named it.
+    Table {
+        name: "observed_schema",
+        columns: &[
+            col("digest", Text),
+            col("format", Text).one_of(&["arrow/1", "npy/1"]),
+            col("body", Text),
+        ],
+        primary_key: &["digest"],
+        indexes: &[],
+        checks: &[],
+        deletable: Deletion::Never,
+    },
+    // The observed schema of one accepted output (format 215), written with
+    // the acceptance: the schema's digest and the counts the value's own
+    // metadata states. Immutable; removed with its run.
+    Table {
+        name: "output_schema",
+        columns: &[
+            col("commit_id", Text),
+            col("slot", Text),
+            col("run", Text),
+            col("task", Text),
+            col("schema_digest", Text),
+            // An Arrow value's rows; NULL for npy.
+            col("row_count", Int).null(),
+            // An npy value's shape, a JSON array; NULL for Arrow.
+            col("shape", Text).null(),
+        ],
+        primary_key: &["commit_id", "slot"],
+        indexes: &[
+            index("output_schema_run", &["run", "task"]),
+            index("output_schema_digest", &["schema_digest"]),
+        ],
+        checks: &["row_count IS NULL OR row_count >= 0"],
         deletable: OF_RUN,
     },
     // The checkpoint a dispatch committed when it deferred. Immutable; one

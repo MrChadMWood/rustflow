@@ -18,7 +18,8 @@
 //! the lifecycle records, run job, automation specs, ...) are `null`.
 use super::*;
 use flow_store::native_task::{
-    CatalogWorkspaceAttempt, CatalogWorkspaceEdge, CatalogWorkspaceSource, WorkspaceAttemptState,
+    CatalogWorkspaceAttempt, CatalogWorkspaceEdge, CatalogWorkspacePartition,
+    CatalogWorkspaceSchema, CatalogWorkspaceSource, WorkspaceAttemptState,
     WorkspaceInvocationState, WorkspaceOutputKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -1381,12 +1382,42 @@ fn project_into(
         let mut materializations = Vec::new();
         let mut coverage = Vec::new();
         let mut latest: BTreeMap<String, (Option<i64>, Value)> = BTreeMap::new();
+        // Observed schemas: one observation per digest, its newest
+        // materialization (the store records them; nothing is inferred).
+        let observes = asset
+            .outputs
+            .iter()
+            .any(|(si, _)| srcs[*si].s.facts.values_recorded);
+        let mut observed: BTreeMap<String, (Option<i64>, Value)> = BTreeMap::new();
         for (si, k) in &asset.outputs {
             let src = &srcs[*si];
             let p = &src.s.partitions[*k];
             let row = output_json(src, *k)?;
             let producer = src.invocation(&p.producer).ok_or(UNAVAILABLE)?;
             let accepted = src.accepted_at(producer);
+            if let Some(schema) = observed_of(src, p)
+                && p.kind == WorkspaceOutputKind::Materialized
+            {
+                let newer = observed.get(&schema.digest).is_none_or(|(when, row)| {
+                    accepted > *when
+                        || (accepted == *when
+                            && row["materialization"]["commit"].as_str() < Some(&p.commit))
+                });
+                if newer {
+                    let mut entry = schema_json(schema);
+                    entry["type"] = json!("schema_observation");
+                    entry["id"] = json!(digest_id(
+                        "schema_observation",
+                        &json!([id, schema.digest])
+                    )?);
+                    entry["asset"] = aref.clone();
+                    entry["observed_at"] = at(accepted)?;
+                    entry["provenance"] = json!("observed");
+                    entry["materialization"] =
+                        json!({"type":"materialization","id":p.materialization,"commit":p.commit});
+                    observed.insert(schema.digest.clone(), (accepted, entry));
+                }
+            }
             if let Some(key) = &p.partition {
                 // The most recently accepted output per key; ties keep the
                 // later commit order of the source.
@@ -1428,6 +1459,26 @@ fn project_into(
         };
         let materializations = newest(&mut materializations);
         let coverage = newest(&mut coverage);
+        let mut schema_history: Vec<(Option<i64>, Value)> = observed.into_values().collect();
+        schema_history.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| {
+                    b.1["materialization"]["commit"]
+                        .as_str()
+                        .cmp(&a.1["materialization"]["commit"].as_str())
+                })
+                .then_with(|| a.1["id"].as_str().cmp(&b.1["id"].as_str()))
+        });
+        let schema_history: Vec<Value> = schema_history
+            .into_iter()
+            .map(|(_, mut v)| {
+                // The commit only orders; the reference is the materialization.
+                if let Some(m) = v["materialization"].as_object_mut() {
+                    m.remove("commit");
+                }
+                v
+            })
+            .collect();
         let mut partitions: Vec<Value> = latest.into_values().map(|(_, v)| v).collect();
         partitions.reverse();
         let mut checks: Vec<Value> = asset
@@ -1445,12 +1496,16 @@ fn project_into(
                     p["task"].as_str().unwrap_or(""),
                 )
             });
-        let links = json!({
+        let mut links = json!({
             "materializations":cursor(files.relation(&aref, "materializations", &materializations)?),
             "coverage_records":cursor(files.relation(&aref, "coverage_records", &coverage)?),
             "partitions":cursor(files.relation(&aref, "partitions", &partitions)?),
             "check_results":cursor(files.relation(&aref, "check_results", &checks)?),
         });
+        if observes {
+            links["schema_history"] =
+                cursor(files.relation(&aref, "schema_history", &schema_history)?);
+        }
         let contracts: BTreeSet<&str> = checks.iter().filter_map(|c| c["check"].as_str()).collect();
         let mut data = json!({"type":"asset","id":id,"key":asset.key,
             "kind":if asset.key.is_some() {json!("asset")} else {Value::Null},
@@ -1498,15 +1553,19 @@ fn project_into(
             materializations: materializations.len(),
         };
         let status = derived::asset_status(&facts);
+        let mut relations = vec![
+            ("materializations", &materializations),
+            ("coverage_records", &coverage),
+            ("partitions", &facts.partitions),
+            ("check_results", &facts.checks),
+        ];
+        if observes {
+            relations.push(("schema_history", &schema_history));
+        }
         data["summary"] = cursor(derived::asset_summary(
             &mut files,
             &aref,
-            &[
-                ("materializations", &materializations),
-                ("coverage_records", &coverage),
-                ("partitions", &facts.partitions),
-                ("check_results", &facts.checks),
-            ],
+            &relations,
             status.clone(),
         )?);
         let body = files.resource(&data)?;
@@ -1666,6 +1725,12 @@ fn project_into(
     let automations_known = sources
         .iter()
         .all(|s| s.triggers.iter().all(|t| t.kind.is_some()));
+    // Engine sources record what workers observed; other sources none.
+    let schemas = match sources.iter().filter(|s| s.facts.values_recorded).count() {
+        0 => "not_exported",
+        n if n == sources.len() => "observed_only",
+        _ => "partial",
+    };
     let root = json!({"schema":catalog::READ_SCHEMA,"generation":generation,"kind":"resource",
         "data":{"type":"export","id":generation,
             "format":{"name":"rustflow.read","version":FORMAT_VERSION},
@@ -1681,7 +1746,7 @@ fn project_into(
             "coverage":{"accepted_receipts":"complete","unaccepted_work":"complete",
                 "runs":"complete_within_window","attempts":"complete_within_window",
                 "recovery_holds":"complete","checks":"accepted_receipts_only",
-                "schemas":"not_exported","archives":"not_evaluated","observations":"not_exported",
+                "schemas":schemas,"archives":"not_evaluated","observations":"not_exported",
                 "backfills":"not_exported",
                 "automation":if automations_known {"complete"} else {"partial"},
                 "lifecycle_instants":recorded(lifecycle),"worker_identity":recorded(lifecycle),
@@ -1870,7 +1935,8 @@ fn invocation_json(src: &Src<'_>, n: usize, links: Option<&Value>) -> Result<Val
                     .iter()
                     .map(|v| {
                         json!({"slot":v.slot,"bytes":v.bytes,"version":v.version,"codec":v.codec,
-                            "representation":v.representation,"format":v.format})
+                            "representation":v.representation,"format":v.format,
+                            "schema":v.schema.as_ref().map(schema_json)})
                     })
                     .collect()
             })
@@ -1942,6 +2008,40 @@ fn run_json(src: &Src<'_>, ri: usize, links: Option<&Value>) -> Result<Value, Er
     Ok(data)
 }
 
+/// The observed schema of an engine materialization's value: the value
+/// fact of its commit and slot (`coordinate`).
+fn observed_of<'a>(
+    src: &Src<'a>,
+    p: &CatalogWorkspacePartition,
+) -> Option<&'a CatalogWorkspaceSchema> {
+    src.s
+        .facts
+        .values_of(&p.commit)
+        .iter()
+        .find(|v| v.slot == p.coordinate)
+        .and_then(|v| v.schema.as_ref())
+}
+
+/// An observed schema as read/2 shows it: names, types, nullability and
+/// counts, never a value. `digest` is of the names and types alone.
+fn schema_json(schema: &CatalogWorkspaceSchema) -> Value {
+    let fields: Vec<Value> = schema
+        .fields
+        .as_array()
+        .map(|fields| fields.iter().map(field_json).collect())
+        .unwrap_or_default();
+    json!({"digest":schema.digest,"format":schema.format,"fields":fields,
+        "dtype":schema.dtype,"rows":schema.rows,"shape":schema.shape})
+}
+
+fn field_json(field: &Value) -> Value {
+    let mut out = json!({"name":field["name"],"type":field["type"],"nullable":field["nullable"]});
+    if let Some(children) = field["fields"].as_array() {
+        out["fields"] = Value::Array(children.iter().map(field_json).collect());
+    }
+    out
+}
+
 fn output_json(src: &Src<'_>, k: usize) -> Result<Value, Error> {
     let p = &src.s.partitions[k];
     let asset = p.asset.clone().unwrap_or_else(|| p.binding.clone());
@@ -1959,7 +2059,7 @@ fn output_json(src: &Src<'_>, k: usize) -> Result<Value, Error> {
             "asset_binding":p.binding,"coordinate":p.coordinate,"commit":p.commit,
             "version":p.version,"data_changed":null,
             "producer":common.0,"run":common.1,"attempt":common.2,"accepted_at":common.3,
-            "metadata":{"rows":null,"bytes":p.bytes}}),
+            "metadata":{"rows":observed_of(src, p).and_then(|o| o.rows),"bytes":p.bytes}}),
         WorkspaceOutputKind::CompletedEmpty => json!({"type":"coverage",
             "id":p.materialization,"asset":asset_ref(&asset),"partition_key":p.partition,
             "asset_binding":p.binding,"coordinate":p.coordinate,"commit":p.commit,

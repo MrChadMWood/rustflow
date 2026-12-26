@@ -595,6 +595,12 @@ pub fn decide_resolve(
             let Some(recorded) = crate::assets::records(&assets, &acceptance, envelope) else {
                 return Err(Rejection::Conflict.into());
             };
+            let settings = crate::generation::GenerationSettings::of_record(&attempt.placement);
+            let observed = if settings.observed_schema {
+                crate::observed::records(&acceptance, &envelope.outputs)
+            } else {
+                Vec::new()
+            };
             mutations.push(Mutation::InsertAcceptance(acceptance));
             mutations.extend(
                 envelope
@@ -603,6 +609,7 @@ pub fn decide_resolve(
                     .map(|output| Mutation::InsertOutput(output.row(&completion.commit))),
             );
             mutations.extend(recorded);
+            mutations.extend(observed);
             mutations.push(event(EventKind::Succeeded, commit.as_deref()));
             mutations.push(propagate());
             release(&mut mutations, &mut affected)?;
