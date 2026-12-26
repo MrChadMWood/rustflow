@@ -97,6 +97,7 @@ fn run_tasks(engine: &mut Engine<SqliteStore>, run: &str, tasks: &[&str]) {
                 parameters: blob_digest(b"p"),
                 deadline_at_ms: None,
                 max_running: None,
+                context: None,
             },
         )
         .unwrap();

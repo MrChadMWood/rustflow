@@ -40,7 +40,9 @@ options:
                         as it is, or with --apply apply it first as `rflow
                         project apply` would (never pruning or taking
                         ownership); start a new run of FLOW (a project flow
-                        name, in place of SOURCE; exit 3 with
+                        name, in place of SOURCE; with --param KEY=VALUE,
+                        repeated, the run's parameters, which a task body
+                        reads with rflow.local.run_context(); exit 3 with
                         RUN_LIMIT_REACHED when its max-active-runs with on-
                         limit skip refuses it), then work on every unfinished
                         run and do due maintenance within the worker options

@@ -233,6 +233,31 @@ tombstone and an evaluator run that does not exist. The runtime role
 (AZ-01) holds every privilege the automation pass needs on the four
 tables, as on every table.
 
+## PC-11 run context (AU-03)
+
+Design: the same report, sections 2.2 and 5.3. A run carries the reason it
+started as `run.context` (format 216; no format change):
+
+- `RunRequest.context` is canonical JSON of an object, at most 4096 bytes
+  (`RUN_CONTEXT_TOO_LARGE`; anything not a canonical object is
+  `INVALID_RUN_CONTEXT`), and the request's `parameters` is its digest
+  (`flow_engine::context_digest`). Both are checked before anything is
+  written.
+- The context is part of the run's identity. The same run id with the same
+  context replays; with another one, or none, it is a conflict and nothing
+  changes. This is the engine clause of S14: an automation request that
+  reaches a run under its key with a changed payload conflicts instead of
+  creating or changing work.
+- Every admission of the run carries it (`Admission.context`), retries and
+  re-entries included; the worker hands it to the Python child as `"run"`,
+  and a task body reads it with `rflow.local.run_context()` (`None`
+  without one). Task code that does not use it declares nothing.
+- Until the automation dispatcher (AU-02) writes contexts, a manual
+  submission gives one: `rflow deploy submit … --param KEY=VALUE` and
+  `rflow run --target T FLOW --param KEY=VALUE` store `{"params": {…}}`
+  (design 5.3). `deploy submit`, `deploy inspect` and `rflow runs list`
+  show `context` (`null` without one).
+
 ## PC-08 catalog generations
 
 `rflow catalog export-workspace`, `export-workspace-postgres` and
@@ -989,3 +1014,5 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AZ01-6 owner maintenance | `deploy init` with the setting creates the roles; `deploy grants --apply` is idempotent; after a restore, `restore activate` grants them again |
 | AZ01-7 SQLite | The setting on a SQLite target is the warning `ROLES_IGNORED` and the command succeeds |
 | AZ01-8 passwordless | Every login connects over a Unix socket with trust authentication and no password, unchanged |
+| PC11-6 run context identity | Engine conformance on the memory, SQLite and PostgreSQL stores: a run's canonical context is stored, replayed and admitted to every attempt; the same run id with a changed context, or none, is a conflict that changes no row (S14's payload conflict); a context over 4096 bytes, a non-canonical or non-object one, or parameters that are not its digest are refused before anything is written |
+| PC11-7 context in a task body | From the installed wheel on SQLite and PostgreSQL: `deploy submit --flow F --param` stores `{"params": …}`, shown by submit, `deploy inspect` and `runs list`; other parameters under the same run id are refused with `DEPLOY_RUN_CONFLICT` and an oversized one with `RUN_CONTEXT_TOO_LARGE`, nothing written; the task body reads the context with `run_context()`, `None` in a run without one, and `rflow run --target T F --param` does the same |

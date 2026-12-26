@@ -31,6 +31,11 @@
 //! another name's function ([`PlanCode::functions`]: one function backs
 //! several tasks); the request then adds `"function"`.
 //!
+//! A run with a context (`run.context`, why it started) adds `"run"`, the
+//! context document as a JSON object; a body reads it with
+//! `rflow.local.run_context()`, and a body that never calls it is
+//! unaffected.
+//!
 //! A task that declares a checkpoint adds `"checkpoint":true` and, on a
 //! re-entry, `"checkpoint_hex"`, the committed checkpoint, which the body
 //! receives as its `checkpoint` keyword; its reply may be
@@ -865,6 +870,19 @@ impl Program for PythonTasks {
             request["assets"] = Value::Object(slots);
             if !assets.checks.is_empty() {
                 request["checks"] = json!(assets.checks.keys().collect::<Vec<_>>());
+            }
+        }
+        // The run context, as stored: a body reads it with
+        // `rflow.local.run_context()`; a run without one sends no "run".
+        if let Some(context) = &attempt.context {
+            match serde_json::from_str::<Value>(context) {
+                Ok(value @ Value::Object(_)) => request["run"] = value,
+                _ => {
+                    return Outcome::not_started(
+                        class::LAUNCH,
+                        "the run context is not a JSON object",
+                    );
+                }
             }
         }
         let resumable = facts.resumable && attempt.resumable;

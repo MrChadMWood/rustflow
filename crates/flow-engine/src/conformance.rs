@@ -16,6 +16,7 @@ mod assets;
 mod automation;
 mod catalog;
 mod checkpoints;
+mod context;
 mod eligibility;
 pub mod faults;
 mod generation;
@@ -144,6 +145,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(assets::cases::<B>());
     cases.extend(observed::cases::<B>());
     cases.extend(automation::cases::<B>());
+    cases.extend(context::cases::<B>());
     cases
 }
 
@@ -277,6 +279,7 @@ fn request(run: &str) -> RunRequest {
         parameters: blob_digest(b"parameters"),
         deadline_at_ms: None,
         max_running: None,
+        context: None,
     }
 }
 

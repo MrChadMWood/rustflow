@@ -146,6 +146,33 @@ class SqliteProfile(unittest.TestCase):
         code, drained = self.flow("workers", "drain", "nobody", "--backend", "team")
         self.assertEqual((code, drained["found"]), (1, False))
 
+    def test_params_are_the_run_context_and_other_params_conflict(self):
+        self.assertEqual(self.flow("deploy", "init", "--backend", "team")[0], 0)
+        submit = ("deploy", "submit", str(self.source), "--backend", "team")
+        code, report = self.flow(*submit, "--run-id", "p1", "--param", "day=2026-12-25",
+                                 "--param", "region=eu=west")
+        self.assertEqual(code, 0)
+        context = {"params": {"day": "2026-12-25", "region": "eu=west"}}
+        self.assertEqual(report["context"], context)
+        self.assertEqual(self.flow("deploy", "inspect", "--run-id", "p1", "--backend",
+                                   "team")[1]["context"], context)
+        # The same parameters replay; others under the same run id conflict.
+        self.assertEqual(self.flow(*submit, "--run-id", "p1", "--param", "region=eu=west",
+                                   "--param", "day=2026-12-25")[0], 0)
+        self.assertEqual(self.flow(*submit, "--run-id", "p1", "--param", "day=x")[0], 2)
+        self.assertEqual(self.flow(*submit, "--run-id", "p1")[0], 2)
+        code, plain = self.flow(*submit, "--run-id", "p2")
+        self.assertEqual((code, plain["context"]), (0, None))
+        listed = local.runs(self.directory / "team.db")
+        self.assertEqual({row["run"]: row["context"] for row in listed["runs"]},
+                         {"p1": context, "p2": None})
+        # Malformed or too large parameters are refused before anything is written.
+        for bad in (["--param", "day"], ["--param", "1day=x"], ["--param", "a=1", "--param", "a=2"],
+                    ["--param", "a=" + "x" * 4096]):
+            with self.subTest(bad=bad[:3]):
+                self.assertEqual(self.flow(*submit, "--run-id", "p3", *bad)[0], 2)
+        self.assertEqual(len(local.runs(self.directory / "team.db")["runs"]), 2)
+
     def test_unsafe_profiles_are_refused_before_anything_is_written(self):
         cases = {
             "url_password": dict(backend="postgres", schema="rf",

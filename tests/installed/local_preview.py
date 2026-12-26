@@ -154,7 +154,7 @@ ENGINE_STATES = {
 }
 ENGINE_REPORT = {
     "version", "route", "run", "revision", "created_at_ms", "task_count", "sealed",
-    "cancel_requested", "state", "counts", "tasks",
+    "cancel_requested", "context", "state", "counts", "tasks",
 }
 ENGINE_ROW = {
     "state", "attempts", "retries_used", "trigger_rule", "failure", "failure_class",

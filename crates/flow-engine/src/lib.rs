@@ -44,7 +44,9 @@ pub use maintenance::{
     MaintenanceStep,
 };
 pub use plan::{
-    Diagnostic, EdgeSpec, Limits, PlanSpec, RunRequest, SlotContract, TaskSpec, WriteScope,
+    CONTEXT_BYTES, Diagnostic, EdgeSpec, INVALID_RUN_CONTEXT, Limits, PlanSpec,
+    RUN_CONTEXT_TOO_LARGE, RunRequest, SlotContract, TaskSpec, WriteScope, context_digest,
+    context_document,
 };
 pub use protect::{
     MAX_ACTOR_BYTES, MAX_EXPLANATION_BYTES, REPEAT_RISK, Resolve, ResolveRequest, Resolved,
@@ -433,6 +435,7 @@ impl<S: Store> Engine<S> {
             parameters: flow_model::identity::blob_digest(b"preview"),
             deadline_at_ms: None,
             max_running: None,
+            context: None,
         };
         let diagnostics = plan::validate(plan, &request, &self.limits);
         if !diagnostics.is_empty() {
@@ -511,6 +514,7 @@ impl<S: Store> Engine<S> {
                         || row.max_running != request.max_running.map(i64::from)
                         || row.cancel_requested_at_ms.is_some()
                         || row.flow.as_deref() != flow
+                        || row.context != request.context
                     {
                         return Err(Rejection::Conflict.into());
                     }
@@ -565,7 +569,7 @@ impl<S: Store> Engine<S> {
                         sealed: false,
                         cancel_requested_at_ms: None,
                         flow: flow.map(str::to_owned),
-                        context: None,
+                        context: request.context.clone(),
                     }));
                     if let (Some(rerun), Some(linked)) = (rerun, &linked) {
                         mutations.push(Mutation::InsertRunLink(RunLinkRow {

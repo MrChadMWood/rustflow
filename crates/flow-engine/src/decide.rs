@@ -443,6 +443,9 @@ pub struct Admission {
     pub checkpoint: Option<CheckpointRow>,
     /// The applied settings the attempt runs under: what its report keeps.
     pub generation: GenerationSettings,
+    /// The run's context document (`run.context`), canonical JSON, or
+    /// `None` for a run without one. The engine does not read it.
+    pub context: Option<String>,
 }
 
 pub enum ClaimDecision {
@@ -686,6 +689,7 @@ pub fn decide_claim(
                 checkpoint_contract: row.checkpoint.clone(),
                 checkpoint: ctx.checkpoint.clone(),
                 generation: generation.clone(),
+                context: ctx.run.context.clone(),
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }

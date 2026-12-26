@@ -289,6 +289,29 @@ changes meanwhile does not change a submission in progress. The run key and the 
 request are the idempotency key; a different request or plan under the key is `Conflict`.
 The parent's rows are never written.
 
+## Run context
+
+`RunRequest.context` is an optional document stored as `run.context`, immutable: what a
+schedule, sensor or manual submission says about why the run exists (design: automation
+key, interval, upstream event, parameters, cursor). The engine never interprets its
+fields. Rules (`plan::context_diagnostic`, checked by `validate` before anything is
+written):
+
+- it is canonical JSON of an object (keys sorted, no whitespace, `crate::project::canonical`
+  of itself), at most `CONTEXT_BYTES` (4096) bytes: `RUN_CONTEXT_TOO_LARGE` over the bound,
+  `INVALID_RUN_CONTEXT` otherwise. `context_document(&Value)` canonicalizes and checks one;
+- `RunRequest.parameters` is then `context_digest(context)`
+  (`blob_digest("rustflow/run-context/v1\0" + context)`), or `INVALID_RUN_CONTEXT`.
+  `RunRequest::with_context(run, context)` builds such a request. A request without a
+  context keeps its free parameters digest;
+- the context is part of the run's identity: the same run id with another context, or
+  without one, is `Conflict`, and replay needs the same one (`submit_linked`). An
+  automation's payload conflict (same key, other payload) is this comparison.
+
+`Admission.context` carries it to every attempt of the run, retries and re-entries
+included; the Python worker passes it to the child as `"run"`, where
+`rflow.local.run_context()` reads it. Task code that does not call it declares nothing.
+
 ## Restore
 
 A restore is a copy of an inactive deployment (`SqliteStore::restore_copy` is `VACUUM
@@ -473,6 +496,8 @@ origin and source) with what the deployment applied, and applies the result.
   and restore cases (`conformance/linked.rs`) need `Backend::restore_copy` and
   `Backend::lose_outputs`; the checkpoint cases (`conformance/checkpoints.rs`) also need
   `Backend::lose_checkpoints`.
+  The run-context cases (`conformance/context.rs`) cover storage, replay, conflict, the
+  bound and admission on every store.
   The project cases (`conformance/project.rs`) cover plan determinism, apply and replay,
   stale and edited plans, ownership and registered-flow revisions on every store.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a

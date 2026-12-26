@@ -12,6 +12,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 - [Operate deployments](#operate-deployments)
 - [Recover](#recover)
 - [Errors](#errors)
+- [Other public definitions](#other-public-definitions)
 
 ## Author tasks
 
@@ -20,6 +21,7 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | [`task`](#task) | Mark a task with optional inputs, retry, control and asset declarations. |
 | [`resource`](#resource) | Declare a worker-local factory that returns a synchronous context manager. |
 | [`defer`](#defer) | Return a cooperative end from the first dispatch of a checkpoint_v1 task. |
+| [`run_context`](#run_context) | Return why the current run started, or `None`. |
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
 | [`AssetResult`](#assetresult) | The result of a `record_assets=True` task on `rflow run`. |
 | [`COMPLETED_EMPTY`](#completed_empty) | Marker a task returns to record that one declared asset is intentionally empty. |
@@ -224,6 +226,29 @@ Return a cooperative end from the first dispatch of a checkpoint_v1 task.
 Use with a supported local task declaring `deferral="checkpoint_v1"`. Pass a delay of
 1–60,000 ms and a canonical JSON object as bytes (up to 2,048 bytes).
 The engine validates the request after the task returns.
+
+### run_context
+
+```python
+def run_context()
+```
+
+Return why the current run started, or `None`.
+
+Call it in a task body: a run that an automation started (a schedule
+tick, a sensor or condition request, a backfill member) or that was
+submitted with `--param KEY=VALUE` returns a `RunContext`; any other
+run, and a call outside a task attempt, returns `None`. Nothing is
+declared for it, and a task that never calls it is unaffected. The
+context is fixed when the run is created and every attempt of every
+task of the run reads the same one.
+
+Its fields are read-only attributes, `None` when absent:
+`automation`, `kind` (`schedule`, `sensor`, `condition` or
+`backfill`), `key`, `scheduled_at`, `interval` (`start` and
+`end`), `upstream`, `params`, `cursor` and `cursor_revision`;
+`as_dict()` returns a mutable copy of the whole document. A manual
+submission's context holds only `params`, each value a string.
 
 ### RetryTask
 
@@ -1348,3 +1373,40 @@ A native AssetWorkflow authoring refusal for the supplied YAML bytes.
 
 `diagnostic` is the decoded native refusal; its `error` object holds
 the stable `code`, which is also the exception message.
+
+## Other public definitions
+
+These names are importable from `rflow.local` but are not in its `__all__`.
+
+| Name | Summary |
+| --- | --- |
+| [`RunContext`](#runcontext) | Why the current run started, as `run_context()` returns it. |
+
+### RunContext
+
+```python
+class RunContext
+RunContext(document)
+```
+
+Why the current run started, as `run_context()` returns it.
+
+Each attribute is one field of the run's stored context, read-only, or
+`None` when the context does not hold it: `automation` (the
+automation's name), `kind` (`"schedule"`, `"sensor"`,
+`"condition"` or `"backfill"`), `key` (the request key, such as a
+tick instant or a backfill member), `scheduled_at` and `interval`
+(`{"start", "end"}`) for a schedule tick, `upstream`
+(`{"flow", "run", "outcome"}`) for a run condition, `params` (a
+mapping: `--param` values of a manual run, a sensor's or backfill's
+parameters) and, for a sensor evaluation, `cursor` and
+`cursor_revision`. Objects are read-only mappings and arrays tuples;
+`as_dict()` returns a fresh plain copy of the whole document.
+
+#### RunContext.as_dict
+
+```python
+def as_dict(self)
+```
+
+The whole context document as a new plain `dict`.

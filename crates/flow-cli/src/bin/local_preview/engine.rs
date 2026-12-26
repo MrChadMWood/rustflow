@@ -388,6 +388,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             parameters: empty_parameters(),
             deadline_at_ms: None,
             max_running: None,
+            context: None,
         },
         code,
     })
@@ -2054,7 +2055,18 @@ fn run_json(row: &RunRow) -> Value {
         "task_count": row.tasks,
         "sealed": row.sealed,
         "cancel_requested": row.cancel_requested_at_ms.is_some(),
+        "context": context_json(row),
     })
+}
+
+/// Why a run started: its stored context document (`automation`, `kind`,
+/// `key`, `params` and the rest), or `null` for a run without one. The
+/// engine validated it as a canonical JSON object when it stored it.
+fn context_json(row: &RunRow) -> Value {
+    row.context
+        .as_deref()
+        .and_then(|context| serde_json::from_str(context).ok())
+        .unwrap_or(Value::Null)
 }
 
 pub struct Report {

@@ -110,6 +110,7 @@ fn submit<S: Store>(e: &mut Engine<S>) -> Submitted {
             parameters: blob_digest(b"parameters"),
             deadline_at_ms: None,
             max_running: None,
+            context: None,
         },
     )
     .unwrap()
