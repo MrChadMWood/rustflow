@@ -37,9 +37,9 @@ Through the installed ``flow``:
 5. (R32-PC15-5) a routing policy published over the project's own with
    ``flow policy publish --override-project`` (drifted) is not a pending
    change: ``flow run --target shared daily`` runs;
-6. (R32-PC15-6) ``flow run flows/daily.py`` in the project directory, which
-   names no target, runs while the target has not applied the edited
-   project.
+6. (R32-PC15-6) ``flow run flows/daily.py --db FILE`` in the project
+   directory, which names no target, runs while the target has not applied
+   the edited project, and the target's dump is unchanged.
 """
 
 import argparse
@@ -85,7 +85,8 @@ from flow_sdk.local import task
 def tick():
     return 1
 """
-POLICY = {"version": 1, "groups": {"hand": {"tasks": ["load"]}},
+# A hand policy that routes no task of the project's flows.
+POLICY = {"version": 1, "groups": {"hand": {"tasks": ["elsewhere"]}},
           "group_routes": {"hand": {"pools": ["manual"]}}}
 NOT_APPLIED = "PROJECT_NOT_APPLIED"
 
@@ -286,7 +287,9 @@ def file_route(case):
     # 6. A run of a file names no target and is not governed by the project.
     case.write_daily(4)
     case.refused("run --target after the last edit", "shared", "daily")
-    case.command("run tasks.py", "run", "flows/daily.py")
+    before = case.dump()
+    case.command("run tasks.py", "run", "flows/daily.py", "--db", case.root / "files.db")
+    require(case.dump() == before, "a run of a file wrote to the target")
 
 
 def run(journey, postgres):
