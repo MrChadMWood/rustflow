@@ -87,9 +87,10 @@ pub struct S3Config {
 }
 
 /// Secret material; never formatted.
+#[derive(Clone)]
 struct Secret(String);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Endpoint {
     tls: bool,
     host: String,
@@ -98,6 +99,7 @@ struct Endpoint {
     authority: String,
 }
 
+#[derive(Clone)]
 pub struct S3Store {
     identity: String,
     endpoint: Endpoint,
@@ -142,28 +144,108 @@ fn valid_prefix(prefix: &str) -> bool {
             })
 }
 
+/// The bytes of one owner-private file: mode 0600 or 0400, owned by this
+/// user, not a symlink, at most 16 KiB.
+fn read_private(path: &Path) -> Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)
+        .map_err(|_| CONFIG)?;
+    let meta = file.metadata().map_err(|_| CONFIG)?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+        || meta.len() > MAX_CONFIG_BYTES
+    {
+        return Err(CONFIG);
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| CONFIG)?;
+    Ok(raw)
+}
+
+/// The access key pair of an owner-private JSON file: its
+/// `access_key_id` and `secret_access_key`. Other members (an object store
+/// configuration's endpoint, bucket and so on) are not read, so a store
+/// configuration file serves. The secret is never formatted.
+pub struct S3Keys {
+    pub access_key_id: String,
+    secret_access_key: Secret,
+}
+
+impl std::fmt::Debug for S3Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Keys")
+            .field("access_key_id", &self.access_key_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl S3Keys {
+    pub fn new(access_key_id: String, secret_access_key: String) -> Self {
+        Self {
+            access_key_id,
+            secret_access_key: Secret(secret_access_key),
+        }
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self> {
+        #[derive(serde::Deserialize)]
+        struct Keys {
+            access_key_id: String,
+            secret_access_key: String,
+        }
+        let keys: Keys = serde_json::from_slice(&read_private(path)?).map_err(|_| CONFIG)?;
+        Ok(Self::new(keys.access_key_id, keys.secret_access_key))
+    }
+
+    /// The configuration of a store at `endpoint` with these keys.
+    pub fn config(
+        self,
+        endpoint: String,
+        region: Option<String>,
+        bucket: String,
+        prefix: String,
+    ) -> S3Config {
+        S3Config {
+            endpoint,
+            bucket,
+            prefix,
+            region,
+            access_key_id: self.access_key_id,
+            secret_access_key: self.secret_access_key.0,
+            ca_file: None,
+            identity: None,
+            timeout_seconds: None,
+        }
+    }
+}
+
+/// What [`S3Store::put_once`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// This call placed the bytes.
+    Written,
+    /// The object already held exactly these bytes.
+    Present,
+    /// The object holds other bytes; nothing was replaced.
+    Diverged,
+}
+
+/// Whether `name` is a key below a prefix: `/`-separated nonempty parts of
+/// letters, digits, `-`, `_` and `.`, none `.` or `..`.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && valid_prefix(name)
+}
+
 impl S3Store {
     /// Read one owner-private JSON configuration file (mode 0600 or 0400,
     /// owned by this user, not a symlink).
     pub fn from_file(path: &Path) -> Result<Self> {
-        let file = File::options()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(path)
-            .map_err(|_| CONFIG)?;
-        let meta = file.metadata().map_err(|_| CONFIG)?;
-        if !meta.is_file()
-            || meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-            || meta.len() > MAX_CONFIG_BYTES
-        {
-            return Err(CONFIG);
-        }
-        let mut raw = Vec::new();
-        file.take(MAX_CONFIG_BYTES + 1)
-            .read_to_end(&mut raw)
-            .map_err(|_| CONFIG)?;
-        Self::new(serde_json::from_slice(&raw).map_err(|_| CONFIG)?)
+        Self::new(serde_json::from_slice(&read_private(path)?).map_err(|_| CONFIG)?)
     }
 
     pub fn new(config: S3Config) -> Result<Self> {
@@ -218,6 +300,11 @@ impl S3Store {
         &self.bucket
     }
 
+    /// The bucket and key prefix this handle addresses.
+    pub fn location(&self) -> (&str, &str) {
+        (&self.bucket, &self.prefix)
+    }
+
     /// Create the configured bucket if it does not exist. For provisioning
     /// and fixtures; the store itself never needs it.
     pub fn create_bucket(&self) -> Result<()> {
@@ -231,6 +318,144 @@ impl S3Store {
             409 if String::from_utf8_lossy(&body).contains("BucketAlreadyOwnedByYou") => Ok(()),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// The same endpoint and credentials, addressing `bucket` under
+    /// `prefix` instead: a view for named objects ([`Self::put_once`],
+    /// [`Self::get_named`]).
+    pub fn located(&self, bucket: &str, prefix: &str) -> Result<Self> {
+        if !valid_bucket(bucket) || !valid_prefix(prefix) {
+            return Err(CONFIG);
+        }
+        let mut located = self.clone();
+        bucket.clone_into(&mut located.bucket);
+        prefix.clone_into(&mut located.prefix);
+        Ok(located)
+    }
+
+    /// `/<bucket>/<prefix>/<name>`.
+    fn named_path(&self, name: &str) -> Result<String> {
+        if !valid_name(name) {
+            return Err(ArtifactError::Invalid("not an object name"));
+        }
+        Ok(if self.prefix.is_empty() {
+            format!("/{}/{name}", self.bucket)
+        } else {
+            format!("/{}/{}/{name}", self.bucket, self.prefix)
+        })
+    }
+
+    /// The bytes of object `name` under the prefix, at most `max` of them,
+    /// or `None` when the store answers that it holds no such key. A larger
+    /// object is [`ArtifactError::Corrupt`].
+    pub fn get_named(&self, name: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        let path = self.named_path(name)?;
+        let deadline = Instant::now() + self.timeout;
+        let mut response = self.send("GET", &path, None, deadline)?;
+        match response.status {
+            200 => {}
+            404 => {
+                let body = response.small_body(deadline)?;
+                return if String::from_utf8_lossy(&body).contains("<Code>NoSuchKey</Code>") {
+                    Ok(None)
+                } else {
+                    Err(unexpected(404))
+                };
+            }
+            other => return Err(unexpected(other)),
+        }
+        let length = response
+            .header("content-length")
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|_| response.header("transfer-encoding").is_none())
+            .ok_or_else(protocol)?;
+        if length > max {
+            return Err(ArtifactError::Corrupt);
+        }
+        let max = usize::try_from(max).map_err(|_| ArtifactError::Invalid("too large"))?;
+        response.bounded_body(deadline, max).map(Some)
+    }
+
+    /// Place `bytes` as object `name` under the prefix exactly once: never
+    /// replacing an object. An object already there must hold the same
+    /// bytes ([`Placement::Present`]), else nothing is written
+    /// ([`Placement::Diverged`]).
+    ///
+    /// The write is a conditional `PUT` (`If-None-Match: *`): a provider
+    /// refuses it with 412 when the key exists, and the existing object is
+    /// then compared. Because not every S3-compatible provider honours the
+    /// condition, the object is read first and placed only when absent, and
+    /// read back after the write: the acknowledgement is not the evidence,
+    /// the object is. A provider that answers 501 to the condition gets the
+    /// same unconditional write after the absence check.
+    pub fn put_once(&self, name: &str, bytes: &[u8]) -> Result<Placement> {
+        let max = bytes.len() as u64;
+        let compare = |found: Option<Vec<u8>>| {
+            found.map(|found| {
+                if found == bytes {
+                    Placement::Present
+                } else {
+                    Placement::Diverged
+                }
+            })
+        };
+        // A larger object holds other bytes.
+        let read = || match self.get_named(name, max) {
+            Err(ArtifactError::Corrupt) => Ok(Some(Placement::Diverged)),
+            other => other.map(compare),
+        };
+        if let Some(found) = read()? {
+            return Ok(found);
+        }
+        let path = self.named_path(name)?;
+        let hash = hex(&sha256_bytes(bytes));
+        let mut conditional = true;
+        // A concurrent conditional write of the same key (409) is retried.
+        for _ in 0..4 {
+            let deadline = Instant::now() + self.timeout;
+            let mut source = bytes;
+            let headers: &[(&str, &str)] = if conditional {
+                &[("If-None-Match", "*")]
+            } else {
+                &[]
+            };
+            let mut response = self.send_query(
+                "PUT",
+                &path,
+                &[],
+                headers,
+                Some((&hash, max, &mut source)),
+                deadline,
+            )?;
+            let status = response.status;
+            let body = response.small_body(deadline).unwrap_or_default();
+            let text = String::from_utf8_lossy(&body);
+            match status {
+                200 => {
+                    return match read()? {
+                        Some(Placement::Present) => Ok(Placement::Written),
+                        Some(other) => Ok(other),
+                        None => Err(ArtifactError::Unreachable(
+                            "the acknowledged object is not readable".into(),
+                        )),
+                    };
+                }
+                412 => {
+                    if let Some(found) = read()? {
+                        return Ok(found);
+                    }
+                }
+                409 => {}
+                501 if conditional => conditional = false,
+                400 if text.contains("XAmzContentSHA256Mismatch") => {
+                    return Err(ArtifactError::Corrupt);
+                }
+                other => return Err(unexpected(other)),
+            }
+        }
+        Err(ArtifactError::Unreachable(
+            "the conditional write did not settle".into(),
+        ))
     }
 
     fn path(&self, hex: &str) -> String {
@@ -272,14 +497,16 @@ impl S3Store {
         body: Option<(&str, u64, &mut dyn Read)>,
         deadline: Instant,
     ) -> Result<Response> {
-        self.send_query(method, path, &[], body, deadline)
+        self.send_query(method, path, &[], &[], body, deadline)
     }
 
+    /// One request; `headers` are sent unsigned after the signed ones.
     fn send_query(
         &self,
         method: &str,
         path: &str,
         query: &[(&str, &str)],
+        headers: &[(&str, &str)],
         body: Option<(&str, u64, &mut dyn Read)>,
         deadline: Instant,
     ) -> Result<Response> {
@@ -302,6 +529,9 @@ impl S3Store {
             self.endpoint.authority,
             amz_date(now.as_secs()),
         );
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
         if body.is_some() {
             head.push_str(&format!("Content-Length: {length}\r\n"));
         }
@@ -507,7 +737,7 @@ impl ArtifactStore for S3Store {
             query.push(("start-after", start.as_str()));
         }
         let path = format!("/{}", self.bucket);
-        let mut response = self.send_query("GET", &path, &query, None, deadline)?;
+        let mut response = self.send_query("GET", &path, &query, &[], None, deadline)?;
         let status = response.status;
         let body = response.bounded_body(deadline, MAX_LIST_BODY)?;
         if status != 200 {
@@ -1327,5 +1557,169 @@ mod tests {
             b"hello world"
         );
         assert!(dechunk(b"5\r\nhel").is_none());
+    }
+
+    #[test]
+    fn a_named_object_is_placed_once_and_never_replaced() {
+        let bytes = b"segment bytes";
+        let located = |endpoint: &str| store(endpoint).located("dest-bucket", "lineage/a").unwrap();
+        // Absent: a conditional write, then the object read back.
+        let (endpoint, heads) = serve(vec![
+            reply("404 Not Found", &[], NO_KEY),
+            reply("200 OK", &[], b""),
+            reply("200 OK", &[], bytes),
+        ]);
+        assert_eq!(
+            located(&endpoint).put_once("segments/one.ndjson", bytes),
+            Ok(Placement::Written)
+        );
+        let get = heads.recv().unwrap();
+        assert!(get.starts_with("GET /dest-bucket/lineage/a/segments/one.ndjson HTTP/1.1"));
+        let put = heads.recv().unwrap();
+        assert!(put.starts_with("PUT /dest-bucket/lineage/a/segments/one.ndjson HTTP/1.1"));
+        assert!(put.contains("\r\nIf-None-Match: *\r\n"), "{put}");
+        assert!(!put.contains("EXAMPLEKEY"));
+        assert!(heads.recv().unwrap().starts_with("GET "));
+        // Present with the same bytes: nothing is written.
+        let (endpoint, heads) = serve(vec![reply("200 OK", &[], bytes)]);
+        assert_eq!(
+            located(&endpoint).put_once("segments/one.ndjson", bytes),
+            Ok(Placement::Present)
+        );
+        assert!(heads.recv().unwrap().starts_with("GET "));
+        // Other bytes, of the same or another length: diverged, no write.
+        for other in [&b"other  bytes!"[..], b"longer than the segment bytes"] {
+            let (endpoint, heads) = serve(vec![reply("200 OK", &[], other)]);
+            assert_eq!(
+                located(&endpoint).put_once("segments/one.ndjson", bytes),
+                Ok(Placement::Diverged)
+            );
+            assert!(heads.recv().unwrap().starts_with("GET "));
+            assert!(heads.try_recv().is_err());
+        }
+        // A writer that raced in first: the condition fails (412) and the
+        // winner's bytes decide.
+        for (winner, expected) in [
+            (&bytes[..], Placement::Present),
+            (b"raced", Placement::Diverged),
+        ] {
+            let (endpoint, _heads) = serve(vec![
+                reply("404 Not Found", &[], NO_KEY),
+                reply(
+                    "412 Precondition Failed",
+                    &[],
+                    b"<Code>PreconditionFailed</Code>",
+                ),
+                reply("200 OK", &[], winner),
+            ]);
+            assert_eq!(
+                located(&endpoint).put_once("segments/one.ndjson", bytes),
+                Ok(expected)
+            );
+        }
+        // A provider that ignored the condition and kept another writer's
+        // bytes is caught by the read-back.
+        let (endpoint, _heads) = serve(vec![
+            reply("404 Not Found", &[], NO_KEY),
+            reply("200 OK", &[], b""),
+            reply("200 OK", &[], b"raced"),
+        ]);
+        assert_eq!(
+            located(&endpoint).put_once("segments/one.ndjson", bytes),
+            Ok(Placement::Diverged)
+        );
+        // A provider without conditional writes (501) gets the plain write
+        // after the absence check.
+        let (endpoint, heads) = serve(vec![
+            reply("404 Not Found", &[], NO_KEY),
+            reply("501 Not Implemented", &[], b"<Code>NotImplemented</Code>"),
+            reply("200 OK", &[], b""),
+            reply("200 OK", &[], bytes),
+        ]);
+        assert_eq!(
+            located(&endpoint).put_once("segments/one.ndjson", bytes),
+            Ok(Placement::Written)
+        );
+        let _ = heads.recv();
+        assert!(heads.recv().unwrap().contains("If-None-Match"));
+        assert!(!heads.recv().unwrap().contains("If-None-Match"));
+        // Refusals are classified, and names stay below the prefix.
+        let (endpoint, _heads) = serve(vec![reply("403 Forbidden", &[], b"")]);
+        assert_eq!(
+            located(&endpoint).put_once("segments/one.ndjson", bytes),
+            Err(ArtifactError::Denied)
+        );
+        let named = located("http://127.0.0.1:9");
+        for bad in ["", "/lead", "a/../b", "a//b", "sp ace"] {
+            assert!(matches!(
+                named.put_once(bad, bytes),
+                Err(ArtifactError::Invalid(_))
+            ));
+        }
+        assert_eq!(
+            store("http://127.0.0.1:9")
+                .located("Upper", "")
+                .unwrap_err(),
+            CONFIG
+        );
+    }
+
+    #[test]
+    fn a_named_read_is_bounded_and_only_no_such_key_is_absent() {
+        let located = |endpoint: &str| store(endpoint).located("dest-bucket", "").unwrap();
+        let (endpoint, heads) = serve(vec![
+            reply("200 OK", &[], b"manifest"),
+            reply("404 Not Found", &[], NO_KEY),
+            reply("404 Not Found", &[], b"<Code>NoSuchBucket</Code>"),
+            reply("200 OK", &[], b"too long for the pin"),
+        ]);
+        let named = located(&endpoint);
+        assert_eq!(
+            named.get_named("runs-a.json", 8),
+            Ok(Some(b"manifest".to_vec()))
+        );
+        assert!(
+            heads
+                .recv()
+                .unwrap()
+                .starts_with("GET /dest-bucket/runs-a.json HTTP/1.1")
+        );
+        assert_eq!(named.get_named("runs-a.json", 8), Ok(None));
+        assert!(matches!(
+            named.get_named("runs-a.json", 8),
+            Err(ArtifactError::Unreachable(_))
+        ));
+        assert_eq!(
+            named.get_named("runs-a.json", 8),
+            Err(ArtifactError::Corrupt)
+        );
+    }
+
+    #[test]
+    fn keys_are_read_from_an_owner_private_file_only() {
+        let dir = std::env::temp_dir().join(format!("rf-s3-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keys.json");
+        std::fs::write(
+            &path,
+            r#"{"endpoint":"http://h:1","bucket":"abc","access_key_id":"AK","secret_access_key":"SECRETVALUE"}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+        assert_eq!(S3Keys::from_file(&path).unwrap_err(), CONFIG);
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let keys = S3Keys::from_file(&path).unwrap();
+        assert_eq!(keys.access_key_id, "AK");
+        assert!(!format!("{keys:?}").contains("SECRETVALUE"));
+        let config = keys.config(
+            "http://127.0.0.1:9000".into(),
+            None,
+            "dest".into(),
+            String::new(),
+        );
+        assert!(S3Store::new(config).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

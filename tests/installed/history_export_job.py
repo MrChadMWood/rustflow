@@ -1,9 +1,12 @@
 """History export before run removal: the ``history.export`` job and ``rflow history export-engine``, from an exact installed wheel.
 
-    python3 -B tests/installed/history_export_job.py WHEEL [--postgres]
+    python3 -B tests/installed/history_export_job.py WHEEL [--postgres] [--s3]
 
 A fresh venv installs only the wheel. On a SQLite deployment or
-(``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
+(``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, and
+with the history destination a local directory or (``--s3``) a prefix of a
+bucket on a disposable MinIO (``s3://``, credentials from an owner-private
+keys file), a
 project with one two-task flow (``etl.orders``), ``retention.runs.keep-last:
 1`` and ``auto-maintenance: false`` is planned and applied with ``flow
 project plan/apply``, runs are submitted by flow name and run by ``flow
@@ -25,15 +28,19 @@ checks that:
 3. (R32-PC07-4) ``rflow history export-engine`` stopped between writing a
    run batch and acknowledging it (``RUSTFLOW_HISTORY_CRASH=after-write``)
    leaves the batch open and the run still kept; a second stopped export
-   writes the same files, and with the run batch file removed the next
-   export writes it byte for byte and acknowledges it; nothing more is
-   exported after that;
+   writes the same files. Other bytes under the run batch's name are never
+   replaced: the export fails with ``HISTORY_BATCH_DIVERGED`` and
+   acknowledges nothing. With the run batch removed the next export writes
+   it byte for byte and acknowledges it; nothing more is exported after
+   that (R32-PC07-7 with ``--s3``);
 4. (R32-PC07-2, R32-PC07-3) ``rflow maintenance run`` then removes the
    archived run; its tombstone names the batch, and ``rflow deploy inspect``
    answers from the tombstone and the batch file, with each task's final
    state and each accepted outcome naming an outcome batch that is in the
    archive, also with every other file of the archive moved away; with the
-   batch file gone it answers ``HISTORY_BATCH_UNAVAILABLE``;
+   batch file gone it answers ``HISTORY_BATCH_UNAVAILABLE``, with other
+   bytes under its name ``HISTORY_BATCH_DIVERGED`` and, on S3 with the keys
+   refused, ``HISTORY_DESTINATION_UNAVAILABLE`` (R32-PC07-8 with ``--s3``);
 5. (R32-PC07-5) a default worker that exits after its tasks archives its run
    first, also with ``auto-maintenance`` off; a later idle worker finds
    nothing to export and writes nothing; a ``history``-role worker whose
@@ -44,6 +51,7 @@ reader conformance cases.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -51,11 +59,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import quote
 
+from destination_fixture import Directory, Prefix
 from local_preview import ROOT, require
+from minio_fixture import Minio, store_config
 from postgres_preview import Journey
 
 # `rflow history export-engine --postgres` reads the engine's own schema.
@@ -91,7 +100,7 @@ DESTINATION = """\
 destinations:
   archive:
     kind: history
-    location: ../history
+{location}
   docs:
     kind: contracts
     location: ../contracts
@@ -103,20 +112,32 @@ workers:
       roles: [history]
       destinations: [archive]
 """
+BUCKET = "rf-history"
 CRASH = "RUSTFLOW_HISTORY_CRASH"
 JOB = "history.export"
 WARNING = "HISTORY_NOT_ARCHIVED"
 
 
 class Case:
-    def __init__(self, journey, postgres):
-        self.journey, self.postgres = journey, postgres
+    def __init__(self, journey, postgres, minio=None):
+        self.journey, self.postgres, self.minio = journey, postgres, minio
         self.root = journey.root / "history-job"
         self.project = self.root / "project"
         self.empty = self.root / "empty"
         (self.project / "flows" / "etl").mkdir(parents=True)
         self.empty.mkdir()
-        self.archive = self.root / "history"
+        if minio is None:
+            self.archive = Directory(self.root / "history")
+            self.object_store = []
+            self.location = "    location: ../history"
+        else:
+            self.archive = Prefix(minio, BUCKET, "sales/history")
+            self.keys = store_config(self.root / "s3.json", minio.endpoint, BUCKET, minio.user,
+                                     minio.password)
+            self.object_store = ["--object-store", self.keys]
+            self.location = (f"    location: {self.archive.location}\n"
+                             f"    endpoint: {json.dumps(minio.endpoint)}\n"
+                             f"    credentials: {{file: {json.dumps(str(self.keys))}}}")
         self.profile = self.root / "profile.json"
         self.runs, self.plans = [], 0
         if postgres:
@@ -152,6 +173,9 @@ class Case:
         plan = self.root / f"plan-{self.plans}.json"
         report = self.json("project plan", "project", "plan", "--out", plan, "--json",
                            cwd=self.project)
+        if self.minio is not None:
+            require(self.minio.password.encode() not in plan.read_bytes(),
+                    "the plan holds the S3 secret key")
         applied = self.json("project apply", "project", "apply", plan, "--json", cwd=self.project)
         require(applied["generation"] == self.plans, f"project apply: {applied}")
         return report["warnings"]
@@ -196,27 +220,36 @@ class Case:
         return self.json(f"inspect {run_id}", "deploy", "inspect", "--run-id", run_id,
                          "--profile", self.profile)
 
-    def export(self, env=None, code=0):
-        stdout = self.command("history export-engine", "history", "export-engine", self.archive,
-                              *self.store, env=env, code=code)
+    def export(self, env=None, code=0, error=None):
+        stdout = self.command("history export-engine", "history", "export-engine",
+                              self.archive.location, *self.object_store, *self.store, env=env,
+                              code=code, error=error)
         return json.loads(stdout) if code == 0 else None
+
+    @contextlib.contextmanager
+    def refused_keys(self):
+        """The keys file holds a secret the store refuses, then the right one."""
+        store_config(self.keys, self.minio.endpoint, BUCKET, self.minio.user, "RF_WRONG_SECRET_KEY")
+        try:
+            yield
+        finally:
+            store_config(self.keys, self.minio.endpoint, BUCKET, self.minio.user,
+                         self.minio.password)
 
 
 def steps(exited):
     return [step for step in exited["maintenance"] if step["kind"] == JOB]
 
 
-def files(directory):
-    """Every file of `directory`, by name, with its bytes."""
-    if not directory.exists():
-        return {}
-    return {p.name: p.read_bytes() for p in sorted(directory.iterdir()) if p.is_file()}
+def files(archive):
+    """Every file or object of `archive`, by name, with its bytes."""
+    return archive.files()
 
 
-def run_batches(directory):
+def run_batches(archive):
     """Each run batch file, checked: its name, document and runs by id."""
     out = {}
-    for name, data in files(directory).items():
+    for name, data in files(archive).items():
         if not name.startswith("runs-"):
             continue
         document = json.loads(data)
@@ -230,9 +263,9 @@ def run_batches(directory):
     return out
 
 
-def archived(directory):
+def archived(archive):
     """Every archived run id, each in exactly one batch."""
-    runs = [run["run"] for document in run_batches(directory).values()
+    runs = [run["run"] for document in run_batches(archive).values()
             for run in document["runs"]]
     require(len(runs) == len(set(runs)), f"a run is archived twice: {runs}")
     return set(runs)
@@ -270,7 +303,7 @@ def no_destination(case):
 def destination(case):
     # 2. A history destination: kept until archived; only a history worker
     # that may write it exports.
-    warnings = case.apply(DESTINATION)
+    warnings = case.apply(DESTINATION.format(location=case.location))
     require(WARNING not in [w["code"] for w in warnings], f"plan warnings: {warnings}")
     document = case.show()
     export = document["settings"]["generate"]["history"]["export"]
@@ -297,7 +330,7 @@ def crash(case):
     batches = run_batches(case.archive)
     require(len(batches) == 1 and any(n.startswith("batch-") for n in written)
             and any(n.startswith("outcomes-") for n in written), f"stopped export: {sorted(written)}")
-    require((case.archive.stat().st_mode & 0o777) == 0o700, "the archive was created non-private")
+    require(case.archive.private(), "the archive was created non-private")
     [(name, document)] = batches.items()
     require({run["run"] for run in document["runs"]} == set(case.runs[1:]),
             f"run batch members: {document['runs']}")
@@ -307,7 +340,15 @@ def crash(case):
     require(case.removed() == [], "a run of an unacknowledged batch was removed")
     case.export(env=stopped, code=86)
     require(files(case.archive) == written, "a second stopped export differs")
-    (case.archive / name).unlink()
+    # Other bytes under the batch's name are never replaced.
+    other = b'{"schema":"not-this-batch"}\n'
+    case.archive.remove(name)
+    case.archive.write(name, other)
+    case.export(code=1, error="HISTORY_BATCH_DIVERGED")
+    require(files(case.archive) == {**written, name: other}, "a diverged batch was replaced")
+    require(reasons(case, second) == ("kept", ["unexported_history"]),
+            f"a diverged batch was acknowledged: {case.explain(second)}")
+    case.archive.remove(name)
     replay = case.export()
     [batch] = replay["run_batches"]
     require(batch["file"] == name and replay["batches"] == [] and replay["open_run_batch"] is None
@@ -345,21 +386,32 @@ def removed(case, document):
     for outcome in entry["outcomes"]:
         manifest = f"batch-{outcome['batch'].removeprefix('sha256:')}.json"
         require(manifest in files(case.archive), f"no outcome batch {manifest}")
-        require(outcome["event"] in json.loads((case.archive / manifest).read_bytes())["member_ids"],
+        require(outcome["event"] in json.loads(files(case.archive)[manifest])["member_ids"],
                 f"{outcome['event']} is not in {manifest}")
     # Only the one batch file is read.
-    aside = case.root / "aside"
-    aside.mkdir()
-    for other in files(case.archive):
+    aside = files(case.archive)
+    for other in aside:
         if other != name:
-            (case.archive / other).rename(aside / other)
+            case.archive.remove(other)
     require(case.inspect(second) == report, "inspect read another batch")
-    (case.archive / name).rename(aside / name)
+    case.archive.remove(name)
     missing = case.inspect(second)["archive"]
     require(missing == {"batch": document["batch"], "error": "HISTORY_BATCH_UNAVAILABLE"},
             f"inspect without the batch file: {missing}")
-    for other in files(aside):
-        (aside / other).rename(case.archive / other)
+    case.archive.write(name, aside[name][:-1] + b" \n")
+    diverged = case.inspect(second)["archive"]
+    require(diverged == {"batch": document["batch"], "error": "HISTORY_BATCH_DIVERGED"},
+            f"inspect of other bytes: {diverged}")
+    case.archive.remove(name)
+    for other, data in aside.items():
+        case.archive.write(other, data)
+    if case.minio is not None:
+        with case.refused_keys():
+            refused = case.inspect(second)["archive"]
+        require(refused == {"batch": document["batch"],
+                            "error": "HISTORY_DESTINATION_UNAVAILABLE"},
+                f"inspect with refused keys: {refused}")
+    require(case.inspect(second) == report, "inspect after the archive was restored")
 
 
 def exits_after_tasks(case):
@@ -388,8 +440,8 @@ def exits_after_tasks(case):
     require(archived(case.archive) == set(case.runs[1:]), f"archived: {archived(case.archive)}")
 
 
-def run(journey, postgres):
-    case = Case(journey, postgres)
+def run(journey, postgres, minio=None):
+    case = Case(journey, postgres, minio)
     case.command("deploy init", "deploy", "init", "--profile", case.profile)
     warnings = case.apply()
     require([w["code"] for w in warnings].count(WARNING) == 1, f"plan warnings: {warnings}")
@@ -407,26 +459,36 @@ def main():
                         help="use the socket-only PostgreSQL fixture")
     parser.add_argument("--image", default="postgres:16.4",
                         help="cached image for the PostgreSQL fixture")
+    parser.add_argument("--s3", action="store_true",
+                        help="write the history destination to a disposable MinIO bucket")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
-    backend = "PostgreSQL" if args.postgres else "SQLite"
+    backend = ("PostgreSQL" if args.postgres else "SQLite") + (", S3" if args.s3 else "")
     try:
         with tempfile.TemporaryDirectory(prefix="r32-history-export-") as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            docker = shutil.which("docker") if args.postgres else None
+            docker = shutil.which("docker") if args.postgres or args.s3 else None
+            if args.postgres or args.s3:
+                require(docker is not None, "the PostgreSQL and MinIO fixtures need Docker")
             if args.postgres:
-                require(docker is not None, "the PostgreSQL fixture needs Docker")
                 require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
                         "set TMPDIR to a shorter path for Unix sockets")
             journey = Journey(root, docker)
             journey.install(wheel)
-            with journey.server(args.image) if args.postgres else nullcontext():
-                run(journey, args.postgres)
+            with contextlib.ExitStack() as stack:
+                if args.postgres:
+                    stack.enter_context(journey.server(args.image))
+                minio = None
+                if args.s3:
+                    minio = stack.enter_context(Minio(root, docker, name=f"{root.name}-minio"))
+                    minio.make_bucket(BUCKET, versioned=False)
+                    journey.sentinels = (*journey.sentinels, minio.password)
+                run(journey, args.postgres, minio)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
             subprocess.TimeoutExpired) as error:
         print(f"FAIL installed history export ({backend}): {error!r}", file=sys.stderr)

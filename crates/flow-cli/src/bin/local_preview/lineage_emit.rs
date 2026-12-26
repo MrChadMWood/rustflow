@@ -1,7 +1,8 @@
 //! Durable OpenLineage emission (`rflow lineage emit`, the `lineage.emit`
 //! maintenance job): the deployment's events, reserved under a batch in the
 //! store ([`flow_store_api::lineage`]), written as one immutable NDJSON
-//! segment and one manifest per batch to each destination directory, then
+//! segment and one manifest per batch to each destination (a directory, or
+//! an S3 bucket and prefix: [`super::super::destination`]), then
 //! acknowledged.
 //!
 //! ```text
@@ -9,9 +10,13 @@
 //! DIR/manifests/<reserved_at_ms:016>-<hex>.json    rustflow.lineage-segment/1
 //! ```
 //!
-//! `<hex>` is the batch digest, so names sort in reservation order. A file
-//! is written to a temporary name, synced and linked into place without
-//! replacing anything; a file already in place must hold the same bytes.
+//! `<hex>` is the batch digest, so names sort in reservation order; an S3
+//! destination holds the same names as keys under its prefix. A file is
+//! written to a temporary name, synced and linked into place without
+//! replacing anything, and an object is placed with a conditional write that
+//! never replaces one; a file or object already in place must hold the same
+//! bytes. The acknowledgement is recorded only once every destination holds
+//! both.
 //! A stop between the write and the acknowledgement leaves the batch open:
 //! the next emission resumes it and renders the same members from a fresh
 //! snapshot to the same bytes, which it finds already in place. Delivery is
@@ -19,6 +24,7 @@
 //! eventType, eventTime)`, and a declared job or dataset event (emitted once
 //! per plan revision) by its namespace, name and `planRevision`.
 
+use super::super::destination::{self, Failure, Target};
 use super::{Exporters, deployment_snapshot};
 use flow_model::Error;
 use flow_model::identity::blob_digest;
@@ -32,7 +38,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Test hook: `after-write` exits with status 86 once every destination
 /// holds the batch's segment and manifest, before the acknowledgement.
@@ -289,21 +295,29 @@ fn place(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     }
 }
 
-fn write(destination: &Path, rendered: &Rendered) -> Result<(), Error> {
+fn write(destination: &Target, rendered: &Rendered) -> Result<(), Error> {
+    let segment = format!("segments/{}.ndjson", rendered.name);
+    let manifest = format!("manifests/{}.json", rendered.name);
+    let destination = match destination {
+        Target::Directory(destination) => destination,
+        Target::S3(store) => {
+            // The segment first: a manifest never names a segment not in place.
+            return destination::put_once(store, &segment, &rendered.segment)
+                .and_then(|()| destination::put_once(store, &manifest, &rendered.manifest))
+                .map_err(|failure| match failure {
+                    Failure::Diverged => DIVERGED,
+                    Failure::Absent | Failure::Unavailable => DESTINATION,
+                });
+        }
+    };
     directory(destination)?;
     let segments = destination.join("segments");
     let manifests = destination.join("manifests");
     directory(&segments)?;
     directory(&manifests)?;
     // The segment first: a manifest never names a segment not in place.
-    place(
-        &segments.join(format!("{}.ndjson", rendered.name)),
-        &rendered.segment,
-    )?;
-    place(
-        &manifests.join(format!("{}.json", rendered.name)),
-        &rendered.manifest,
-    )
+    place(&destination.join(&segment), &rendered.segment)?;
+    place(&destination.join(&manifest), &rendered.manifest)
 }
 
 fn crash_point(point: &str) {
@@ -319,10 +333,14 @@ pub(crate) fn emit(
     store: &mut dyn Sessions,
     backend: &str,
     exporters: &Exporters,
-    destinations: &[PathBuf],
+    destinations: &[Target],
     options: &Options,
 ) -> Result<Value, Error> {
-    if destinations.is_empty() || destinations.iter().any(|d| !d.is_absolute()) {
+    if destinations.is_empty()
+        || destinations
+            .iter()
+            .any(|d| matches!(d, Target::Directory(path) if !path.is_absolute()))
+    {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     let mut written = Vec::new();
@@ -375,7 +393,7 @@ pub(crate) fn emit(
         "schema": "rustflow.lineage-emit/1",
         "backend": backend,
         "namespace": snapshot.0,
-        "destinations": destinations,
+        "destinations": destinations.iter().map(Target::describe).collect::<Vec<_>>(),
         "batches": written,
         "acknowledged": {
             "batches": counts.acknowledged_batches,

@@ -321,6 +321,61 @@ class SqliteProfile(unittest.TestCase):
         self.assertEqual((code, released["generation"], released["owner"]), (0, 1, None))
 
 
+
+class S3Destinations(unittest.TestCase):
+    """An ``s3://`` lineage or history destination resolves, without a
+    backend, to one ``s3`` value: bucket, prefix, endpoint, region and the
+    credentials reference, never a secret."""
+
+    def setUp(self):
+        use_engine(self)
+
+    def values(self, destinations):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  dev:\n    backend: {sqlite: dev.db}\n"
+            "destinations:\n" + destinations)
+        document = _project.load(directory)
+        generation = _project._destination_values(document["settings"]["destinations"],
+                                                  directory)
+        return directory, {value["path"]: value["value"] for value in generation}
+
+    def test_lineage_and_history_take_an_s3_prefix_with_derived_defaults(self):
+        root, values = self.values(
+            "  ol: {kind: lineage, location: 's3://rf-lineage/team/ol/'}\n"
+            "  archive:\n    kind: history\n    location: s3://rf-history\n"
+            "    endpoint: 'http://127.0.0.1:9000'\n    region: eu-west-1\n"
+            "    credentials: {file: keys.json}\n")
+        self.assertEqual(values["destinations.ol.s3"], {
+            "bucket": "rf-lineage", "prefix": "team/ol",
+            "endpoint": "https://s3.us-east-1.amazonaws.com", "region": None,
+            "credentials": {"env": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]}})
+        self.assertEqual(values["destinations.archive.s3"], {
+            "bucket": "rf-history", "prefix": "", "endpoint": "http://127.0.0.1:9000",
+            "region": "eu-west-1", "credentials": {"file": str(root.resolve() / "keys.json")}})
+        self.assertNotIn("destinations.ol.directory", values)
+
+    def test_env_credentials_name_the_key_pair_and_bad_locations_are_refused(self):
+        _, values = self.values(
+            "  ol:\n    kind: lineage\n    location: s3://rf-lineage\n"
+            "    credentials: {env: [RF_ID, RF_SECRET]}\n")
+        self.assertEqual(values["destinations.ol.s3"]["credentials"],
+                         {"env": ["RF_ID", "RF_SECRET"]})
+        for destination, message in (
+            ("  ol: {kind: lineage, location: s3://rf-l, credentials: {env: ONE}}\n",
+             "ACCESS_KEY_ID_VAR"),
+            ("  ol: {kind: lineage, location: 's3://Bad_Bucket'}\n", "bucket name"),
+            ("  ol: {kind: lineage, location: 's3://rf-l/a/../b'}\n", "key prefix"),
+            ("  ol: {kind: lineage, location: s3://rf-l, endpoint: 'ftp://x'}\n", "endpoint"),
+            ("  ol: {kind: lineage, location: out, region: us-east-1}\n", "only to an s3://"),
+            ("  c: {kind: catalog, location: 's3://rf-c'}\n", "a local directory for"),
+            ("  ol: {kind: lineage, location: 'https://host/x'}\n", "or an s3:// location"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(
+                    _project.ProjectError, message):
+                self.values(destination)
+
+
 if __name__ == "__main__":
     unittest.main()
 

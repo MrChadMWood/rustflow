@@ -127,7 +127,15 @@ DESTINATION_FIELDS = (
     ("kind", "lineage|catalog|history|contracts", None, "what the destination receives; required"),
     ("location", "text", None, "where it is written; required"),
     ("credentials", "secret", None, "`{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}`"),
+    ("endpoint", "text", None, "an `s3://` location's `http(s)://host[:port]`; derived from region"),
+    ("region", "text", None, "an `s3://` location's region; derived: `us-east-1`"),
 )
+# The access key pair of an s3:// destination without `credentials`.
+S3_DEFAULT_CREDENTIALS = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]
+_S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_S3_PART = re.compile(r"[A-Za-z0-9._-]+")
+_S3_ENDPOINT = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?")
+_S3_REGION = re.compile(r"[a-z0-9-]{1,32}")
 PROFILE_FIELDS = (
     ("roles", "role list", ["all"], "work the worker may claim"),
     ("pools", "names", [], "worker pools"),
@@ -536,7 +544,7 @@ def _destinations(document):
         resolved = {}
         for field, kind, _default_value, _ in DESTINATION_FIELDS:
             if field not in fields:
-                if field != "credentials":
+                if field in ("kind", "location"):
                     _fail(entry, f"{path} needs {field}")
                 resolved[field] = _default(None)
                 continue
@@ -547,7 +555,7 @@ def _destinations(document):
             elif field == "kind":
                 resolved[field] = _leaf(_value(child, f"{path}.kind", kind), "explicit", child.where)
             else:
-                resolved[field] = _leaf(_text(child, f"{path}.location"), "explicit", child.where)
+                resolved[field] = _leaf(_text(child, f"{path}.{field}"), "explicit", child.where)
         kinds.setdefault(resolved["kind"]["value"], []).append((name, entry.file, line))
         out[name] = resolved
     history = kinds.get("history", [])
@@ -1354,23 +1362,73 @@ def _target(document, target):
     return name, targets[name]
 
 
+def _s3_location(path, fields, root):
+    """The applied ``s3`` value of an ``s3://bucket/prefix`` destination:
+    bucket, key prefix, endpoint, region and the credentials reference (an
+    absolute ``file`` or two ``env`` names), never a secret."""
+    location = fields["location"]
+    source = location["source"]
+    rest = location["value"].removeprefix("s3://").rstrip("/")
+    bucket, _, prefix = rest.partition("/")
+    if (not _S3_BUCKET.fullmatch(bucket) or ".." in bucket
+            or prefix and (len(prefix) > 256 or not all(
+                _S3_PART.fullmatch(part) and part not in (".", "..")
+                for part in prefix.split("/")))):
+        raise ProjectError(f"{source}: {path}.location must be s3://BUCKET[/PREFIX] with a valid "
+                           "bucket name and key prefix")
+    region = fields["region"]["value"]
+    if region is not None and not _S3_REGION.fullmatch(region):
+        raise ProjectError(f"{fields['region']['source']}: {path}.region is not a region name")
+    endpoint = fields["endpoint"]["value"]
+    if endpoint is None:
+        endpoint = f"https://s3.{region or 'us-east-1'}.amazonaws.com"
+    elif not _S3_ENDPOINT.fullmatch(endpoint):
+        raise ProjectError(f"{fields['endpoint']['source']}: {path}.endpoint must be "
+                           "http://HOST[:PORT] or https://HOST[:PORT]")
+    credentials = fields["credentials"]["value"]
+    if credentials is None:
+        credentials = {"env": list(S3_DEFAULT_CREDENTIALS)}
+    elif "file" in credentials:
+        secret = Path(credentials["file"])
+        credentials = {"file": str(secret if secret.is_absolute() else Path(root).resolve() / secret)}
+    elif not isinstance(credentials["env"], list) or len(credentials["env"]) != 2:
+        raise ProjectError(f"{fields['credentials']['source']}: {path}.credentials of an s3 "
+                           "location is {env: [ACCESS_KEY_ID_VAR, SECRET_ACCESS_KEY_VAR]} or "
+                           "{file: PATH}")
+    return {"bucket": bucket, "prefix": prefix, "endpoint": endpoint.rstrip("/"),
+            "region": region, "credentials": credentials}
+
+
 def _destination_values(destinations, root):
     """The applied destinations, as values of the ``generation`` resource
-    (what generation writes where). A catalog, lineage or history destination is a
-    local directory: its location, relative to the project root, resolves to
-    the absolute ``directory`` the ``catalog.export`` or ``lineage.emit``
-    maintenance job writes to, and so is a history destination for
-    ``history.export``."""
+    (what generation writes where). A catalog destination is a local
+    directory: its location, relative to the project root, resolves to the
+    absolute ``directory`` the ``catalog.export`` maintenance job writes to.
+    A lineage or history destination (``lineage.emit``, ``history.export``)
+    is such a directory or an ``s3://bucket/prefix`` location, applied as its
+    ``s3`` value: bucket, prefix, endpoint, region and the credentials
+    reference the writing worker resolves."""
     values = []
     for name, fields in sorted(destinations.items()):
         path = f"destinations.{name}"
         values += [_entry(f"{path}.{field}", fields[field]) for field in ("kind", "location")]
         kind = fields["kind"]["value"]
-        if kind in ("catalog", "lineage", "history"):
-            location = fields["location"]
+        location = fields["location"]
+        s3 = location["value"].startswith("s3://")
+        if not s3:
+            for field in ("endpoint", "region"):
+                if fields[field]["value"] is not None:
+                    raise ProjectError(f"{fields[field]['source']}: {path}.{field} applies only "
+                                       "to an s3:// location")
+        if kind in ("lineage", "history") and s3:
+            values.append(_entry(f"{path}.s3", _leaf(_s3_location(path, fields, root), "derived",
+                                                     location["source"])))
+        elif kind in ("catalog", "lineage", "history"):
             if "://" in location["value"]:
-                raise ProjectError(f"{location['source']}: {path}.location must be a local "
-                                   f"directory for a {kind} destination")
+                allowed = "a local directory or an s3:// location" if kind != "catalog" else \
+                    "a local directory"
+                raise ProjectError(f"{location['source']}: {path}.location must be {allowed} "
+                                   f"for a {kind} destination")
             directory = os.path.normpath(os.path.join(os.path.abspath(root), location["value"]))
             values.append(_entry(f"{path}.directory", _leaf(directory, "derived", location["source"])))
     return values

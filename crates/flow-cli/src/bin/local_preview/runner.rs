@@ -57,6 +57,10 @@ mod engine_checkpoint;
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "engine_read.rs"]
 pub(crate) mod engine_read;
+// Lineage and history destinations: a directory or an S3 bucket and prefix.
+#[cfg_attr(test, allow(dead_code))]
+#[path = "destination.rs"]
+pub(crate) mod destination;
 // The installed binary's `history` command and `history.export` step, and
 // `deploy inspect`'s archived run.
 #[cfg_attr(test, allow(dead_code))]

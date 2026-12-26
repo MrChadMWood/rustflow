@@ -244,18 +244,50 @@ are written.
 | `kind` | `lineage`, `catalog`, `history` or `contracts` | `null` | what the destination receives; required |
 | `location` | text | `null` | where it is written; required |
 | `credentials` | secret reference | `null` | `{env: NAME}`, `{env: [NAME, ...]}` or `{file: PATH}` |
+| `endpoint` | text | `null` | an `s3://` location's `http(s)://host[:port]`; derived from region |
+| `region` | text | `null` | an `s3://` location's region; derived: `us-east-1` |
 
-A `catalog`, `lineage` or `history` destination is a local directory: a
-relative `location` is resolved against the project root, and a URL is
-refused. `rflow project apply` stores each destination's `kind` and
-`location`, and a catalog, lineage or history destination's absolute
-`directory`, which the `catalog.export`, `lineage.emit` or `history.export`
-maintenance job writes to (see
+A `catalog` destination is a local directory. A `lineage` or `history`
+destination is a local directory or an S3 bucket and key prefix,
+`s3://BUCKET[/PREFIX]`. A relative directory `location` is resolved against
+the project root, and any other URL is refused. `rflow project apply` stores
+each destination's `kind` and `location`, and either a directory
+destination's absolute `directory` or an `s3://` destination's `s3` value.
+The `catalog.export`, `lineage.emit` or `history.export` maintenance job
+writes there (see
 [Run workers on a shared deployment](../runbooks/shared-deployments.md)).
 Lineage emission is off until a `lineage` destination is declared:
 `generate.lineage.emit: auto` is then true, and `false` turns it off with
 the destination kept. History export is the same with one `history`
 destination (a project declares at most one) and `generate.history.export`.
+
+An `s3://` destination takes `endpoint` (`http://HOST[:PORT]` or
+`https://HOST[:PORT]`, derived from `region` as AWS's
+`https://s3.REGION.amazonaws.com`) and `region` (default `us-east-1`); a
+directory destination refuses both. Its `credentials` name the access key
+pair: `{env: [ACCESS_KEY_ID_VAR, SECRET_ACCESS_KEY_VAR]}`, or
+`{file: PATH}`, an owner-private JSON file with `access_key_id` and
+`secret_access_key` (an S3 object store configuration file serves); a
+relative file is resolved against the project root. Without `credentials`
+they are `{env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]}`. The stored
+`s3` value is `{bucket, prefix, endpoint, region, credentials}` with the
+reference, never a key: the worker that claims the job reads the variables
+or the file when it writes. Every object is placed once with a conditional
+write (`If-None-Match: *`) and never replaced; see
+[the native store format](local-preview-native.md#durable-openlineage-emission).
+
+```yaml
+destinations:
+  ol:
+    kind: lineage
+    location: s3://acme-lineage/sales
+    endpoint: https://minio.internal:9000
+  archive:
+    kind: history
+    location: s3://acme-history/sales
+    region: eu-west-1
+    credentials: {file: /etc/rflow/history-s3.json}
+```
 
 ### Worker profiles
 

@@ -15,7 +15,8 @@
 //!   it, and a worker profile that declares `destinations` must list every
 //!   lineage destination ([`destination_refusal`]);
 //! - the claim carries the applied settings, read in the claim
-//!   transaction: the destinations' directories, the event families
+//!   transaction: the destinations' locations (directories or S3 buckets
+//!   and prefixes, [`crate::destination`]), the event families
 //!   (`generate.lineage.events`) and whether failure messages are published
 //!   (`generate.failure-text.export: message`).
 //!
@@ -30,6 +31,7 @@
 //! terminal event is acknowledged (`unemitted_lineage`,
 //! [`crate::retention`]).
 
+use crate::destination::Location;
 use crate::eligibility::WorkerProfile;
 use crate::maintenance::MaintenanceRefusal;
 use crate::project::{SINGLETON, stored_values};
@@ -42,12 +44,13 @@ pub const DEFAULT_LINEAGE_INTERVAL_MS: i64 = 60 * 1000;
 /// Event families, in `generate.lineage.events` order.
 pub const FAMILIES: [&str; 3] = ["run", "job", "dataset"];
 
-/// One local-directory lineage destination of the applied project.
+/// One lineage destination of the applied project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineageDestination {
     pub name: String,
-    /// The absolute directory segments are written to.
-    pub directory: String,
+    /// Where segments are written: an absolute directory or an S3 bucket
+    /// and prefix.
+    pub location: Location,
 }
 
 /// What one `lineage.emit` step emits, from the applied project.
@@ -107,13 +110,12 @@ pub(crate) fn applied<T: Tx + ?Sized>(tx: &mut T) -> StoreResult<Option<LineageE
         if value.value.as_str() != Some("lineage") {
             continue;
         }
-        let directory = get(&format!("destinations.{name}.directory"))
-            .and_then(|value| value.value.as_str())
-            .filter(|directory| directory.starts_with('/'))
-            .ok_or_else(|| corrupt("destination directory"))?;
+        let location =
+            crate::destination::applied(|path| get(path).map(|value| &value.value), name)
+                .map_err(corrupt)?;
         destinations.push(LineageDestination {
             name: name.to_owned(),
-            directory: directory.to_owned(),
+            location,
         });
     }
     if destinations.is_empty() {

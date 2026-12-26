@@ -9,6 +9,11 @@
 //! DIR/runs-<hex>.json                                rustflow.history-runs/1
 //! ```
 //!
+//! The archive is a directory or an S3 bucket and prefix
+//! ([`super::destination`]) holding the same names as keys. An object is
+//! placed with a conditional write that never replaces one, and an object
+//! already there must hold the same bytes, as a file must.
+//!
 //! A run batch file is rendered from the members' rows, which no longer
 //! change once a run is finished, and is written to a temporary name,
 //! synced and linked into place without replacing anything; a file already
@@ -16,12 +21,16 @@
 //! acknowledgement leaves the batch open: the next export resumes it and
 //! renders the same bytes, which it finds already in place.
 //!
-//! `inspect` of a removed run reads the one file its tombstone's batch
-//! names, checked against the batch's acknowledged pin ([`archived_run`]).
+//! `inspect` of a removed run reads the one file or object its tombstone's
+//! batch names, checked against the batch's acknowledged pin
+//! ([`archived_run`]).
 
+use super::destination::{self, Batches, Failure, Target};
 use flow_model::Error;
 use flow_model::identity::blob_digest;
-use flow_store::native_history::{EngineOutbox, HistoryArchive};
+use flow_store::native_history::{
+    EngineOutbox, ExportError, HistoryArchive, export_next_objects, is_diverged,
+};
 use flow_store_api::history::{
     self, HistoryRunsPin, MAX_RUNS_BATCH, RunManifest, RunsBatch, runs_counts,
 };
@@ -47,6 +56,9 @@ const FAILED: Error = Error("HISTORY_EXPORT_FAILED");
 const ARCHIVE: Error = Error("HISTORY_ARCHIVE_FAILED");
 const DIVERGED: Error = Error("HISTORY_BATCH_DIVERGED");
 const MISSING: Error = Error("HISTORY_BATCH_UNAVAILABLE");
+/// The archive could not be opened or reached (an S3 destination's
+/// endpoint or credentials).
+pub(crate) const UNREACHABLE: Error = Error("HISTORY_DESTINATION_UNAVAILABLE");
 
 fn store_error(error: StoreError) -> Error {
     match error {
@@ -185,19 +197,35 @@ pub(crate) fn pending(store: &mut dyn Sessions) -> Result<bool, Error> {
 pub(crate) fn export(
     store: &mut dyn Sessions,
     backend: &str,
-    archive: &Path,
+    archive: &Target,
     limit: u32,
 ) -> Result<Value, Error> {
-    directory(archive)?;
-    let opened = HistoryArchive::open(archive).map_err(|_| ARCHIVE)?;
     let mut batches = Vec::new();
     {
         let mut outbox = EngineOutbox::new(&mut *store);
+        let opened = match archive {
+            Target::Directory(path) => {
+                directory(path)?;
+                Some(HistoryArchive::open(path).map_err(|_| ARCHIVE)?)
+            }
+            Target::S3(_) => None,
+        };
         while batches.len() < MAX_BATCHES {
-            match opened.export_next(&mut outbox, limit) {
+            let next = match (&opened, archive) {
+                (Some(opened), _) => opened.export_next(&mut outbox, limit),
+                (None, Target::S3(bucket)) => {
+                    export_next_objects(&Batches(bucket), &mut outbox, limit)
+                }
+                (None, Target::Directory(_)) => return Err(FAILED),
+            };
+            match next {
                 Ok(Some(pin)) => batches.push(json!({"manifest":pin.path,"sha256":pin.sha256,
                     "size":pin.size})),
                 Ok(None) => break,
+                Err(ExportError::Archive(error)) if opened.is_none() && is_diverged(&error) => {
+                    return Err(DIVERGED);
+                }
+                Err(ExportError::Archive(_)) if opened.is_none() => return Err(ARCHIVE),
                 Err(_) => return Err(FAILED),
             }
         }
@@ -213,7 +241,15 @@ pub(crate) fn export(
         };
         let bytes = render(store, &batch)?;
         let name = RunsBatch::file_name(&batch.batch_id).ok_or(FAILED)?;
-        place(&archive.join(&name), &bytes)?;
+        match archive {
+            Target::Directory(path) => place(&path.join(&name), &bytes)?,
+            Target::S3(bucket) => {
+                destination::put_once(bucket, &name, &bytes).map_err(|failure| match failure {
+                    Failure::Diverged => DIVERGED,
+                    Failure::Absent | Failure::Unavailable => ARCHIVE,
+                })?;
+            }
+        }
         crash_point("after-write");
         let pin = HistoryRunsPin {
             sha256: blob_digest(&bytes),
@@ -238,7 +274,7 @@ pub(crate) fn export(
     Ok(json!({
         "schema": "rustflow.engine-history-export/1",
         "backend": backend,
-        "archive": archive,
+        "archive": archive.describe(),
         "batches": batches,
         "run_batches": runs,
         "pending": pending,
@@ -250,23 +286,37 @@ pub(crate) fn export(
     }))
 }
 
-/// The manifest of removed run `run` from the one file of its tombstone's
-/// batch in `archive`, checked against the batch's acknowledged `pin`.
-/// Reads no other batch.
+/// The manifest of removed run `run` from the one file or object of its
+/// tombstone's batch in `archive`, checked against the batch's
+/// acknowledged `pin`. Reads no other batch.
 pub(crate) fn archived_run(
-    archive: &Path,
+    archive: &Target,
     batch: &str,
     pin: &HistoryRunsPin,
     run: &str,
 ) -> Result<Value, Error> {
     let name = RunsBatch::file_name(batch).ok_or(MISSING)?;
-    let path = archive.join(&name);
-    let size = fs::metadata(&path).map_err(|_| MISSING)?.len();
-    if size != pin.size || size > MAX_RUNS_FILE {
+    if pin.size > MAX_RUNS_FILE {
         return Err(DIVERGED);
     }
-    let bytes = fs::read(&path).map_err(|_| MISSING)?;
-    if blob_digest(&bytes) != pin.sha256 {
+    let bytes = match archive {
+        Target::Directory(archive) => {
+            let path = archive.join(&name);
+            let size = fs::metadata(&path).map_err(|_| MISSING)?.len();
+            if size != pin.size {
+                return Err(DIVERGED);
+            }
+            fs::read(&path).map_err(|_| MISSING)?
+        }
+        Target::S3(bucket) => {
+            destination::get(bucket, &name, pin.size).map_err(|failure| match failure {
+                Failure::Absent => MISSING,
+                Failure::Diverged => DIVERGED,
+                Failure::Unavailable => UNREACHABLE,
+            })?
+        }
+    };
+    if bytes.len() as u64 != pin.size || blob_digest(&bytes) != pin.sha256 {
         return Err(DIVERGED);
     }
     let document: Value = serde_json::from_slice(&bytes).map_err(|_| DIVERGED)?;

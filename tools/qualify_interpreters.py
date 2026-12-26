@@ -158,6 +158,8 @@ LATEST_JOURNEYS = {
     "lineage and catalog exports": (
         "engine_lineage_export", "catalog_export_job", "lineage_emit_job",
         "postgres-lineage_emit_job", "history_export_job", "postgres-history_export_job",
+        "s3-lineage_emit_job", "postgres-s3-lineage_emit_job", "s3-history_export_job",
+        "postgres-s3-history_export_job",
         "engine_assets", "postgres-engine_assets",
         "engine_observed_schema", "postgres-engine_observed_schema",
     ),

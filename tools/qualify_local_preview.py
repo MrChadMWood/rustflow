@@ -756,6 +756,15 @@ _JOURNEY_GROUPS = (
             postgres("lineage_emit_job"),
             journey("history_export_job"),
             postgres("history_export_job"),
+            # The same jobs to an s3:// destination on a disposable unversioned
+            # MinIO: conditional placement, divergence, crash replay, write
+            # scope and inspect from one object. Blocking: cheap behaviour
+            # proofs, two small runs each, not a performance measure.
+            journey("lineage_emit_job", "--s3", name="s3-lineage_emit_job"),
+            journey("lineage_emit_job", "--postgres", "--s3", name="postgres-s3-lineage_emit_job"),
+            journey("history_export_job", "--s3", name="s3-history_export_job"),
+            journey("history_export_job", "--postgres", "--s3",
+                    name="postgres-s3-history_export_job"),
             # Generation settings on SQLite and socket-only PostgreSQL:
             # class-only failure text in no database file or export, the
             # resource switch, and flow overrides that only reduce.

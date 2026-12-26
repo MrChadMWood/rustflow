@@ -32,7 +32,7 @@ pub use flow_store_api::ArtifactRef;
 pub use local::LocalCas;
 pub use memory::{MemoryArtifacts, PutFault};
 #[cfg(target_os = "linux")]
-pub use s3::{S3Config, S3Store};
+pub use s3::{Placement, S3Config, S3Keys, S3Store};
 
 use flow_engine::{InputReport, Output};
 use flow_model::identity::BlobHasher;

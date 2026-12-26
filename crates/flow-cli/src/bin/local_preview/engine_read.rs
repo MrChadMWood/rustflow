@@ -4,9 +4,11 @@
 //!
 //! ```text
 //! __engine_read export-workspace DEST  SOURCE...   static rustflow.read/2 catalog
-//! __engine_read history ARCHIVE [--limit N] SOURCE  outcome and run batches
+//! __engine_read history ARCHIVE [--limit N] [--object-store FILE] SOURCE
+//!                                                  outcome and run batches
 //! __engine_read openlineage [--run RUN] SOURCE      OpenLineage 2-0-2 declared and run events
-//! __engine_read lineage-emit --to DIR... [OPTIONS] SOURCE  durable segments
+//! __engine_read lineage-emit --to DEST... [--object-store FILE] [OPTIONS] SOURCE
+//!                                                  durable segments
 //! __engine_read inspect --run RUN SOURCE            one run with every attempt
 //! ```
 //!
@@ -15,7 +17,9 @@
 //! is local and always shows the redacted message.
 //!
 //! Every reader read is one snapshot; only `history` and `lineage-emit`
-//! write (their reservation and acknowledgement rows).
+//! write (their reservation and acknowledgement rows). Their destination
+//! is a directory, or an `s3://bucket/prefix` URL with `--object-store
+//! FILE`, the S3 store configuration whose endpoint and keys reach it.
 use super::engine::SCHEMA;
 use super::store::SocketEndpoint;
 use flow_model::Error;
@@ -158,6 +162,8 @@ struct Args {
     failure_messages: bool,
     /// Catalog export options, passed to the publisher as given.
     export: Vec<OsString>,
+    /// `history`'s S3 store configuration for an `s3://` archive.
+    object_store: Option<PathBuf>,
     sources: Vec<Source>,
 }
 
@@ -183,6 +189,9 @@ fn parse(args: &[OsString]) -> Result<Args, Error> {
                 out.sources.push(Source::Postgres);
             }
             Some("--run") if out.run.is_none() => out.run = Some(text(rest.next())?),
+            Some("--object-store") if out.object_store.is_none() => {
+                out.object_store = Some(PathBuf::from(text(rest.next())?));
+            }
             Some("--failure-messages") if !out.failure_messages => out.failure_messages = true,
             Some(flag @ ("--runs-per-flow" | "--days" | "--keep-generations")) => {
                 out.export.push(flag.into());
@@ -246,6 +255,7 @@ pub(crate) fn execute(args: &[OsString], exporters: &Exporters) -> Result<Value,
             history(
                 single()?,
                 Path::new(archive),
+                args.object_store.as_deref(),
                 args.limit
                     .unwrap_or(flow_model::native_task::MAX_DISCOVERY_PAGE),
             )
@@ -303,16 +313,20 @@ pub(crate) fn inspect_run(source: &[OsString], run: &str) -> Result<Value, Error
     inspect(&snapshot, opened.backend())
 }
 
-/// `lineage-emit --to DIR... [--events F,..] [--failure-messages]
-/// [--limit N] (--db PATH | --postgres)`.
+/// `lineage-emit --to DEST... [--object-store FILE] [--events F,..]
+/// [--failure-messages] [--limit N] (--db PATH | --postgres)`.
 fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error> {
     let mut destinations = Vec::new();
+    let mut object_store = None;
     let mut source = None;
     let mut options = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.to_str() {
             Some("--to") => destinations.push(PathBuf::from(rest.next().ok_or(USAGE)?)),
+            Some("--object-store") if object_store.is_none() => {
+                object_store = Some(PathBuf::from(rest.next().ok_or(USAGE)?));
+            }
             Some("--db") if source.is_none() => {
                 source = Some(Source::Sqlite(PathBuf::from(rest.next().ok_or(USAGE)?)));
             }
@@ -326,21 +340,53 @@ fn emit_lineage(args: &[OsString], exporters: &Exporters) -> Result<Value, Error
         }
     }
     let options = lineage_emit::Options::parse(&options)?;
+    let targets = destinations
+        .iter()
+        .map(|destination| {
+            target(
+                destination,
+                object_store.as_deref(),
+                "LINEAGE_DESTINATION_FAILED",
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut opened = open(&source.ok_or(USAGE)?, true)?;
     let backend = opened.backend();
-    lineage_emit::emit(
-        opened.sessions(),
-        backend,
-        exporters,
-        &destinations,
-        &options,
-    )
+    lineage_emit::emit(opened.sessions(), backend, exporters, &targets, &options)
 }
 
-fn history(source: &Source, archive: &Path, limit: u32) -> Result<Value, Error> {
+/// A command's destination: a directory, or an `s3://` URL with an object
+/// store configuration; `--object-store` without a URL, or a URL without
+/// it, is a usage error, and an unusable configuration is `failed`.
+fn target(
+    destination: &Path,
+    object_store: Option<&Path>,
+    failed: &'static str,
+) -> Result<super::destination::Target, Error> {
+    let url = destination
+        .to_str()
+        .is_some_and(|text| text.contains("://"));
+    if url != object_store.is_some()
+        || url
+            && destination
+                .to_str()
+                .and_then(super::destination::s3_url)
+                .is_none()
+    {
+        return Err(USAGE);
+    }
+    super::destination::from_command(destination, object_store).map_err(|_| Error(failed))
+}
+
+fn history(
+    source: &Source,
+    archive: &Path,
+    object_store: Option<&Path>,
+    limit: u32,
+) -> Result<Value, Error> {
+    let archive = target(archive, object_store, "HISTORY_ARCHIVE_FAILED")?;
     let mut opened = open(source, true)?;
     let backend = opened.backend();
-    let archive = std::path::absolute(archive).map_err(|_| USAGE)?;
     super::history_export::export(opened.sessions(), backend, &archive, limit)
 }
 

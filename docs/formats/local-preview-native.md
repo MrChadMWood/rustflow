@@ -388,9 +388,9 @@ reader (`flow_store_api::read`), one snapshot per read, on `--db PATH` or
 | Command (`rflow` spelling) | Reply |
 | --- | --- |
 | `export-workspace DIR SOURCE... [--failure-messages] [--runs-per-flow N] [--days N] [--keep-generations N]` (`rflow catalog export-engine DIR --db A [--db B ...]` or `--postgres`) | the rustflow.read/2 publication reply ([read model](read-model-v2.md)): `generation`, `cut`, `unchanged`, `window`, `keep_generations` and `pruned`; up to eight SQLite sources |
-| `history ARCHIVE [--limit N]` (`rflow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, archive, batches:[{manifest, sha256, size}], run_batches:[{batch, file, sha256, size, runs}], pending, archived:{batches, runs}, open_run_batch}` |
+| `history ARCHIVE [--limit N] [--object-store FILE]` (`rflow history export-engine`) | `{schema:"rustflow.engine-history-export/1", backend, archive, batches:[{manifest, sha256, size}], run_batches:[{batch, file, sha256, size, runs}], pending, archived:{batches, runs}, open_run_batch}` |
 | `openlineage [--run NAME] [--failure-messages]` (`rflow catalog openlineage-engine [--run-id NAME]`) | `{schema:"rustflow.openlineage-export/1", deployment, namespace, declared:[...], events:[...], skipped:[{run, task, attempt, eventType, eventTime, bytes, reason:"EVENT_TOO_LARGE"}]}`; a skipped declared event is `{event:"JobEvent" or "DatasetEvent", name, eventTime, bytes, reason}` |
-| `lineage-emit --to DIR [--to DIR ...] [--events FAMILIES] [--limit N] [--failure-messages]` (`rflow lineage emit --to DIR`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
+| `lineage-emit --to DEST [--to DEST ...] [--object-store FILE] [--events FAMILIES] [--limit N] [--failure-messages]` (`rflow lineage emit --to DEST`; `DEST` a directory or `s3://BUCKET[/PREFIX]` with `--object-store`) | `{schema:"rustflow.lineage-emit/1", backend, namespace, destinations, batches:[{batch, manifest, segment, sha256, size, events, skipped}], acknowledged:{batches, events}, open_batch}` |
 | `inspect --run NAME` (`rflow inspect --run-id NAME --attempts`) | `{schema:"rustflow.engine-inspect/1", backend, deployment, read_at_ms, run, invocations:[{task, state, epoch, retries_used, trigger_rule, queue, failure, after, accepted, attempts:[{id, epoch, state, worker, started_at_ms, ended_at_ms, commit, failure_class, report, generate}]}], workers}` (`generate`: the settings the attempt ran under, `{generation, flow_generation, failure_text, resources}`) |
 
 `history` exports the accepted outcomes (`event_outbox` rows of kind
@@ -404,6 +404,17 @@ members and identity and acknowledged once, against the same manifest pin.
 `--limit` bounds outcomes per batch (at most 256, the default); one command
 publishes until nothing is pending. The archive directory is created
 owner-private when absent (its parent must exist).
+
+`ARCHIVE` may instead be `s3://BUCKET[/PREFIX]` with `--object-store FILE`
+(the owner-private S3 store configuration, as for artifacts: endpoint and
+keys), or the applied `s3://` history destination
+([project file](project-file.md#destinations)). The archive's names are then
+keys under the prefix with the same bytes. Each object is placed once with a
+conditional `PUT` (`If-None-Match: *`) and never replaced; an object already
+there is read and must hold the same bytes, else `HISTORY_BATCH_DIVERGED`
+(outcome batches included) and nothing is acknowledged. Every written object
+is read back before the pin is recorded. An unreachable store, refused keys
+or a missing bucket fail with `HISTORY_ARCHIVE_FAILED`.
 
 Then, from store format 214, `history` archives every finished run (sealed,
 every invocation terminal) whose accepted outcomes are all in acknowledged
@@ -436,8 +447,8 @@ file's SHA-256 and size once. A stop between the two
 (`RUSTFLOW_HISTORY_CRASH=after-write` exits 86 there, for tests) leaves the
 batch open and the next export writes the same bytes. A run removed by
 retention names its batch in its tombstone (`archive_batch`), and `flow
-deploy inspect` reads the run back from that one file, checked against the
-recorded pin, as `archive: {batch, destination, file, sha256, size, run}`.
+deploy inspect` reads the run back from that one file or object (an S3
+read bounded by the pinned size), checked against the recorded pin, as `archive: {batch, destination, file, sha256, size, run}`.
 
 `openlineage` writes the declared layer of the exported runs' plans as
 static JobEvents and DatasetEvents (`declared`, see
@@ -774,6 +785,25 @@ revision's first exported run, so if run retention removes that run while
 a batch holding the event is still open, its replay differs; remove the open
 batch's two files (no acknowledged manifest names them) and emit again. Facets are those of the export above.
 
+A destination may instead be an S3 bucket and key prefix: `--to
+s3://BUCKET[/PREFIX] --object-store FILE` (the owner-private S3 store
+configuration, as for artifacts, supplies the endpoint and keys; the URL
+supplies the bucket and prefix), or an applied `s3://` lineage destination
+([project file](project-file.md#destinations)). The batch's two objects are
+`PREFIX/segments/NAME.ndjson` and `PREFIX/manifests/NAME.json`, with the same
+bytes as the files. Each is placed with a conditional `PUT` (`If-None-Match:
+*`) that never replaces an object: when the name is taken, the object there
+is read and must hold the same bytes, or the emission fails with
+`LINEAGE_SEGMENT_DIVERGED` and acknowledges nothing. A store that does not
+implement the condition (`501`) is written only after the name was read
+absent, and every written object is read back. The acknowledgement is
+recorded only after both objects of every destination are in place, so a
+crash between writing and acknowledging replays to the same objects. An
+unreachable store, refused keys or a missing bucket fail with
+`LINEAGE_DESTINATION_FAILED`. The write scope is the destination's: a worker
+claims `lineage.emit` only when its role is a lineage role and its profile
+lists the destination, as for a directory.
+
 #### Acceptance cases
 
 - R32-G06-1 Crash replay: an emission stopped between writing a batch and
@@ -794,6 +824,15 @@ batch's two files (no acknowledged manifest names them) and emit again. Facets a
   stable across replay, a new activation and a restore and different
   between deployments; no content digest, outcome digest or the version key
   appears in any event, segment or catalog export.
+- R32-G06-6 S3 destination: with an `s3://` lineage destination on
+  S3-compatible storage, on SQLite and on PostgreSQL, an acknowledged batch
+  is one segment and one manifest object under the prefix holding the bytes
+  a directory would. An emission stopped between writing and acknowledging
+  leaves the batch open and the next one finds the identical objects in place
+  and acknowledges it; an object already holding other bytes is never
+  replaced and fails the emission with `LINEAGE_SEGMENT_DIVERGED`, nothing
+  acknowledged; and no worker whose role or profile omits the destination
+  claims the job.
 
 ## Limits
 
