@@ -253,6 +253,20 @@ fn row<S: Store>(
         .invocation
 }
 
+/// Wait until the invocation row of `task` satisfies `done`.
+fn settles<S: Store>(
+    engine: &mut Engine<S>,
+    run: &Submitted,
+    task: &str,
+    done: impl Fn(&flow_store_api::InvocationRow) -> bool,
+) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !done(&row(engine, run, task)) {
+        assert!(Instant::now() < until, "{task} never settled");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn two_workers<D: Deployment>(h: &Harness<D>) {
     let mut tasks: Vec<TaskSpec> = (0..40).map(|n| task(&format!("t{n:03}"))).collect();
     tasks.push(after("join", &["t000", "t013", "t039"]));
@@ -412,13 +426,27 @@ fn retries<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.worker.failed, 5);
 }
 
+/// Time is not real here: the store clock and the worker's lease clock,
+/// which also bounds attempt timeouts and deadline stops, stand still and
+/// move together, each step only once the work the previous one released
+/// has landed. A loaded host that schedules the worker late slows the case
+/// down instead of letting the deadline pass before `late` is claimed.
 fn bounds<D: Deployment>(h: &Harness<D>) {
     let mut engine = h.engine();
+    let now_ms = engine.now_ms().unwrap();
+    h.controls.freeze_clock(now_ms);
+    let clock = LeaseClock::manual();
+    // The store first, so whatever a step releases is committed at the new
+    // store time.
+    let step = |ms: u64| {
+        h.controls.advance(ms as i64);
+        clock.advance(Duration::from_millis(ms));
+    };
     let mut slow = task("slow");
     slow.attempt_timeout_ms = Some(150);
     slow.retry = Some(RetryPolicy::fixed(1, 10));
     let mut late = task("late");
-    late.deadline_at_ms = Some(engine.now_ms().unwrap() + 900);
+    late.deadline_at_ms = Some(now_ms + 900);
     // Retries cannot outlive the deadline either.
     late.retry = Some(RetryPolicy::fixed(100, 10));
     let run = submit(
@@ -445,7 +473,33 @@ fn bounds<D: Deployment>(h: &Harness<D>) {
         outcome
     });
     let started = Instant::now();
-    let report = execute(&mut engine, &programs, &run.run, &options(3)).unwrap();
+    let report = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let options = ExecOptions {
+                lease_clock: clock.clone(),
+                ..options(3)
+            };
+            execute(&mut h.engine(), &programs, &run.run, &options).unwrap()
+        });
+        // Every body starts before time moves: `late` is bounded by its
+        // deadline less the stop margin, `slow` by its timeout.
+        ledger.wait_for("bounds/slow", 1);
+        ledger.wait_for("bounds/late", 1);
+        // The first timeout; its failure waits out the retry backoff.
+        step(150);
+        settles(&mut engine, &run, "slow", |slow| slow.retries_used == 1);
+        step(10);
+        ledger.wait_for("bounds/slow", 2);
+        // The retry's timeout.
+        step(150);
+        settles(&mut engine, &run, "slow", |slow| {
+            slow.state == InvocationState::Failed
+        });
+        // The stop before the deadline, at 700 ms with the 200 ms margin;
+        // the store has not passed the cutoff.
+        step(390);
+        worker.join().unwrap()
+    });
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(report.status.state, RunState::Failed);
     assert_eq!(report.status.counts.failed, 2);

@@ -9,15 +9,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// The clock a worker schedules lease renewals on and checks the local end
-/// of each attempt's lease against. The default is the monotonic clock.
+/// The clock of an attempt's local bounds: a worker schedules lease
+/// renewals on it and checks the local end of each lease, the attempt
+/// timeout and the stop before the deadline against it. The default is the
+/// monotonic clock.
 ///
 /// [`LeaseClock::manual`] is a test control: it stands still until
 /// [`LeaseClock::advance`], so a case that keeps a body running across many
-/// leases does not depend on how promptly a loaded host schedules the
-/// worker. Only lease timing reads it; attempt timeouts, deadlines, polling
-/// and the stall guard stay on the monotonic clock, and a child-process body
-/// is not driven by it.
+/// leases, or stops one at its timeout or deadline, does not depend on how
+/// promptly a loaded host schedules the worker. Polling and the stall guard
+/// stay on the monotonic clock, and a child-process body is not driven by it.
 #[derive(Debug, Clone, Default)]
 pub struct LeaseClock(Option<Arc<ManualClock>>);
 
@@ -321,7 +322,7 @@ impl Stop {
             INTERRUPTED => return Some(StopReason::Interrupted),
             _ => {}
         }
-        let now = Instant::now();
+        let now = self.0.lease_clock.now();
         let passed = |at: Option<Instant>| at.is_some_and(|at| now >= at);
         // The deadline outranks the local lease end: a body first polled
         // after both is still stopped at its deadline, and the store decides
@@ -330,8 +331,7 @@ impl Stop {
         if passed(self.0.deadline) {
             return Some(StopReason::Deadline);
         }
-        let lease_now = self.0.lease_clock.now();
-        if self.lease_end().is_some_and(|end| lease_now >= end) {
+        if self.lease_end().is_some_and(|end| now >= end) {
             return Some(StopReason::LeaseLost);
         }
         passed(self.0.timeout).then_some(StopReason::Timeout)
@@ -423,5 +423,27 @@ mod tests {
         assert_eq!(stop.reason(), None);
         clock.advance(Duration::from_millis(1));
         assert_eq!(stop.reason(), Some(StopReason::LeaseLost));
+    }
+
+    #[test]
+    fn a_manual_clock_reaches_the_timeout_and_the_deadline_only_when_advanced() {
+        let clock = LeaseClock::manual();
+        let timeout = Stop::new(
+            None,
+            Some(clock.now() + Duration::from_millis(40)),
+            clock.clone(),
+        );
+        let deadline = Stop::new(
+            Some(clock.now() + Duration::from_millis(80)),
+            None,
+            clock.clone(),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!((timeout.reason(), deadline.reason()), (None, None));
+        clock.advance(Duration::from_millis(40));
+        assert_eq!(timeout.reason(), Some(StopReason::Timeout));
+        assert_eq!(deadline.reason(), None);
+        clock.advance(Duration::from_millis(40));
+        assert_eq!(deadline.reason(), Some(StopReason::Deadline));
     }
 }
