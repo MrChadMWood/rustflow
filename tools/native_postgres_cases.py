@@ -265,6 +265,7 @@ SOCKET = (
             "postgres_store_passes_every_publication_fault_case",
             "postgres_runs_the_artifact_journey_on_local_and_s3_stores",
             "due_automations_skip_a_row_another_evaluator_holds",
+            "concurrent_schedule_passes_make_one_run_per_tick",
         )
     ),
     # The deployment's group roles: conformance as a runtime member, what

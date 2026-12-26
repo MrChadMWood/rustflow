@@ -33,7 +33,9 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
    ``--take-ownership`` it plans ``adopt`` and the apply records the new
    owner while the cursor stays.
 
-Nothing here evaluates a schedule: ticks and dispatch are AU-02's.
+The worker ``rflow run --target`` starts evaluates both schedules (AU-02);
+no step waits for a tick, and the cron of ``nightly`` falls outside the
+journey's minutes, so its cursor is only moved by apply.
 """
 
 import argparse

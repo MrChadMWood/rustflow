@@ -27,7 +27,8 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
 | `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases and `conformance/faults.rs` the fault corpus |
+| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, `admit.rs` the bounded admission every paged automation shares. Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -60,6 +61,7 @@ with `Rejection::Inactive`.
 | `rerun(plan, request, rerun)`, `preview_rerun(plan, rerun)`, `run_link(run)`, `binding(run, task)` | `(Submitted, RerunDecision)`; the decision without writing; the stored link and decision; one bound invocation | A linked run: see "Linked runs". |
 | `claim_maintenance(worker, kinds, lease)`, `renew_maintenance(fence, lease)`, `complete_maintenance(fence)`, `maintenance()` | `Option<MaintenanceClaim>`; new lease end; `MaintenanceStep`; `MaintenanceStatus` | Engine maintenance: see "Maintenance jobs". |
 | `plan_project(desired)`, `apply_project(document, actor, source_ref)`, `project_status()`, `submit_flow(name, request)`, `applied_maintenance()`, `applied_worker_profile(name)` | `ProjectPlan`; `Applied`; `ProjectStatus`; `Submitted`; `MaintenanceSettings`; a capability document | Project desired state: see "Project plan and apply". |
+| `automation_work()`, `evaluate_automations(limit)`, `dispatch_requests(limit)`, `automation_pass(limit)` | `AutomationWork`; `Evaluated`; `Dispatched`; `AutomationPass` | Automation: see "Automation". |
 | `deactivate`, `activate` | | Activation assigns a fresh incarnation. |
 | `validate_restore()`, `activate_restored()`, `deployment_active()` | `RestoreReport` | Restore of an inactive copy: see "Restore". |
 
@@ -457,6 +459,74 @@ origin and source) with what the deployment applied, and applies the result.
   `eligibility::WorkerProfile::parse` reads, plus `slots` and `idle_exit_ms`, for
   `rflow worker --profile-name`.
 
+## Automation
+
+Automation is evaluated by workers, not a daemon: every worker whose roles hold
+`automation` (the default roles do), including the one `rflow run --target` starts, runs
+`automation_pass` as one step of its loop, after recovery and propagation and before task
+claims, at most once a second and again at the next due time (`AutomationPass.next_ms`).
+A worker following one run (`execute`, `resume`) does not.
+
+- **Probe first.** `automation_work()` reads the earliest due automation and the earliest
+  pending request. With nothing due and nothing pending the pass writes nothing.
+- **Evaluate** (`evaluate_automations(limit)`): due rows are discovered with a read, then
+  each is evaluated in its own write transaction that locks the deployment row and then
+  the automation row, and re-reads it. A second evaluator waits for the lock, sees the
+  cursor and `due_at_ms` already moved and writes nothing. One `match` on the kind picks
+  the evaluator; only `schedule` evaluates now (`automation::schedule`).
+- **One schedule step.** Outcomes of its open dispatched requests are recorded first
+  (`admit::track`, from the run summary or the tombstone). Ticks in `(cursor, now]` are
+  computed from the stored definition (`cron` five fields with the Vixie day-of-month OR
+  day-of-week rule, or `every` aligned to multiples of the interval from the Unix epoch)
+  in the definition's timezone over the pinned calendar intervals the project apply
+  stored. A civil time in a gap fires once at the end of the gap (`civil_gap`), one in a
+  fold once at its first occurrence (`civil_fold`); ticks past the calendar's horizon are
+  `failed`, never guessed. `catchup.mode`:
+  `latest` (default) requests the latest due tick and records the earlier ones as one
+  `coalesced` range in the evaluation; `none` requests a tick only when it is the only one
+  due and records the rest as `missed`; `all` pages the ticks oldest first through
+  `admit::admit`. `start-deadline` skips a late tick under `latest` and `none` with a
+  request row `skipped: missed_deadline`, and under `all` records the late ticks as one
+  `missed_deadline` range. Each request's key is the tick instant `YYYYMMDDTHHMMSSZ`;
+  its context is canonical JSON (`automation`, `kind`, `key`, `scheduled_at`,
+  `interval`, `civil`) and its payload digest is
+  `context_digest` of it; dispatch submits it as the run's `run.context`
+  (`RunRequest::with_context`, AU-03). A tick that already has a
+  request row (an operator skip written ahead of time) keeps it and is listed as
+  `recorded`.
+- **Cursor and due time.** The cursor (decimal Unix ms, "evaluated through") moves to now,
+  except when `all` stopped short of the due ticks, where it holds at the last admitted
+  tick. `due_at_ms` is the next tick, now for a full batch with more to page, or ten
+  seconds on for a full backlog. An evaluation row is written when something was
+  decided: requests, a recorded range, or a change of result (`failed`,
+  `target_missing`, `target_retired`). A full backlog writes none and records
+  `backlog_full` as the row's last result. A retired or missing target flow moves the
+  cursor with the clock and retries each minute, so its ticks are passed over rather than
+  caught up on reactivation.
+- **Bounded admission** (`admit::admit`, shared with backfills and backfill policies):
+  members in lazily with a key, flow, context and optional ordinal; requests out, at most
+  `batch` per step and never more than `max-backlog` minus the requests still open
+  (`Standing.outstanding`: pending, or dispatched without an outcome). `order:
+  sequential` admits only when nothing is outstanding; after a failed or cancelled
+  predecessor `on-failure: wait` stops, `fail` records `skipped: predecessor_failed` and
+  `skip` admits. A member is consumed only when admitted or recorded.
+- **Dispatch** (`dispatch_requests(limit)`): pending requests in
+  `(not_before_ms, created_at_ms, automation, key)` order, stopping at the first not yet
+  due. Each is submitted with `submit_flow` as run `AUTOMATION:KEY`
+  (`automation::request_run`), so a dispatcher that died after creating the run, or two
+  dispatchers at once, replay the same run; then the request is marked `dispatched` with
+  the run and revision in a second transaction that re-checks it is still pending.
+  Refusals: `RUN_LIMIT_REACHED` records `skipped: run_limit` for a schedule with
+  `catchup` `latest` or `none` and keeps the request pending ten seconds on otherwise;
+  `FLOW_RETIRED` and `FLOW_NOT_REGISTERED` record `flow_retired`, `RUN_EXPIRED` records
+  `run_expired`, a run of that id with other content records `run_conflict`. An undecided
+  commit leaves the request pending for the next pass.
+
+Every step is a short transaction and every write is keyed, so a crash or a lost commit at
+any point leaves state the next pass completes: a lost evaluation is recomputed from the
+same cursor, a committed evaluation's requests stay pending until dispatched, and a run
+created before its request was marked is found by its id.
+
 ## Rules worth knowing before changing anything
 
 - **Completion needs a live lease.** An expired lease is stale even before recovery ran,
@@ -501,7 +571,17 @@ origin and source) with what the deployment applied, and applies the result.
   The project cases (`conformance/project.rs`) cover plan determinism, apply and replay,
   stale and edited plans, ownership and registered-flow revisions on every store.
 - `tests/interleavings.rs`: every command sequence up to depth five by two workers and a
-  controller on a two-task run, with the protocol invariants checked after each step.
+  controller on a two-task run, with the protocol invariants checked after each step;
+  and every sequence up to depth four of two schedule evaluators, a lost evaluation
+  commit and a lost acknowledgement, a dispatcher, a dispatcher that dies after creating
+  its run, a finishing run and the clock moving by a tick, checking after each step that
+  no tick has two requests or a run without its request, and that undisturbed passes
+  then reach one dispatched run per due tick.
+- `conformance/schedules.rs`: schedule ticks and dispatch on every store (R32-PC11-8 to
+  R32-PC11-11): one run per tick across two evaluators and dispatchers, lost commits and
+  acknowledgements at each commit of evaluation, run creation and marking, `catchup`,
+  `start-deadline`, `max-backlog`, the civil gap and fold, the refusal table and the
+  probe that writes nothing.
 - Unit tests in `trigger.rs` and `retry.rs` for the rule and timing tables.
 - `tests/fault_corpus.rs`: `conformance::faults::scenarios()` enumerates every crash point
   between admission, dispatch, completion and resolution, every truthful order of

@@ -71,8 +71,9 @@ id is never refused.
 `rflow worker --profile-name P` starts from worker profile `P` of the
 applied project (PC-03), and the applied `maintenance.strict` holds for
 every worker and for `workers inspect`; `--profile-document FILE` and
-`--maintenance-strict` remain test options. Not yet: the `automation` role
-is recorded but no automation is evaluated on workers.
+`--maintenance-strict` remain test options. A worker holding the
+`automation` role evaluates due schedules and dispatches their requests as
+one step of its loop (PC-11).
 
 ## PC-03 project state, flow registry, plan and apply
 
@@ -191,8 +192,9 @@ than a flow or a schedule missing from the project is only warned about
 ## PC-11 schedules, sensors and automation: store (AU-01)
 
 Design: `evidence/development/r32-automation-design/REPORT.md` (R32-M4-05).
-AU-01 lands its store alone, in store format 216; no command writes the
-rows yet, and nothing else changes behaviour.
+AU-01 lands its store in store format 216; AU-02 evaluates schedule rows
+and dispatches their requests on workers (below); AU-04 writes schedule
+rows from the project file (PC-11 schedules as project resources).
 
 - `automation` (one per name, a valid key of at most 63 bytes): kind
   `schedule`, `sensor`, `condition`, `backfill` or `recovery` (a recovery
@@ -233,6 +235,65 @@ tombstone and an evaluator run that does not exist. The runtime role
 (AZ-01) holds every privilege the automation pass needs on the four
 tables, as on every table.
 
+### Schedule ticks and dispatch (AU-02)
+
+The engine evaluates the schedule rows project apply writes (AU-04, below)
+and dispatches their requests.
+There is no scheduler daemon: every worker whose roles hold `automation`
+(the default roles do), including the worker `rflow run --target` starts,
+runs one automation pass per loop step, after recovery and before task
+claims, at most once a second and again at the next due time. A pass first
+reads; with nothing due and no pending request it writes nothing, and
+`rflow run --target T` with nothing else to do counts a due schedule or a
+pending request as work. The worker's exit event reports `automation`
+(`passes`, `requested`, `dispatched`, `skipped`) and `next_due_at_ms`.
+
+- **Ticks.** A schedule's ticks in `(cursor, now]` come from `cron` (five
+  numeric fields; day of month and day of week combine as in cron, either
+  matching when both are restricted) or `every` (at least `1m`, aligned to
+  multiples of the interval from the Unix epoch), in the schedule's
+  timezone over the calendar intervals apply pinned. A civil time that does
+  not exist (a spring-forward gap) fires once at the end of the gap and is
+  explained `civil_gap`; one that occurs twice (a fall-back fold) fires
+  once, at its first occurrence, `civil_fold`. A tick beyond the pinned
+  calendar is the result `failed`, retried hourly, never guessed.
+- **Catch-up.** `catchup.mode: latest` (default) runs the latest due tick
+  and records the earlier ones as one `coalesced` range; `all` requests
+  every due tick oldest first, at most `catchup.batch` per pass (default
+  `max-backlog`) and never more than `max-backlog` (default 16) open
+  requests (pending, or dispatched and not finished), holding the cursor
+  until there is room (`backlog_full`); `none` runs a tick only when it is
+  the only one due and records the rest as `missed`. `catchup.order:
+  sequential` admits one tick at a time; after a failed or cancelled run
+  `catchup.on-failure` `wait` stops, `fail` skips the tick
+  (`predecessor_failed`) and `skip` goes on.
+- **Deadline.** With `start-deadline` a tick evaluated later than that
+  after its time is not run: under `latest` and `none` it is a request
+  `skipped: missed_deadline`, under `all` the late ticks are one
+  `missed_deadline` range in the evaluation.
+- **Requests and runs.** A request's key is its tick in UTC,
+  `YYYYMMDDTHHMMSSZ`; its run is `SCHEDULE:KEY` of the target flow, so a
+  repeated or concurrent dispatch, or one that died after creating the run,
+  finds the same run. Its context names the schedule, key, scheduled time,
+  the interval since the previous tick and the civil rule; it is stored
+  as the run's `run.context` (AU-03, below), so a body reads it with
+  `rflow.local.run_context()`. The run's
+  outcome is recorded on the request at the next evaluation; a tick that
+  already has a request row (a skip recorded ahead of time) keeps it.
+- **Refusals at dispatch.** At the flow's run limit with `on-limit: skip`,
+  a `latest` or `none` tick is `skipped: run_limit` and an `all` tick stays
+  pending and is tried again ten seconds later. A retired or unregistered
+  flow skips the tick `flow_retired`; an expired run id `run_expired`; a
+  run of that id with other content `run_conflict`. A schedule whose flow
+  is retired or missing passes its ticks over (`target_retired`,
+  `target_missing`, recorded once) and does not catch them up when the flow
+  is declared again.
+
+Every evaluation and dispatch is one short transaction keyed by the
+schedule and tick, so two workers evaluating at once write one request per
+tick, and a crash or a lost commit at any point is completed by the next
+pass with no tick lost and none run twice (PC11-8, PC11-9).
+
 ## PC-11 run context (AU-03)
 
 Design: the same report, sections 2.2 and 5.3. A run carries the reason it
@@ -252,8 +313,8 @@ started as `run.context` (format 216; no format change):
   re-entries included; the worker hands it to the Python child as `"run"`,
   and a task body reads it with `rflow.local.run_context()` (`None`
   without one). Task code that does not use it declares nothing.
-- Until the automation dispatcher (AU-02) writes contexts, a manual
-  submission gives one: `rflow deploy submit … --param KEY=VALUE` and
+- The automation dispatcher (AU-02, above) writes a tick's context; a
+  manual submission gives one: `rflow deploy submit … --param KEY=VALUE` and
   `rflow run --target T FLOW --param KEY=VALUE` store `{"params": {…}}`
   (design 5.3). `deploy submit`, `deploy inspect` and `rflow runs list`
   show `context` (`null` without one).
@@ -742,8 +803,8 @@ Design: `evidence/development/r32-automation-design/REPORT.md` sections 6,
 store format 216 (no format change): `rflow project plan` and `apply`
 create, update, retire, reactivate and adopt `automation` rows of kind
 `schedule`, and `rflow schedules list` and `show` read them. Evaluating
-the rows (ticks, requests, dispatch) is AU-02's; until it lands an applied
-schedule starts nothing. The fields, defaults and rules are in
+the rows (ticks, requests, dispatch) is AU-02's (Schedule ticks and
+dispatch, above). The fields, defaults and rules are in
 [the project-file reference](../formats/project-file.md#schedules).
 
 Desired state. `rflow._project` resolves each schedule's fields with
@@ -963,6 +1024,10 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC11-3 retire, reactivate, protect | Removing a schedule plans `retire` (`--apply` refuses it) and the apply leaves it `retired` and never due; with `schedules.on-missing: warn` it is only warned (`AUTOMATION_MISSING`); declaring it again plans `reactivate` and it is due from that apply with no catch-up; with `protect: true` the plan that would retire it fails with `AUTOMATION_PROTECTED` |
 | PC11-4 targets | A schedule naming an undeclared flow is refused with `AUTOMATION_TARGET_MISSING`, one moved to another flow with `AUTOMATION_CONFLICT`; a plan retiring a flow lists the schedules that target it and retires them |
 | PC11-5 adopt a schedule | A second project declaring an applied schedule is refused with `RESOURCE_OWNED_ELSEWHERE`; with `--take-ownership` it plans `adopt` and the apply records the new owner and keeps the cursor |
+| PC11-8 one run per tick | Engine conformance on the memory, SQLite and PostgreSQL stores: two evaluators and two dispatchers on one due tick write one request and one run `SCHEDULE:KEY` with the tick's context; the run's outcome is recorded on its request; a pass with nothing due writes nothing, and a cursor ahead of the clock recomputes no tick |
+| PC11-9 crash and lost commits | Engine conformance on every store, and the memory interleavings of two evaluators, a dispatcher and one that dies after creating its run: a lost evaluation commit is recomputed from the same cursor, a lost acknowledgement leaves its requests, requests committed before dispatch stops are dispatched by a later pass on another handle, and a run created before its request is marked (or whose commit or acknowledgement is lost) is found by its stable id; no tick is lost and none has two runs |
+| PC11-10 catch-up, deadline and backlog | Engine conformance on every store: after downtime `latest` runs the latest tick once and coalesces the rest, `all` pages ticks oldest first within `catchup.batch` and `max-backlog` and resumes as runs finish, `none` runs no missed tick and the next one on time; `start-deadline` skips a late `latest` tick as `missed_deadline` and runs only the `all` ticks within it; a daily `cron` over a pinned calendar fires once per civil day across a gap (`civil_gap`) and a fold (`civil_fold`), a tick beyond the calendar is `failed`, and a schedule applied through project plan and apply is evaluated from its stored pinned calendar |
+| PC11-11 dispatch refusals | Engine conformance on every store: at the run limit with `on-limit: skip` a `latest` tick is `skipped: run_limit` and an `all` tick stays pending and runs once the limit frees; a run of the tick's id with other content is `run_conflict`; a retired flow is `flow_retired`, and its schedule passes later ticks over as `target_retired`, recorded once; the worker pass runs only on workers holding `automation` |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

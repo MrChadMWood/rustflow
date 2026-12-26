@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 130);
+    assert_eq!(all.len(), 141);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -183,6 +183,129 @@ fn due_automations_skip_a_row_another_evaluator_holds() {
         names(other.load_due_automations(10).unwrap()),
         ["first", "third"]
     );
+}
+
+/// AU-02: four connections evaluate and dispatch one schedule at once, on
+/// a frozen clock with three ticks due under `catchup: all`. Each tick ends
+/// with one request and one run `hourly:KEY`, whatever the interleaving of
+/// the row locks and run submissions.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn concurrent_schedule_passes_make_one_run_per_tick() {
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{Desired, DesiredFlow, Value, canonical};
+    use flow_store_api::{
+        AutomationKind, AutomationRow, AutomationState, Intent, Mutation, RequestState, Store, Tx,
+    };
+    use serde_json::json;
+    const HOUR: i64 = 3_600_000;
+    let schema = fresh_schema("schedules");
+    initialize(&schema);
+    let controls = Controls::default();
+    let mut first = engine(&schema, &controls);
+    let spec = PlanSpec::new(vec![TaskSpec {
+        task: "a".into(),
+        definition: blob_digest(b"a"),
+        inputs: blob_digest(b"inputs"),
+        outputs: Vec::new(),
+        loss_policy: LossPolicy::Hold,
+        queue: "default".into(),
+        trigger_rule: TriggerRule::AllSuccess,
+        retry: None,
+        deadline_at_ms: None,
+        attempt_timeout_ms: None,
+        after: Vec::new(),
+        writes: Vec::new(),
+        once: false,
+        checkpoint: None,
+    }]);
+    let desired = Desired {
+        project: "sales".into(),
+        target: "prod".into(),
+        namespace: "deployment".into(),
+        flows: vec![DesiredFlow {
+            name: "etl.orders".into(),
+            plan: spec,
+            values: vec![Value {
+                path: "file".into(),
+                value: json!("flows/etl/orders.py"),
+                origin: "explicit".into(),
+                source: "rflow_project.yml:9".into(),
+            }],
+        }],
+        policy: PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: Vec::new(),
+        warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: flow_engine::project::OnMissing::Warn,
+    };
+    let planned = first.plan_project(&desired).unwrap();
+    first.apply_project(&planned.document, None, None).unwrap();
+    let start = (first.now_ms().unwrap() / HOUR + 24) * HOUR;
+    let value = |path: &str, value: serde_json::Value| json!({"path": path, "value": value, "origin": "explicit", "source": "x"});
+    let document = canonical(&json!([
+        value("catchup.mode", json!("all")),
+        value("every", json!("1h")),
+        value("flow", json!("etl.orders")),
+    ]));
+    let mut store = open(&schema);
+    let mut tx = store.begin(Intent::Write).unwrap();
+    tx.apply(vec![Mutation::InsertAutomation(AutomationRow {
+        name: "hourly".into(),
+        kind: AutomationKind::Schedule,
+        flow: Some("etl.orders".into()),
+        state: AutomationState::Active,
+        digest: blob_digest(document.as_bytes()),
+        document,
+        managed_by: "project:sales".into(),
+        changed_generation: 1,
+        pinned_revision: None,
+        cursor: Some((start - 1).to_string()),
+        revision: 0,
+        evaluation: 0,
+        evaluation_run: None,
+        due_at_ms: Some(start - 1),
+        paused_at_ms: None,
+        last_evaluated_at_ms: None,
+        last_result: None,
+        changed_at_ms: start - 1,
+    })])
+    .unwrap();
+    tx.commit().unwrap();
+    controls.freeze_clock(start + 2 * HOUR + 1000);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut engine = engine(&schema, &controls);
+                for _ in 0..3 {
+                    engine.evaluate_automations(16).unwrap();
+                    engine.dispatch_requests(16).unwrap();
+                }
+            });
+        }
+    });
+    let mut tx = store.begin(Intent::Read).unwrap();
+    let requests = tx.load_requests("hourly", None, 16).unwrap();
+    let keys: Vec<_> = requests.iter().map(|row| row.key.clone()).collect();
+    let expect: Vec<_> = (0..3)
+        .map(|n| flow_core::tick::key((start + n * HOUR) / 1000))
+        .collect();
+    assert_eq!(keys, expect);
+    assert!(
+        requests
+            .iter()
+            .all(|row| row.state == RequestState::Dispatched)
+    );
+    let runs = tx.load_runs(None, 16).unwrap();
+    assert_eq!(runs.len(), 3, "one run per tick");
+    for request in &requests {
+        let run = format!("hourly:{}", request.key);
+        assert_eq!(request.run.as_deref(), Some(run.as_str()));
+        assert!(runs.iter().any(|row| row.run == run));
+    }
 }
 
 /// Publication ordering under faults: no committed output names missing

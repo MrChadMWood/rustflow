@@ -6903,6 +6903,94 @@
         "limitations": "Linux x86-64 on the gate host only; offline local wheelhouse, not a package index; the published-index resolution path is not exercised.",
         "inputs": "An exact source-built Linux preview wheel with the rflow_ui wheel of the same cut beside it, and a matching GIL-enabled CPython; no network."
       }
+    },
+    {
+      "acceptance_id": "R32-PC11-8",
+      "family": "PROJECT",
+      "source_case_id": "PC11-8",
+      "title": "One run per tick",
+      "expected_result": "Engine conformance on the memory, SQLite and PostgreSQL stores: two evaluators and two dispatchers on one due tick write one request and one run SCHEDULE:KEY with the tick's context; the run's outcome is recorded on its request; a pass with nothing due writes nothing, and a cursor ahead of the clock recomputes no tick",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-8 one run per tick"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && RUSTFLOW_TEST_POSTGRES=\"$RUSTFLOW_TEST_POSTGRES\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored --exact concurrent_schedule_passes_make_one_run_per_tick",
+        "covers": "The engine conformance cases a_due_tick_becomes_exactly_one_run_across_two_evaluators_and_dispatchers and a_pass_with_nothing_due_writes_nothing_and_a_clock_moved_back_recomputes_nothing in crates/flow-engine/src/conformance/schedules.rs on the memory store, SQLite and PostgreSQL; the PostgreSQL case concurrent_schedule_passes_make_one_run_per_tick runs evaluation and dispatch on four threads with their own connections and finds one request and one run per due tick.",
+        "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-9",
+      "family": "PROJECT",
+      "source_case_id": "PC11-9",
+      "title": "Crash and lost commits",
+      "expected_result": "Engine conformance on every store and the memory interleavings: a lost evaluation commit is recomputed from the same cursor, a lost acknowledgement leaves its requests, requests committed before dispatch stops are dispatched by a later pass on another handle, and a run created before its request is marked, or whose commit or acknowledgement is lost, is found by its stable id; no tick is lost and none has two runs",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-9 crash and lost commits"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-engine --features conformance --test interleavings -- every_short_interleaving_of_evaluation_and_dispatch_makes_one_run_per_tick",
+        "covers": "The engine conformance cases a_tick_committed_before_dispatch_stops_is_dispatched_by_a_later_pass (R32-P10 at engine level) and a_run_created_before_its_request_is_marked_is_found_by_its_stable_id (R32-P11 at engine level) on the memory store, SQLite and PostgreSQL, with CommitLost and AcknowledgementLost on the evaluation commit, the run creation commit and the mark commit; the interleavings case explores every sequence of four steps of two evaluators, a lost evaluation commit, a lost acknowledgement, a dispatcher, a dispatcher that dies after creating its run, a finishing run and the clock moving by a tick (4,680 states), checking no request for a tick not due, no gap in the ticks, no run without its request and no request naming a missing run, and that undisturbed passes then reach one dispatched run per due tick.",
+        "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-10",
+      "family": "PROJECT",
+      "source_case_id": "PC11-10",
+      "title": "Catch-up, deadline and backlog",
+      "expected_result": "Engine conformance on every store: after downtime latest runs the latest tick once and coalesces the rest, all pages ticks oldest first within catchup.batch and max-backlog and resumes as runs finish, none runs no missed tick and the next one on time; start-deadline skips a late latest tick as missed_deadline and runs only the all ticks within it; a daily cron over a pinned calendar fires once per civil day across a gap (civil_gap) and a fold (civil_fold), and a tick beyond the calendar is failed; a schedule applied through project plan and apply is evaluated from its stored pinned calendar",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-10 catch-up, deadline and backlog"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-core --lib tick",
+        "covers": "The engine conformance cases catchup_latest_runs_the_latest_missed_tick_once_and_coalesces_the_rest, catchup_all_pages_missed_ticks_oldest_first_within_max_backlog, catchup_none_and_start_deadline_run_no_missed_tick and a_daily_schedule_fires_once_per_civil_day_across_a_gap_and_a_fold on the memory store, SQLite and PostgreSQL (R32-S16 at engine level), and a_schedule_applied_from_the_project_is_evaluated_from_its_pinned_calendar, where a daily cron in America/New_York applied through project plan and apply fires at 02:00 local time over the pinned TZif calendar, with the flow_core::tick unit tests for cron parsing, every alignment and the gap and fold rule over a synthetic calendar.",
+        "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-11",
+      "family": "PROJECT",
+      "source_case_id": "PC11-11",
+      "title": "Dispatch refusals",
+      "expected_result": "Engine conformance on every store: at the run limit with on-limit: skip a latest tick is skipped: run_limit and an all tick stays pending and runs once the limit frees; a run of the tick's id with other content is run_conflict; a retired flow is flow_retired, and its schedule passes later ticks over as target_retired, recorded once; the worker pass runs only on workers holding automation",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-11 dispatch refusals"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
+        "covers": "The engine conformance cases dispatch_skips_a_live_tick_at_the_run_limit_and_keeps_a_catch_up_tick and dispatch_refusals_and_a_retired_target_skip_ticks_without_runs on the memory store, SQLite and PostgreSQL; the worker-loop case a_worker_holding_automation_evaluates_a_due_schedule_and_runs_its_tick on memory and SQLite: a tasks-only worker leaves a due schedule alone, a default worker evaluates it, dispatches the tick, runs it and reports the next due time.",
+        "limitations": "Most cases write schedule rows through the store in the form project apply (AU-04) writes; one applies a schedule through project plan and apply. Conformance runs the transactions of one process in sequence on a frozen store clock; the PostgreSQL lane also races two evaluators and dispatchers in separate connections. No installed journey yet.",
+        "inputs": "Cached locked Cargo inputs and a disposable PostgreSQL 16.4 database."
+      }
     }
   ]
 }

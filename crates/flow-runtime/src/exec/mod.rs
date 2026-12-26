@@ -441,6 +441,18 @@ pub struct WorkerReport {
     pub maintenance_checks: u64,
     /// Maintenance jobs it claimed, in order.
     pub maintenance: Vec<MaintenanceOutcome>,
+    /// Automation passes that found something due (a worker holding the
+    /// `automation` role that follows no run).
+    pub automation_passes: u64,
+    /// Requests its evaluations created that will run.
+    pub automation_requested: u64,
+    /// Requests it dispatched (or found dispatched and marked).
+    pub automation_dispatched: u64,
+    /// Requests a dispatch refusal recorded `skipped`.
+    pub automation_skipped: u64,
+    /// When automation is next due, on the database clock, as its last
+    /// probe read it.
+    pub next_automation_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

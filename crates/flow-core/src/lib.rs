@@ -18,4 +18,5 @@ pub mod partition;
 pub mod reuse;
 pub mod schedule;
 pub mod task_config;
+pub mod tick;
 pub mod worker_policy;

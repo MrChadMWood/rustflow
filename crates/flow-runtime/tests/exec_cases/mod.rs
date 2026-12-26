@@ -93,6 +93,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             "roles_route_work_and_bounds_stop_claiming_while_work_is_ready",
             roles_and_bounds,
         ),
+        (
+            "a_worker_holding_automation_evaluates_a_due_schedule_and_runs_its_tick",
+            schedule_pass,
+        ),
     ]
 }
 
@@ -1737,4 +1741,112 @@ fn roles_and_bounds<D: Deployment>(h: &Harness<D>) {
         serve_with_exit(&mut engine, &quick, &options),
         Err(ExecError::Options(_))
     ));
+}
+
+/// AU-02: the automation pass is one step of the worker loop. A worker
+/// without the `automation` role leaves a due schedule alone; one with it
+/// evaluates the schedule, dispatches the tick and claims the run it made.
+fn schedule_pass<D: Deployment>(h: &Harness<D>) {
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{Desired, DesiredFlow, Value, canonical};
+    use flow_store_api::{AutomationKind, AutomationRow, AutomationState, Intent, Mutation, Tx};
+    use serde_json::json;
+
+    const HOUR: i64 = 3_600_000;
+    let flow = "etl.orders";
+    let mut engine = h.engine();
+    let desired = Desired {
+        project: "sales".into(),
+        target: "prod".into(),
+        namespace: "deployment".into(),
+        flows: vec![DesiredFlow {
+            name: flow.into(),
+            plan: plan(vec![task("a")]),
+            values: vec![Value {
+                path: "file".into(),
+                value: json!("flows/etl/orders.py"),
+                origin: "explicit".into(),
+                source: "rflow_project.yml:9".into(),
+            }],
+        }],
+        policy: PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: Vec::new(),
+        warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: flow_engine::project::OnMissing::Warn,
+    };
+    let planned = engine.plan_project(&desired).unwrap();
+    engine.apply_project(&planned.document, None, None).unwrap();
+    let now = engine.now_ms().unwrap();
+    let value = |path: &str, value: serde_json::Value| json!({"path": path, "value": value, "origin": "explicit", "source": "x"});
+    let document = canonical(&json!([
+        value("every", json!("1h")),
+        value("flow", json!(flow))
+    ]));
+    let mut tx = engine.store_mut().begin(Intent::Write).unwrap();
+    tx.apply(vec![Mutation::InsertAutomation(AutomationRow {
+        name: "hourly".into(),
+        kind: AutomationKind::Schedule,
+        flow: Some(flow.into()),
+        state: AutomationState::Active,
+        digest: blob_digest(document.as_bytes()),
+        document,
+        managed_by: "project:sales".into(),
+        changed_generation: 1,
+        pinned_revision: None,
+        cursor: Some((now - 2 * HOUR).to_string()),
+        revision: 0,
+        evaluation: 0,
+        evaluation_run: None,
+        due_at_ms: Some(now - 2 * HOUR),
+        paused_at_ms: None,
+        last_evaluated_at_ms: None,
+        last_result: None,
+        changed_at_ms: now - 2 * HOUR,
+    })])
+    .unwrap();
+    tx.commit().unwrap();
+    let quick = program(|_, _| Outcome::value(b"1".to_vec()));
+    let served = |engine: &mut E<D>, capability: Option<&str>| {
+        let options = ExecOptions {
+            capability: capability.map(str::to_owned),
+            idle_exit: Some(Duration::from_millis(300)),
+            ..options(1)
+        };
+        serve_with_exit(engine, &quick, &options).unwrap()
+    };
+    // The role guard: a `tasks`-only worker does not evaluate.
+    let (exit, report) = served(&mut engine, Some(r#"{"roles":["tasks"]}"#));
+    assert_eq!(
+        (exit, report.automation_passes, report.claimed),
+        (Exit::Idle, 0, 0)
+    );
+    assert!(engine.automation_work().unwrap().due());
+    // The default roles hold `automation`: the latest due tick becomes one
+    // run, which the same worker claims and finishes.
+    let (exit, report) = served(&mut engine, None);
+    assert_eq!(exit, Exit::Idle);
+    assert_eq!(
+        (
+            report.automation_requested,
+            report.automation_dispatched,
+            report.succeeded
+        ),
+        (1, 1, 1)
+    );
+    let tick = (now / HOUR) * HOUR;
+    assert_eq!(
+        report.next_automation_ms,
+        Some(tick + HOUR),
+        "it wakes at the next tick"
+    );
+    let run = format!("hourly:{}", flow_core::tick::key(tick / 1000));
+    assert_eq!(
+        run_status(&mut engine, &run).unwrap().unwrap().state,
+        RunState::Succeeded
+    );
+    assert!(!engine.automation_work().unwrap().due());
 }

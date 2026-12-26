@@ -7,6 +7,7 @@
 //! See `ARCHITECTURE.md` in this crate.
 
 pub mod assets;
+pub mod automation;
 pub mod catalog;
 #[cfg(feature = "conformance")]
 pub mod conformance;
@@ -33,6 +34,7 @@ pub mod values;
 mod workers;
 
 pub use assets::{CheckSpec, ReportedCheck, TaskAssets};
+pub use automation::{AutomationPass, AutomationWork, Dispatched, Evaluated};
 pub use decide::{
     Admission, CAPABILITY_ARTIFACT_STORES, FAILURE_INPUT_UNAVAILABLE, Input, InputReport, Refusal,
     Settlement, Verdict, Wait, reachable_stores,

@@ -31,6 +31,7 @@ mod protected;
 mod prune;
 mod retention;
 mod runs;
+mod schedules;
 mod values;
 
 use crate::*;
@@ -146,6 +147,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(observed::cases::<B>());
     cases.extend(automation::cases::<B>());
     cases.extend(context::cases::<B>());
+    cases.extend(schedules::cases::<B>());
     cases
 }
 
