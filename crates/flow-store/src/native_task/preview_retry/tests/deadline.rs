@@ -108,6 +108,9 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
     let source = scratch.path().join("source.db");
     let copy = scratch.path().join("copy.db");
     let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    // The cutoff, the short lease and the retry delay pass only where the
+    // clock is moved, never because a loaded host ran slowly in between.
+    let clock = StoreClock::freeze(&store);
     let (done, live, retry) = (invocation("done"), invocation("live"), invocation("retry"));
     let tasks = [
         PreviewSubmission {
@@ -126,7 +129,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
             retry: Some(RetryPolicy::fixed(3_000)),
         },
     ];
-    let cutoff = now(&store.conn).unwrap() + 2_000;
+    let cutoff = clock.now() + 2_000;
     let deadlines = tasks
         .iter()
         .map(|task| (task.invocation.id.task.clone(), cutoff))
@@ -181,11 +184,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
     );
     assert!(store.local_preview_has_work().unwrap());
 
-    let wait_until = Instant::now() + Duration::from_secs(8);
-    while now(&store.conn).unwrap() < due {
-        assert!(Instant::now() < wait_until);
-        thread::sleep(Duration::from_millis(5));
-    }
+    clock.advance_to(due);
     let stale = |result: Result<_>| {
         assert!(matches!(
             result,
@@ -231,6 +230,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
     store.deactivate_local_preview(&old).unwrap();
     SqliteTaskStore::copy_local_preview(&source, &copy, &old, None).unwrap();
     let mut restored = SqliteTaskStore::open(&copy).unwrap();
+    clock.hold(&restored);
     let accepted_at: i64 = restored
         .conn
         .query_row("SELECT cutoff_accepted_at_ms FROM accepted", [], |r| {
@@ -254,6 +254,7 @@ fn cutoff_caps_live_authority_and_preserves_retry_eligibility_and_receipts_throu
         .unwrap();
     restored.activate_local_preview_restore(&old, None).unwrap();
     let mut restored = SqliteTaskStore::open(&copy).unwrap();
+    clock.hold(&restored);
     assert_ne!(restored.deployment().incarnation, old);
     restored
         .verify_local_preview_plan_with_deadlines(&tasks, &[], &deadlines)

@@ -3,9 +3,63 @@ use crate::test_scratch::Scratch;
 use flow_model::identity::blob_digest;
 use flow_model::native_task::Cancellation;
 use flow_model::result_bundle::{ProposedOutcome, ReturnValue};
-use std::{sync::Barrier, thread, time::Instant};
+use std::{
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicI64, Ordering},
+    },
+    thread,
+};
 
 mod deadline;
+
+/// Test-only store clock. The native store reads time only through SQLite's
+/// `unixepoch('subsec')` (its `now`, the ready query and the lifecycle
+/// triggers), so a test holds that function fixed on each connection it uses.
+/// Retry delays, leases and cutoffs then never elapse because a loaded host
+/// was slow; each one passes only where the test moves the clock past it.
+#[derive(Clone)]
+struct StoreClock(Arc<AtomicI64>);
+
+impl StoreClock {
+    /// Stop `store`'s clock at the time it reads now.
+    fn freeze(store: &SqliteTaskStore) -> Self {
+        let clock = Self(Arc::new(AtomicI64::new(now(&store.conn).unwrap())));
+        clock.hold(store);
+        clock
+    }
+
+    /// Give another connection (a reopened, restored or peer store) this clock.
+    fn hold(&self, store: &SqliteTaskStore) {
+        let at = self.0.clone();
+        store
+            .conn
+            .create_scalar_function(
+                "unixepoch",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                    | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+                move |ctx| match ctx.get::<String>(0)?.as_str() {
+                    "subsec" => Ok(at.load(Ordering::SeqCst) as f64 / 1000.0),
+                    other => Err(rusqlite::Error::UserFunctionError(
+                        format!("unfrozen unixepoch({other:?})").into(),
+                    )),
+                },
+            )
+            .unwrap();
+        assert_eq!(now(&store.conn).unwrap(), self.now());
+    }
+
+    fn now(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Move every holding connection's clock forward to `at_ms`.
+    fn advance_to(&self, at_ms: i64) {
+        assert!(at_ms >= self.now(), "the store clock only moves forward");
+        self.0.store(at_ms, Ordering::SeqCst);
+    }
+}
 
 fn invocation(task: &str) -> Invocation {
     let revision = blob_digest(b"preview test graph");
@@ -36,14 +90,6 @@ fn failed(fence: &Fence) -> Completion {
         status: OutcomeStatus::Failed,
         outcome: failed_outcome(),
     }
-}
-
-/// Whether the store clock is still before `eligible_at_ms`. A before-delay
-/// observation is exact only if this still holds after it was taken: the
-/// delay is a real wall-clock bound, and a stalled host can legitimately
-/// reach it mid-check. Past it, the observation is inconclusive, not wrong.
-fn before_delay(store: &SqliteTaskStore, eligible_at_ms: i64) -> bool {
-    now(&store.conn).unwrap() < eligible_at_ms
 }
 
 fn eligible(store: &SqliteTaskStore, name: &str) -> i64 {
@@ -619,6 +665,7 @@ fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
     let scratch = Scratch::new("preview-cancelled-retry");
     let path = scratch.path().join("tasks.db");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let clock = StoreClock::freeze(&store);
     let task = invocation("task");
     store
         .submit_preview_retry(&task, &[], Some(RetryPolicy::fixed(600)))
@@ -634,6 +681,7 @@ fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
     drop(store);
 
     let mut store = SqliteTaskStore::open(&path).unwrap();
+    clock.hold(&store);
     assert!(store.record_preview_retry(&first.fence).unwrap());
     assert!(matches!(
         store.local_preview_snapshot().unwrap()[0].state,
@@ -648,14 +696,7 @@ fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
         )
         .unwrap();
     assert_eq!(retained, deadline);
-    let limit = Instant::now() + std::time::Duration::from_secs(3);
-    while now(&store.conn).unwrap() < deadline {
-        assert!(
-            Instant::now() < limit,
-            "store clock did not reach eligibility"
-        );
-        thread::sleep(std::time::Duration::from_millis(5));
-    }
+    clock.advance_to(deadline);
     assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
     assert!(
         store
@@ -676,6 +717,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
     let scratch = Scratch::new("preview-delayed-retry");
     let path = scratch.path().join("tasks.db");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let clock = StoreClock::freeze(&store);
     let parent = invocation("parent");
     let child = invocation("child");
     let downstream = invocation("downstream");
@@ -724,6 +766,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
     drop(store);
 
     let mut store = SqliteTaskStore::open(&path).unwrap();
+    clock.hold(&store);
     store
         .verify_preview_retry(&child, parent_keys, policy)
         .unwrap();
@@ -753,47 +796,34 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert_eq!(eligible(&store, "child"), deadline);
-    let has_work = store.local_preview_has_work().unwrap();
-    let ready = store.ready(None, READY_PAGE).unwrap().ready;
-    if before_delay(&store, deadline) {
-        assert!(!has_work);
-        assert!(ready.is_empty());
-    }
-    // An early claim is attempted only with a clear lead. If a stalled host
-    // still lets it reach eligibility, its admission is legitimate and simply
-    // takes the place of the contested claim below.
-    let mut early = None;
-    if now(&store.conn).unwrap() + 250 < deadline {
-        early = store.claim(&child.id, &worker, MAX_LEASE_MS).unwrap();
-        assert!(
-            early.is_none() || !before_delay(&store, deadline),
-            "the delay was not respected"
-        );
-    }
-    if early.is_none() {
-        assert_eq!(
-            store.recover_expired(&child.id).unwrap(),
-            Recovery::NotExpired
-        );
-    }
+    // The clock stands one millisecond short of the delay: nothing is due.
+    clock.advance_to(deadline - 1);
+    assert!(!store.local_preview_has_work().unwrap());
+    assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
+    assert!(
+        store
+            .claim(&child.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none(),
+        "the delay was not respected"
+    );
+    assert_eq!(
+        store.recover_expired(&child.id).unwrap(),
+        Recovery::NotExpired
+    );
 
-    let wait_until = Instant::now() + Duration::from_secs(5);
-    while now(&store.conn).unwrap() < deadline {
-        assert!(Instant::now() < wait_until);
-        thread::sleep(Duration::from_millis(5));
-    }
-    if early.is_none() {
-        assert_eq!(
-            eligible(&store, "child"),
-            deadline,
-            "due does not mean claimed"
-        );
-        assert_eq!(
-            store.ready(None, READY_PAGE).unwrap().ready,
-            std::slice::from_ref(&child.id)
-        );
-    }
+    clock.advance_to(deadline);
+    assert_eq!(
+        eligible(&store, "child"),
+        deadline,
+        "due does not mean claimed"
+    );
+    assert_eq!(
+        store.ready(None, READY_PAGE).unwrap().ready,
+        std::slice::from_ref(&child.id)
+    );
     let mut peer = SqliteTaskStore::open(&path).unwrap();
+    clock.hold(&peer);
     let peer_worker = peer.register_worker("second").unwrap();
     let start = Barrier::new(2);
     let id = &child.id;
@@ -806,15 +836,9 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
         let a = store.claim(id, &worker, MAX_LEASE_MS).unwrap();
         (a, claimant.join().unwrap())
     });
-    // Exactly one admission across the early claim and both claimants.
-    assert_eq!(
-        [early.is_some(), a.is_some(), b.is_some()]
-            .into_iter()
-            .filter(|claimed| *claimed)
-            .count(),
-        1
-    );
-    let second = early.or(a).or(b).unwrap();
+    // Exactly one admission across both claimants.
+    assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
+    let second = a.or(b).unwrap();
     assert_eq!(second.fence.epoch, 2);
     assert_eq!(second.predecessors, first.predecessors);
     assert!(store.record_preview_retry(&first.fence).unwrap());
@@ -902,6 +926,8 @@ fn inactive_restore_validates_schedule_and_activation_keeps_known_retry() {
     let scratch = Scratch::new("preview-retry-restore");
     let path = scratch.path().join("tasks.db");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    // The retry stays scheduled only because the held clock never reaches it.
+    let clock = StoreClock::freeze(&store);
     let task = invocation("task");
     store
         .submit_preview_retry(&task, &[], Some(RetryPolicy::fixed(60_000)))
@@ -913,13 +939,16 @@ fn inactive_restore_validates_schedule_and_activation_keeps_known_retry() {
     store.deactivate().unwrap();
     let restored_path = scratch.path().join("restored.db");
     let mut restored = SqliteTaskStore::restore_inactive(&path, &restored_path).unwrap();
+    clock.hold(&restored);
     assert_eq!(eligible(&restored, "task"), deadline);
     let fresh = restored.activate_restored().unwrap();
     assert_ne!(fresh.incarnation, first.fence.deployment.incarnation);
     let mut restored = SqliteTaskStore::open(&restored_path).unwrap();
+    clock.hold(&restored);
     assert_eq!(eligible(&restored, "task"), deadline);
     assert!(restored.record_preview_retry(&first.fence).unwrap());
     let worker = restored.register_worker("worker").unwrap();
+    clock.advance_to(deadline - 1);
     assert!(
         restored
             .claim(&task.id, &worker, MAX_LEASE_MS)
@@ -948,6 +977,10 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
     let source = scratch.path().join("source.db");
     let copy = scratch.path().join("copy.db");
     let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    // Every delay below elapses only where the clock is moved to it, so the
+    // before-delay refusals are exact however slowly a loaded host runs.
+    let clock = StoreClock::freeze(&store);
+    let mut claimed_at = vec![clock.now()];
     let (task, join, ordinary) = (
         invocation("task"),
         invocation("join"),
@@ -1011,6 +1044,8 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
         let (epoch, failed_at, deadline) = rows[index];
         assert_eq!(epoch, index as i64 + 1);
         assert_eq!(deadline - failed_at, delay);
+        // The schedule was read from the held clock, not the wall clock.
+        assert_eq!(failed_at, clock.now());
         assert_eq!(eligible(&store, "task"), deadline);
         assert!(
             store
@@ -1030,12 +1065,14 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
             ));
             store.conn.execute("UPDATE preview_retry_failure SET eligible_at_ms = eligible_at_ms - 1 WHERE epoch = 2", []).unwrap();
             let mut restored = SqliteTaskStore::restore_inactive(&source, &copy).unwrap();
+            clock.hold(&restored);
             assert_eq!(eligible(&restored, "task"), deadline);
             assert_ne!(
                 restored.activate_restored().unwrap().incarnation,
                 fences[1].deployment.incarnation
             );
             store = SqliteTaskStore::open(&copy).unwrap();
+            clock.hold(&store);
             worker = store.register_worker("restored").unwrap();
         }
         store
@@ -1070,11 +1107,11 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
             Err(CommandError::Rejected(Rejection::Stale))
         ));
         assert_eq!(retained(&store), rows);
-        let limit = Instant::now() + std::time::Duration::from_secs(5);
-        while now(&store.conn).unwrap() < deadline {
-            assert!(Instant::now() < limit);
-            thread::sleep(std::time::Duration::from_millis(5));
-        }
+        // One millisecond short of the schedule the retry still waits.
+        clock.advance_to(deadline - 1);
+        assert!(store.ready(None, READY_PAGE).unwrap().ready.is_empty());
+        clock.advance_to(deadline);
+        claimed_at.push(deadline);
         assert_eq!(
             store.ready(None, READY_PAGE).unwrap().ready,
             std::slice::from_ref(&task.id)
@@ -1092,6 +1129,21 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
             .all(|fence| store.record_preview_retry(fence).unwrap())
     );
     assert_eq!(retained(&store).len(), 3);
+    // The lifecycle triggers read the same held clock: each epoch was claimed
+    // exactly where the test moved it.
+    let mut stmt = store
+        .conn
+        .prepare(
+            "SELECT l.claimed_at_ms FROM attempt a JOIN attempt_lifecycle l ON l.attempt = a.id
+             WHERE a.task = 'task' ORDER BY a.epoch",
+        )
+        .unwrap();
+    let lifecycle = stmt
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(lifecycle, claimed_at);
 }
 
 #[test]
