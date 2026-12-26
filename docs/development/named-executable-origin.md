@@ -1026,8 +1026,7 @@ with ZipFile(wheel) as installed:
     provenance = json.loads(installed.read(info))
     assert (package / info).read_bytes() == installed.read(info)
     assert provenance["commit"] == commit and provenance["tree"] == tree
-    assert provenance["wheel_tag"] == "cp313-none-linux_x86_64"
-    assert provenance["cpython"] == ".".join(map(str, sys.version_info[:3]))
+    assert provenance["wheel_tag"] == "py3-none-manylinux_2_28_x86_64"
     assert provenance["cargo_lock_sha256"] == digest(git("show", "HEAD:Cargo.lock"))
     archive = wheel.with_name(f"rustflow-source-{commit}.tar.gz")
     assert provenance["source_archive"] == archive.name
