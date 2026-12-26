@@ -315,8 +315,11 @@ def run(journey, postgres):
     case.deploy("submit report", "deploy", "submit", "--flow", "report", "--run-id", "rep-1")
     (case.project / "flows" / "report.py").unlink()
     plan_f, missing = case.plan("missing")
-    require(missing["warnings"] == [{"code": "FLOW_MISSING", "flow": "report",
-                                     "unfinished_runs": 1}],
+    # The project sets retention.runs without a history destination, so
+    # every plan also carries HISTORY_NOT_ARCHIVED (PC-07).
+    require([warning for warning in missing["warnings"]
+             if warning["code"] != "HISTORY_NOT_ARCHIVED"]
+            == [{"code": "FLOW_MISSING", "flow": "report", "unfinished_runs": 1}],
             f"warnings: {missing['warnings']}")
     require(all(action["name"] != "report" for action in missing["actions"]),
             "a missing flow has an action")
