@@ -83,6 +83,9 @@ fn source_successor_capability_requires_execution_and_restart_safe_parent_finali
 
 #[test]
 fn source_budget_expiry_blocks_native_builder_permission_and_compile_authorization() {
+    // The 1000 ms segment must neither pass during setup nor depend on a sleep:
+    // hold the invocation clock and advance it past the segment explicitly.
+    let _clock = crate::workspace::invocation_budgets::frozen_clock::freeze();
     let (_scratch, p, historical, manifest) = fixture();
     let old_store = Store::open(&historical, &p).unwrap();
     let operation =
@@ -271,7 +274,7 @@ fn source_budget_expiry_blocks_native_builder_permission_and_compile_authorizati
     let authorization = store.compile_authorization(approval_id, &scope).unwrap();
     assert!(authorization.invocation_deadline().unwrap().is_some());
     authorization.deadline().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    crate::workspace::invocation_budgets::frozen_clock::advance(1100, &p);
     let before = catalog(&store.connection);
     // A mutable terminal projection cannot erase original SOURCE membership.
     // This is deliberately committed test-owned corruption, not a nested SQL
