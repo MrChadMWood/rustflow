@@ -80,6 +80,7 @@ SETTINGS = (
     ("default-target", "name", None, "the target used without --target; derived as the only target when there is one"),
     ("targets-file", "path", None, "a separate YAML file holding `targets:`"),
     ("flows.on-missing", "ignore|warn|retire", "warn", "what a plan does with a flow no longer in the project"),
+    ("schedules.on-missing", "warn|retire", "retire", "what a plan does with a schedule no longer in the project"),
     ("generate.failure-text.store", "message|class", "message", "failure text kept in the store"),
     ("generate.failure-text.export", "message|class", "class", "failure text in lineage and catalog exports"),
     ("generate.attempt-report.resources", "bool", True, "times, CPU and peak memory per attempt"),
@@ -156,6 +157,37 @@ FLOW_FIELDS = (
     ("max-active-runs", "int", None, "most runs of the flow active at once; unlimited when unset"),
     ("on-limit", "wait|skip", "wait", "a new run at max-active-runs: `wait` for an earlier run to finish, or `skip` and start nothing"),
 )
+# Fields of a `schedules.NAME` entry (PC-11). Exactly one of `cron` and
+# `every`; the `catchup` fields may be given as one scalar mode.
+SCHEDULE_FIELDS = (
+    ("flow", "name", None, "the flow the schedule starts; required"),
+    ("cron", "cron", None, "a five-field cron expression (minute hour day-of-month month day-of-week)"),
+    ("every", "interval", None, "a fixed interval on the UTC axis, such as `15m`, aligned to multiples of it since the Unix epoch"),
+    ("timezone", "timezone", "UTC", "the IANA timezone `cron` is read in; its offsets are pinned when the project is planned"),
+    ("catchup.mode", "latest|all|none", "latest", "missed ticks: run the `latest` once, `all` oldest first, or `none`"),
+    ("catchup.order", "any|sequential", "any", "with mode `all`: `sequential` starts a tick only after the previous tick's run finished"),
+    ("catchup.on-failure", "wait|skip|fail", "wait", "with order `sequential`: what a failed tick does to the ticks after it"),
+    ("catchup.batch", "int", None, "with mode `all`: ticks requested per evaluation; null is `max-backlog`"),
+    ("start-deadline", "deadline", None, "a tick evaluated later than this after its time is recorded as missed and not run"),
+    ("max-backlog", "int", 16, "most requests of the schedule outstanding at once; the schedule waits beyond it"),
+    ("start", "instant", None, "`YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant; by default the first tick after apply"),
+    ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
+    ("protect", "bool", False, "a plan that would retire the schedule fails"),
+)
+_SCHEDULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,62}")
+_INTERVAL = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w)")
+_DEADLINE = re.compile(r"[1-9][0-9]{0,8}(?:s|m|h|d|w|y)")
+_INSTANT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_ZONE = re.compile(r"[A-Za-z0-9_+-]{1,64}(?:/[A-Za-z0-9_+-]{1,64}){0,3}")
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "y": 365 * 86400}
+# Field ranges of a five-field cron expression.
+_CRON_FIELDS = (("minute", 0, 59), ("hour", 0, 23), ("day-of-month", 1, 31), ("month", 1, 12),
+                ("day-of-week", 0, 7))
+# Years of timezone offsets a plan pins: from the start of the current
+# five-year period, so at least ten years always remain and the pin moves
+# (a visible plan change) once every five years.
+_HORIZON_YEARS = 15
+_TZIF_LIMIT = 64 * 1024
 # The largest max-active-runs a project may set.
 _MAX_ACTIVE_RUNS = 1_000_000
 # Task-level effective values, from the task declaration.
@@ -718,10 +750,6 @@ def _settings(document, root, warnings):
     target = settings["default-target"]
     if target["value"] is not None and target["value"] not in targets:
         _fail(_lookup(document, "default-target"), f"default-target names no target {target['value']}")
-    schedules = _lookup(document, "schedules")
-    if schedules is not None and schedules.value:
-        _fail(schedules, "schedules are not available yet; declare them after engine automations")
-    settings["schedules"] = {}
     return settings, kinds
 
 
@@ -1026,6 +1054,134 @@ def _flow_settings(document, flows, config_paths, root):
                 raise ProjectError(f"{path}: {exc}") from None
 
 
+def _cron(node, path):
+    """A five-field cron expression: each field ``*``, ``N`` or ``N-M``,
+    optionally ``/STEP``, in a comma list. Day of week 0 and 7 are Sunday."""
+    text = _text(node, path)
+    fields = text.split()
+    if len(fields) != 5:
+        _fail(node, f"{path}: AUTOMATION_CRON: a cron expression has five fields "
+              "(minute hour day-of-month month day-of-week)")
+    for field, (name, low, high) in zip(fields, _CRON_FIELDS):
+        for item in field.split(","):
+            body, slash, step = item.partition("/")
+            if slash and not (step.isdigit() and 1 <= int(step) <= high):
+                _fail(node, f"{path}: AUTOMATION_CRON: the {name} step {step!r} is not a "
+                      f"number from 1 to {high}")
+            if body == "*":
+                continue
+            first, dash, last = body.partition("-")
+            bounds = (first, last) if dash else (first,)
+            if not all(part.isdigit() and low <= int(part) <= high for part in bounds) \
+                    or (dash and int(first) > int(last)):
+                _fail(node, f"{path}: AUTOMATION_CRON: the {name} field {field!r} accepts *, "
+                      f"numbers from {low} to {high}, ranges N-M, steps /S and comma lists")
+    return " ".join(fields)
+
+
+def _schedule_value(node, path, kind):
+    if kind == "cron":
+        return _cron(node, path)
+    if kind == "interval":
+        if node.kind != "text" or not _INTERVAL.fullmatch(node.value) \
+                or int(node.value[:-1]) * _UNITS[node.value[-1]] < 60:
+            _fail(node, f"{path} must be an interval of at least 60s, such as 15m, 1h or 1d")
+        return node.value
+    if kind == "deadline":
+        if node.kind != "text" or not _DEADLINE.fullmatch(node.value):
+            _fail(node, f"{path} must be an age such as 30m, 6h or 2d")
+        return node.value
+    if kind == "timezone":
+        if node.kind != "text" or not _ZONE.fullmatch(node.value) or ".." in node.value:
+            _fail(node, f"{path}: AUTOMATION_TIMEZONE: {path} must be an IANA timezone name "
+                  "such as Europe/Berlin")
+        return node.value
+    if kind == "instant":
+        if node.kind != "text" or not _INSTANT.fullmatch(node.value):
+            _fail(node, f"{path} must be a UTC instant YYYY-MM-DDTHH:MM:SSZ")
+        try:
+            import datetime
+            datetime.datetime.strptime(node.value, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            _fail(node, f"{path} is not a valid date and time")
+        if node.value < "1970":
+            _fail(node, f"{path} must not be before 1970")
+        return node.value
+    if kind == "int" and node.kind == "int" and node.value > 1_000_000:
+        _fail(node, f"{path} must be at most 1000000")
+    return _value(node, path, kind)
+
+
+def _schedules(document, flows):
+    """``schedules.NAME`` entries with their effective values (PC-11)."""
+    node = _lookup(document, "schedules")
+    out = {}
+    if node is None:
+        return out
+    fields = {field: (kind, default) for field, kind, default, _ in SCHEDULE_FIELDS}
+    top = {field.partition(".")[0] for field in fields}
+    for name, (entry, line) in _map(node, "schedules").items():
+        if name == "on-missing":
+            continue
+        path = f"schedules.{name}"
+        if not _SCHEDULE_NAME.fullmatch(name):
+            raise ProjectError(f"{entry.file}:{line}: {path} is not a valid name (a letter, "
+                               "then at most 62 letters, digits, _ or -)")
+        given = _map(entry, path, sorted(top))
+        resolved = {}
+
+        def put(field, leaf):
+            _set(resolved, field, leaf)
+
+        for field in ("flow", "cron", "every", "timezone", "start-deadline", "max-backlog",
+                      "start", "paused", "protect"):
+            kind, default = fields[field]
+            if field in given:
+                child = given[field][0]
+                put(field, _leaf(_schedule_value(child, f"{path}.{field}", kind), "explicit",
+                                 child.where))
+            elif field not in ("cron", "every"):
+                put(field, _default(default))
+        if "flow" not in given:
+            _fail(entry, f"{path} needs flow")
+        if ("cron" in given) == ("every" in given):
+            _fail(entry, f"{path} needs exactly one of cron and every")
+        if "every" in given and "timezone" in given:
+            _fail(given["timezone"][0], f"{path}.timezone applies only to cron; every is "
+                  "measured on the UTC axis")
+        flow = resolved["flow"]
+        if flow["value"] not in flows:
+            _fail(given["flow"][0], f"AUTOMATION_TARGET_MISSING: {path}.flow names no "
+                  f"discovered flow {flow['value']}; see `rflow project flows`")
+        _catchup(given.get("catchup", (None,))[0], f"{path}.catchup", fields, put)
+        out[name] = resolved
+    return out
+
+
+def _catchup(node, path, fields, put):
+    """``catchup`` as a mode (``catchup: all``) or a mapping of its fields."""
+    given = {}
+    if node is not None and node.kind == "map":
+        given = {key: child for key, (child, _) in
+                 _map(node, path, ("mode", "order", "on-failure", "batch")).items()}
+    elif node is not None:
+        given = {"mode": node}
+    for field in ("mode", "order", "on-failure", "batch"):
+        kind, default = fields[f"catchup.{field}"]
+        if field in given:
+            put(f"catchup.{field}", _leaf(_schedule_value(given[field], f"{path}.{field}", kind),
+                                          "explicit", given[field].where))
+        else:
+            put(f"catchup.{field}", _default(default))
+    mode = given["mode"].value if "mode" in given else "latest"
+    for field in ("order", "batch"):
+        if field in given and mode != "all":
+            _fail(given[field], f"{path}.{field} applies only with mode all")
+    order = given["order"].value if "order" in given else "any"
+    if "on-failure" in given and order != "sequential":
+        _fail(given["on-failure"], f"{path}.on-failure applies only with order sequential")
+
+
 def _overrides(document, flows):
     node = _lookup(document, "generate.overrides")
     if node is None:
@@ -1116,6 +1272,7 @@ def load(path=None, *, target=None):
     tasks = {f"{flow}.{task}" for flow, entry in flows.items() for task in entry["tasks"]}
     settings["workers"] = _workers(merged, settings, tasks, settings["destinations"])
     _flow_settings(merged, flows, config_paths, root)
+    settings["schedules"].update(_schedules(merged, flows))
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)
@@ -1170,6 +1327,11 @@ _ACCEPTS = {
     "text": "text",
     "policy": "mapping",
     "rule": "trigger rule",
+    "cron": "cron expression",
+    "interval": "an interval such as `15m` (at least `60s`)",
+    "timezone": "IANA timezone name",
+    "deadline": "an age such as `6h`",
+    "instant": "UTC instant",
 }
 
 
@@ -1434,6 +1596,70 @@ def _destination_values(destinations, root):
     return values
 
 
+def _tzif(zone):
+    """The TZif bytes of ``zone`` on this host: the first file under
+    ``zoneinfo.TZPATH``, else the ``tzdata`` package; None when neither has
+    it. ``UTC`` needs none."""
+    if zone == "UTC":
+        return None
+    import zoneinfo
+    for directory in zoneinfo.TZPATH:
+        candidate = Path(directory, *zone.split("/"))
+        try:
+            if candidate.is_file():
+                with open(candidate, "rb") as file:
+                    data = file.read(_TZIF_LIMIT + 1)
+                if data.startswith(b"TZif") and len(data) <= _TZIF_LIMIT:
+                    return data
+        except OSError:
+            continue
+    try:
+        from importlib import resources
+        package = resources.files("tzdata.zoneinfo").joinpath(*zone.split("/"))
+        data = package.read_bytes()
+        if data.startswith(b"TZif") and len(data) <= _TZIF_LIMIT:
+            return data
+    except (ImportError, OSError, ValueError):
+        pass
+    return None
+
+
+def _horizon(start):
+    """The pinned horizon ``[start, end)`` in Unix seconds: from 1 January of
+    the current five-year period (or of an earlier ``start``) for
+    ``_HORIZON_YEARS`` years."""
+    import calendar
+    import datetime
+    year = datetime.datetime.now(datetime.timezone.utc).year
+    first = year - year % 5
+    if start is not None:
+        first = min(first, int(start[:4]) - int(start[:4]) % 5)
+
+    def seconds(at):
+        return calendar.timegm((at, 1, 1, 0, 0, 0))
+    return seconds(first), seconds(first + _HORIZON_YEARS)
+
+
+def _automations(settings):
+    """The ``automations`` of the desired-state frame: each schedule's values
+    and the timezone data the engine pins."""
+    import base64
+    out = []
+    for name, subtree in sorted(settings["schedules"].items()):
+        if name == "on-missing":
+            continue
+        zone = subtree["timezone"]["value"]
+        tzif = _tzif(zone)
+        start_utc, end_utc = _horizon(subtree["start"]["value"])
+        out.append({
+            "kind": "schedule", "name": name, "flow": subtree["flow"]["value"],
+            "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
+            "calendar": {"zone": zone, "start_utc": start_utc, "end_utc": end_utc,
+                         "tzif": base64.b64encode(tzif).decode("ascii") if tzif else None},
+        })
+    return out
+
+
 def _desired(document, root, target, prune=False, take_ownership=False):
     """The desired-state frame of ``flow-local project plan``. ``prune``
     retires missing flows whatever ``flows.on-missing`` says."""
@@ -1485,6 +1711,8 @@ def _desired(document, root, target, prune=False, take_ownership=False):
         "resources": resources,
         "warnings": warnings,
         "on_missing": "retire" if prune else settings["flows"]["on-missing"]["value"],
+        "automations": _automations(settings),
+        "automation_on_missing": "retire" if prune else settings["schedules"]["on-missing"]["value"],
         "take_ownership": take_ownership,
     }
 
@@ -1573,12 +1801,21 @@ def _plan_command(options):
             if action["action"] == "none":
                 continue
             line = f"{action['action']} {action['kind']} {action['name']}"
-            if action["action"] == "retire":
+            if action["action"] == "retire" and action["kind"] == "flow":
                 line += (f" ({action['unfinished_runs']} unfinished runs, "
                          f"{action['open_holds']} open holds, "
                          f"{action['once_admissions']} once admissions)")
+                for automation in action.get("automations", []):
+                    line += (f"\n  {automation['kind']} {automation['name']} targets it "
+                             f"({automation['state']}, {automation['open_requests']} open "
+                             "requests)")
+            elif action["action"] == "retire":
+                line += f" ({action['open_requests']} open requests)"
             elif action["action"] == "adopt":
                 line += f" (from {action['managed_by']})"
+            if action["kind"] == "schedule" and action["action"] in ("update", "adopt") \
+                    and "state" in action:
+                line += f" (now {action['state']})"
             print(line)
             for value in action["values"]:
                 if "before" in value:

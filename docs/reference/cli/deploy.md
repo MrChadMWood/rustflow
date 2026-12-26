@@ -4,7 +4,7 @@
 
 Initialize, inspect or submit runs to a shared deployment.
 
-This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance` and `rflow retention`, which print the same help.
+This page also covers `rflow worker`, `rflow workers`, `rflow tasks`, `rflow policy`, `rflow domains`, `rflow maintenance`, `rflow retention` and `rflow schedules`, which print the same help.
 
 ```text
 usage:
@@ -48,6 +48,10 @@ usage:
                          [--after RUN_ID] [--limit N]
   rflow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
   rflow retention unpin RUN_ID (--backend NAME | --profile FILE)
+  rflow schedules list (--backend NAME | --profile FILE | --target T)
+                      [--after NAME] [--limit N]
+  rflow schedules show NAME (--backend NAME | --profile FILE | --target T)
+                      [--after KEY] [--limit N]
 
 commands:
   deploy init           create the deployment; an existing one is refused
@@ -67,8 +71,11 @@ commands:
   worker                register a worker and run tasks until it is drained
                         (SIGTERM or SIGINT drains; a second signal stops it)
   run --target          the single scheduled-job command: check that the
-                        target applied the project, start a new run of
-                        FLOW, then run one worker that works on every
+                        target applied the project (its flows, settings
+                        and schedules; a changed schedules: section is
+                        PROJECT_NOT_APPLIED until applied, and --apply
+                        never retires a removed schedule), start a new run
+                        of FLOW, then run one worker that works on every
                         unfinished run, does due maintenance and exits once
                         nothing it may do is left
   workers list          list worker incarnations and their drain state
@@ -100,6 +107,11 @@ commands:
                         tombstone; without RUN_ID, every retained run
   retention pin         keep run RUN_ID whatever the policy says
   retention unpin       remove the pin of run RUN_ID
+  schedules list        list the schedules an applied project declared:
+                        state, target flow, cursor, next due time and last
+                        result (JSON)
+  schedules show        one schedule: its pinned definition, a page of its
+                        requests by tick key and its latest evaluations
 
 worker options:
   --slots N             concurrent task bodies (1-64, default 1)

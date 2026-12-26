@@ -511,6 +511,7 @@ tools-tests/test_local_task_list.py	0.768
 tools-tests/test_initialization_seal_phases.py	0.754
 tools-tests/test_acceptance_bindings.py	0.739
 tools-tests/test_local_deployment.py	0.726
+tools-tests/test_project_schedules.py	2.600
 tools-tests/test_candidate_store_transitions.py	0.724
 tools-tests/test_local_environment.py	0.720
 native-postgres/reentered_checkpoint_cuts_restore_and_activate	0.710
@@ -694,6 +695,8 @@ project_prune	30.000
 postgres-project_prune	35.000
 run_applied	30.000
 postgres-run_applied	35.000
+project_schedules	30.000
+postgres-project_schedules	35.000
 run_retention	60.000
 postgres-run_retention	60.000
 local_cleanup	60.000

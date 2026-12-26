@@ -181,9 +181,12 @@ is added: the retired state is the `flow.state` value format 208 defined, and
 drift is the difference between the applied `revision` value of the
 `route_policy` resource and the current policy generation.
 
-Not yet: schedules and sensors are not project resources (PC-11), so
-retiring a flow has none to disable; a resource (other than a flow) missing
-from the project is only warned about (`RESOURCE_MISSING`), never retired.
+A plan that retires a flow lists the automations that target it
+(`automations`, each with its state and open requests). Schedules are
+project resources (PC-11, AU-04) and follow `schedules.on-missing`, by
+default `retire`; sensors are not project resources yet. A resource other
+than a flow or a schedule missing from the project is only warned about
+(`RESOURCE_MISSING`), never retired.
 
 ## PC-11 schedules, sensors and automation: store (AU-01)
 
@@ -707,6 +710,97 @@ rehearses each step in a write transaction it rolls back
 (`Engine::rehearse_maintenance`, read-only `Engine::rehearse_sweep`, and the
 catalog's removable list) and writes nothing.
 
+## PC-11 schedules as project resources (AU-04)
+
+Design: `evidence/development/r32-automation-design/REPORT.md` sections 6,
+7 and 9. AU-04's first half makes `schedules.NAME` a project resource in
+store format 216 (no format change): `rflow project plan` and `apply`
+create, update, retire, reactivate and adopt `automation` rows of kind
+`schedule`, and `rflow schedules list` and `show` read them. Evaluating
+the rows (ticks, requests, dispatch) is AU-02's; until it lands an applied
+schedule starts nothing. The fields, defaults and rules are in
+[the project-file reference](../formats/project-file.md#schedules).
+
+Desired state. `rflow._project` resolves each schedule's fields with
+origin and source (`SCHEDULE_FIELDS`) and validates them: `flow` names a
+discovered flow (`AUTOMATION_TARGET_MISSING`), exactly one of five-field
+numeric `cron` (`AUTOMATION_CRON`) and `every` (at least 60 s, no
+`timezone`), `catchup` as a mode or `{mode, order, on-failure, batch}`, and
+an IANA `timezone` name (`AUTOMATION_TIMEZONE`). Conditions are
+`triggers:` (AU-06); `backfill:` (AU-10), `recovery:` (AU-11) and any other
+key are refused as unknown. The frame of `flow-local project plan` carries
+`automations` (kind, name, flow, values, and the calendar source: zone,
+the host's TZif bytes in base64 or null, and the horizon) and
+`automation_on_missing`; `--prune` makes it `retire`.
+
+Plan. `flow_engine::project::automation` pins the timezone: it compiles
+the TZif bytes over the horizon into `PinnedCalendar` intervals
+(`flow_model::calendar`) and adds the derived value `calendar` (`{zone,
+start_utc, end_utc, intervals: [[from, to, offset_s], ...]}`, source
+`tzif:<digest>`; `UTC` is `builtin`). The horizon starts on 1 January of
+the current five-year period, or of an earlier `start`, and lasts fifteen
+years, so at least ten remain and the pin moves visibly once every five
+years with no stored state and no clock in the engine. The TZif digest is
+provenance, not compared state: a tzdata change that moves no offset in the
+horizon plans nothing, so a run on a host with other tzdata is not
+`PROJECT_NOT_APPLIED`. A host without the zone's data keeps the stored pin
+of the same zone and horizon, else the plan is refused with
+`AUTOMATION_TIMEZONE`. The stored document is the values array
+(`[{path, value, origin, source}]`), and the definition digest covers only
+`[path, value]`, as for flows. Actions:
+
+| Stored row | Desired | Action |
+| --- | --- | --- |
+| none | declared | `create` |
+| live, same values and managed state | declared | none |
+| live, values differ, or `paused` set and the state differs | declared | `update` |
+| owned by another project or `direct` | declared | refused `RESOURCE_OWNED_ELSEWHERE`; `adopt` with `--take-ownership` |
+| `retired`, `completed` or `cancelled` | declared | `reactivate` |
+| live | missing, `on-missing: retire` | `retire` with `open_requests`; refused `AUTOMATION_PROTECTED` when `protect: true` |
+| live | missing, `on-missing: warn` | none, warning `AUTOMATION_MISSING` |
+| another kind, or another flow | declared | refused `AUTOMATION_CONFLICT` (`automation.flow` never changes) |
+
+Each schedule action shows the stored `state`. The plan base's
+`state_digest` covers every project-kind automation's name, kind, state,
+digest and owner, so an apply after another apply changed a schedule is
+`PROJECT_PLAN_STALE`.
+
+Apply, in the project apply transaction, at the database clock:
+
+| Action | State | Cursor | Revision | Due |
+| --- | --- | --- | --- | --- |
+| `create` | `active`, or `paused` with `paused: true` | `start` - 1 ms, else now | 0 | now; none while paused |
+| `update`, `adopt` | from `paused` when set, else kept | kept | kept | now while active |
+| `reactivate` | as `create` | the later of the stored cursor and now | + 1 when it moved | now while active |
+| `retire` | `retired` | kept | kept | none |
+
+The cursor is a decimal Unix-millisecond instant: ticks after it are due.
+So a new schedule's first tick is the first after apply (or `start`), a
+changed one is evaluated again at once without losing its position, and a
+reactivated one never catches up its retired period. AU-02's evaluator
+reads the rows this writes, and the agreed format holds: `every` ticks
+align to Unix-epoch multiples of the interval (`start` does not shift
+them); a null cursor is read as `changed_at_ms`; with the target flow
+retired or missing the cursor advances to now and the schedule is retried
+about once a minute; a tick past the calendar's `end_utc` is a `failed`
+evaluation retried hourly until an apply refreshes the pin; `catchup.batch`
+null means `max-backlog`.
+
+Commands. `rflow schedules list --target T [--after NAME] [--limit N]`
+and `rflow schedules show --target T NAME [--after KEY] [--limit N]`
+(delegated to `flow-local schedules`) print JSON: each schedule's state,
+flow, owner, values, cursor, due time, last evaluation, and for `show` its
+requests, open request count and recent evaluations
+(`SCHEDULE_NOT_FOUND` otherwise). `rflow run --target T` counts a pending
+schedule action like a flow's (PC-15), and `--apply` applies schedule
+creates and updates but refuses a schedule `retire`.
+
+Not yet (AU-04's second half): `pause`, `resume` and `skip` verbs, next
+ticks in `rflow project show`, the cron parser shared with AU-02's
+evaluator (the SDK validates cron itself), the schedules runbook and the
+S16 installed journey (missed ticks across a DST change and downtime,
+which needs AU-02).
+
 ## PC-15 a run refuses an unapplied project
 
 User decision of 25 December 2026: a run never applies the project file on
@@ -721,8 +815,8 @@ the submission or the worker), `rflow run --target` builds the same desired
 state as `rflow project plan` (`rflow._project._desired`, lowering every
 flow once; the submitted plan of `FLOW` is that lowering) and asks the
 engine for the plan (`flow-local project plan`, one read transaction). The
-target is applied when no action is `create`, `update`, `adopt`,
-`reactivate` or `retire`; a `drifted` routing policy (`rflow policy publish
+target is applied when no action, on a flow, a setting or a schedule, is
+`create`, `update`, `adopt`, `reactivate` or `retire`; a `drifted` routing policy (`rflow policy publish
 --override-project`) is a deliberate override and is not pending. Otherwise
 the command prints `PROJECT_NOT_APPLIED` and exits 2. The message says
 whether the target never applied the project (project generation 0, or a
@@ -739,7 +833,7 @@ checks unchanged; two invocations that planned against the same base apply
 once and replay once), prints each applied action and the new generation on
 stderr, and runs. With nothing pending it writes no revision. It never
 implies `--prune` or `--take-ownership`: a plan with a `retire` action, from
-`flows.on-missing: retire`, is refused with `PROJECT_NOT_APPLIED`, and a row
+`flows.on-missing: retire` or a removed schedule, is refused with `PROJECT_NOT_APPLIED`, and a row
 another project owns stays `RESOURCE_OWNED_ELSEWHERE`.
 
 What the project does not govern: `rflow run tasks.py` (a local run of one
@@ -839,6 +933,11 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PC12-4 adopt | A routing policy published before any project is applied is planned as `adopt` from `direct`, and the apply replaces it with the project's |
 | PC12-5 owned elsewhere | A plan of a second project that declares a flow the first applied is refused with `RESOURCE_OWNED_ELSEWHERE`; with `--take-ownership` it is `adopt` and the apply records the new owner |
 | PC12-6 limits and reactivation | A retired flow keeps its `max-active-runs` for its unfinished runs (a waiting run waits until the earlier one finishes) and a new run is refused with `FLOW_RETIRED`, not `RUN_LIMIT_REACHED`; declaring the flow again plans `reactivate` with the changed limit's `before` and `after`, and the flow accepts runs |
+| PC11-1 plan and apply a schedule | `rflow project plan` creates each schedule with the derived `calendar` (the timezone's UTC offsets over the pinned horizon, source `tzif:<digest>`, `builtin` for UTC); after the apply `rflow schedules list` and `show` report it `active`, owned by the project, due at once with no requests; planning again changes nothing |
+| PC11-2 unapplied schedule change | A changed schedule makes `rflow run --target T FLOW` refuse with `PROJECT_NOT_APPLIED` naming `update schedule NAME` and writing nothing; `--apply` applies it and the schedule keeps its cursor; `paused: true` applies as `paused` with no due time and `paused: false` resumes |
+| PC11-3 retire, reactivate, protect | Removing a schedule plans `retire` (`--apply` refuses it) and the apply leaves it `retired` and never due; with `schedules.on-missing: warn` it is only warned (`AUTOMATION_MISSING`); declaring it again plans `reactivate` and it is due from that apply with no catch-up; with `protect: true` the plan that would retire it fails with `AUTOMATION_PROTECTED` |
+| PC11-4 targets | A schedule naming an undeclared flow is refused with `AUTOMATION_TARGET_MISSING`, one moved to another flow with `AUTOMATION_CONFLICT`; a plan retiring a flow lists the schedules that target it and retires them |
+| PC11-5 adopt a schedule | A second project declaring an applied schedule is refused with `RESOURCE_OWNED_ELSEWHERE`; with `--take-ownership` it plans `adopt` and the apply records the new owner and keeps the cursor |
 | PC08-1 unchanged store | Two exports of an unchanged store leave one generation: the second answers `unchanged: true` with the same generation |
 | PC08-2 keep generations | With `keep-generations` 2, a fourth export leaves two generations, and the root never names a removed one |
 | PC08-3 window coverage | A windowed export states its window and coverage, and a run outside the window is indexed as `outside_window`, not missing |

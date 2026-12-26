@@ -196,6 +196,8 @@ fn apply<S: Store>(e: &mut Engine<S>, generation: Vec<Setting>, overrides: &[(&s
         warnings: Vec::new(),
         on_missing: Default::default(),
         take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();
@@ -275,6 +277,8 @@ fn retention<B: Backend>(h: &mut Harness<B>) {
         warnings: Vec::new(),
         on_missing: Default::default(),
         take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
     };
     let plan = e.plan_project(&desired).unwrap();
     e.apply_project(&plan.document, Some("ci"), None).unwrap();

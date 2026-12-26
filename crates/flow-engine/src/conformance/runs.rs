@@ -64,6 +64,8 @@ pub(super) fn apply<S: Store>(e: &mut Engine<S>, plan: &PlanSpec, limit: Option<
         warnings: Vec::new(),
         on_missing: Default::default(),
         take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
     };
     let planned = e.plan_project(&desired).unwrap();
     e.apply_project(&planned.document, None, None).unwrap();

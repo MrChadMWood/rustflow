@@ -729,6 +729,12 @@ _JOURNEY_GROUPS = (
             # it first, on SQLite and socket-only PostgreSQL.
             journey("run_applied"),
             postgres("run_applied"),
+            # Schedules as project resources (PC-11) on SQLite and
+            # socket-only PostgreSQL: pinned calendars, create, update,
+            # pause, retire, reactivate, protect, adopt, PROJECT_NOT_APPLIED
+            # and `rflow schedules list` and `show`.
+            journey("project_schedules"),
+            postgres("project_schedules"),
             # Run retention applied by a project on SQLite and socket-only
             # PostgreSQL: keep-last, guards, interrupted removal, tombstones,
             # RUN_EXPIRED and the schema's guarded deletes.

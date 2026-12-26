@@ -38,7 +38,8 @@ use flow_runtime::exec::{
     serve_with_exit,
 };
 use flow_store_api::{
-    MaintenanceJobRow, MaintenanceKind, MaintenanceState, Store, StoreError, WorkerRow,
+    AutomationKind, MaintenanceJobRow, MaintenanceKind, MaintenanceState, Store, StoreError,
+    WorkerRow,
 };
 use flow_store_postgres::transport::Endpoint;
 use flow_store_postgres::v2::PostgresStore;
@@ -441,6 +442,7 @@ pub fn owns(args: &[OsString]) -> bool {
                 | "maintenance"
                 | "project"
                 | "retention"
+                | "schedules"
         )
     )
 }
@@ -981,6 +983,54 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     ]),
                     false,
                 )?),
+                _ => Err(Error::Usage),
+            }
+        }
+        Some("schedules") => {
+            let operation = args.next().and_then(|verb| verb.into_string().ok());
+            match operation.as_deref() {
+                Some("list") => {
+                    let mut options =
+                        parse(args, &with_flags(&["--json", "--after", "--limit"]), false)?;
+                    let (after, limit) = (options.after.take(), options.limit.take());
+                    let profile = options.profile()?;
+                    let rows = with_profile!(profile, |engine| engine
+                        .list_automations(
+                            AutomationKind::Schedule,
+                            after.as_deref(),
+                            limit.unwrap_or(MAX_DISCOVERY_PAGE)
+                        )
+                        .map_err(project_error))?;
+                    write_response(&json!({
+                        "version": 1,
+                        "deployment": profile.describe(),
+                        "schedules": rows.iter().map(project::automation_json).collect::<Vec<_>>(),
+                        "next_after": (rows.len() == limit.unwrap_or(MAX_DISCOVERY_PAGE) as usize)
+                            .then(|| rows.last().map(|row| row.name.clone())).flatten(),
+                    }))?;
+                    Ok(0)
+                }
+                Some("show") => {
+                    let mut options =
+                        parse(args, &with_flags(&["--json", "--after", "--limit"]), true)?;
+                    let name = options.positional.take().ok_or(Error::Usage)?;
+                    let (after, limit) = (options.after.take(), options.limit.take());
+                    let profile = options.profile()?;
+                    let view = with_profile!(profile, |engine| engine
+                        .show_automation(&name, after.as_deref(), limit.unwrap_or(20))
+                        .map_err(project_error))?;
+                    let Some(view) = view.filter(|view| view.row.kind == AutomationKind::Schedule)
+                    else {
+                        return Err(refused(
+                            "SCHEDULE_NOT_FOUND",
+                            format!("no schedule {name} in this deployment"),
+                        ));
+                    };
+                    let mut response = project::automation_view_json(&view);
+                    response["deployment"] = profile.describe();
+                    write_response(&response)?;
+                    Ok(0)
+                }
                 _ => Err(Error::Usage),
             }
         }

@@ -288,6 +288,8 @@ fn retention<B: Backend>(h: &mut Harness<B>) {
         warnings: Vec::new(),
         on_missing: Default::default(),
         take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
     };
     let applied = e.plan_project(&desired).unwrap();
     e.apply_project(&applied.document, Some("ci"), None)

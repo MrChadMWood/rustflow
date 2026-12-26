@@ -38,7 +38,8 @@ generate: {}
 retention: {}
 maintenance: {}
 workers: {}
-schedules: {}
+schedules:
+  nightly: {flow: orders, cron: "0 2 * * *", timezone: America/New_York}
 ```
 
 Rules:
@@ -101,6 +102,7 @@ settings.
 | `default-target` | name | `null` | the target used without --target; derived as the only target when there is one |
 | `targets-file` | path | `null` | a separate YAML file holding `targets:` |
 | `flows.on-missing` | `ignore`, `warn` or `retire` | `"warn"` | what a plan does with a flow no longer in the project |
+| `schedules.on-missing` | `warn` or `retire` | `"retire"` | what a plan does with a schedule no longer in the project |
 | `generate.failure-text.store` | `message` or `class` | `"message"` | failure text kept in the store |
 | `generate.failure-text.export` | `message` or `class` | `"class"` | failure text in lineage and catalog exports |
 | `generate.attempt-report.resources` | true or false | `true` | times, CPU and peak memory per attempt |
@@ -142,6 +144,7 @@ settings.
 | `maintenance.max-delay` | `forever` or an age such as `90d` | `"24h"` | a maintenance job overdue this long is claimed before tasks |
 | `maintenance.max-items` | positive integer | `1000` | items per maintenance batch |
 | `maintenance.strict` | true or false | `false` | only workers with a named profile run maintenance |
+
 
 `generate.history.export`, `generate.lineage.emit` and
 `generate.catalog.export` show `true` or `false`: with `auto`, the value is
@@ -338,7 +341,86 @@ project apply`, the limit holds across every node of the deployment; see
 "Flows that must not run concurrently" in
 [Run workers on a shared deployment](../runbooks/shared-deployments.md).
 
-`schedules` must be empty for now.
+
+## Schedules
+
+`schedules.NAME` declares a schedule: a durable automation that starts runs
+of one flow at the times it names. The name is a letter, then at most 62
+letters, digits, `_` or `-`, and is unique among the deployment's
+automations. `schedules.on-missing` (above) is a setting, not a schedule.
+
+| Field | Accepts | Default | Meaning |
+| --- | --- | --- | --- |
+| `flow` | name | `null` | the flow the schedule starts; required |
+| `cron` | cron expression | `null` | a five-field cron expression (minute hour day-of-month month day-of-week) |
+| `every` | an interval such as `15m` (at least `60s`) | `null` | a fixed interval on the UTC axis, such as `15m`, aligned to multiples of it since the Unix epoch |
+| `timezone` | IANA timezone name | `"UTC"` | the IANA timezone `cron` is read in; its offsets are pinned when the project is planned |
+| `catchup.mode` | `latest`, `all` or `none` | `"latest"` | missed ticks: run the `latest` once, `all` oldest first, or `none` |
+| `catchup.order` | `any` or `sequential` | `"any"` | with mode `all`: `sequential` starts a tick only after the previous tick's run finished |
+| `catchup.on-failure` | `wait`, `skip` or `fail` | `"wait"` | with order `sequential`: what a failed tick does to the ticks after it |
+| `catchup.batch` | positive integer | `null` | with mode `all`: ticks requested per evaluation; null is `max-backlog` |
+| `start-deadline` | an age such as `6h` | `null` | a tick evaluated later than this after its time is recorded as missed and not run |
+| `max-backlog` | positive integer | `16` | most requests of the schedule outstanding at once; the schedule waits beyond it |
+| `start` | UTC instant | `null` | `YYYY-MM-DDTHH:MM:SSZ`: ticks from this instant; by default the first tick after apply |
+| `paused` | true or false | `null` | `true` pauses and `false` resumes; unset, pausing is the operator's |
+| `protect` | true or false | `false` | a plan that would retire the schedule fails |
+
+
+```yaml
+schedules:
+  on-missing: retire
+  nightly:
+    flow: orders
+    cron: "0 2 * * *"
+    timezone: America/New_York
+  every-15m:
+    flow: load
+    every: 15m
+    catchup: {mode: all, order: sequential, on-failure: skip, batch: 4}
+    max-backlog: 8
+```
+
+Rules:
+
+- `flow` names a flow of the project; another name is refused with
+  `AUTOMATION_TARGET_MISSING`. A schedule keeps its flow: naming another
+  flow for an applied schedule is refused with `AUTOMATION_CONFLICT`, so
+  retire it (remove it, apply) and declare a new name instead.
+- Exactly one of `cron` and `every`. `cron` has five numeric fields with
+  `*`, `,`, `-` and `/` (day of week 0-7, both 0 and 7 Sunday); names and
+  `@` macros are refused with `AUTOMATION_CRON`. `every` is at least `60s`
+  and takes no `timezone`.
+- `catchup` is `latest`, `all` or `none`, or a mapping
+  `{mode, order, on-failure, batch}`. `order` and `batch` need mode `all`;
+  `on-failure` needs order `sequential`.
+- Conditions, backfills and recovery are not schedule fields; an unknown
+  field is refused with its file and line.
+
+The plan compiles each timezone into a table of UTC offsets and shows it as
+the derived value `calendar`, with the zone data's digest as its source:
+from 1 January of the current five-year period (2025, 2030, ...) for fifteen
+years, so at least ten years always remain. The zone data is the host's
+(`zoneinfo` search path, then the `tzdata` package). On a host without the
+zone's data the stored table of the same zone and period is kept;
+otherwise the plan is refused with `AUTOMATION_TIMEZONE`. A zone data
+change that moves no offset in the period changes nothing.
+
+Applied with `rflow project apply`, a new schedule is `active` (or `paused`
+with `paused: true`) and first evaluated at once: its first tick is the
+first one after apply, or after `start`. A changed schedule keeps its
+position (its cursor) and is evaluated again under the new definition.
+Removing a schedule from the project retires it (`retire` in the plan; with
+`schedules.on-missing: warn` the plan carries `AUTOMATION_MISSING`
+instead), and its open requests are listed. Declaring it again reactivates
+it from the time of that apply, with no catch-up of the retired period. A
+flow the plan retires lists the schedules that target it. A schedule owned
+by another project is refused with `RESOURCE_OWNED_ELSEWHERE` unless the
+plan is made with `--take-ownership` (`adopt`); its position is kept.
+
+`rflow schedules list --target T` and `rflow schedules show --target T NAME`
+read the applied schedules: state, position, next due time, recent requests
+and evaluations. An unapplied change to a schedule makes `rflow run --target
+T` refuse with `PROJECT_NOT_APPLIED`, as for flows.
 
 ## Task values
 

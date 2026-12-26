@@ -64,6 +64,8 @@ fn desired(project: &str, keep_for: &str) -> Desired {
         warnings: Vec::new(),
         on_missing: Default::default(),
         take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
     }
 }
 
