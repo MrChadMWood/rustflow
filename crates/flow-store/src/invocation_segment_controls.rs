@@ -279,21 +279,27 @@ pub(crate) fn check(store: &mut Store<'_>, base: &Value) {
     );
 }
 
-#[test]
-fn successor_acquisition_rolls_back_reached_writes_expiry_and_exact_transaction_bounds() {
+/// The genuine recovery fixture under a 10 s segment and 30 s overall bound.
+/// Its proof phases assert state, not elapsed time, so the invocation clock is
+/// frozen: real boottime spent on a loaded host must not expire the segment
+/// between acquisition and the admissions that follow it. Expiry is proven
+/// explicitly by [`before_commit`].
+fn recovery_fixture() {
+    let _clock = invocation_budgets::frozen_clock::freeze();
     REQUESTED.set(true);
     super::super::dependency_tests::invocation_recovery_fixture();
     REQUESTED.set(false);
+}
+
+#[test]
+fn successor_acquisition_rolls_back_reached_writes_expiry_and_exact_transaction_bounds() {
+    recovery_fixture();
 }
 
 pub(crate) fn unknown_fixture() {
-    REQUESTED.set(true);
-    super::super::dependency_tests::invocation_recovery_fixture();
-    REQUESTED.set(false);
+    recovery_fixture();
 }
 
 pub(crate) fn proposal_fixture() {
-    REQUESTED.set(true);
-    super::super::dependency_tests::invocation_recovery_fixture();
-    REQUESTED.set(false);
+    recovery_fixture();
 }
