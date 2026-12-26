@@ -42,6 +42,12 @@ use flow_model::identity::blob_digest;
 use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 
+mod automation;
+pub use automation::{
+    AUTOMATION_CONFLICT, AUTOMATION_PROTECTED, AUTOMATION_TARGET_MISSING, AUTOMATION_TIMEZONE,
+    CalendarSource, DesiredAutomation, pin_calendar, start_ms,
+};
+
 /// The plan document schema.
 pub const PLAN_SCHEMA: &str = "rflow.project-plan/1";
 /// The name of a singleton resource (`route_policy`, `generation`,
@@ -127,10 +133,15 @@ pub struct Desired {
     pub policy_values: Vec<Value>,
     /// Every other resource. `route_policy` is refused here.
     pub resources: Vec<DesiredResource>,
+    /// Schedules (PC-11), by name.
+    pub automations: Vec<DesiredAutomation>,
     /// Warnings of the project loader, carried into the plan.
     pub warnings: Vec<Json>,
     /// What to do with an applied flow the project no longer declares.
     pub on_missing: OnMissing,
+    /// What to do with an applied automation the project no longer declares
+    /// (`schedules.on-missing`, `retire` by default).
+    pub automation_on_missing: OnMissing,
     /// Adopt flows and resources another project applied instead of
     /// refusing them (`--take-ownership`).
     pub take_ownership: bool,
@@ -461,7 +472,11 @@ fn ownership(
     Ok(())
 }
 
-fn state_digest(state: &ProjectState, policy: Option<&PolicyHead>) -> String {
+fn state_digest(
+    state: &ProjectState,
+    policy: Option<&PolicyHead>,
+    automations: &[AutomationRow],
+) -> String {
     let flows: Vec<Json> = state
         .flows
         .iter()
@@ -483,6 +498,7 @@ fn state_digest(state: &ProjectState, policy: Option<&PolicyHead>) -> String {
     let document = json!({
         "flows": flows,
         "resources": resources,
+        "automations": automation::digest_entries(automations),
         "policy": policy.map(|head| head.policy.revision.clone()),
         "project": state.head.as_ref().map(|head| head.generation),
     });
@@ -494,13 +510,14 @@ fn base(
     deployment: &DeploymentRow,
     state: &ProjectState,
     policy: Option<&PolicyHead>,
+    automations: &[AutomationRow],
 ) -> (Json, Json) {
     (
         json!(deployment.incarnation),
         json!({
             "project_generation": state.head.as_ref().map_or(0, |head| head.generation),
             "policy_generation": policy.map_or(0, |head| head.policy.generation),
-            "state_digest": state_digest(state, policy),
+            "state_digest": state_digest(state, policy, automations),
         }),
     )
 }
@@ -553,8 +570,9 @@ impl<S: Store> Engine<S> {
         let (deployment, _) = tx.load_deployment()?;
         let state = tx.load_project()?;
         let policy = tx.load_policy()?;
+        let automations = automation::load_all(&mut tx)?;
         Ok(ProjectStatus {
-            state_digest: state_digest(&state, policy.as_ref()),
+            state_digest: state_digest(&state, policy.as_ref(), &automations),
             policy_generation: policy.map_or(0, |head| head.policy.generation),
             deployment,
             state,
@@ -575,6 +593,7 @@ impl<S: Store> Engine<S> {
         Self::active(&self.deployment, &deployment)?;
         let state = tx.load_project()?;
         let policy_head = tx.load_policy()?;
+        let automations = automation::load_all(&mut tx)?;
         let mut planned = Vec::new();
         let mut documents = Map::new();
         let mut warnings = desired.warnings.clone();
@@ -674,6 +693,10 @@ impl<S: Store> Engine<S> {
                     entry
                         .extra
                         .insert("once_admissions".into(), json!(usage.once_admissions));
+                    entry.extra.insert(
+                        "automations".into(),
+                        automation::of_flow(&mut tx, &automations, &row.name)?,
+                    );
                     planned.push(entry);
                 }
             }
@@ -788,6 +811,14 @@ impl<S: Store> Engine<S> {
             }
             planned.push(entry);
         }
+        automation::plan(
+            &mut tx,
+            desired,
+            &owner,
+            &automations,
+            &mut planned,
+            &mut warnings,
+        )?;
         for row in &state.resources {
             if row.managed_by == owner
                 && !planned
@@ -814,7 +845,7 @@ impl<S: Store> Engine<S> {
             )
             .as_bytes(),
         );
-        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref());
+        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref(), &automations);
         let changes = planned
             .iter()
             .filter(|entry| entry.action() != "none")
@@ -877,7 +908,8 @@ impl<S: Store> Engine<S> {
         }
         let state = tx.load_project()?;
         let policy_head = tx.load_policy()?;
-        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref());
+        let automations = automation::load_all(&mut tx)?;
+        let (incarnation, base) = base(&deployment, &state, policy_head.as_ref(), &automations);
         if incarnation != parsed.incarnation || base != parsed.base {
             return Err(refusal(
                 "PROJECT_PLAN_STALE",
@@ -919,8 +951,17 @@ impl<S: Store> Engine<S> {
                 });
                 continue;
             }
+            if let Some(kind) = AutomationKind::parse(&action.kind) {
+                mutations.extend(automation::apply(
+                    &mut tx, action, kind, &owner, generation, now_ms,
+                )?);
+                continue;
+            }
             if action.action == "retire" {
-                return Err(refusal("PROJECT_PLAN_DIGEST", "only a flow is retired"));
+                return Err(refusal(
+                    "PROJECT_PLAN_DIGEST",
+                    "only a flow or an automation is retired",
+                ));
             }
             if action.kind == "flow" {
                 let stored = state.flows.iter().find(|row| row.name == action.name);
@@ -1054,6 +1095,68 @@ impl<S: Store> Engine<S> {
             .map(|(submitted, _)| submitted)
     }
 
+    /// Up to `limit` automations of `kind` with name greater than `after`,
+    /// by name, from one read (`rflow schedules list`).
+    pub fn list_automations(
+        &mut self,
+        kind: AutomationKind,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<AutomationRow>> {
+        require(after.is_none_or(valid_key) && (1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let mut out = Vec::new();
+        let mut cursor = after.map(str::to_owned);
+        loop {
+            let page = tx.load_automations(cursor.as_deref(), MAX_DISCOVERY_PAGE)?;
+            let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+            cursor = page.last().map(|row| row.name.clone());
+            for row in page {
+                if row.kind == kind {
+                    out.push(row);
+                    if out.len() == limit as usize {
+                        return Ok(out);
+                    }
+                }
+            }
+            if !full {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// One automation with up to `limit` of its requests after key `after`
+    /// and its latest `limit` evaluations, from one read (`rflow schedules
+    /// show`); `None` when there is none of that name.
+    pub fn show_automation(
+        &mut self,
+        name: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Option<AutomationView>> {
+        require(
+            valid_key(name)
+                && after.is_none_or(valid_key)
+                && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
+        )?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        let Some(row) = tx.load_automation(name)? else {
+            return Ok(None);
+        };
+        let requests = tx.load_requests(name, after, limit)?;
+        let open = tx.load_open_requests(name, MAX_DISCOVERY_PAGE)?.len();
+        let evaluations =
+            tx.load_evaluations(name, Some(row.evaluation - i64::from(limit)), limit)?;
+        let (_, now_ms) = tx.load_deployment()?;
+        Ok(Some(AutomationView {
+            row,
+            requests,
+            open_requests: open,
+            evaluations,
+            now_ms,
+        }))
+    }
+
     /// These maintenance settings with `worker_idle_ms` from the applied
     /// `retention.workers.idle`, `batch` from the applied
     /// `maintenance.max-items` (at most a discovery page) and `strict` from
@@ -1159,6 +1262,20 @@ impl<S: Store> Engine<S> {
             "slots": get("slots"),
         })))
     }
+}
+
+/// One automation as `rflow schedules show` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationView {
+    pub row: AutomationRow,
+    /// A page of its requests, by key.
+    pub requests: Vec<AutomationRequestRow>,
+    /// Its outstanding requests, counted up to a discovery page.
+    pub open_requests: usize,
+    /// Its latest evaluations, by number.
+    pub evaluations: Vec<AutomationEvaluationRow>,
+    /// The database time of the read.
+    pub now_ms: i64,
 }
 
 /// The refusal of a new run of the retired flow `flow`.

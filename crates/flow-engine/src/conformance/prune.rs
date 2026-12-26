@@ -65,6 +65,8 @@ fn desired(project: &str, flows: Vec<DesiredFlow>, policy: PolicySpec) -> Desire
         warnings: Vec::new(),
         on_missing: OnMissing::Warn,
         take_ownership: false,
+        automations: Vec::new(),
+        automation_on_missing: crate::project::OnMissing::Retire,
     }
 }
 

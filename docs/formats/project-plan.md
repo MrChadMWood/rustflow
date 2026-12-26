@@ -84,8 +84,8 @@ writes the same bytes.
 | `none` | The values equal the applied ones. Listed so the plan is complete. |
 | `adopt` | No project applied it (`managed_by: "direct"`, such as a routing policy published by hand), or, with `--take-ownership`, another project did (`managed_by` names it). Apply writes the values and takes ownership. |
 | `drifted` | The routing policy was published over this project's (`rflow policy publish --override-project`): the current revision is `before`, the project's `after`. Apply publishes the project's again. |
-| `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have. |
-| `reactivate` | A retired flow the project declares again. Changed values show `before` and `after`. |
+| `retire` | A flow this project applied and no longer declares, with `--prune` or `flows.on-missing: retire`. Its values are the applied ones; `unfinished_runs`, `open_holds` and `once_admissions` count what its runs still have, and `automations` lists the live automations that target it (`name`, `kind`, `state`, `open_requests`). A schedule this project applied and no longer declares, unless `schedules.on-missing: warn`; `open_requests` counts its requests not yet dispatched or skipped. |
+| `reactivate` | A retired flow, or a retired, completed or cancelled schedule, the project declares again. Changed values show `before` and `after`. |
 
 Each action lists every effective value with its `origin` (`explicit`,
 `default` or `derived`) and `source` (`FILE:LINE` relative to the project
@@ -105,6 +105,7 @@ digest, and is not a change.
 | `generation` | `default` | `generate.*` |
 | `retention_policy` | the data class (`runs`, `values`, …, `workers`) | `retention.CLASS.*` |
 | `maintenance` | `default` | `maintenance.*` |
+| `schedule` | the schedule name | the fields of `schedules.NAME` (`flow`, `cron` or `every`, `timezone`, `catchup.*`, `start-deadline`, `max-backlog`, `start`, `paused`, `protect`), and the derived `calendar`: the timezone's UTC offsets over the pinned horizon, `{zone, start_utc, end_utc, intervals}`, with source `tzif:<digest>` or `builtin` for UTC |
 
 A flow's name is its stable identity in the deployment: `rflow deploy submit
 --flow NAME` submits it, runs record it, and later lineage and catalog jobs
@@ -120,7 +121,13 @@ are stored and shown.
 A flow or resource that another project applied is refused with
 `RESOURCE_OWNED_ELSEWHERE`, unless the plan takes ownership. A plan that
 would retire a flow whose applied `protect` is true fails with
-`FLOW_PROTECTED`.
+`FLOW_PROTECTED`. A schedule action also carries the applied `state`
+(`active`, `paused`, ...); with `paused` set, a state that differs is an
+`update`. A plan that would retire a schedule whose applied `protect` is
+true fails with `AUTOMATION_PROTECTED`; a schedule that names an undeclared
+flow fails with `AUTOMATION_TARGET_MISSING`, one whose flow or kind differs
+from the applied row with `AUTOMATION_CONFLICT`, and a timezone the host
+cannot pin with `AUTOMATION_TIMEZONE`.
 
 A retired flow keeps its revision and values. Its unfinished runs continue
 on their own revision under its `max-active-runs` and `on-limit`; nothing is
@@ -135,6 +142,7 @@ manages the routing policy, `rflow policy publish` is refused with
 | --- | --- |
 | `FLOW_MISSING` | A flow this project applied is no longer in it, with `flows.on-missing: warn` (the default) and without `--prune`. The plan has no action for it; `unfinished_runs` counts its runs that are not finished. The flow keeps accepting submissions. With `ignore` there is no warning; a retired flow is not missing. |
 | `RESOURCE_MISSING` | A resource this project applied is no longer in it; nothing is done to it. |
+| `AUTOMATION_MISSING` | A schedule this project applied is no longer in it, with `schedules.on-missing: warn` (`kind`, `name`, `open_requests`); it keeps running. |
 | `NAMESPACE_DIFFERS` | The deployment's namespace is not the target's. |
 | `ROUTE_QUEUES_NOT_ENFORCED` | A route names queues; they are recorded but not enforced yet. |
 | `GENERATION_NOT_APPLIED` | An explicit `generate` setting or override (`setting`, `source`) is recorded but not applied yet. |
@@ -153,7 +161,10 @@ manages the routing policy, `rflow policy publish` is refused with
 4. writes every flow and resource whose action is not `none`, a new routing
    policy generation if the policy changed, and one project revision with
    the next generation, the plan without its bodies, `--actor`,
-   `--source-ref` and the database time.
+   `--source-ref` and the database time. A schedule's row keeps its cursor
+   on `update` and `adopt`; a new schedule is due at once from the apply
+   (or its `start`), a reactivated one from the apply, and a retired one is
+   never due again.
 
 ```json
 {"version": 1, "generation": 8, "plan_digest": "sha256:…", "replayed": false,

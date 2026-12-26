@@ -88,3 +88,4 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | Command | Summary |
 | --- | --- |
 | [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix |
+| [`rflow schedules`](deploy.md) | list or show the schedules a project applied |

@@ -49,6 +49,7 @@ DELEGATED = (
      "show a deployment's maintenance jobs, or run the jobs that delete now"),
     (("retention",), "_local_deployment",
      "explain, pin or unpin the retention of a shared deployment's runs"),
+    (("schedules",), "_local_deployment", "list or show the schedules a project applied"),
     (("recovery",), "native", "inspect and resolve protected recovery holds"),
 )
 

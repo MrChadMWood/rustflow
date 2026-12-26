@@ -4881,6 +4881,116 @@
       }
     },
     {
+      "acceptance_id": "R32-PC11-1",
+      "family": "PROJECT",
+      "source_case_id": "PC11-1",
+      "title": "Plan and apply",
+      "expected_result": "rflow project plan creates each schedule with the derived calendar (the timezone's UTC offsets over the pinned horizon, source tzif:<digest>, builtin for UTC); after the apply rflow schedules list and show report it active, owned by the project, due at once with no requests; planning again changes nothing",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-1 plan and apply a schedule"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The installed journey on a SQLite and a socket-only PostgreSQL 16.4 deployment with flows orders and load and schedules nightly (cron, America/New_York) and quarter (every 15m): the first plan creates both, nightly's calendar has source tzif:sha256:... and only the offsets -18000 and -14400, quarter's is one builtin UTC interval; after the apply schedules list and show report both active, owned by project:sales, with a cursor and a due time and no requests; show of an absent name exits 2 with SCHEDULE_NOT_FOUND; a second plan has no changes. The conformance case a_schedule_is_planned_with_a_pinned_calendar_and_applied_due_now repeats this on the memory, SQLite and PostgreSQL stores from a fixture TZif file, including the stored pin kept on a host without zone data, AUTOMATION_TIMEZONE and a stale plan.",
+        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-2",
+      "family": "PROJECT",
+      "source_case_id": "PC11-2",
+      "title": "Unapplied schedule change",
+      "expected_result": "A changed schedule makes rflow run --target T FLOW refuse with PROJECT_NOT_APPLIED naming update schedule NAME and writing nothing; --apply applies it and the schedule keeps its cursor; paused: true applies as paused with no due time and paused: false resumes",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-2 unapplied schedule change"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The installed journey: after the cron of nightly changes, run --target shared orders exits 2 with PROJECT_NOT_APPLIED naming update schedule nightly and the dump is unchanged; --apply prints applied update schedule nightly and the cursor is the one the first apply wrote; paused: true applies as paused with no due time and paused: false as active. The conformance case a_schedule_update_keeps_its_cursor_and_paused_is_managed_only_when_set covers an evaluated cursor, an unset paused and an operator pause.",
+        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-3",
+      "family": "PROJECT",
+      "source_case_id": "PC11-3",
+      "title": "Retire, reactivate and protect",
+      "expected_result": "Removing a schedule plans retire (--apply refuses it) and the apply leaves it retired and never due; with schedules.on-missing: warn it is only warned (AUTOMATION_MISSING); declaring it again plans reactivate and it is due from that apply with no catch-up; with protect: true the plan that would retire it fails with AUTOMATION_PROTECTED",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-3 retire, reactivate, protect"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The installed journey: with nightly removed, run --apply exits 2 (the plan retires schedule nightly); with on-missing warn the plan has no change and the warning AUTOMATION_MISSING; the apply retires it (state retired, no due time); declared again with protect: true it plans reactivate and is active at revision 1; removed again the plan exits 2 with AUTOMATION_PROTECTED. The conformance case a_removed_schedule_is_retired_and_declaring_it_again_moves_its_cursor_forward checks the reactivated cursor equals the apply's time.",
+        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-4",
+      "family": "PROJECT",
+      "source_case_id": "PC11-4",
+      "title": "Schedule targets",
+      "expected_result": "A schedule naming an undeclared flow is refused with AUTOMATION_TARGET_MISSING, one moved to another flow with AUTOMATION_CONFLICT; a plan retiring a flow lists the schedules that target it and retires them",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-4 targets"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The installed journey: nightly naming an undeclared flow exits 2 with AUTOMATION_TARGET_MISSING, moved to load with AUTOMATION_CONFLICT; with load.py deleted, project plan --prune retires flow load listing automations [quarter] and retires quarter. The conformance case schedule_targets_names_and_owners_are_checked_at_plan also refuses a schedule named like a backfill.",
+        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-5",
+      "family": "PROJECT",
+      "source_case_id": "PC11-5",
+      "title": "Adopt a schedule",
+      "expected_result": "A second project declaring an applied schedule is refused with RESOURCE_OWNED_ELSEWHERE; with --take-ownership it plans adopt and the apply records the new owner and keeps the cursor",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-5 adopt a schedule"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/project_schedules.py \"$wheel\" --postgres --image postgres:16.4 && CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && PYTHONPATH=.:tools/tests:python python3 -B -m unittest test_project_schedules",
+        "covers": "The installed journey: a second project billing declaring nightly exits 2 with RESOURCE_OWNED_ELSEWHERE; with --take-ownership it plans adopt from project:sales and the row is managed by project:billing with the same cursor.",
+        "limitations": "No schedule is evaluated: ticks, requests and dispatch are AU-02's, and the S16 installed journey (missed ticks across DST and downtime) is AU-04's second half. Cron is validated by the SDK, not yet by the evaluator's parser.",
+        "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane; for the native steps, cached locked Cargo inputs and a disposable PostgreSQL 16.4 database; for the unit step, a built flow-local (RUSTFLOW_LOCAL_ENGINE or the checkout's debug build)."
+      }
+    },
+    {
       "acceptance_id": "R32-PC08-1",
       "family": "PROJECT",
       "source_case_id": "PC08-1",
