@@ -1295,6 +1295,7 @@ fn probe_request() -> RunRequest {
         parameters: blob_digest(b"project-plan"),
         deadline_at_ms: None,
         max_running: None,
+        context: None,
     }
 }
 

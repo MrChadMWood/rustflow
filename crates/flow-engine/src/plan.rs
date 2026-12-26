@@ -274,12 +274,99 @@ impl PlanSpec {
 pub struct RunRequest {
     /// Idempotency key and run id. Generated at admission when absent.
     pub run: Option<String>,
-    /// Digest of the run-scoped parameters.
+    /// Digest of the run-scoped parameters. With a `context`, exactly
+    /// [`context_digest`] of it, so the replay comparison of `parameters`
+    /// makes a changed context under the same run key a conflict.
     pub parameters: String,
     /// Absolute run deadline; bounds every task deadline.
     pub deadline_at_ms: Option<i64>,
     /// Most invocations of the run that may be running at once.
     pub max_running: Option<u32>,
+    /// Why the run started: a canonical JSON object of at most
+    /// [`CONTEXT_BYTES`] ([`context_document`]), stored immutably as
+    /// `run.context` and handed to every admission of the run. `None` for
+    /// a run without one. The engine reads nothing in it.
+    pub context: Option<String>,
+}
+
+impl RunRequest {
+    /// A request carrying the run context `context` (canonical JSON, as
+    /// [`context_document`] gives it), with `parameters` its digest.
+    pub fn with_context(run: Option<String>, context: String) -> Self {
+        Self {
+            run,
+            parameters: context_digest(&context),
+            deadline_at_ms: None,
+            max_running: None,
+            context: Some(context),
+        }
+    }
+}
+
+/// Largest run context document, in bytes (`run.context`).
+pub const CONTEXT_BYTES: usize = 4096;
+/// A run context that is not a canonical JSON object, or whose digest is
+/// not the request's `parameters`.
+pub const INVALID_RUN_CONTEXT: &str = "INVALID_RUN_CONTEXT";
+/// A run context larger than [`CONTEXT_BYTES`].
+pub const RUN_CONTEXT_TOO_LARGE: &str = "RUN_CONTEXT_TOO_LARGE";
+
+/// The `parameters` digest of the run context document `context`.
+pub fn context_digest(context: &str) -> String {
+    let mut bytes = b"rustflow/run-context/v1\0".to_vec();
+    bytes.extend_from_slice(context.as_bytes());
+    blob_digest(&bytes)
+}
+
+/// The canonical document of a run context: a JSON object, keys sorted,
+/// no insignificant whitespace, at most [`CONTEXT_BYTES`].
+pub fn context_document(value: &serde_json::Value) -> Result<String, Diagnostic> {
+    if !value.is_object() {
+        return Err(diagnostic(
+            INVALID_RUN_CONTEXT,
+            None,
+            "the run context is not a JSON object",
+        ));
+    }
+    let document = crate::project::canonical(value);
+    if document.len() > CONTEXT_BYTES {
+        return Err(context_too_large(document.len()));
+    }
+    Ok(document)
+}
+
+fn context_too_large(bytes: usize) -> Diagnostic {
+    diagnostic(
+        RUN_CONTEXT_TOO_LARGE,
+        None,
+        format!("the run context is {bytes} bytes; at most {CONTEXT_BYTES} are stored"),
+    )
+}
+
+/// The checks of `RunRequest::context`: bounded, a canonical JSON object,
+/// and `parameters` its digest.
+fn context_diagnostic(request: &RunRequest) -> Option<Diagnostic> {
+    let context = request.context.as_deref()?;
+    if context.len() > CONTEXT_BYTES {
+        return Some(context_too_large(context.len()));
+    }
+    let canonical = serde_json::from_str::<serde_json::Value>(context)
+        .ok()
+        .and_then(|value| context_document(&value).ok());
+    if canonical.as_deref() != Some(context) {
+        return Some(diagnostic(
+            INVALID_RUN_CONTEXT,
+            None,
+            "the run context is not a canonical JSON object",
+        ));
+    }
+    (request.parameters != context_digest(context)).then(|| {
+        diagnostic(
+            INVALID_RUN_CONTEXT,
+            None,
+            "run parameters are not the digest of the run context",
+        )
+    })
 }
 
 /// Finite limits. Named settings with placeholder defaults (D11), applied to
@@ -369,6 +456,7 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             "run parameters digest is malformed",
         ));
     }
+    found.extend(context_diagnostic(request));
     if request.deadline_at_ms.is_some_and(|at| at <= 0) || request.max_running == Some(0) {
         found.push(diagnostic(
             "INVALID_RUN_REQUEST",

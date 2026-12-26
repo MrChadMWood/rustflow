@@ -1460,6 +1460,7 @@ impl<S: Store> Worker<'_, S> {
             checkpoint_contract,
             checkpoint,
             generation,
+            context,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -1502,6 +1503,7 @@ impl<S: Store> Worker<'_, S> {
                 outputs,
                 resumable: checkpoint_contract.is_some(),
                 checkpoint: None,
+                context,
             },
             program,
             stop,

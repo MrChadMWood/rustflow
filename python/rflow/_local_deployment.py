@@ -23,6 +23,7 @@ runs it on demand.
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -37,9 +38,10 @@ _USAGE = """usage:
   rflow deploy grants [--apply] [--role-prefix P]
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy check (--backend NAME | --profile FILE | --target T)
-  rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
+  rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
                      (--backend NAME | --profile FILE)
-  rflow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
+  rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
+                     (--backend NAME | --profile FILE)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   rflow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
@@ -49,8 +51,8 @@ _USAGE = """usage:
               [--exclude-task T]... [--exclude-group G]...
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
-  rflow run --target T [FLOW] [--run-id RUN] [--project DIR] [--apply]
-           [worker options]
+  rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
+           [--project DIR] [--apply] [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
   rflow workers drain INCARNATION (--backend NAME | --profile FILE)
@@ -89,7 +91,12 @@ commands:
                         that are missing or out of date (exit 1)
   deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
                         with --flow, submit the flow NAME an applied project
-                        registered (`rflow project apply`), reading no source
+                        registered (`rflow project apply`), reading no source;
+                        each --param KEY=VALUE is a run parameter, stored with
+                        the run as its context ({"params": {KEY: VALUE}},
+                        at most 4096 bytes, else RUN_CONTEXT_TOO_LARGE) and
+                        read in a task body with rflow.local.run_context();
+                        the same run id with other parameters is refused
   deploy inspect        show the state of run RUN and its tasks
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
@@ -182,8 +189,9 @@ rflow run --target T [FLOW] reads target T of the project at or above the
 current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
 unfinished; with --run-id RUN, that run is submitted, or replayed with
-nothing written. Without FLOW, repeated on a deployment with nothing left to
-do, it writes nothing. Schedule it as one job, for example:
+nothing written. --param KEY=VALUE (with FLOW) gives the new run parameters,
+as for deploy submit. Without FLOW, repeated on a deployment with nothing left
+to do, it writes nothing. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && rflow run --target prod orders --max-wall 14m
 
 A flow may limit its active runs in the project file
@@ -265,12 +273,32 @@ def _status(code):
     return code if code >= 0 else 128 - code
 
 
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+
+
+def _param_args(params):
+    """The native ``--param KEY=VALUE`` arguments of repeated ``--param``
+    values: each KEY a distinct Python identifier of at most 64 bytes."""
+    names = set()
+    for param in params:
+        name, equals, _value = param.partition("=")
+        if not equals or not _PARAM_NAME.fullmatch(name) or name in names:
+            raise _Usage(f"--param takes KEY=VALUE with a distinct identifier KEY: {param!r}")
+        names.add(name)
+    return [arg for param in params for arg in ("--param", param)]
+
+
+class _Usage(Exception):
+    """A command line the usage text answers."""
+
+
 def _submit(argv):
     parser = _Parser(prog="rflow deploy submit", add_help=False, allow_abbrev=False)
     parser.add_argument("source", nargs="?")
     parser.add_argument("--yaml")
     parser.add_argument("--flow")
     parser.add_argument("--run-id", required=True)
+    parser.add_argument("--param", action="append", default=[])
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--backend")
     backend.add_argument("--profile")
@@ -280,7 +308,12 @@ def _submit(argv):
     ):
         print(_USAGE, file=sys.stderr, end="")
         return 2
-    args = ["deploy", "submit", "--run", options.run_id]
+    try:
+        params = _param_args(options.param)
+    except _Usage as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
+    args = ["deploy", "submit", "--run", options.run_id, *params]
     args += (["--backend", options.backend] if options.backend is not None
              else ["--profile", os.path.abspath(options.profile)])
     if options.flow is not None:
@@ -507,6 +540,7 @@ def _run_target(argv):
     parser.add_argument("flow", nargs="?")
     parser.add_argument("--target", required=True)
     parser.add_argument("--run-id")
+    parser.add_argument("--param", action="append", default=[])
     parser.add_argument("--project")
     parser.add_argument("--apply", action="store_true")
     for flag in _WORKER_VALUES:
@@ -516,8 +550,13 @@ def _run_target(argv):
     for flag in _WORKER_FLAGS:
         parser.add_argument(flag, action="store_true")
     options = parser.parse_args(argv)
-    if options.run_id is not None and options.flow is None:
-        parser.error("--run-id requires FLOW")
+    if (options.run_id is not None or options.param) and options.flow is None:
+        parser.error("--run-id and --param require FLOW")
+    try:
+        params = _param_args(options.param)
+    except _Usage as exc:
+        print(f"flow: {exc}", file=sys.stderr)
+        return 2
     worker = []
     for flag in _WORKER_VALUES:
         value = getattr(options, flag[2:].replace("-", "_"))
@@ -570,7 +609,7 @@ def _run_target(argv):
                     return code
             _check_applied(options.target, frame, backend, options.apply, run_args)
             if plan is not None:
-                args = ["deploy", "submit", *backend, "--as-flow", options.flow]
+                args = ["deploy", "submit", *backend, "--as-flow", options.flow, *params]
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
                 code = _status(local._native((args, plan), capture=False).returncode)

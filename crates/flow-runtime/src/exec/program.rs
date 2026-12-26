@@ -139,6 +139,9 @@ pub struct Attempt {
     /// verified by the worker. `None` on a dispatch that no deferral
     /// preceded; never `None` after one.
     pub checkpoint: Option<Vec<u8>>,
+    /// The run's context document (`run.context`, canonical JSON), or
+    /// `None` for a run without one.
+    pub context: Option<String>,
 }
 
 impl Attempt {

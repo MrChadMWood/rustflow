@@ -1,0 +1,226 @@
+"""The run context, read in a task body, from an exact installed wheel.
+
+    python3 -B tests/installed/engine_run_context.py WHEEL [--postgres]
+
+A fresh venv installs only the wheel. On a SQLite deployment or
+(``--postgres``) a disposable socket-only PostgreSQL 16.4 deployment, a
+project flow ``sales.orders`` is planned and applied with ``rflow project
+plan/apply``. Its task ``report`` returns what ``rflow.local.run_context()``
+gives it; ``plain`` never calls it and declares nothing more. The journey
+checks that:
+
+1. ``rflow deploy submit --flow sales.orders --run-id manual-1 --param
+   day=2026-12-25 --param region=eu=west`` stores the run's context
+   ``{"params": {...}}`` (canonical JSON in ``run.context``), and the
+   submit reply, ``deploy inspect`` and ``rflow runs list`` show it; a run
+   submitted without ``--param`` shows ``context: null``;
+2. the same run id with the same parameters replays; with other parameters
+   or none it is refused (``DEPLOY_RUN_CONFLICT``), and an oversized
+   parameter is refused with ``RUN_CONTEXT_TOO_LARGE``, the run rows
+   unchanged in both cases;
+3. after ``rflow worker`` the body of ``report`` read exactly the stored
+   context in the run with one (its ``params``, an absent field as
+   ``None``) and ``None`` in the run without; ``plain`` succeeded in both;
+4. ``rflow run --target dev sales.orders --run-id target-1 --param
+   day=2026-12-26`` starts the run with that context and its body reads it.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import nullcontext
+from pathlib import Path
+from urllib.parse import quote
+
+from local_preview import ROOT, require
+from postgres_preview import Journey
+
+SCHEMA = "flow_native_v2"
+DATABASE = "context"
+PROJECT = """\
+version: 1
+name: sales
+default-target: dev
+targets:
+  dev:
+    backend: {backend}
+"""
+FLOW = """\
+from rflow.local import run_context, task
+
+
+@task
+def report():
+    context = run_context()
+    if context is None:
+        return {"context": None}
+    return {"context": context.as_dict(), "day": context.params["day"],
+            "automation": context.automation}
+
+
+@task
+def plain():
+    return 7
+"""
+MANUAL = {"params": {"day": "2026-12-25", "region": "eu=west"}}
+
+
+class Case:
+    def __init__(self, journey, postgres):
+        self.journey, self.postgres = journey, postgres
+        self.root = journey.root / "context"
+        self.project = self.root / "project"
+        self.empty = self.root / "empty"
+        self.empty.mkdir(parents=True)
+        self.profile = self.root / "profile.json"
+        if postgres:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
+            fields = {"backend": "postgres", "url": url, "schema": SCHEMA}
+            backend = f"{{postgres: {{url: {json.dumps(url)}, schema: {SCHEMA}}}}}"
+            self.env = journey.flow_env(DATABASE)
+            self.store = ["--postgres"]
+        else:
+            self.db = self.root / "deployment.db"
+            fields = {"backend": "sqlite", "path": str(self.db)}
+            backend = f"{{sqlite: {json.dumps(str(self.db))}}}"
+            self.env = dict(journey.env)
+            self.store = ["--db", str(self.db)]
+        self.profile.write_text(json.dumps({"version": 1, "namespace": "sales", **fields}))
+        self.profile.chmod(0o600)
+        self.base = PROJECT.format(backend=backend)
+
+    def command(self, label, *args, cwd=None, code=0, error=None):
+        return self.journey.command(label, [self.journey.flow, *map(str, args)],
+                                    cwd=cwd or self.empty, env=self.env, code=code, error=error,
+                                    timeout=600)
+
+    def rows(self, statement):
+        """Every row of one query on the engine's tables; `@` is the schema prefix."""
+        if self.postgres:
+            out = self.journey.sql(DATABASE, statement.replace("@", f"{SCHEMA}."))
+            return [tuple(line.split("|")) for line in out.strip().splitlines() if line]
+        with sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True) as conn:
+            return [tuple("" if v is None else str(v) for v in row)
+                    for row in conn.execute(statement.replace("@", ""))]
+
+    def runs(self):
+        return self.rows("SELECT run, parameters, context FROM @run ORDER BY run")
+
+    def apply(self):
+        path = self.project / "flows" / "sales" / "orders.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(FLOW)
+        (self.project / "rflow_project.yml").write_text(self.base)
+        out = self.root / "plan.json"
+        self.command("project plan", "project", "plan", "--out", out, "--json", cwd=self.project)
+        self.command("project apply", "project", "apply", out, "--json", cwd=self.project)
+
+    def submit(self, run_id, *params, code=0, error=None):
+        args = [arg for param in params for arg in ("--param", param)]
+        out = self.command(f"submit {run_id}", "deploy", "submit", "--flow", "sales.orders",
+                           "--run-id", run_id, *args, "--profile", self.profile,
+                           code=code, error=error)
+        return json.loads(out) if code == 0 else None
+
+    def inspect(self, run_id):
+        return json.loads(self.command(f"inspect {run_id}", "deploy", "inspect", "--run-id",
+                                       run_id, "--profile", self.profile))
+
+
+def steps(case):
+    case.apply()
+
+    # 1: the context is stored and shown.
+    submitted = case.submit("manual-1", "day=2026-12-25", "region=eu=west")
+    require(submitted["context"] == MANUAL, f"submit reply: {submitted}")
+    plain = case.submit("plain-1")
+    require(plain["context"] is None, f"plain reply: {plain}")
+    stored = dict((run, (parameters, context)) for run, parameters, context in case.runs())
+    require(stored["manual-1"][1] == json.dumps(MANUAL, sort_keys=True, separators=(",", ":")),
+            f"stored context: {stored}")
+    require(stored["plain-1"][1] == "", f"a context for a plain run: {stored}")
+    require(stored["manual-1"][0] != stored["plain-1"][0], "one parameters digest for both")
+    require(case.inspect("manual-1")["context"] == MANUAL, "inspect context")
+    listed = json.loads(case.command("runs list", "runs", "list", *case.store))
+    require({row["run"]: row["context"] for row in listed["runs"]}
+            == {"manual-1": MANUAL, "plain-1": None}, f"runs list: {listed}")
+
+    # 2: replay, conflict and the size bound, the rows unchanged.
+    before = case.runs()
+    case.submit("manual-1", "region=eu=west", "day=2026-12-25")
+    case.submit("manual-1", "day=2026-12-26", code=2, error="DEPLOY_RUN_CONFLICT")
+    case.submit("manual-1", code=2, error="DEPLOY_RUN_CONFLICT")
+    case.submit("big-1", "day=" + "x" * 4096, code=2, error="RUN_CONTEXT_TOO_LARGE")
+    require(case.runs() == before, f"a refused submission wrote: {case.runs()}")
+
+    # 3: the bodies read the context.
+    out = case.command("worker", "worker", "--profile", case.profile, "--idle-exit", "1")
+    events = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    exited = next(e for e in events if e.get("event") == "exited")
+    require(exited["succeeded"] == 4 and exited["failed"] == 0, f"worker: {exited}")
+    manual = case.inspect("manual-1")
+    require(manual["state"] == "succeeded", f"manual-1: {manual['state']}")
+    require(manual["tasks"]["report"]["value"]
+            == {"context": MANUAL, "day": "2026-12-25", "automation": None},
+            f"manual-1 body: {manual['tasks']['report']}")
+    require(manual["tasks"]["plain"]["value"] == 7, f"plain task: {manual['tasks']['plain']}")
+    bare = case.inspect("plain-1")
+    require(bare["tasks"]["report"]["value"] == {"context": None},
+            f"plain-1 body: {bare['tasks']['report']}")
+
+    # 4: the single scheduled-job command passes parameters too.
+    case.command("run --target", "run", "--target", "dev", "sales.orders", "--run-id",
+                 "target-1", "--param", "day=2026-12-26", cwd=case.project)
+    target = case.inspect("target-1")
+    want = {"params": {"day": "2026-12-26"}}
+    require(target["context"] == want and target["state"] == "succeeded", f"target-1: {target}")
+    require(target["tasks"]["report"]["value"]
+            == {"context": want, "day": "2026-12-26", "automation": None},
+            f"target-1 body: {target['tasks']['report']}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true",
+                        help="use the socket-only PostgreSQL fixture")
+    parser.add_argument("--image", default="postgres:16.4",
+                        help="cached image for the PostgreSQL fixture")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-context-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                        "set TMPDIR to a shorter path for Unix sockets")
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                case = Case(journey, args.postgres)
+                case.command("deploy init", "deploy", "init", "--profile", case.profile)
+                steps(case)
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration,
+            subprocess.SubprocessError) as error:
+        print(f"FAIL installed run context ({backend}): {error!r}", file=sys.stderr)
+        return 1
+    print(f"PASS installed run context ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

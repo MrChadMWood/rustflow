@@ -45,6 +45,7 @@ use flow_store_postgres::transport::Endpoint;
 use flow_store_postgres::v2::PostgresStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -457,6 +458,9 @@ struct Options {
     /// `deploy submit --as-flow NAME` (`rflow run --target T FLOW`): the plan
     /// on stdin is a new run of flow NAME.
     as_flow: Option<String>,
+    /// `deploy submit --param KEY=VALUE` (repeatable): the run's context
+    /// `{"params": {KEY: VALUE}}`.
+    params: BTreeMap<String, String>,
     /// `project apply --actor | --source-ref`: recorded with the revision.
     actor: Option<String>,
     source_ref: Option<String>,
@@ -536,8 +540,9 @@ struct Options {
 }
 
 /// Flags that may repeat.
-const REPEATED: [&str; 9] = [
+const REPEATED: [&str; 10] = [
     "--job",
+    "--param",
     "--queue",
     "--role",
     "--pool",
@@ -625,6 +630,15 @@ fn parse(
             "--run" => options.run = Some(key(value)?),
             "--flow" => options.flow = Some(key(value)?),
             "--as-flow" => options.as_flow = Some(key(value)?),
+            "--param" => {
+                let (name, text) = value.split_once('=').ok_or(Error::Usage)?;
+                if !param_name(name)
+                    || options.params.len() == MAX_PARAMS
+                    || options.params.insert(name.into(), text.into()).is_some()
+                {
+                    return Err(Error::Usage);
+                }
+            }
             "--actor" | "--source-ref" => {
                 if value.len() > 256 || value.chars().any(char::is_control) {
                     return Err(Error::Usage);
@@ -858,23 +872,31 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                     grants::check(&parse(args, &with_flags(&["--json"]), false)?.profile()?)
                 }
                 Some("submit") => {
-                    let mut options =
-                        parse(args, &with_flags(&["--run", "--flow", "--as-flow"]), false)?;
+                    let mut options = parse(
+                        args,
+                        &with_flags(&["--run", "--flow", "--as-flow", "--param"]),
+                        false,
+                    )?;
                     let run = options.run.take();
+                    let params = std::mem::take(&mut options.params);
                     match (options.flow.take(), options.as_flow.take()) {
                         (Some(flow), None) => {
                             let run = run.ok_or(Error::Usage)?;
-                            submit_flow(options.profile()?, &flow, &run)
+                            submit_flow(options.profile()?, &flow, &run, &params)
                         }
                         (None, Some(flow)) => submit_as(
                             options.profile()?,
                             &flow,
                             run.as_deref(),
+                            &params,
                             std::io::stdin().lock(),
                         ),
-                        (None, None) => {
-                            submit(options.profile()?, run.as_deref(), std::io::stdin().lock())
-                        }
+                        (None, None) => submit(
+                            options.profile()?,
+                            run.as_deref(),
+                            &params,
+                            std::io::stdin().lock(),
+                        ),
                         _ => Err(Error::Usage),
                     }
                 }
@@ -1320,7 +1342,12 @@ fn status(profile: Profile) -> Result<u8> {
 /// complete), or the next run of the revision is admitted when none is
 /// unfinished, as a plain `rflow run` chooses. The report's `action` is
 /// `started`, `replayed` or `continued`.
-fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
+fn submit(
+    profile: Profile,
+    run: Option<&str>,
+    params: &BTreeMap<String, String>,
+    stdin: impl Read,
+) -> Result<u8> {
     let mut raw = Vec::new();
     stdin
         .take(super::wire::MAX_RUN_BYTES as u64 + 1)
@@ -1328,6 +1355,7 @@ fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
         .map_err(|_| Error::Contract)?;
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
     let mut lowered = lower_submission(raw, postgres, run)?;
+    lowered.request = with_params(lowered.request, params)?;
     let revision = lowered.plan.revision();
     let (report, action) = with_profile!(profile, |engine| {
         let mut continued = false;
@@ -1349,9 +1377,16 @@ fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
                 .submit(&lowered.plan, &lowered.request)
                 .map_err(|error| match error {
                     flow_engine::Error::Invalid(found)
-                        if found.first().is_some_and(|d| d.code == "RUN_EXPIRED") =>
+                        if found.first().is_some_and(|d| {
+                            [
+                                "RUN_EXPIRED",
+                                flow_engine::INVALID_RUN_CONTEXT,
+                                flow_engine::RUN_CONTEXT_TOO_LARGE,
+                            ]
+                            .contains(&d.code)
+                        }) =>
                     {
-                        refused("RUN_EXPIRED", &found[0].message)
+                        refused(found[0].code, &found[0].message)
                     }
                     other => engine_error(other),
                 })?;
@@ -1368,15 +1403,59 @@ fn submit(profile: Profile, run: Option<&str>, stdin: impl Read) -> Result<u8> {
     Ok(0)
 }
 
+/// Most `--param` values of one submission; the context they make is
+/// bounded by `flow_engine::CONTEXT_BYTES` as well.
+const MAX_PARAMS: usize = 64;
+
+/// A `--param` name: a Python identifier of at most 64 bytes, so a body
+/// reads `run_context().params[NAME]`.
+fn param_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 64
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `request` carrying the manual run context `{"params": {KEY: VALUE}}` of
+/// `--param KEY=VALUE`, its digest the request's parameters; unchanged
+/// without parameters. A context over `flow_engine::CONTEXT_BYTES` is
+/// refused with `RUN_CONTEXT_TOO_LARGE`, nothing written.
+fn with_params(
+    request: flow_engine::RunRequest,
+    params: &BTreeMap<String, String>,
+) -> Result<flow_engine::RunRequest> {
+    if params.is_empty() {
+        return Ok(request);
+    }
+    let context = flow_engine::context_document(&json!({ "params": params }))
+        .map_err(|found| refused(found.code, &found.message))?;
+    Ok(flow_engine::RunRequest {
+        deadline_at_ms: request.deadline_at_ms,
+        max_running: request.max_running,
+        ..flow_engine::RunRequest::with_context(request.run, context)
+    })
+}
+
 /// `rflow deploy submit --flow NAME`: a run of the registered flow's current
 /// revision, with nothing read from this node.
-fn submit_flow(profile: Profile, flow: &str, run: &str) -> Result<u8> {
-    let request = flow_engine::RunRequest {
-        run: Some(run.to_owned()),
-        parameters: engine::empty_parameters(),
-        deadline_at_ms: None,
-        max_running: None,
-    };
+fn submit_flow(
+    profile: Profile,
+    flow: &str,
+    run: &str,
+    params: &BTreeMap<String, String>,
+) -> Result<u8> {
+    let request = with_params(
+        flow_engine::RunRequest {
+            run: Some(run.to_owned()),
+            parameters: engine::empty_parameters(),
+            deadline_at_ms: None,
+            max_running: None,
+            context: None,
+        },
+        params,
+    )?;
     let reply = with_profile!(profile, |engine| {
         let submitted = match engine.submit_flow(flow, &request) {
             Err(error) => return skipped(error, flow).map(Err),
@@ -1461,14 +1540,21 @@ fn with_run_limit<S: Store>(engine: &mut Engine<S>, run: &str, json: &mut Value)
 /// refuses a target that has not applied its project
 /// (`PROJECT_NOT_APPLIED`), so the flow's applied values, such as its
 /// active-run limit, are the project's.
-fn submit_as(profile: Profile, flow: &str, run: Option<&str>, stdin: impl Read) -> Result<u8> {
+fn submit_as(
+    profile: Profile,
+    flow: &str,
+    run: Option<&str>,
+    params: &BTreeMap<String, String>,
+    stdin: impl Read,
+) -> Result<u8> {
     let mut raw = Vec::new();
     stdin
         .take(super::wire::MAX_RUN_BYTES as u64 + 1)
         .read_to_end(&mut raw)
         .map_err(|_| Error::Contract)?;
     let postgres = matches!(profile.backend, Backend::Postgres { .. });
-    let lowered = lower_submission(raw, postgres, run)?;
+    let mut lowered = lower_submission(raw, postgres, run)?;
+    lowered.request = with_params(lowered.request, params)?;
     let reply = with_profile!(profile, |engine| {
         let submitted = match engine.submit_as(&lowered.plan, &lowered.request, flow) {
             Err(error) => return skipped(error, flow).map(Err),

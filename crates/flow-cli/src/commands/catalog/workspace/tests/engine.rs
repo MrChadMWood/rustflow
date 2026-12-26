@@ -129,6 +129,7 @@ fn engine_run_in(db: &Path, namespace: &str) {
         parameters: identity::blob_digest(b"p"),
         deadline_at_ms: None,
         max_running: None,
+        context: None,
     };
     let run = engine
         .submit(&PlanSpec::new(tasks), &request("etl"))
@@ -842,6 +843,7 @@ fn facts_runs(db: &Path, namespace: &str, runs: &[&str]) {
                     parameters: identity::blob_digest(b"p"),
                     deadline_at_ms: None,
                     max_running: None,
+                    context: None,
                 },
             )
             .unwrap();

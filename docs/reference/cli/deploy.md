@@ -13,9 +13,10 @@ usage:
   rflow deploy grants [--apply] [--role-prefix P]
                      (--backend NAME | --profile FILE | --target T)
   rflow deploy check (--backend NAME | --profile FILE | --target T)
-  rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN
+  rflow deploy submit SOURCE [--yaml DAG.yaml] --run-id RUN [--param KEY=VALUE]...
                      (--backend NAME | --profile FILE)
-  rflow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
+  rflow deploy submit --flow NAME --run-id RUN [--param KEY=VALUE]...
+                     (--backend NAME | --profile FILE)
   rflow deploy inspect --run-id RUN (--backend NAME | --profile FILE)
   rflow deploy cancel --run-id RUN [--task TASK] (--backend NAME | --profile FILE)
   rflow worker (--backend NAME | --profile FILE) [--slots N] [--queue Q]...
@@ -25,8 +26,8 @@ usage:
               [--exclude-task T]... [--exclude-group G]...
               [--role R]... [--max-wall DURATION] [--max-items N]
               [--profile-name P] [--no-maintenance] [--once]
-  rflow run --target T [FLOW] [--run-id RUN] [--project DIR] [--apply]
-           [worker options]
+  rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
+           [--project DIR] [--apply] [worker options]
   rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
                     [--limit N]
   rflow workers drain INCARNATION (--backend NAME | --profile FILE)
@@ -65,7 +66,12 @@ commands:
                         that are missing or out of date (exit 1)
   deploy submit         compile SOURCE and submit it as run RUN, unexecuted;
                         with --flow, submit the flow NAME an applied project
-                        registered (`rflow project apply`), reading no source
+                        registered (`rflow project apply`), reading no source;
+                        each --param KEY=VALUE is a run parameter, stored with
+                        the run as its context ({"params": {KEY: VALUE}},
+                        at most 4096 bytes, else RUN_CONTEXT_TOO_LARGE) and
+                        read in a task body with rflow.local.run_context();
+                        the same run id with other parameters is refused
   deploy inspect        show the state of run RUN and its tasks
   deploy cancel         cancel run RUN, or only its task TASK (exit 1: no such run)
   worker                register a worker and run tasks until it is drained
@@ -158,8 +164,9 @@ rflow run --target T [FLOW] reads target T of the project at or above the
 current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
 unfinished; with --run-id RUN, that run is submitted, or replayed with
-nothing written. Without FLOW, repeated on a deployment with nothing left to
-do, it writes nothing. Schedule it as one job, for example:
+nothing written. --param KEY=VALUE (with FLOW) gives the new run parameters,
+as for deploy submit. Without FLOW, repeated on a deployment with nothing left
+to do, it writes nothing. Schedule it as one job, for example:
   */15 * * * *  cd /srv/project && rflow run --target prod orders --max-wall 14m
 
 A flow may limit its active runs in the project file

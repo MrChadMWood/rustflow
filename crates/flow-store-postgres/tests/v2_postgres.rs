@@ -106,7 +106,7 @@ impl Backend for Pg {
 #[ignore = "requires a fresh disposable PostgreSQL database"]
 fn postgres_store_passes_every_conformance_case() {
     let all = cases::<Pg>();
-    assert_eq!(all.len(), 128);
+    assert_eq!(all.len(), 130);
     for (name, case) in all {
         eprintln!("conformance case: {name}");
         let schema = fresh_schema("conformance");
@@ -284,6 +284,7 @@ fn request(run: &str) -> RunRequest {
         parameters: blob_digest(b"parameters"),
         deadline_at_ms: None,
         max_running: None,
+        context: None,
     }
 }
 

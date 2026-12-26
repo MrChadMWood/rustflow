@@ -786,6 +786,12 @@ _JOURNEY_GROUPS = (
             # count, the read model's history, no cell value in any export.
             journey("engine_observed_schema"),
             postgres("engine_observed_schema"),
+            # The run context (AU-03) on SQLite and socket-only PostgreSQL:
+            # --param stored as run.context, shown by submit, inspect and
+            # runs list, a changed one refused under the same run id, and
+            # read in a task body with rflow.local.run_context().
+            journey("engine_run_context"),
+            postgres("engine_run_context"),
             journey(
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",

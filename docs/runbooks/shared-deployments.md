@@ -104,6 +104,40 @@ accepted; a plan that uses a feature workers cannot run yet exits with
 declared with `loss_policy="retry_safe"` is run again by another worker when
 its worker is lost; otherwise a lost attempt is held for an operator.
 
+### Run parameters
+
+```console
+$ rflow deploy submit --flow sales.orders --run-id orders-2026-12-25 \
+    --param day=2026-12-25 --param region=eu --backend team
+```
+
+Each `--param KEY=VALUE` (an identifier key of at most 64 bytes, each key
+once, the value any string) becomes part of the run's context,
+`{"params": {"day": "2026-12-25", "region": "eu"}}`, stored with the run when
+it is created and never changed. A task body reads it with
+`rflow.local.run_context()`:
+
+```python
+from rflow.local import run_context, task
+
+@task
+def load():
+    context = run_context()
+    day = context.params["day"] if context else "today"
+    ...
+```
+
+`run_context()` returns `None` in a run with no context; a task that never
+calls it declares nothing and is unaffected. Runs started by an automation
+carry its fields there too (`automation`, `kind`, `key`, `interval`, …; see
+the SDK reference). The context belongs to the run's identity: the same
+`--run-id` with the same parameters replays, and with other parameters, or
+none, it is refused with `DEPLOY_RUN_CONFLICT`. A context larger than 4096
+bytes of canonical JSON is refused with `RUN_CONTEXT_TOO_LARGE`. `deploy
+submit`, `deploy inspect` and `rflow runs list` show it as `context`
+(`null` without one). `rflow run --target T FLOW --param KEY=VALUE` passes
+parameters the same way.
+
 ## Run workers
 
 ```console

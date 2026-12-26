@@ -35,6 +35,10 @@ A task with bound parameters (structural columns) also receives
 ``"bound": {parameter: {"key": ASSET, "roles": {role: [column, ...]}}}``
 from the stored plan revision; each parameter receives a frozen
 ``AssetView``.
+A run with a context (why it started: an automation's request, or a
+manual run's ``--param`` values) adds ``"run"``, the context document;
+``rflow.local.run_context()`` returns it as a ``RunContext`` during the
+attempt and ``None`` without one.
 A ``record_assets`` task receives ``"assets": {slot: ASSET}``, one slot per
 declared asset key, and ``"checks": [NAME, ...]`` when it declares checks.
 It returns an ``AssetResult``, a dict whose keys are exactly the declared
@@ -59,9 +63,11 @@ import re
 import sys
 import types
 
-from . import _structure, _values
+from . import _structure, _values, local
 from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
-from .local import AssetResult, RetryTask, _Defer, _decode, _identifier, _version_one
+from .local import (
+    AssetResult, RetryTask, RunContext, _Defer, _decode, _identifier, _version_one,
+)
 
 # Hex in both directions stays far inside the 64 MiB frame. The engine
 # stores a small checkpoint inline and a larger one in the artifact store.
@@ -283,7 +289,7 @@ def _asset_values(value, assets, declared_checks):
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
-    optional = {"checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks"}
+    optional = {"checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run"}
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
     code = _code(message["code"])
@@ -339,8 +345,14 @@ def _decode_request(raw):
     if resumable and "checkpoint" in files:
         raise ValueError("checkpoint is not an input")
     checkpoint = _checkpoint(message["checkpoint_hex"]) if "checkpoint_hex" in message else None
+    if "run" in message and type(message["run"]) is not dict:
+        raise ValueError("invalid engine worker run context")
+    context = RunContext(message["run"]) if "run" in message else None
 
     def run():
+        # What ``rflow.local.run_context()`` returns in this attempt, from
+        # before the module's top level runs.
+        local._RUN_CONTEXT = context
         if not _available(code):
             return {"version": 1, "status": "unavailable"}
         codecs = [codec for _, codec in outputs.values()]

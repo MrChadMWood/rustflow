@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import tokenize
-from types import CodeType, FunctionType
+from types import CodeType, FunctionType, MappingProxyType
 import warnings
 from collections.abc import Callable
 from typing import Any, overload
@@ -62,6 +62,7 @@ __all__ = [
     "recovery_copy",
     "recovery_deactivate",
     "recovery_status",
+    "run_context",
     "runs",
     "submit",
     "recovery_validate",
@@ -350,6 +351,95 @@ def defer(*, delay_ms, checkpoint):
     The engine validates the request after the task returns.
     """
     return _Defer(delay_ms, checkpoint)
+
+
+def _frozen(value):
+    """A read-only copy of a decoded JSON value: objects become read-only
+    mappings and arrays tuples."""
+    if type(value) is dict:
+        return MappingProxyType({key: _frozen(item) for key, item in value.items()})
+    if type(value) is list:
+        return tuple(_frozen(item) for item in value)
+    return value
+
+
+def _thawed(value):
+    if isinstance(value, MappingProxyType):
+        return {key: _thawed(item) for key, item in value.items()}
+    if type(value) is tuple:
+        return [_thawed(item) for item in value]
+    return value
+
+
+class RunContext:
+    """Why the current run started, as ``run_context()`` returns it.
+
+    Each attribute is one field of the run's stored context, read-only, or
+    ``None`` when the context does not hold it: ``automation`` (the
+    automation's name), ``kind`` (``"schedule"``, ``"sensor"``,
+    ``"condition"`` or ``"backfill"``), ``key`` (the request key, such as a
+    tick instant or a backfill member), ``scheduled_at`` and ``interval``
+    (``{"start", "end"}``) for a schedule tick, ``upstream``
+    (``{"flow", "run", "outcome"}``) for a run condition, ``params`` (a
+    mapping: ``--param`` values of a manual run, a sensor's or backfill's
+    parameters) and, for a sensor evaluation, ``cursor`` and
+    ``cursor_revision``. Objects are read-only mappings and arrays tuples;
+    ``as_dict()`` returns a fresh plain copy of the whole document.
+    """
+
+    __slots__ = ("_fields",)
+    _NAMES = ("automation", "kind", "key", "scheduled_at", "interval", "upstream", "params",
+              "cursor", "cursor_revision")
+
+    def __init__(self, document):
+        if type(document) is not dict:
+            raise TypeError("a run context is a JSON object")
+        object.__setattr__(self, "_fields", _frozen(document))
+
+    def __getattr__(self, name):
+        if name in RunContext._NAMES:
+            return self._fields.get(name)
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a run context is read-only")
+
+    def as_dict(self):
+        """The whole context document as a new plain ``dict``."""
+        return _thawed(self._fields)
+
+    def __eq__(self, other):
+        return type(other) is RunContext and self._fields == other._fields
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"RunContext({self.as_dict()!r})"
+
+
+# Set by the engine worker's child for the one attempt it runs.
+_RUN_CONTEXT = None
+
+
+def run_context():
+    """Return why the current run started, or ``None``.
+
+    Call it in a task body: a run that an automation started (a schedule
+    tick, a sensor or condition request, a backfill member) or that was
+    submitted with ``--param KEY=VALUE`` returns a ``RunContext``; any other
+    run, and a call outside a task attempt, returns ``None``. Nothing is
+    declared for it, and a task that never calls it is unaffected. The
+    context is fixed when the run is created and every attempt of every
+    task of the run reads the same one.
+
+    Its fields are read-only attributes, ``None`` when absent:
+    ``automation``, ``kind`` (``schedule``, ``sensor``, ``condition`` or
+    ``backfill``), ``key``, ``scheduled_at``, ``interval`` (``start`` and
+    ``end``), ``upstream``, ``params``, ``cursor`` and ``cursor_revision``;
+    ``as_dict()`` returns a mutable copy of the whole document. A manual
+    submission's context holds only ``params``, each value a string.
+    """
+    return _RUN_CONTEXT
 
 
 def resource(factory):
@@ -1316,7 +1406,7 @@ def _resource_dependencies(node):
 # The rflow.local names a task module imports to declare its plan.
 _DECLARATION_IMPORTS = frozenset((
     "task", "resource", "RetryTask", "COMPLETED_EMPTY", "defer", "AssetResult",
-    "asset", "AssetView", "Uses",
+    "asset", "AssetView", "Uses", "run_context",
 ))
 
 
@@ -1427,8 +1517,8 @@ def _imports(node):
         raise _declaration_error(
             node,
             "only standard library imports, the local task, resource, RetryTask, "
-            "COMPLETED_EMPTY, AssetResult, defer, asset, AssetView and Uses declarations "
-            "and the other public rflow.local names are supported",
+            "COMPLETED_EMPTY, AssetResult, defer, run_context, asset, AssetView and Uses "
+            "declarations and the other public rflow.local names are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -3441,7 +3531,9 @@ _ENGINE_CANCELLATIONS = frozenset(
         "exclusion_released",
     }
 )
-_ENGINE_RUN_FIELDS = {"run", "revision", "created_at_ms", "task_count", "sealed", "cancel_requested"}
+_ENGINE_RUN_FIELDS = {
+    "run", "revision", "created_at_ms", "task_count", "sealed", "cancel_requested", "context",
+}
 
 
 def _engine_requested(slots, run_id):
@@ -3473,6 +3565,8 @@ def _check_engine_run(report):
         or type(report.get("sealed")) is not bool
         or type(report.get("cancel_requested")) is not bool
         or type(report.get("created_at_ms")) is not int
+        # Why the run started (its stored context), or null.
+        or not (report.get("context") is None or type(report["context"]) is dict)
     ):
         raise ValueError
 

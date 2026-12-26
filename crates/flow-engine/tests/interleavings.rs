@@ -69,6 +69,7 @@ impl World {
             parameters: blob_digest(b"parameters"),
             deadline_at_ms: None,
             max_running: None,
+            context: None,
         };
         let run = engine.submit(&plan, &request).unwrap();
         let workers = [

@@ -316,5 +316,100 @@ def prepare():
         self.assertFalse((installed / "__pycache__").exists())
 
 
+class RunContext(unittest.TestCase):
+    """``rflow.local.run_context()``: the child's ``"run"``, read in a body."""
+
+    SOURCE = """\
+from rflow.local import run_context, task
+
+@task
+def report():
+    context = run_context()
+    if context is None:
+        return None
+    return {"key": context.key, "kind": context.kind, "day": context.params["day"],
+            "missing": context.cursor, "whole": context.as_dict()}
+
+@task
+def plain():
+    return 7
+"""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(setattr, local, "_RUN_CONTEXT", None)
+
+    def attempt(self, task, **extra):
+        from rflow import _engine_worker, _values
+
+        module = f"context_{task}_{len(extra)}_{len(list(self.directory.iterdir()))}"
+        bundle = self.directory / module
+        bundle.mkdir()
+        (bundle / f"{module}.py").write_text(self.SOURCE, encoding="utf-8")
+        self.addCleanup(sys.modules.pop, module, None)
+        self.addCleanup(lambda: str(bundle) in sys.path and sys.path.remove(str(bundle)))
+        values = self.directory / f"values-{module}"
+        values.mkdir()
+        request = {
+            "version": 1, "task": task, "inputs": {}, "retry": False, "trusted": False,
+            "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+            "dir": str(values), "code": {"kind": "bundle", "path": str(bundle), "module": module},
+            **extra,
+        }
+        reply = _engine_worker._decode_request(local._encode(request))()
+        self.assertEqual(reply, {"version": 1, "status": "succeeded"})
+        return _values.decode((values / "out-0").read_bytes(), _values.DEFAULT)
+
+    def test_a_body_reads_the_run_context_and_a_run_without_one_reads_none(self):
+        document = {"automation": "nightly", "kind": "schedule", "key": "20261225T020000Z",
+                    "params": {"day": "2026-12-25"}, "interval": {"start": "a", "end": "b"}}
+        self.assertEqual(self.attempt("report", run=document), {
+            "key": "20261225T020000Z", "kind": "schedule", "day": "2026-12-25",
+            "missing": None, "whole": document,
+        })
+        self.assertIsNone(self.attempt("report"))
+        # A task that never calls it is unaffected by a context.
+        self.assertEqual(self.attempt("plain", run=document), 7)
+        self.assertEqual(self.attempt("plain"), 7)
+
+    def test_only_an_object_is_a_run_context(self):
+        from rflow import _engine_worker, _values
+
+        for value in ([], "key", None, 1):
+            request = {
+                "version": 1, "task": "plain", "inputs": {}, "retry": False, "trusted": False,
+                "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+                "dir": str(self.directory),
+                "code": {"kind": "bundle", "path": str(self.directory), "module": "m"},
+                "run": value,
+            }
+            with self.assertRaises(ValueError, msg=value):
+                _engine_worker._decode_request(local._encode(request))
+
+    def test_the_context_is_read_only_and_none_outside_an_attempt(self):
+        self.assertIsNone(local.run_context())
+        context = local.RunContext({"key": "k", "params": {"a": [1, {"b": 2}]}})
+        self.assertEqual(context.key, "k")
+        self.assertIsNone(context.upstream)
+        self.assertEqual(context.params["a"][1]["b"], 2)
+        with self.assertRaises(TypeError):
+            context.params["a"] = 1
+        with self.assertRaises(AttributeError):
+            context.key = "other"
+        with self.assertRaises(AttributeError):
+            context.unknown_field
+        whole = context.as_dict()
+        whole["params"]["a"].append(3)
+        self.assertEqual(context.as_dict(), {"key": "k", "params": {"a": [1, {"b": 2}]}})
+        self.assertEqual(context, local.RunContext({"params": {"a": [1, {"b": 2}]}, "key": "k"}))
+
+    def test_a_task_module_imports_run_context_with_no_declaration(self):
+        source = self.directory / "flow.py"
+        source.write_text(self.SOURCE, encoding="utf-8")
+        tasks = {task["name"]: task for task in local.plan(source)["tasks"]}
+        self.assertEqual(set(tasks), {"report", "plain"})
+        self.assertEqual(tasks["report"].keys(), tasks["plain"].keys())
+
+
 if __name__ == "__main__":
     unittest.main()

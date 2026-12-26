@@ -118,6 +118,7 @@ fn structured_runs(db: &Path) {
                     parameters: identity::blob_digest(b"p"),
                     deadline_at_ms: None,
                     max_running: None,
+                    context: None,
                 },
             )
             .unwrap();

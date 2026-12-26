@@ -52,6 +52,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
     vec![
         ("two_workers_share_one_run", two_workers),
         ("values_flow_and_a_tolerant_join_reads_none", values),
+        (
+            "every_attempt_of_a_run_receives_its_context_and_a_retry_the_same",
+            run_context,
+        ),
         ("retries_wait_their_backoff_and_stop_at_the_budget", retries),
         (
             "attempt_timeout_and_task_deadline_are_recorded_failures",
@@ -156,6 +160,7 @@ pub fn request(run: &str) -> RunRequest {
         parameters: blob_digest(b"parameters"),
         deadline_at_ms: None,
         max_running: None,
+        context: None,
     }
 }
 
@@ -369,6 +374,60 @@ fn values<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.status.counts.failed, 1);
     assert_eq!(report.worker.succeeded, 3);
     assert_eq!(report.worker.failed, 1);
+}
+
+fn run_context<D: Deployment>(h: &Harness<D>) {
+    let context = flow_engine::context_document(&serde_json::json!({
+        "automation": "nightly", "kind": "schedule", "key": "20261225T020000Z",
+        "params": {"day": "2026-12-25"},
+    }))
+    .unwrap();
+    let mut flaky = task("flaky");
+    flaky.retry = Some(RetryPolicy::fixed(1, 1));
+    let tasks = plan(vec![task("first"), after("second", &["first"]), flaky]);
+    let mut engine = h.engine();
+    let with = engine
+        .submit(
+            &tasks,
+            &RunRequest::with_context(Some("with".into()), context.clone()),
+        )
+        .unwrap();
+    let without = submit(&mut engine, &tasks, "without");
+    type Seen = Vec<(String, i64, Option<String>)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let record = seen.clone();
+    let programs = program(move |attempt, _| {
+        record.lock().unwrap().push((
+            format!("{}/{}", attempt.run(), attempt.task()),
+            attempt.retries_used,
+            attempt.context.clone(),
+        ));
+        if attempt.task() == "flaky" && attempt.retries_used == 0 {
+            Outcome::failed(class::TASK)
+        } else {
+            Outcome::value(b"0".to_vec())
+        }
+    });
+    for run in [&with.run, &without.run] {
+        let report = execute(&mut h.engine(), &programs, run, &options(1)).unwrap();
+        assert_eq!(report.status.state, RunState::Succeeded);
+    }
+    let mut seen = seen.lock().unwrap().clone();
+    seen.sort();
+    let some = Some(context);
+    assert_eq!(
+        seen,
+        [
+            ("with/first".to_owned(), 0, some.clone()),
+            ("with/flaky".to_owned(), 0, some.clone()),
+            ("with/flaky".to_owned(), 1, some.clone()),
+            ("with/second".to_owned(), 0, some),
+            ("without/first".to_owned(), 0, None),
+            ("without/flaky".to_owned(), 0, None),
+            ("without/flaky".to_owned(), 1, None),
+            ("without/second".to_owned(), 0, None),
+        ]
+    );
 }
 
 fn retries<D: Deployment>(h: &Harness<D>) {

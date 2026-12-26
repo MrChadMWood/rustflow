@@ -201,6 +201,7 @@ fn request(run: &str) -> RunRequest {
         parameters: blob_digest(b"parameters"),
         deadline_at_ms: None,
         max_running: None,
+        context: None,
     }
 }
 

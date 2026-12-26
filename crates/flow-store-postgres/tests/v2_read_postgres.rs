@@ -104,6 +104,7 @@ fn submit(engine: &mut Engine<PostgresStore>, run: &str, tasks: &[&str]) -> Vec<
                 parameters: blob_digest(b"p"),
                 deadline_at_ms: None,
                 max_running: None,
+                context: None,
             },
         )
         .unwrap();

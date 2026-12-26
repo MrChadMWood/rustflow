@@ -6707,6 +6707,50 @@
       }
     },
     {
+      "acceptance_id": "R32-PC11-6",
+      "family": "PROJECT",
+      "source_case_id": "PC11-6",
+      "title": "Run context identity on every store",
+      "expected_result": "Engine conformance on the memory, SQLite and PostgreSQL stores stores, replays and admits a run's canonical context; a changed or missing context under the same run id conflicts and changes no row (the engine clause of S14); an oversized, non-canonical or non-object context, or parameters that are not its digest, is refused before anything is written",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-6 run context identity"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" cargo test --offline --locked -p flow-engine --features conformance --test memory_conformance && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store --test v2_conformance && RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set a disposable PostgreSQL 16.4 database}\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-store-postgres --test v2_postgres -- --ignored && CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" cargo test --offline --locked -p flow-runtime --test exec_memory --test exec_sqlite",
+        "covers": "The engine conformance cases in crates/flow-engine/src/conformance/context.rs (a_run_context_is_stored_admitted_and_a_changed_one_conflicts, a_run_context_is_a_bounded_canonical_object_whose_digest_is_the_parameters) on the memory, SQLite and PostgreSQL stores, through submit and submit_flow: storage, replay, the same row from another handle, Conflict for a changed context, for no context with the old digest and for a plain request, rows unchanged; Admission.context on every task and None for a context-free run; the 4096-byte bound, non-canonical and non-object documents and a digest mismatch refused with nothing written. The flow-runtime exec case every_attempt_of_a_run_receives_its_context_and_a_retry_the_same shows every attempt, retries included, receiving it.",
+        "limitations": "Engine level: the automation dispatcher that writes contexts under an automation key (AU-02) and its request rows are not exercised; this is the engine comparison a changed payload reaches.",
+        "inputs": "Linux, locked Rust dependencies, a disposable PostgreSQL 16.4 database for the PostgreSQL part."
+      }
+    },
+    {
+      "acceptance_id": "R32-PC11-7",
+      "family": "PROJECT",
+      "source_case_id": "PC11-7",
+      "title": "Run context read in a task body",
+      "expected_result": "From the installed wheel on SQLite and PostgreSQL, --param stores and shows the run's context, a different one under the same run id and an oversized one are refused with nothing written, and the task body reads it with run_context(), None without one",
+      "source": {
+        "path": "docs/architecture/project-configuration.md",
+        "heading": "Acceptance cases",
+        "label": "PC11-7 context in a task body"
+      },
+      "task_ids": [
+        "R32-M4-05"
+      ],
+      "verification_status": "NOT_RUN",
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_run_context.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_run_context.py \"$wheel\" --postgres",
+        "covers": "A project flow applied with rflow project plan/apply; deploy submit --flow sales.orders --param day=\u2026 --param region=\u2026 stores {\"params\": \u2026} as canonical run.context with its digest as parameters, shown by the submit reply, deploy inspect and rflow runs list (null for a run without); the same parameters replay, others or none give DEPLOY_RUN_CONFLICT and an oversized one RUN_CONTEXT_TOO_LARGE with the run rows unchanged; after rflow worker the task body's return value is the stored context read through rflow.local.run_context() (None in the run without), a task that never calls it succeeds unchanged; rflow run --target dev sales.orders --param day=\u2026 runs with that context.",
+        "limitations": "Manual parameters only: contexts written by schedules, sensors and backfills arrive with the automation dispatcher (AU-02) and its journeys. Linux, one host, socket-only PostgreSQL.",
+        "inputs": "An exact source-built Linux preview wheel and a matching CPython; Docker with a cached postgres:16.4 image for --postgres."
+      }
+    },
+    {
       "acceptance_id": "R32-LC01-1",
       "family": "PROJECT",
       "source_case_id": "LC01-1",

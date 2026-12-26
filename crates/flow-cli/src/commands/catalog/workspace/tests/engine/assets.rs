@@ -67,6 +67,7 @@ fn assets_run(db: &Path, runs: usize) {
                     parameters: identity::blob_digest(b"p"),
                     deadline_at_ms: None,
                     max_running: None,
+                    context: None,
                 },
             )
             .unwrap();
