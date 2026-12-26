@@ -20,6 +20,7 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/plan.rs` | `PlanSpec` (the kernel's view of a plan), `RunRequest`, `Limits`, validation with diagnostics |
 | `src/envelope.rs` | The outcome envelope, its digest and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
+| `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |

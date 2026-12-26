@@ -365,7 +365,8 @@ name once the lease ends.
 
 **`lineage.emit`** writes the deployment's OpenLineage events to the
 project's lineage destinations (`destinations.NAME.kind: lineage`, a local
-directory) as `rflow lineage emit --to DIR` would. It is off by default: it
+directory or an `s3://BUCKET/PREFIX`) as `rflow lineage emit --to DEST`
+would. It is off by default: it
 is due only while a lineage destination is applied and
 `generate.lineage.emit` resolves true (`auto`, the default, is true exactly
 when a lineage destination is declared). `generate.lineage.events` chooses
@@ -378,6 +379,15 @@ single scheduled-job command leaves its lineage written. Only a worker
 holding the `lineage` role claims it (`destination_not_held` when its profile
 declares `destinations` without every lineage destination). Its `items` are
 the batches acknowledged, its `cursor` the last one.
+
+An `s3://` destination names the bucket and key prefix; `endpoint`,
+`region` and `credentials` say how to reach it (see the
+[project file](../formats/project-file.md#destinations)). The worker that
+claims the job reads the key pair from the named environment variables
+(`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless set) or from the
+owner-private keys file, so give it to the workers that hold the role. Each
+object is written once with a conditional `PUT` and never replaced; the
+bucket, its lifecycle and its access policy are yours to manage.
 
 Each batch of at most 1,024 events becomes one immutable segment and one
 manifest under the destination:
@@ -423,8 +433,9 @@ segment (`retention.lineage-segments` is recorded but not yet applied);
 remove those you have loaded.
 
 **`history.export`** archives the deployment's history to the project's
-history destination (`destinations.NAME.kind: history`, a local directory;
-at most one) as `rflow history export-engine DIR` would: every accepted
+history destination (`destinations.NAME.kind: history`, a local directory
+or an `s3://BUCKET/PREFIX`; at most one) as `rflow history export-engine
+DEST` would: every accepted
 outcome as Parquet batches, then, for each finished run whose outcomes are
 all written, the run's manifest in a `runs-<hex>.json` batch file. Like
 `lineage.emit` it is due only while the destination is applied and
@@ -432,8 +443,8 @@ all written, the run's manifest in a `runs-<hex>.json` batch file. Like
 history destination is declared), a worker probes read-only before it claims
 and exports its runs before it exits, and only a worker holding the
 `history` role claims it. A batch is acknowledged in the store only once its
-file is in place, and a worker stopped in between leaves it reserved: the
-next export writes the same bytes. Run retention removes a run only once a
+file or object is in place, and a worker stopped in between leaves it
+reserved: the next export writes the same bytes. Run retention removes a run only once a
 batch holding its manifest is acknowledged (reason `unexported_history`),
 and the removed run's tombstone names the batch, which `rflow deploy inspect`
 reads the run back from. Its `items` are the batches acknowledged.

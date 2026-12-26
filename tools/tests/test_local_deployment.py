@@ -355,6 +355,24 @@ class S3Destinations(unittest.TestCase):
             "region": "eu-west-1", "credentials": {"file": str(root.resolve() / "keys.json")}})
         self.assertNotIn("destinations.ol.directory", values)
 
+    def test_commands_take_a_directory_or_an_s3_url_with_an_object_store(self):
+        class Refused(Exception):
+            pass
+
+        class Parser:
+            def error(self, message):
+                raise Refused(message)
+
+        destination = _local_cli._destination
+        self.assertEqual(destination(Parser(), "--to", "s3://b/p", "/k.json"), "s3://b/p")
+        self.assertEqual(destination(Parser(), "--to", "out", None), os.path.abspath("out"))
+        for value, store, message in (("s3://b/p", None, "needs --object-store"),
+                                      ("s3:///p", "/k.json", "s3://BUCKET"),
+                                      ("https://h/p", None, "local directory or s3://"),
+                                      ("out", "/k.json", "only to an s3://")):
+            with self.subTest(value=value), self.assertRaisesRegex(Refused, message):
+                destination(Parser(), "--to", value, store)
+
     def test_env_credentials_name_the_key_pair_and_bad_locations_are_refused(self):
         _, values = self.values(
             "  ol:\n    kind: lineage\n    location: s3://rf-lineage\n"

@@ -365,7 +365,7 @@ def crash(case):
     for path in new:
         case.destination.remove(path)
     case.destination.write(segment, other)
-    case.emit(code=1, error="LINEAGE_SEGMENT_DIVERGED")
+    case.emit(code=2, error="LINEAGE_SEGMENT_DIVERGED")
     require(files(case.destination) == {**before, segment: other},
             "a diverged segment was replaced or its manifest written")
     case.destination.remove(segment)

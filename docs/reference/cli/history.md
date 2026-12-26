@@ -232,17 +232,21 @@ options:
 Export every accepted execution-engine outcome to Parquet batches and every finished run's manifest.
 
 ```text
-usage: rflow history export-engine [-h] (--db PATH | --postgres) [--limit N]
+usage: rflow history export-engine [-h] [--object-store FILE] (--db PATH |
+                                   --postgres) [--limit N]
                                    ARCHIVE
 
 positional arguments:
-  ARCHIVE     unmanaged archive directory (created when absent)
+  ARCHIVE              unmanaged archive directory (created when absent) or
+                       s3://BUCKET[/PREFIX]
 
 options:
-  -h, --help  show this help message and exit
-  --db PATH   existing execution-engine SQLite database
-  --postgres  PostgreSQL via RUSTFLOW_POSTGRES_DSN
-  --limit N   most outcomes per batch (default and most 256)
+  -h, --help           show this help message and exit
+  --object-store FILE  owner-private S3 store configuration (endpoint and
+                       keys) for an s3:// archive
+  --db PATH            existing execution-engine SQLite database
+  --postgres           PostgreSQL via RUSTFLOW_POSTGRES_DSN
+  --limit N            most outcomes per batch (default and most 256)
 ```
 
 ## rflow history inspect-batch

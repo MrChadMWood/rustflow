@@ -145,10 +145,13 @@ a batch holding its manifest is in place; until then `rflow retention
 explain` shows `unexported_history`. The tombstone names the batch
 (`archive_batch`), and `rflow deploy inspect --run-id RUN` of the removed run
 adds `archive`: the run, each task's final state and each accepted outcome,
-read from that one file. Keep the directory: a removed run whose batch file
-is gone answers `archive: {error: "HISTORY_BATCH_UNAVAILABLE"}`. `flow
-history export-engine DIR (--db PATH | --postgres)` runs the same export by
-hand.
+read from that one file (or, for an `s3://` destination, that one object).
+Keep the directory or bucket: a removed run whose batch file is gone answers
+`archive: {error: "HISTORY_BATCH_UNAVAILABLE"}`, one with other bytes
+`HISTORY_BATCH_DIVERGED`, and a bucket the worker cannot reach or whose
+keys are refused `HISTORY_DESTINATION_UNAVAILABLE`. `rflow history
+export-engine DIR (--db PATH | --postgres)` runs the same export by hand;
+for a bucket, pass `s3://BUCKET/PREFIX --object-store FILE`.
 
 ## Let old values go
 

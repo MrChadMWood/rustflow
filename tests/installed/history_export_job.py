@@ -344,7 +344,7 @@ def crash(case):
     other = b'{"schema":"not-this-batch"}\n'
     case.archive.remove(name)
     case.archive.write(name, other)
-    case.export(code=1, error="HISTORY_BATCH_DIVERGED")
+    case.export(code=2, error="HISTORY_BATCH_DIVERGED")
     require(files(case.archive) == {**written, name: other}, "a diverged batch was replaced")
     require(reasons(case, second) == ("kept", ["unexported_history"]),
             f"a diverged batch was acknowledged: {case.explain(second)}")

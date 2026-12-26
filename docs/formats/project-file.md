@@ -273,8 +273,9 @@ they are `{env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]}`. The stored
 `s3` value is `{bucket, prefix, endpoint, region, credentials}` with the
 reference, never a key: the worker that claims the job reads the variables
 or the file when it writes. Every object is placed once with a conditional
-write (`If-None-Match: *`) and never replaced; see
-[the native store format](local-preview-native.md#durable-openlineage-emission).
+write (`If-None-Match: *`) and never replaced: an object already under the
+name must hold the same bytes, or the job fails with
+`LINEAGE_SEGMENT_DIVERGED` or `HISTORY_BATCH_DIVERGED`.
 
 ```yaml
 destinations:
