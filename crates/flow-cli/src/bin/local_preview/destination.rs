@@ -212,12 +212,29 @@ mod tests {
             secret_access_key: "RF_DESTINATION_TEST_UNSET_SECRET".into(),
         };
         assert_eq!(open(&location(missing)).unwrap_err(), Failure::Unavailable);
-        let present = S3Credentials::Env {
-            access_key_id: "PATH".into(),
-            secret_access_key: "PATH".into(),
-        };
-        let opened = open(&location(present)).unwrap();
-        assert_eq!(opened.describe(), "s3://rf-dest/sales");
+        // Keys present in a private file. An environment variable the host
+        // happens to set (such as PATH) is not a valid key on every host.
+        let directory = std::env::temp_dir().join(format!(
+            "rf-destination-keys-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let keys = directory.join("keys.json");
+        std::fs::write(
+            &keys,
+            br#"{"access_key_id":"rfdestid","secret_access_key":"rfdestsecret"}"#,
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let opened = open(&location(S3Credentials::File(
+            keys.to_str().unwrap().into(),
+        )));
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(opened.unwrap().describe(), "s3://rf-dest/sales");
         assert_eq!(
             open(&location(S3Credentials::File(
                 "/nonexistent/keys.json".into()

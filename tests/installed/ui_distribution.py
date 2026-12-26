@@ -155,8 +155,11 @@ def check_metadata(wheel, ui):
 
 
 def other_version(version):
+    """Another valid version: a post-release of the same release, placed
+    before any development segment as PEP 440 orders them."""
     base, plus, local = version.partition("+")
-    return f"{base}.post1{plus}{local}"
+    release, dev, number = base.partition(".dev")
+    return f"{release}.post1{dev}{number}{plus}{local}"
 
 
 def record_line(name, data):
