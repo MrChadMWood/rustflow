@@ -1398,9 +1398,20 @@ pub fn killed_child<S: Store>(open: impl FnOnce(&str) -> S) {
     let (Ok(store), Ok(dir)) = (std::env::var(KILLED_STORE), std::env::var(KILLED_MARKS)) else {
         return;
     };
-    let mut engine = Engine::open(open(&store)).unwrap();
+    // Time stands still for this worker: however late a loaded host
+    // schedules it, none of its leases ends before it is killed, so the
+    // parent finds both long attempts running. The parent's clock, read
+    // later, has passed this frozen instant.
+    let controls = Controls::default();
+    let mut engine = Engine::open(Controlled {
+        inner: open(&store),
+        controls: controls.clone(),
+    })
+    .unwrap();
+    controls.freeze_clock(engine.now_ms().unwrap());
     let options = ExecOptions {
         lease_ms: KILLED_LEASE_MS,
+        lease_clock: LeaseClock::manual(),
         ..options(2)
     };
     let _ = execute(
@@ -1462,9 +1473,10 @@ pub fn killed_parent<D: Deployment>(
     assert_eq!((before.counts.succeeded, before.counts.running), (2, 2));
 
     // Another worker on the same host continues the same run. The dead
-    // worker's last lease began before this read, so the store clock stops
-    // here and moves once, one lease on: its leases have ended and no lease
-    // of the replacement can, however late a loaded host commits for it.
+    // worker's leases began at its frozen instant, before this read of the
+    // running clock, so the store clock stops here and moves once, one
+    // lease on: its leases have ended and no lease of the replacement can,
+    // however late a loaded host commits for it.
     h.controls
         .freeze_clock(h.engine().now_ms().unwrap() + i64::from(KILLED_LEASE_MS));
     let options = ExecOptions {
