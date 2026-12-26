@@ -43,7 +43,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     ]
 }
 
-fn automation(name: &str, kind: AutomationKind) -> AutomationRow {
+pub(super) fn automation(name: &str, kind: AutomationKind) -> AutomationRow {
     AutomationRow {
         name: name.into(),
         kind,
@@ -66,7 +66,7 @@ fn automation(name: &str, kind: AutomationKind) -> AutomationRow {
     }
 }
 
-fn pending(automation: &str, key: &str) -> AutomationRequestRow {
+pub(super) fn pending(automation: &str, key: &str) -> AutomationRequestRow {
     let context = json!({"automation": automation, "key": key}).to_string();
     AutomationRequestRow {
         automation: automation.into(),
@@ -88,7 +88,7 @@ fn pending(automation: &str, key: &str) -> AutomationRequestRow {
     }
 }
 
-fn dispatched(automation: &str, key: &str, run: &str) -> AutomationRequestRow {
+pub(super) fn dispatched(automation: &str, key: &str, run: &str) -> AutomationRequestRow {
     AutomationRequestRow {
         state: RequestState::Dispatched,
         run: Some(run.into()),
@@ -98,7 +98,7 @@ fn dispatched(automation: &str, key: &str, run: &str) -> AutomationRequestRow {
     }
 }
 
-fn evaluation(automation: &str, number: i64) -> AutomationEvaluationRow {
+pub(super) fn evaluation(automation: &str, number: i64) -> AutomationEvaluationRow {
     AutomationEvaluationRow {
         automation: automation.into(),
         evaluation: number,
@@ -113,7 +113,7 @@ fn evaluation(automation: &str, number: i64) -> AutomationEvaluationRow {
     }
 }
 
-fn member(automation: &str, ordinal: i64, key: &str) -> AutomationMemberRow {
+pub(super) fn member(automation: &str, ordinal: i64, key: &str) -> AutomationMemberRow {
     AutomationMemberRow {
         automation: automation.into(),
         ordinal,
@@ -123,7 +123,7 @@ fn member(automation: &str, ordinal: i64, key: &str) -> AutomationMemberRow {
 
 /// Apply `mutations` in one write transaction, committed only when they
 /// all apply.
-fn write<S: Store>(store: &mut S, mutations: Vec<Mutation>) -> StoreResult<()> {
+pub(super) fn write<S: Store>(store: &mut S, mutations: Vec<Mutation>) -> StoreResult<()> {
     let mut tx = store.begin(Intent::Write).unwrap();
     tx.apply(mutations)?;
     assert_eq!(tx.commit().unwrap(), CommitOutcome::Committed);

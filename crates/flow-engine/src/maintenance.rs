@@ -184,17 +184,17 @@ impl MaintenanceSettings {
             MaintenanceKind::WorkersReap => {
                 (self.worker_idle_ms / 4).clamp(1, MAX_REAP_INTERVAL_MS)
             }
-            MaintenanceKind::RetentionRuns | MaintenanceKind::RetentionValues => {
-                self.retention_interval_ms
-            }
+            MaintenanceKind::RetentionRuns
+            | MaintenanceKind::RetentionValues
+            | MaintenanceKind::RetentionAutomation => self.retention_interval_ms,
             MaintenanceKind::CatalogExport => self.catalog_interval_ms,
             MaintenanceKind::ArtifactsSweep => self.sweep_interval_ms,
             MaintenanceKind::LineageEmit => self.lineage_interval_ms,
             MaintenanceKind::HistoryExport => self.history_interval_ms,
             // Never due: no step yet.
-            MaintenanceKind::ContractsGenerate
-            | MaintenanceKind::HistoryCompact
-            | MaintenanceKind::RetentionAutomation => MAX_REAP_INTERVAL_MS,
+            MaintenanceKind::ContractsGenerate | MaintenanceKind::HistoryCompact => {
+                MAX_REAP_INTERVAL_MS
+            }
         }
     }
 
@@ -260,6 +260,9 @@ pub struct MaintenanceStatus {
     /// Whether `retention.values` has work: the applied value policy sets
     /// a rule ([`crate::values`]).
     pub values_due: bool,
+    /// Whether `retention.automation` has work: the applied automation
+    /// policy sets a rule ([`crate::automation::retention`]).
+    pub automation_due: bool,
     /// Whether `artifacts.sweep` runs: `retention.orphans.sweep` is set.
     pub sweep_due: bool,
     /// The applied catalog export: `catalog.export` has work only while
@@ -285,6 +288,7 @@ impl MaintenanceStatus {
         job.kind.implemented()
             && (job.kind != MaintenanceKind::RetentionRuns || self.retention_due)
             && (job.kind != MaintenanceKind::RetentionValues || self.values_due)
+            && (job.kind != MaintenanceKind::RetentionAutomation || self.automation_due)
             && (job.kind != MaintenanceKind::ArtifactsSweep || self.sweep_due)
             && (job.kind != MaintenanceKind::CatalogExport || self.catalog.is_some())
             && (job.kind != MaintenanceKind::LineageEmit || self.lineage.is_some())
@@ -402,6 +406,7 @@ impl<S: Store> Engine<S> {
         let jobs = tx.load_maintenance()?;
         let retention_due = crate::retention::due(&mut tx)?;
         let values_due = crate::values::values_due(&mut tx)?;
+        let automation_due = crate::automation::retention::due(&mut tx)?;
         let sweep_due = crate::values::sweep_due(&mut tx)?;
         let catalog = crate::catalog::applied(&mut tx)?;
         let lineage = crate::lineage::applied(&mut tx)?;
@@ -411,6 +416,7 @@ impl<S: Store> Engine<S> {
             jobs,
             retention_due,
             values_due,
+            automation_due,
             sweep_due,
             catalog,
             lineage,
@@ -461,6 +467,11 @@ impl<S: Store> Engine<S> {
         if held.contains(&MaintenanceKind::RetentionValues) && !crate::values::values_due(&mut tx)?
         {
             held.retain(|kind| *kind != MaintenanceKind::RetentionValues);
+        }
+        if held.contains(&MaintenanceKind::RetentionAutomation)
+            && !crate::automation::retention::due(&mut tx)?
+        {
+            held.retain(|kind| *kind != MaintenanceKind::RetentionAutomation);
         }
         if held.contains(&MaintenanceKind::ArtifactsSweep) && !crate::values::sweep_due(&mut tx)? {
             held.retain(|kind| *kind != MaintenanceKind::ArtifactsSweep);
@@ -593,6 +604,15 @@ impl<S: Store> Engine<S> {
             }
             MaintenanceKind::RetentionValues => {
                 let step = crate::values::step(&mut tx, &settings, job.cursor.as_deref(), now_ms)?;
+                (step.items, step.cursor, step.more, step.mutations)
+            }
+            MaintenanceKind::RetentionAutomation => {
+                let step = crate::automation::retention::step(
+                    &mut tx,
+                    &settings,
+                    job.cursor.as_deref(),
+                    now_ms,
+                )?;
                 (step.items, step.cursor, step.more, step.mutations)
             }
             // An external step is reported by `complete_external_maintenance`;
@@ -763,8 +783,8 @@ impl<S: Store> Engine<S> {
         Ok(made)
     }
 
-    /// What every step of `kind` (`workers.reap`, `retention.runs` or
-    /// `retention.values`) would remove now, from the job's cursor until
+    /// What every step of `kind` (`workers.reap`, `retention.runs`,
+    /// `retention.values` or `retention.automation`) would remove now, from the job's cursor until
     /// it has nothing left, without writing anything: each step is applied
     /// in one transaction that is rolled back (`rflow maintenance run
     /// --dry-run`). Every guard of the real steps holds, the schema's
@@ -816,6 +836,18 @@ impl<S: Store> Engine<S> {
                         return Ok(Some((items, false)));
                     }
                     let step = crate::values::step(&mut tx, &settings, cursor.as_deref(), now_ms)?;
+                    (step.items, step.cursor, step.more, step.mutations)
+                }
+                MaintenanceKind::RetentionAutomation => {
+                    if !crate::automation::retention::due(&mut tx)? {
+                        return Ok(Some((items, false)));
+                    }
+                    let step = crate::automation::retention::step(
+                        &mut tx,
+                        &settings,
+                        cursor.as_deref(),
+                        now_ms,
+                    )?;
                     (step.items, step.cursor, step.more, step.mutations)
                 }
                 _ => return Ok(None),

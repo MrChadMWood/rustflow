@@ -230,6 +230,7 @@ impl MaintenanceKind {
                 | Self::CatalogExport
                 | Self::HistoryExport
                 | Self::LineageEmit
+                | Self::RetentionAutomation
                 | Self::RetentionRuns
                 | Self::RetentionValues
                 | Self::WorkersReap
@@ -237,16 +238,19 @@ impl MaintenanceKind {
     }
 
     /// The step deletes what the deployment's retention rules let go:
-    /// worker registrations, runs and plan revisions, values, or artifact
-    /// objects. Only these are held back while a deployment's maintenance
-    /// is not automatic (the `auto-maintenance` target setting); the
-    /// others only produce (`catalog.export`, `history.export`,
-    /// `lineage.emit`) or have no
-    /// step yet (`retention.automation` joins these when it has one).
+    /// worker registrations, runs and plan revisions, values, artifact
+    /// objects, or automation records. Only these are held back while a
+    /// deployment's maintenance is not automatic (the `auto-maintenance`
+    /// target setting); the others only produce (`catalog.export`,
+    /// `history.export`, `lineage.emit`) or have no step yet.
     pub const fn deletes(self) -> bool {
         matches!(
             self,
-            Self::ArtifactsSweep | Self::RetentionRuns | Self::RetentionValues | Self::WorkersReap
+            Self::ArtifactsSweep
+                | Self::RetentionAutomation
+                | Self::RetentionRuns
+                | Self::RetentionValues
+                | Self::WorkersReap
         )
     }
 

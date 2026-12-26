@@ -200,7 +200,7 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         .unwrap();
     let runtime = member(&names.runtime);
     let all = cases::<AsRuntime>();
-    assert_eq!(all.len(), 176); // AU-11 adds 7 recovery evaluator cases to 169.
+    assert_eq!(all.len(), 182); // AU-11 adds 7 recovery evaluator cases to 169, AU-08 6 retention cases.
     let mut passed = 0;
     for (name, case) in all {
         eprintln!("conformance case as runtime: {name}");
@@ -217,7 +217,7 @@ fn every_conformance_case_passes_as_a_runtime_member() {
         }));
         passed += 1;
     }
-    eprintln!("conformance as a runtime member: {passed} of 176 cases pass");
+    eprintln!("conformance as a runtime member: {passed} of 182 cases pass");
 }
 
 fn denied(error: &postgres::Error) -> bool {
